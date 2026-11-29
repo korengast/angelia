@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, lchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
@@ -323,10 +323,29 @@ export const agyLive = (geminiDir: string): number => live.get(resolve(geminiDir
 const removing = new Set<string>();
 const running = new Map<Promise<void>, ReturnType<typeof spawn>>();
 
-/** The checked trees left in the daemon's folder that no removal of this process works on. */
+/** How long a checked tree in the daemon's folder counts as being removed still (recheck 2, L-6): a
+ *  removal that works ends within seconds, and the removal that works on it may be another process's
+ *  (a compile in the CLI, seconds after the daemon's start, does not see the daemon's). The age is
+ *  from the tree's ctime, which the move into the folder sets. Settable for tests. */
+export const agyTrashTiming = { settleMs: 60_000 };
+
+/** The checked trees left in the daemon's folder that no removal of this process works on, and that
+ *  have been there longer than a removal takes (agyTrashTiming). */
 function leftovers(trash: string, names: string[]): number {
-  return names.filter((n) => MOVED.test(n) && !removing.has(resolve(trash, n))).length;
+  const now = Date.now();
+  return names.filter((n) => {
+    if (!MOVED.test(n) || removing.has(resolve(trash, n))) return false;
+    const st = lst(join(trash, n));
+    // 0 (tests): at once, though the file system's clock may run a moment ahead of Date.now().
+    return !!st && (agyTrashTiming.settleMs <= 0 || now - st.ctimeMs >= agyTrashTiming.settleMs);
+  }).length;
 }
+
+/** The line that refuses a start for trees left past AGY_TRASH_BOUND, and the note below it. */
+const remedy = 'remove them (chflags -R nouchg,nouappnd, chmod -R -N, then rm -rf)';
+const boundLine = (trash: string, n: number) => `${trash}: ${n} trees the daemon moved out of agy's way could not be removed (more than ${AGY_TRASH_BOUND}; something there it cannot unlock, a flag on a file with a second name outside them?); agy does not start until they are gone: ${remedy}`;
+const isBoundLine = (trash: string, l: string) => l.startsWith(`${trash}: `) && / trees the daemon moved out of agy's way could not be removed \(more than /.test(l);
+const noteLine = (trash: string, n: number) => `${trash}: ${n} tree${n === 1 ? '' : 's'} the daemon moved out of agy's way could not be removed (a flag on a file with a second name outside them?); agy starts all the same, out of their way, and stops at more than ${AGY_TRASH_BOUND}: ${remedy}`;
 
 /** Where the daemon's note says a pending or kept tree came from. */
 function origin(trash: string, n: string): string {
@@ -359,28 +378,56 @@ export function agyClearProblems(geminiDir: string): string[] {
     else if (n.startsWith(PENDING)) out.push(`${join(trash, n)}: moved away from ${origin(trash, n)} before a start, and the daemon could not check it or mark it (it stopped in between, or a rename failed), so it is kept; check what it is, put it back if it is not agy's, then remove it`);
   }
   const left = leftovers(trash, names);
-  if (left > AGY_TRASH_BOUND) out.push(`${trash}: ${left} trees the daemon moved out of agy's way could not be removed (more than ${AGY_TRASH_BOUND}; something there it cannot unlock, a flag or a hard link?); agy does not start until they are gone: remove them (chflags -R nouchg, then rm -rf)`);
-  const there = AGY_CLEARED.map((rel) => join(geminiDir, rel)).filter((f) => plainDir(dirname(f)) && lst(f));
+  if (left > AGY_TRASH_BOUND) out.push(boundLine(trash, left));
+  // The Stats are kept from the look (recheck 2, L-5): an entry gone a moment later is not read again.
+  const there = AGY_CLEARED.map((rel) => join(geminiDir, rel)).flatMap((f) => { const st = plainDir(dirname(f)) && lst(f); return st ? [{ f, st }] : []; });
+  out.push(...agyFlagProblems(there.map((x) => x.f)));
   if (there.length && !t) {
     let writable = true;
     try { accessSync(geminiDir, constants.W_OK | constants.X_OK); } catch { writable = false; }
     if (!writable) out.push(`${trash}: the daemon's own folder cannot be made there (${geminiDir} is not writable), so agy's own copies cannot be moved away before the start; make the folder writable to you (chmod u+rwx)`);
   }
   const dev = t?.isDirectory() ? t.dev : g.dev;
-  for (const f of there) {
-    if (lst(f)!.dev !== dev) out.push(`${f}: on another volume than the daemon's folder in agy's folder, so it cannot be moved away before the start; remove it`);
+  for (const { f, st } of there) {
+    if (st.dev !== dev) out.push(`${f}: on another volume than the daemon's folder in agy's folder, so it cannot be moved away before the start; remove it`);
+  }
+  return out;
+}
+
+/** The flags (chflags) that stop a rename and that the start's unlock (unlockEntry) cannot take off:
+ *  a system flag (immutable, append-only, restricted, no-unlink; only root sets or clears them), or a
+ *  user flag on an entry the daemon's user does not own. A user flag or an ACL on its own entry is
+ *  taken off by the start, so it is not said (recheck 2, M-1). Undefined when the move can go on. */
+export function agyFlagBlock(flags: number, uid: number, own: number): string | undefined {
+  if (flags & 0x001e0000) return 'a system flag (schg, sappnd, restricted or sunlnk), which only root takes off';
+  if ((flags & 0x6) && uid !== own) return `a user flag (uchg or uappnd) on an entry owned by user ${uid}, which the daemon cannot take off`;
+  return undefined;
+}
+
+/** What agyFlagBlock finds on the entries the start moves and the folders above them, so compile and
+ *  check-config say what the start says (recheck 2, M-1). macOS only (chflags). */
+function agyFlagProblems(entries: string[]): string[] {
+  if (!entries.length || process.platform !== 'darwin' || typeof process.getuid !== 'function') return [];
+  const paths = [...new Set(entries.flatMap((f) => [dirname(f), f]))];
+  const r = spawnSync('/usr/bin/stat', ['-f', '%Xf %u %N', '--', ...paths], { encoding: 'utf8', timeout: 5000, env: { PATH: '/usr/bin:/bin' } });
+  const out: string[] = [];
+  for (const line of (r.stdout ?? '').split('\n')) {
+    const m = /^([0-9a-fA-F]+) (\d+) (.*)$/.exec(line);
+    if (!m || !paths.includes(m[3])) continue;
+    const why = agyFlagBlock(parseInt(m[1], 16), Number(m[2]), process.getuid());
+    if (why) out.push(`${m[3]}: has ${why}, so agy's own copies cannot be moved away before the start; look with ls -ldO ${m[3]}, take it off (sudo chflags noschg,nosappnd,nouchg,nouappnd), or remove what agy made there`);
   }
   return out;
 }
 
 /** The line for trees left in the daemon's folder, up to AGY_TRASH_BOUND (above it agyClearProblems
- *  refuses the start): logged at the start, a note at compile and check-config. Undefined when none. */
+ *  refuses the start): a note at compile and check-config. The start logs the same line, counted
+ *  before its clear (agyStartCheck). Undefined when none. */
 export function agyTrashNote(geminiDir: string): string | undefined {
   const trash = join(geminiDir, AGY_TRASH);
   if (!plainDir(trash)) return undefined;
   const n = leftovers(trash, list(trash));
-  if (!n || n > AGY_TRASH_BOUND) return undefined;
-  return `${trash}: ${n} tree${n === 1 ? '' : 's'} the daemon moved out of agy's way could not be removed (a flag or a hard link it does not unlock?); agy starts all the same, out of their way, and stops at more than ${AGY_TRASH_BOUND}: remove them (chflags -R nouchg, then rm -rf)`;
+  return n && n <= AGY_TRASH_BOUND ? noteLine(trash, n) : undefined;
 }
 
 /** Makes a folder the daemon moves writable to its owner, so a rename into another folder works: by
@@ -398,20 +445,32 @@ function ownWritable(p: string, was: Stats): void {
   } catch { /* the rename says what failed */ } finally { if (fd !== undefined) closeSync(fd); }
 }
 
+/** chmod -N on each name: macOS chmod takes every word after -N as a name (measured: `-R` and `--`
+ *  too), so no `--` there. */
+const NOACL = '-execdir /bin/chmod -h -N {}';
+
 /**
- * The removal, by the system's own tools, run in the daemon's folder by its device and inode ($1): a
- * link put at the folder's path later does not take it elsewhere. In each tree, folders first, top
- * down (one by one, so a folder made unreadable is opened before it is entered): the user flags that
- * stop a removal (uchg, uappnd; recheck M-2) and an ACL are taken off, then the owner's rwx given;
+ * The removal, by the system's own tools, run in the daemon's folder by its device and inode ($1, the
+ * folder's as checked): a link put at the folder's path later does not take it elsewhere. Each change
+ * runs in the folder that holds the name (-execdir, so a path longer than PATH_MAX does not stop it,
+ * recheck 2, L-2) and on the name itself, never through a link (-h, L-3). In each tree, folders first,
+ * top down (one by one, so a folder made unreadable is opened before it is entered): the user flags
+ * that stop a removal (uchg, uappnd; recheck M-2) and an ACL are taken off, then the owner's rwx given;
  * only folders (recheck L-2): find without -L follows no link, and a moved entry that is not a folder
- * matches nothing. Then, of the rest, only links and files with no second name: a hard link to a file
- * outside the tree keeps its flags and its ACL (and the tree stays, said by agyTrashNote). Then rm -rf.
+ * matches nothing. Then of the rest: links and files with no second name, and a file with more names
+ * only when the tree holds all of them (counted by inode on the tree's volume, recheck 2, L-2). A file
+ * with a name outside the tree (a hard link an agent made, from the profile folder too) keeps its flags
+ * and its ACL, and the tree stays (agyTrashNote; past AGY_TRASH_BOUND the start is refused). Then rm -rf.
  */
 const SWEEP_DARWIN = [
   '[ "$(/usr/bin/stat -f %d:%i .)" = "$1" ] || exit 1; shift',
   'for p in "$@"; do',
-  '  /usr/bin/find "$p" -type d \\( -flags +uchg,uappnd -exec /usr/bin/chflags nouchg,nouappnd {} \\; -o -true \\) \\( -acl -exec /bin/chmod -N {} \\; -o -true \\) \\( -perm -0700 -o -exec /bin/chmod u+rwx {} \\; \\)',
-  '  /usr/bin/find "$p" ! -type d \\( -type l -o -links 1 \\) \\( -flags +uchg,uappnd -exec /usr/bin/chflags -h nouchg,nouappnd {} + -o -true \\) \\( -acl -exec /bin/chmod -h -N {} + -o -true \\)',
+  String.raw`  /usr/bin/find "$p" -type d \( -flags +uchg,uappnd -execdir /usr/bin/chflags -h -- nouchg,nouappnd {} \; -o -true \) \( -acl ${NOACL} \; -o -true \) \( -perm -0700 -o -execdir /bin/chmod -h -- u+rwx {} \; \)`,
+  String.raw`  /usr/bin/find "$p" -xdev ! -type d -links +1 \( -flags +uchg,uappnd -o -acl \) -execdir /usr/bin/stat -f '%i %l' -- {} + | /usr/bin/sort -u | while read -r ino n; do`,
+  String.raw`    [ "$(/usr/bin/find "$p" -xdev -inum "$ino" -print0 | /usr/bin/tr -dc '\000' | /usr/bin/wc -c | /usr/bin/tr -d ' ')" = "$n" ] || continue`,
+  String.raw`    /usr/bin/find "$p" -xdev -inum "$ino" ! -type d -execdir /usr/bin/chflags -h -- nouchg,nouappnd {} + ${NOACL} +`,
+  '  done',
+  String.raw`  /usr/bin/find "$p" ! -type d \( -type l -o -links 1 \) \( -flags +uchg,uappnd -execdir /usr/bin/chflags -h -- nouchg,nouappnd {} + -o -true \) \( -acl ${NOACL} + -o -true \)`,
   '  /bin/rm -rf -- "$p"',
   'done',
 ].join('\n');
@@ -427,11 +486,12 @@ const SWEEP_OTHER = [
  *  (recheck M-2: the daemon's event loop is never held by a removal). A tree a removal works on is not
  *  given to a second one. A tree it could not take stays there, for the next start's sweep, and counts
  *  in agyTrashNote and, past AGY_TRASH_BOUND, in agyClearProblems. */
-function removeMoved(trash: string, t: Stats, names: string[]): void {
+function removeMoved(trash: string, t: Stats, names: string[], h: ClearHooks = {}): void {
   const todo = names.filter((n) => !removing.has(resolve(trash, n)));
   if (!todo.length) return;
-  let id: string;
-  try { const b = lstatSync(trash, { bigint: true }); if (b.dev !== BigInt(t.dev) || !b.isDirectory()) return; id = `${b.dev}:${b.ino}`; } catch { return; }
+  h.beforeRemove?.(trash);
+  // The folder as it was checked (recheck 2, L-3): another folder put at its path since is not entered.
+  const id = `${t.dev}:${t.ino}`;
   const keys = todo.map((n) => resolve(trash, n));
   for (const k of keys) removing.add(k);
   let child: ReturnType<typeof spawn>;
@@ -457,6 +517,22 @@ export async function agyRemovals(): Promise<void> {
   }
 }
 
+/** Takes the user flags (uchg, uappnd) and the ACL off an entry the start moves and off the folder above
+ *  it, by a short child in that folder, only while both are the ones checked (device and inode). macOS
+ *  only: false elsewhere, and when the child could not run. These are agy's own folders in its own
+ *  gemini dir (config/, antigravity-cli/ and what agy remakes), which nobody else locks. */
+const UNLOCK = [
+  '[ "$(/usr/bin/stat -f %d:%i .)" = "$1" ] && [ "$(/usr/bin/stat -f %d:%i -- "$2")" = "$3" ] || exit 1',
+  '/usr/bin/chflags -h -- nouchg,nouappnd . "$2"; /bin/chmod -h -N . "$2"',
+].join('\n');
+function unlockEntry(parent: string, p: Stats, f: string, e: Stats): boolean {
+  if (process.platform !== 'darwin') return false;
+  try {
+    const r = spawnSync('/bin/sh', ['-c', UNLOCK, 'angelia-unlock', `${p.dev}:${p.ino}`, basename(f), `${e.dev}:${e.ino}`], { cwd: parent, stdio: 'ignore', timeout: 5000, env: { PATH: '/usr/bin:/bin' } });
+    return r.status !== null;
+  } catch { return false; }
+}
+
 /** Writes the daemon's note next to a tree in its folder: a new file only, never through a link. */
 function writeNote(file: string, text: string): void {
   let fd: number | undefined;
@@ -466,8 +542,8 @@ function writeNote(file: string, text: string): void {
 const unlinkQuiet = (f: string) => { try { unlinkSync(f); } catch { /* none */ } };
 
 /** Hooks for tests: what another process does between the daemon's steps (before its second look, in
- *  the moment between that look and the rename, after the rename). */
-export interface ClearHooks { beforeCheck?: (entry: string) => void; beforeRename?: (entry: string) => void; afterMove?: (entry: string, moved: string) => void }
+ *  the moment between that look and each rename, after the rename, before a removal starts). */
+export interface ClearHooks { beforeCheck?: (entry: string) => void; beforeRename?: (entry: string) => void; afterMove?: (entry: string, moved: string) => void; beforeRemove?: (trash: string) => void }
 
 /** One entry of AGY_CLEARED moved into the daemon's folder and given to the removal there: 'gone' when
  *  nothing of it is left in agy's way, or nothing is done that agyClearProblems or agyLaunchProblems
@@ -492,12 +568,21 @@ function moveAway(geminiDir: string, rel: string, g: Stats, trash: string, t: St
   const name = `${basename(f)}-${randomBytes(6).toString('hex')}`;
   const pending = join(trash, PENDING + name);
   writeNote(pending + NOTE, `${f}\n`);
-  h.beforeRename?.(f);
-  try { renameSync(f, pending); } catch (err) {
-    unlinkQuiet(pending + NOTE);
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return 'gone';
-    return { line: `${f}: agy's own copy is moved away before each start, and it could not be (${code ?? (err as Error).message}); remove it` };
+  for (let tries = 0; ; tries++) {
+    h.beforeRename?.(f);
+    try { renameSync(f, pending); break; } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      // A user flag or an ACL on the entry or the folder above stops the move (a sandboxed agent can set
+      // both on bin/, recheck 2, M-1): taken off those two, still the ones checked, then tried once more.
+      if (!tries && (code === 'EPERM' || code === 'EACCES') && unlockEntry(parent, p, f, e)) {
+        if (same(lst(geminiDir), g) && same(lst(parent), p) && same(lst(f), e) && same(lst(trash), t)) continue;
+        unlinkQuiet(pending + NOTE);
+        return { line: `${f}: changed while the daemon checked it before the start (a link swapped in?); nothing was moved; try again` };
+      }
+      unlinkQuiet(pending + NOTE);
+      if (code === 'ENOENT') return 'gone';
+      return { line: `${f}: agy's own copy is moved away before each start, and it could not be (${code ?? (err as Error).message}), with the user flags and ACL of it and ${parent} taken off too; look with ls -ldOe ${parent} ${f}, take off what holds it (chflags -R nouchg,nouappnd, chmod -R -N; a system flag needs sudo chflags noschg), then remove it` };
+    }
   }
   h.afterMove?.(f, pending);
   // What was moved must be the entry that was checked, from the folders that were checked: else a link
@@ -515,7 +600,7 @@ function moveAway(geminiDir: string, rel: string, g: Stats, trash: string, t: St
   // Checked: only now does it get the name a sweep removes. Not renamed, it stays `pending-` (refused).
   try { renameSync(pending, join(trash, name)); } catch { return 'gone'; }
   unlinkQuiet(pending + NOTE);
-  removeMoved(trash, t, [name]);
+  removeMoved(trash, t, [name], h);
   return lst(f) ? 'again' : 'gone';
 }
 
@@ -539,7 +624,12 @@ export function agyClearOwn(geminiDir: string, h: ClearHooks = {}): string[] {
   // Left from an earlier start (its removal failed or has not ended): given to a removal again, by the
   // names the daemon gave them.
   const before = plainDir(trash);
-  if (before) removeMoved(trash, before, list(trash).filter((n) => MOVED.test(n)));
+  if (before) {
+    const names = list(trash);
+    removeMoved(trash, before, names.filter((n) => MOVED.test(n)), h);
+    // A note whose tree is gone (a stop between the note and the move, recheck 2, L-7): nothing to say.
+    for (const n of names) if (n.endsWith(NOTE) && (n.startsWith(PENDING) || n.startsWith(KEPT)) && !lst(join(trash, n.slice(0, -NOTE.length)))) unlinkQuiet(join(trash, n));
+  }
   if (!there.length) return [];
   try { mkdirSync(trash, { mode: 0o700 }); } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
@@ -601,7 +691,19 @@ export function agyBuiltinExtras(geminiDir: string): string[] {
  *  profile runs, nothing is cleared, so with sessions that overlap a plant lives as long as one of them
  *  does (recheck L-3). */
 export function agyStartProblems(cwd: string, addDirs: string[], geminiDir: string, skills?: string[], home = homedir()): string[] {
-  return [...(agyLive(geminiDir) ? [] : agyClearOwn(geminiDir)), ...agyLaunchProblems(cwd, addDirs, geminiDir, skills, home)];
+  return agyStartCheck(cwd, addDirs, geminiDir, skills, home).problems;
+}
+
+/** agyStartProblems, and the line for the trees left in the daemon's folder (agyTrashNote's), for the
+ *  start's log. Both count the trees before the clear gives them to a removal again (recheck 2, L-1):
+ *  after it, every one of them is under removal, so none would count. */
+export function agyStartCheck(cwd: string, addDirs: string[], geminiDir: string, skills?: string[], home = homedir()): { problems: string[]; note?: string } {
+  const trash = join(geminiDir, AGY_TRASH);
+  const left = plainDir(geminiDir) && plainDir(trash) ? leftovers(trash, list(trash)) : 0;
+  const cleared = agyLive(geminiDir) ? [] : agyClearOwn(geminiDir);
+  const launch = agyLaunchProblems(cwd, addDirs, geminiDir, skills, home).filter((l) => !isBoundLine(trash, l));
+  const problems = [...cleared, ...(left > AGY_TRASH_BOUND ? [boundLine(trash, left)] : []), ...launch];
+  return { problems, ...(left && left <= AGY_TRASH_BOUND ? { note: noteLine(trash, left) } : {}) };
 }
 
 /** How many servers an agy mcp_config.json names: 0 for an empty file or `{}`; -1 when it cannot be read. */

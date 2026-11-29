@@ -14,7 +14,7 @@ import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js'
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CONFIG_DEFAULT, agyBuiltinExtras, agyGeminiInputs, agyHold, agyTrashNote } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, agyBuiltinExtras, agyGeminiInputs, agyHold } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -334,8 +334,7 @@ export class AgyBrain extends AcpBrain {
    *  not give it, then write agy's copy of CLAUDE.md
    *  (GEMINI.md, `@` imports expanded) before agy starts and reads it (agy-config.ts). */
   protected writeInstructions(): void {
-    prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
-    const left = agyTrashNote(this.geminiDir);
+    const left = prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
     if (left) this.emit('log', `agy: ${left}`);
   }
 
