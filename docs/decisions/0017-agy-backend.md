@@ -225,14 +225,26 @@ because they run in the same process tree), but the work is lost and a wake-up m
   refuse the profile while a `kept-*` or `pending-*` tree is there, and the line names where it came from.
   An entry written again at once is moved once more, then the start is refused.
 - **The removal itself (recheck of 0.4.12):** a detached child the daemon never waits for, run in
-  `.angelia-trash/` by its device and inode (a link put at its path later takes it nowhere). Folders first: the
-  user flags `uchg` and `uappnd` and an ACL off, then the owner's rwx, folders only (find without `-L`; a hard
-  link in the tree to a file elsewhere keeps its mode). Then the flags and ACL of links and of files with no
-  second name, then `rm -rf`. A tree it cannot take (a flagged file with a second name outside) stays, out of
-  agy's way: the start logs it and check-config notes it, with the count; above 30 such trees (ten starts in a
-  row whose removal failed; each start moves at most three) the start is refused, which caps the folder.
-  A gemini dir where the daemon cannot make its folder, or an entry on another volume than it, is said at
-  compile too.
+  `.angelia-trash/` by the device and inode the daemon checked (a folder or a link put at its path later takes it
+  nowhere). Each change runs in the folder that holds the name (`find -execdir`, so a path longer than PATH_MAX
+  does not stop it) and on the name itself (`-h`). Folders first: the user flags `uchg` and `uappnd` and an ACL
+  off, then the owner's rwx, folders only (find without `-L`; a hard link in the tree to a file elsewhere keeps
+  its mode). Then the flags and ACL of links, of files with no second name, and of files whose every name is in
+  the tree (counted by inode), then `rm -rf`. A tree it cannot take stays, out of agy's way: a flagged file with
+  a second name outside the tree, which a sandboxed agent can make too (a hard link in `bin/` to a file of the
+  profile folder, then `chflags uchg`), so at most one such tree per start. The start logs them and check-config
+  notes them, with the count, of trees there longer than a minute (a removal that works ends within seconds,
+  and a compile in the CLI does not see the daemon's); the start counts them before its own clear hands them to
+  a removal again. Above 30 such trees (ten starts in a row; each start moves at most three) the start is
+  refused, which caps the folder. A gemini dir where the daemon cannot make its folder, or an entry on another
+  volume than it, is said at compile too. A note left without its tree (a stop between the note and the move)
+  is removed by the next start.
+- **A locked entry (recheck 2 of 0.4.12, M-1):** a sandboxed agent can put `uchg` or an ACL (`deny delete`) on
+  `bin/`, which stops the move. On EPERM or EACCES the daemon takes the user flags and the ACL off the entry and
+  the folder above it (a short child in that folder, only while both are the device and inode it checked),
+  then tries the move once more. If that fails too, the start is refused with a line that names the commands.
+  What the daemon cannot take off (a system flag, or a user flag on an entry of another user) is said by
+  compile and check-config too.
 - **What the removal does not stop (`sandbox: false`):** the clear stops only a file left behind. An agent that
   runs commands as the owner can write `builtin/`, its `.manifest` and `config/projects/` again during agy's
   start-up, after the clear, and agy keeps what it finds. That gives the agent persistence across sessions, not a
