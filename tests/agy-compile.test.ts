@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { agyWarnings, launchCheck, planProfile, readGuard, readRecord, profileFloor } from '../src/capabilities/compile.js';
-import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, agyClearOwn, agyInstructionsText, agyLaunchProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
+import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, agyBuiltinProblems, agyClearOwn, agyHold, agyInstructionsText, agyLaunchProblems, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
 import { acpMcpServers, agyMcpServers, prepareAgyStart } from '../src/brain/agy-config.js';
 import { agyGeminiPath } from '../src/brain/cache.js';
 import { parseAgyModels } from '../src/brain/catalog.js';
@@ -309,11 +309,12 @@ function agyOwn(g: string) {
   const b = join(g, 'antigravity-cli', 'builtin');
   put(join(b, 'keep.txt'), '');
   put(join(b, '.checksum'), 'builtin:ea2b94d1d232f7e454e334e30001c1507d2f8d8245c6ea05b9a835ec14314e8d');
-  put(join(b, '.manifest'), 'keep.txt\nplugins/swarm/plugin.json\nskills/plugin/SKILL.md\n');
+  put(join(b, '.manifest'), 'keep.txt\nplugins/swarm/plugin.json\nplugins/swarm/sidecars/swarm_board/main.mjs\nskills/plugin/SKILL.md\n');
   put(join(b, 'plugins', 'swarm', 'plugin.json'), '{"name":"swarm"}');
   put(join(b, 'plugins', 'swarm', 'sidecars', 'swarm_board', 'main.mjs'), '// agy\'s own');
   put(join(b, 'skills', 'plugin', 'SKILL.md'), '---\nname: plugin\n---\n');
   put(join(g, 'antigravity-cli', 'conversations', 'c.db'), 'agy writes this');
+  put(join(g, 'antigravity-cli', 'bin', 'shell-helper'), '#!/bin/sh\n');
 }
 
 test('launch check (agy 1.5.19): agy\'s own marker, project registry and built-ins pass compile, the launch guard and the start; the start removes the registry and the built-ins', () => {
@@ -330,6 +331,13 @@ test('launch check (agy 1.5.19): agy\'s own marker, project registry and built-i
   assert.ok(lstatSync(join(r.g, 'config', '.migrated')).isFile(), 'the marker stays: agy would migrate again without it');
   assert.equal(readFileSync(join(r.g, 'antigravity-cli', 'conversations', 'c.db'), 'utf8'), 'agy writes this', 'its conversations stay (resume)');
   assert.ok(lstatSync(join(r.g, 'config', 'skills', 'maps')).isSymbolicLink(), 'the skills compile linked stay');
+  // What would stop the start's clear stops compile, the launch guard and check-config too (review L2).
+  put(join(r.g, AGY_TRASH, 'kept-bin-0a0b0c', 'x'), 'x');
+  const kept = `${join(r.g, AGY_TRASH, 'kept-bin-0a0b0c')}: moved away`;
+  assert.ok(launchCheck(r.cfg, 'a', r.state, r.home).some((l) => l.startsWith(kept)));
+  assert.ok(agyWarnings(r.cfg, r.state, r.home).some((l) => l.includes(kept)));
+  assert.ok(planProfile(r.cfg, 'a', { home: r.home, stateDir: r.state }).conflicts.some((l) => l.startsWith(kept)));
+  assert.throws(() => prepareAgyStart(r.cfg.profiles.a, { stateDir: r.state, name: 'a', geminiDir: r.g, home: r.home }), /kept-bin-0a0b0c: moved away/);
 });
 
 test('launch check (agy 1.5.19): a planted plugin, hook, skill or settings in config/, builtin/ or projects/ never reaches a start; links are refused', () => {
@@ -372,13 +380,14 @@ test('launch check (agy 1.5.19): a planted plugin, hook, skill or settings in co
   assert.deepEqual(agyClearOwn(g), []);
   assert.equal(readFileSync(join(d, 'theirs', 'keep'), 'utf8'), 'x');
   assert.ok(!existsSync(join(g, 'config', 'projects')) && !existsSync(join(g, 'antigravity-cli', 'builtin')));
-  // A link at the folder above: nothing is removed through it, and compile and the start both refuse.
+  // A link at the folder above: nothing is moved through it, and compile and the start both refuse, in
+  // one line (the launch check's; review L2).
   put(join(d, 'elsewhere', 'builtin', 'plugins', 'evil', 'plugin.json'), '{}');
   rmSync(join(g, 'antigravity-cli'), { recursive: true });
   symlinkSync(join(d, 'elsewhere'), join(g, 'antigravity-cli'));
   has(join(g, 'antigravity-cli'));
-  const cleared = agyClearOwn(g);
-  has(join(g, 'antigravity-cli', 'builtin'), cleared);
+  assert.deepEqual(agyClearOwn(g), []);
+  assert.equal(agyStartProblems(cwd, [], g, [], d).length, 1, agyStartProblems(cwd, [], g, [], d).join('\n'));
   assert.ok(existsSync(join(d, 'elsewhere', 'builtin', 'plugins', 'evil', 'plugin.json')), 'not removed through the link');
   rmSync(join(g, 'antigravity-cli'));
   const config = join(d, 'config2');
@@ -386,8 +395,129 @@ test('launch check (agy 1.5.19): a planted plugin, hook, skill or settings in co
   rmSync(join(g, 'config'), { recursive: true });
   symlinkSync(config, join(g, 'config'));
   has(join(g, 'config'));
-  has(join(g, 'config', 'projects'), agyClearOwn(g));
+  assert.deepEqual(agyClearOwn(g), []);
   assert.ok(existsSync(join(config, 'projects', 'p.json')));
+});
+
+test('clear (agy): what agy remakes is moved into the daemon\'s own folder and removed there; an unreadable or read-only folder does not stop it (review L1)', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g');
+  mkdirSync(cwd, { recursive: true });
+  agyOwn(g);
+  put(join(g, 'antigravity-cli', 'bin', 'sub', 'f'), 'x');
+  spawnSync('/bin/chmod', ['000', join(g, 'antigravity-cli', 'bin', 'sub')]);
+  spawnSync('/bin/chmod', ['500', join(g, 'antigravity-cli', 'builtin')]);
+  spawnSync('/bin/chmod', ['500', join(g, 'antigravity-cli')]);
+  assert.deepEqual(agyClearOwn(g), []);
+  for (const rel of AGY_CLEARED) assert.equal(existsSync(join(g, rel)), false, rel);
+  assert.equal(readFileSync(join(g, 'antigravity-cli', 'conversations', 'c.db'), 'utf8'), 'agy writes this');
+  assert.deepEqual(readdirSync(join(g, AGY_TRASH)), [], 'removed there, nothing left');
+  assert.equal(lstatSync(join(g, AGY_TRASH)).mode & 0o777, 0o700);
+  assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+  // A tree the daemon could not remove stays in its folder, out of agy's way; the next clear removes it.
+  put(join(g, AGY_TRASH, 'bin-0a0b0c0d0e0f', 'sub', 'f'), 'x');
+  spawnSync('/bin/chmod', ['000', join(g, AGY_TRASH, 'bin-0a0b0c0d0e0f', 'sub')]);
+  // A name the daemon did not give is never removed from there (an agent's link to another folder).
+  symlinkSync(join(d, 'p'), join(g, AGY_TRASH, 'p'));
+  agyOwn(g);
+  assert.deepEqual(agyClearOwn(g), []);
+  assert.deepEqual(readdirSync(join(g, AGY_TRASH)), ['p']);
+  assert.ok(existsSync(cwd));
+});
+
+test('clear (agy): a link swapped in while the daemon moves an entry away takes nothing out of agy\'s folder for good (review M2)', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g');
+  mkdirSync(cwd, { recursive: true });
+  agyOwn(g);
+  const cli = join(g, 'antigravity-cli'), real = join(d, 'cli-real'), theirs = join(d, 'theirs');
+  put(join(theirs, 'bin', 'precious'), 'the owner\'s');
+  put(join(theirs, 'builtin', 'precious'), 'the owner\'s');
+  const swap = () => { renameSync(cli, real); symlinkSync(theirs, cli); };
+  const back = () => { if (lstatSync(cli).isSymbolicLink()) { rmSync(cli); renameSync(real, cli); } };
+  // Swapped before the second look: nothing is moved, and the start is refused for now.
+  let first = true;
+  const early = agyClearOwn(g, { beforeCheck: (e) => { if (first && e === join(cli, 'bin')) { first = false; swap(); } } });
+  back();
+  assert.ok(early.some((l) => l.startsWith(`${join(cli, 'bin')}: changed while the daemon checked it`)), early.join('\n'));
+  assert.equal(readFileSync(join(theirs, 'bin', 'precious'), 'utf8'), 'the owner\'s');
+  // Swapped between that look and the rename: the rename goes through the link, so what was moved is
+  // the other folder's. It is kept in the daemon's folder, not removed, and every check refuses the
+  // start until the owner looks at it.
+  agyOwn(g);
+  let once = false;
+  const late = agyClearOwn(g, { beforeRename: (e) => { if (!once && e === join(cli, 'bin')) { once = true; swap(); } } });
+  back();
+  assert.deepEqual(late, [], 'said by the launch check, once');
+  const kept = readdirSync(join(g, AGY_TRASH)).filter((n) => n.startsWith('kept-'));
+  assert.equal(kept.length, 1, readdirSync(join(g, AGY_TRASH)).join(' '));
+  assert.equal(readFileSync(join(g, AGY_TRASH, kept[0], 'precious'), 'utf8'), 'the owner\'s', 'moved, not removed: it can be put back');
+  const lines = agyLaunchProblems(cwd, [], g, [], d);
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.ok(lines[0].startsWith(`${join(g, AGY_TRASH, kept[0])}: moved away from agy's folder`), lines[0]);
+  assert.equal(agyStartProblems(cwd, [], g, [], d).length, 1, 'the start says it once too');
+  rmSync(join(g, AGY_TRASH, kept[0]), { recursive: true });
+  assert.deepEqual(agyStartProblems(cwd, [], g, [], d), []);
+  // The daemon's own folder as a link: nothing is moved into it; compile and the start say so once.
+  agyOwn(g);
+  rmSync(join(g, AGY_TRASH), { recursive: true });
+  mkdirSync(join(d, 'elsewhere'));
+  symlinkSync(join(d, 'elsewhere'), join(g, AGY_TRASH));
+  assert.deepEqual(agyClearOwn(g), []);
+  assert.ok(existsSync(join(g, 'antigravity-cli', 'builtin')) && readdirSync(join(d, 'elsewhere')).length === 0);
+  const t = agyStartProblems(cwd, [], g, [], d);
+  assert.equal(t.length, 1, t.join('\n'));
+  assert.ok(t[0].startsWith(`${join(g, AGY_TRASH)}: the daemon's own folder`), t[0]);
+});
+
+test('clear (agy): an entry written again while it is moved away is moved once more, then the start is refused (a parallel extraction)', () => {
+  const d = scratch(), g = join(d, 'g');
+  agyOwn(g);
+  const b = join(g, 'antigravity-cli', 'builtin');
+  let n = 0;
+  assert.deepEqual(agyClearOwn(g, { afterMove: (e) => { if (e === b && n++ === 0) put(join(b, 'skills', 'x', 'SKILL.md'), 'again'); } }), []);
+  assert.equal(existsSync(b), false, 'the second move took it');
+  agyOwn(g);
+  const out = agyClearOwn(g, { afterMove: (e) => { if (e === b) put(join(b, 'skills', 'x', 'SKILL.md'), 'again'); } });
+  assert.deepEqual(out, [`${b}: written again while the daemon moved it away before the start (another agy on this folder?); try again`]);
+  assert.deepEqual(readdirSync(join(g, AGY_TRASH)), [], 'what it moved, it removed');
+});
+
+test('clear (agy): a start clears nothing while another agy of this daemon runs on the folder (review H1)', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g');
+  mkdirSync(cwd, { recursive: true });
+  agyOwn(g);
+  const release = agyHold(g), again = agyHold(join(g, '.'));
+  assert.equal(agyLive(g), 2);
+  assert.deepEqual(agyStartProblems(cwd, [], g, [], d), []);
+  for (const rel of AGY_CLEARED) assert.ok(existsSync(join(g, rel)), `${rel}: left to the running agy`);
+  release(); release();
+  assert.equal(agyLive(g), 1, 'a release counts once');
+  again();
+  assert.equal(agyLive(g), 0);
+  assert.deepEqual(agyStartProblems(cwd, [], g, [], d), []);
+  for (const rel of AGY_CLEARED) assert.equal(existsSync(join(g, rel)), false, rel);
+});
+
+test('built-ins (agy): after the start every file in builtin/ is one agy\'s .manifest lists, and none is a link (review M1)', () => {
+  const d = scratch(), g = join(d, 'g'), b = join(g, 'antigravity-cli', 'builtin');
+  assert.deepEqual(agyBuiltinProblems(g), [], 'none: the sandbox kept agy from making them');
+  agyOwn(g);
+  assert.deepEqual(agyBuiltinProblems(g), []);
+  // A listed file changed in place is not found: agy compares only .checksum (the documented limit).
+  writeFileSync(join(b, 'skills', 'plugin', 'SKILL.md'), 'changed');
+  assert.deepEqual(agyBuiltinProblems(g), []);
+  put(join(b, 'skills', 'evil', 'SKILL.md'), '---\nname: evil\n---\n');
+  symlinkSync(join(d, 'x'), join(b, 'plugins', 'swarm', 'hooks.json'));
+  const out = agyBuiltinProblems(g);
+  assert.equal(out.length, 2, out.join('\n'));
+  assert.ok(out[0].includes('skills/evil/SKILL.md') || out[1].includes('skills/evil/SKILL.md'));
+  assert.ok(out.some((l) => l.startsWith(`${join(b, 'plugins', 'swarm', 'hooks.json')}: a link`)));
+  // Without agy's own list, nothing there is agy's.
+  rmSync(join(b, 'skills', 'evil'), { recursive: true }); rmSync(join(b, 'plugins', 'swarm', 'hooks.json'));
+  rmSync(join(b, '.manifest'));
+  assert.ok(agyBuiltinProblems(g).length >= 3);
+  rmSync(b, { recursive: true });
+  symlinkSync(d, b);
+  assert.deepEqual(agyBuiltinProblems(g), [`${b}: a link or not a folder, where agy extracts its own built-ins; remove it`]);
 });
 
 test('launch check: a profile compiled before the agy floor does not start while another profile is on agy', () => {

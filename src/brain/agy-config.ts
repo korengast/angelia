@@ -30,8 +30,8 @@ export function agyMcpServers(stateDir: string, name: string, env: NodeJS.Proces
 }
 
 /**
- * Before agy starts, sandboxed or not: remove what agy remakes itself (agyClearOwn), refuse what it
- * would load that Angelia did not give it, then write
+ * Before agy starts, sandboxed or not: remove what agy remakes itself (agyClearOwn) when no other agy
+ * of this daemon runs on its folder, refuse what it would load that Angelia did not give it, then write
  * `<cwd>/GEMINI.md` from CLAUDE.md. An import the profile's Read rules deny (compiled, or in its
  * settings now) is left out. Throws with the reasons; the start then fails with them.
  */

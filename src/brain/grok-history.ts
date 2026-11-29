@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { Profile } from '../instance/config/schema.js';
 import { grokArgv, childEnv } from './argv.js';
 import { CHILD_GROUP, jsonLine, onJsonLines, signalGroup, trackGroup } from './brain.js';
@@ -111,11 +111,12 @@ export function grokReplay(profile: Profile, sessionId: string, opts: { bin?: st
 }
 
 /** The replay of one ACP session by a CLI started with `argv` in `cwd` (grok, agy): see grokReplay. */
-export function acpReplay(argv: string[], cwd: string, sessionId: string, opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; maxChars?: number } = {}): Promise<{ items: HistoryItem[]; cut: boolean } | undefined> {
+export function acpReplay(argv: string[], cwd: string, sessionId: string, opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; maxChars?: number; spawned?: (child: ChildProcess) => void } = {}): Promise<{ items: HistoryItem[]; cut: boolean } | undefined> {
   return new Promise((resolve) => {
     const [bin, ...args] = argv;
     const child = spawn(bin, args, { cwd, env: childEnv(opts.env), stdio: ['pipe', 'pipe', 'ignore'], ...CHILD_GROUP });
     trackGroup(child);
+    opts.spawned?.(child);
     const built = new GrokItems(opts.maxChars);
     let done = false;
     const finish = (v: { items: HistoryItem[]; cut: boolean } | undefined) => {

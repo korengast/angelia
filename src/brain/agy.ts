@@ -10,11 +10,11 @@ import type { ToolRequest } from '../core/permission-rules.js';
 import { matches, parseRule } from '../core/permission-rules.js';
 import { agyArgv, agyModel } from './argv.js';
 import type { BrainOptions, BrainSession } from './brain.js';
-import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js';
+import { AcpBrain, StartRefused, type GateBlock, type GateDecision, type Msg } from './acp.js';
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CONFIG_DEFAULT, agyGeminiInputs } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, agyBuiltinProblems, agyGeminiInputs, agyHold } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -320,10 +320,18 @@ export class AgyBrain extends AcpBrain {
       this.emit('log', `agy: no ${SANDBOX_EXEC} on this system; set sandbox: false for this profile to run agy without it`);
     }
     super.start();
+    // Counted on its folder from the spawn to the exit: a second start of the profile meanwhile, or a
+    // history replay, clears nothing under it (review H1). beforeSpawn and the spawn run in one go, so
+    // no other start in this daemon comes between the clear and this count.
+    if (this.childPid) {
+      const release = agyHold(this.geminiDir);
+      this.once('exit', release);
+    }
   }
 
-  /** Remove what agy remakes itself (AGY_CLEARED: its shell helpers, built-ins and project registry),
-   *  refuse what agy would load that Angelia did not give it, then write agy's copy of CLAUDE.md
+  /** Remove what agy remakes itself (AGY_CLEARED: its shell helpers, built-ins and project registry)
+   *  when no other agy of this daemon runs on the folder, refuse what agy would load that Angelia did
+   *  not give it, then write agy's copy of CLAUDE.md
    *  (GEMINI.md, `@` imports expanded) before agy starts and reads it (agy-config.ts). */
   protected writeInstructions(): void {
     prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
@@ -461,6 +469,15 @@ export class AgyBrain extends AcpBrain {
       this.backendSessionId = String(s.sessionId);
     }
     const sessionId = this.backendSessionId;
+    // agy extracts its built-ins on the first session/new or session/resume. Without the sandbox a
+    // command of an earlier session may still run and write a file in among them after the daemon's
+    // clear: such a file is found here, and agy is stopped before any turn (review M1).
+    const planted = agyBuiltinProblems(this.geminiDir);
+    if (planted.length) {
+      this.emit('log', `agy stopped after its start: ${planted.join('; ')}`);
+      this.kill();
+      throw new StartRefused(`agy not started: ${planted.join('; ')}`);
+    }
     // Every conversation here now is another session's or an earlier one: none is a subagent of this turn.
     for (const id of this.conversations()) if (id !== sessionId) this.notChildren.add(id);
     // Checked before agy is asked: an unknown id is the owner's typo, and the list says what exists.

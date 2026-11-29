@@ -2,7 +2,7 @@
 // /history and export, send-media, and the wizard's login check. Everything through the fake agy.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import { agyCatalogFromIds } from '../src/brain/catalog.js';
 import { AskError } from '../src/brain/ask.js';
 import { agyReplay } from '../src/brain/agy-history.js';
 import { agyGeminiDir } from '../src/brain/cache.js';
+import { AGY_TRASH } from '../src/brain/agy-instructions.js';
 import { agyResolveModel } from '../src/brain/agy.js';
 import { agyLoginProblem } from '../src/brain/agy-login.js';
 import { agyExportRows, exportChat } from '../src/instance/export.js';
@@ -121,12 +122,14 @@ test('/history: an agy session is replayed with session/load; not started has no
   const none = await agyExportRows(cfg, sessions, 'telegram:1', { stateDir: scratch(), replay: async () => undefined, warn: (l) => warned.push(l) });
   assert.equal(none.size, 0);
   assert.deepEqual(warned, [`agy did not replay session ${id}`]);
-  // What agy remakes itself (agy 1.5.19: built-ins, project registry) is removed before the replay too.
+  // What agy remakes itself (agy 1.5.19: built-ins, project registry) does not stop the replay, and the
+  // replay removes nothing: it calls no model, and the chat's agy may run on these folders (review H1).
   const st = scratch(), gd = agyGeminiDir(st, 'a');
-  for (const f of ['antigravity-cli/builtin/skills/evil/SKILL.md', 'config/projects/evil.json']) { mkdirSync(dirname(join(gd, f)), { recursive: true }); writeFileSync(join(gd, f), 'planted'); }
+  for (const f of ['antigravity-cli/builtin/skills/y/SKILL.md', 'config/projects/p.json', 'antigravity-cli/bin/helper']) { mkdirSync(dirname(join(gd, f)), { recursive: true }); writeFileSync(join(gd, f), 'the chat\'s agy'); }
   writeFileSync(join(gd, 'config', '.migrated'), '');
   assert.equal((await agyReplay(cfg.profiles.a, id, { stateDir: st, profileName: 'a', bin: FAKE_AGY }))?.items.length, 2);
-  assert.ok(!existsSync(join(gd, 'antigravity-cli', 'builtin')) && !existsSync(join(gd, 'config', 'projects')));
+  for (const f of ['antigravity-cli/builtin/skills/y/SKILL.md', 'config/projects/p.json', 'antigravity-cli/bin/helper']) assert.equal(readFileSync(join(gd, f), 'utf8'), 'the chat\'s agy', f);
+  assert.ok(!existsSync(join(gd, AGY_TRASH)), 'nothing was moved away');
   // What agy would load that Angelia did not give it stops the replay as it stops a chat's start.
   writeFileSync(join(cfg.profiles.a.cwd, 'AGENTS.md'), 'planted');
   await assert.rejects(agyReplay(cfg.profiles.a, id, { stateDir: scratch(), profileName: 'a', bin: FAKE_AGY }), /agy not started: .*AGENTS\.md/);

@@ -265,6 +265,13 @@ test('sandbox (macOS): no command reaches the keychain door; the gemini dir\'s i
     assert.notEqual(run('/bin/sh', '-c', 'mkdir -p "$(dirname "$1")"; echo x > "$1"', 'sh', join(gd, f)).status, 0, f);
   }
   assert.notEqual(run('/bin/mv', join(gd, 'config'), join(gd, 'config2')).status, 0, 'the folder above cannot be swapped');
+  // The daemon's own folder there (agyClearOwn moves into it): not made, linked or written from inside.
+  assert.notEqual(run('/bin/ln', '-s', '/tmp', join(gd, '.angelia-trash')).status, 0, 'no link in its place');
+  assert.notEqual(run('/bin/mkdir', join(gd, '.angelia-trash')).status, 0);
+  mkdirSync(join(gd, '.angelia-trash'));
+  assert.notEqual(run('/bin/sh', '-c', 'echo x > "$1"', 'sh', join(gd, '.angelia-trash', 'x')).status, 0);
+  assert.notEqual(run('/bin/mv', join(gd, '.angelia-trash'), join(gd, 't2')).status, 0);
+  assert.equal(existsSync(join(gd, '.angelia-trash', 'x')), false);
   assert.equal(run('/bin/sh', '-c', 'echo x > "$1" && cat "$1"', 'sh', join(gd, 'antigravity-cli', 'conversations', 'c.db')).stdout, 'x\n');
   // No named pipe, in the gemini dir or the profile's folder (review 3, M1); a plain file still can.
   for (const f of [join(gd, 'antigravity-cli', 'antigravity-oauth-token'), join(d, 'CLAUDE.md.fifo')]) {

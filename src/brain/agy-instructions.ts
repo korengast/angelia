@@ -1,6 +1,8 @@
-import { lstatSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, fchmodSync, fstatSync, lchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { readPlainText } from '../core/paths.js';
 
 /**
@@ -17,13 +19,19 @@ export const AGY_INSTRUCTIONS = 'GEMINI.md';
 
 /**
  * What agy writes into its --gemini-dir itself and Angelia cannot vet file by file, removed by the
- * daemon before each agy start (agyClearOwn), so nothing planted there outlives the session:
+ * daemon before an agy start when no other agy of this daemon runs on the folder (agyClearOwn), so a
+ * file planted there in an earlier session does not load in the next (a static plant). With
+ * `sandbox: false` that is all it stops: an agent that already runs commands as the owner can write the
+ * folders again while agy starts, after the clear (persistence, not new rights; review M1). The start
+ * checks builtin/ against agy's own list afterwards (agyBuiltinProblems), which finds an added file but
+ * not a listed one changed in place. In the sandbox all three stay closed to the agent.
  * - `antigravity-cli/bin`: its shell helpers, which must stay writable (AGY_CLOSED_DIRS, below).
  * - `antigravity-cli/builtin`: its built-in plugins (swarm, with sidecar programs) and skills, extracted
- *   from its own binary. Measured 2026-11-29, agy 1.5.20: extracted on session/new when missing, signed
- *   in or not; a file changed or added there afterwards is kept (agy compares only its `.checksum`), so
- *   a planted skill or plugin would load. Removed, agy extracts a fresh copy. In the sandbox the folder
- *   stays closed (AGY_CLOSED_DIRS): agy logs "failed to populate builtins" and starts without it.
+ *   from its own binary. Measured 2026-11-29, agy 1.5.20: extracted on the first session/new or
+ *   session/resume when missing, signed in or not; a file changed or added there afterwards is kept (agy
+ *   compares only its `.checksum`), so a planted skill or plugin would load. Removed, agy extracts a fresh
+ *   copy. In the sandbox the folder stays closed (AGY_CLOSED_DIRS): agy logs "failed to populate
+ *   builtins" and starts without it.
  * - `config/projects`: agy's project registry (from 1.5.19). A project file can carry settings
  *   (auto_execution_policy, shell_setup_script, permission_grants, sandbox_mode, security_plugins: the
  *   ProjectSettings fields in agy's binary). The owner's own registry names folders, never a
@@ -44,7 +52,9 @@ export const AGY_CLEARED = [join('antigravity-cli', 'bin'), join('antigravity-cl
 export const AGY_CLOSED_DIRS = ['mcp', 'builtin', 'plugins', 'hooks', 'knowledge', 'skills', 'extensions'];
 export function agyGeminiInputs(geminiDir: string): string[] {
   return [join(geminiDir, 'GEMINI.md'), join(geminiDir, 'AGENTS.md'), join(geminiDir, 'config', '**'),
-    join(geminiDir, 'antigravity-cli', 'settings.json'), ...AGY_CLOSED_DIRS.map((d) => join(geminiDir, 'antigravity-cli', d, '**'))];
+    join(geminiDir, 'antigravity-cli', 'settings.json'), ...AGY_CLOSED_DIRS.map((d) => join(geminiDir, 'antigravity-cli', d, '**')),
+    // The daemon's own folder there (agyClearOwn): a link made in its place would take its moves elsewhere.
+    join(geminiDir, AGY_TRASH), join(geminiDir, AGY_TRASH, '**')];
 }
 
 /** What agy 1.5.14 writes to config/config.json on its first start: the one plugin it ships. Angelia
@@ -173,6 +183,7 @@ function present(p: string): boolean {
  *   antigravity-cli/settings.json (hooks), and in config/skills anything compile did not link (`skills`).
  * - in config/ and antigravity-cli/ any other entry, and either folder as a link. Not counted: what agy
  *   writes itself and the start removes first (AGY_CLEARED, agyStartProblems), and its empty `.migrated`.
+ * - what would stop that removal (agyClearProblems).
  */
 export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: string, skills?: string[], home = homedir()): string[] {
   const out: string[] = [];
@@ -239,43 +250,219 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
     try { names = readdirSync(join(geminiDir, 'config', 'skills')); } catch { /* none */ }
     for (const n of names) if (!skills.includes(n)) out.push(`${join(geminiDir, 'config', 'skills', n)}: a skill compile did not put there; remove it`);
   }
+  // What would stop the start's clear: said here too, so compile and check-config say what the start says.
+  out.push(...agyClearProblems(geminiDir));
   return out;
 }
 
 /** agy's migration marker in config/ (measured 2026-11-29, agy 1.5.20: made empty on the first start). */
 export const AGY_MIGRATED = '.migrated';
 
+/** The daemon's own folder in the gemini dir: what agyClearOwn moves away waits there for its removal,
+ *  and what it could not vouch for (`kept-`) stays there for the owner. agy loads nothing from it, and the
+ *  sandbox closes it to writing (agyGeminiInputs). */
+export const AGY_TRASH = '.angelia-trash';
+const KEPT = 'kept-';
+/** The names agyClearOwn gives what it moves: only these are ever removed from its folder. A name it
+ *  did not give (a folder an agent linked there) is left alone. */
+const MOVED = /^(bin|builtin|projects)-[0-9a-f]{12}$/;
+
 const cleared = (rel: string) => AGY_CLEARED.includes(rel);
 const notPlainFolder = (p: string): boolean => { try { const st = lstatSync(p); return !st.isDirectory(); } catch { return false; } };
 const emptyFile = (p: string): boolean => { try { const st = lstatSync(p); return st.isFile() && st.size === 0; } catch { return false; } };
+const lst = (p: string): Stats | undefined => { try { return lstatSync(p); } catch { return undefined; } };
+const plainDir = (p: string): Stats | undefined => { const st = lst(p); return st?.isDirectory() ? st : undefined; };
+const same = (a: Stats | undefined, b: Stats | undefined): boolean => !!a && !!b && a.dev === b.dev && a.ino === b.ino;
+
+/** The agy processes alive in this daemon per gemini dir: chats' agy and history replays (agyHold). */
+const live = new Map<string, number>();
+
+/** Counts one agy process on this gemini dir until the returned function is called (once is enough). */
+export function agyHold(geminiDir: string): () => void {
+  const k = resolve(geminiDir);
+  live.set(k, (live.get(k) ?? 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = (live.get(k) ?? 1) - 1;
+    if (n > 0) live.set(k, n); else live.delete(k);
+  };
+}
+
+/** How many agy processes of this daemon run on this gemini dir now. */
+export const agyLive = (geminiDir: string): number => live.get(resolve(geminiDir)) ?? 0;
 
 /**
- * Removes what agy writes into its --gemini-dir itself (AGY_CLEARED), before each agy start, by the
- * daemon, outside any sandbox: agy makes it fresh. Not through a link: when the gemini dir or the
- * folder above an entry is a link (or not a folder), nothing there is removed and the line says so.
- * A link at the entry itself is removed, not followed (rm does not follow links). One line per entry
- * that is still there afterwards; empty means all are gone.
+ * What would make the start's clear (agyClearOwn) refuse, found without changing anything, so compile,
+ * the launch guard and check-config say what the start says (review L2): something the daemon moved
+ * away and kept after a race, its own folder there as a link, an entry it cannot move on its volume.
+ * A link at the gemini dir, config/ or antigravity-cli/ is said once, by agyLaunchProblems.
  */
-export function agyClearOwn(geminiDir: string): string[] {
+export function agyClearProblems(geminiDir: string): string[] {
   const out: string[] = [];
+  const g = plainDir(geminiDir);
+  if (!g) return out;
+  const trash = join(geminiDir, AGY_TRASH);
+  const t = lst(trash);
+  if (t && !t.isDirectory()) out.push(`${trash}: the daemon's own folder in agy's folder is a link or not a folder; remove it`);
+  if (t?.isDirectory()) {
+    let names: string[] = [];
+    try { names = readdirSync(trash); } catch { /* unreadable: the start says so */ }
+    for (const n of names) {
+      if (n.startsWith(KEPT)) out.push(`${join(trash, n)}: moved away from agy's folder before a start while a folder above it changed (a link swapped in?), so the daemon kept it instead of removing it; check what it is, put it back if it is not agy's, then remove it`);
+    }
+  }
   for (const rel of AGY_CLEARED) {
     const f = join(geminiDir, rel);
-    const link = [geminiDir, dirname(f)].find(notPlainFolder);
-    if (link) {
-      if (present(f)) out.push(`${f}: not removed before the start, because ${link} is a link or not a folder; remove it`);
-      continue;
-    }
-    try { rmSync(f, { recursive: true, force: true }); } catch (e) {
-      out.push(`${f}: agy's own copy is removed before each start, and it could not be (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}); remove it`);
-    }
+    if (!plainDir(dirname(f))) continue;
+    const e = lst(f);
+    if (e && e.dev !== g.dev) out.push(`${f}: on another volume than agy's folder, so the daemon cannot move it away before the start; remove it`);
   }
   return out;
 }
 
-/** The start's own check (a chat's agy, the history replay): clear what agy remakes itself, then
- *  refuse what it would load that Angelia did not give it. */
+/** Makes a folder the daemon moves writable to its owner, so a rename into another folder works: by
+ *  the link itself where the system can (lchmod), else on an open descriptor that follows no link,
+ *  and only when it is still the folder that was checked. */
+function ownWritable(p: string, was: Stats): void {
+  if (was.mode & 0o200) return;
+  try {
+    if (typeof lchmodSync === 'function' && process.platform === 'darwin') { lchmodSync(p, (was.mode & 0o7777) | 0o700); return; }
+  } catch { /* the rename says what failed */ }
+  let fd: number | undefined;
+  try {
+    fd = openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    if (same(fstatSync(fd), was)) fchmodSync(fd, (was.mode & 0o7777) | 0o700);
+  } catch { /* the rename says what failed */ } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** Removes a tree the daemon moved into its own folder: made writable, then removed, by the system's
+ *  chmod and rm, which walk without following a link and check each folder they enter (fts). A failure
+ *  leaves it there, for the next start's sweep. */
+function removeMoved(p: string): void {
+  spawnSync('/bin/chmod', ['-R', 'u+rwx', '--', p], { stdio: 'ignore', timeout: 60_000 });
+  spawnSync('/bin/rm', ['-rf', '--', p], { stdio: 'ignore', timeout: 60_000 });
+}
+
+/** Hooks for tests: what another process does between the daemon's steps (before its second look, in
+ *  the moment between that look and the rename, after the rename). */
+export interface ClearHooks { beforeCheck?: (entry: string) => void; beforeRename?: (entry: string) => void; afterMove?: (entry: string, moved: string) => void }
+
+/** One entry of AGY_CLEARED moved into the daemon's folder and removed there: 'gone' when nothing of it
+ *  is left, or nothing is done that agyClearProblems or agyLaunchProblems does not already say (a link
+ *  above, another volume, a tree kept after a race); 'again' when it was there again at once (another
+ *  process writing it); or the line that refuses the start. */
+function moveAway(geminiDir: string, rel: string, g: Stats, trash: string, t: Stats, h: ClearHooks): 'gone' | 'again' | { line: string } {
+  const f = join(geminiDir, rel), parent = dirname(f);
+  const p = plainDir(parent);
+  // A link or no folder above: nothing is moved through it (agyLaunchProblems says so).
+  if (!p) return 'gone';
+  const e = lst(f);
+  if (!e) return 'gone';
+  if (e.dev !== t.dev) return 'gone';
+  if (e.isDirectory()) ownWritable(f, e);
+  ownWritable(parent, p);
+  h.beforeCheck?.(f);
+  // Checked again just before the move: a folder above or the entry swapped since is not moved.
+  if (!same(lst(geminiDir), g) || !same(lst(parent), p) || !same(lst(f), e) || !same(lst(trash), t)) {
+    return { line: `${f}: changed while the daemon checked it before the start (a link swapped in?); nothing was moved; try again` };
+  }
+  const moved = join(trash, `${basename(f)}-${randomBytes(6).toString('hex')}`);
+  h.beforeRename?.(f);
+  try { renameSync(f, moved); } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return 'gone';
+    return { line: `${f}: agy's own copy is moved away before each start, and it could not be (${code ?? (err as Error).message}); remove it` };
+  }
+  h.afterMove?.(f, moved);
+  // What was moved must be the entry that was checked, from the folders that were checked: else a link
+  // swapped in for a moment took the move elsewhere, and the moved tree is kept, not removed (review M2).
+  if (!same(lst(moved), e) || !same(lst(parent), p) || !same(lst(geminiDir), g) || !same(lst(trash), t)) {
+    try { renameSync(moved, join(trash, KEPT + basename(moved))); } catch { /* stays where it is */ }
+    // Said once, by agyClearProblems, at this start and at compile, until the owner removes it.
+    return 'gone';
+  }
+  removeMoved(moved);
+  return lst(f) ? 'again' : 'gone';
+}
+
+/**
+ * Removes what agy writes into its --gemini-dir itself (AGY_CLEARED), before an agy start, by the
+ * daemon, outside any sandbox: agy makes it fresh. Called only when no other agy of this daemon runs on
+ * the folder (agyLive; review H1). Never by a path through a link (review M2): each entry is renamed
+ * into the daemon's own folder there (AGY_TRASH, same volume), checked to be the entry that was looked
+ * at, from the same folders, and only then removed there; when a link was swapped in, what was moved is
+ * kept for the owner (`kept-`, said by agyClearProblems) and the start refused. An entry written again
+ * at once (a parallel extraction) is moved once more, then the start is refused. A tree the daemon cannot remove (an unreadable folder in it, review L1) does not
+ * stop the start: it is already out of agy's way, and the next start removes it. One line per entry
+ * the start must not go on with that the launch check does not say already (a link above an entry, the
+ * daemon's folder as a link, another volume, a kept tree: agyLaunchProblems, agyClearProblems).
+ */
+export function agyClearOwn(geminiDir: string, h: ClearHooks = {}): string[] {
+  const g = plainDir(geminiDir);
+  if (!g) return [];
+  const there = AGY_CLEARED.filter((rel) => lst(join(geminiDir, rel)));
+  const trash = join(geminiDir, AGY_TRASH);
+  // Left from an earlier start (its removal failed): removed now, by the names the daemon gave them.
+  const before = plainDir(trash);
+  if (before) {
+    let names: string[] = [];
+    try { names = readdirSync(trash); } catch { /* none */ }
+    for (const n of names) if (MOVED.test(n) && same(lst(trash), before)) removeMoved(join(trash, n));
+  }
+  if (!there.length) return [];
+  try { mkdirSync(trash, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return [`${trash}: the daemon's own folder there cannot be made (${(e as NodeJS.ErrnoException).code}); nothing agy remakes was removed before the start`]; }
+  const t = plainDir(trash);
+  // A link or a file there: agyClearProblems says so, and nothing is moved.
+  if (!t) return [];
+  const out: string[] = [];
+  for (const rel of there) {
+    let r = moveAway(geminiDir, rel, g, trash, t, h);
+    if (r === 'again') r = moveAway(geminiDir, rel, g, trash, t, h);
+    if (r === 'again') r = { line: `${join(geminiDir, rel)}: written again while the daemon moved it away before the start (another agy on this folder?); try again` };
+    if (r !== 'gone') out.push(r.line);
+  }
+  return out;
+}
+
+/**
+ * agy's built-ins after it extracted them (sandbox: false; in the sandbox the folder stays closed): every
+ * file in antigravity-cli/builtin must be one agy's own `.manifest` lists, and none a link (review M1).
+ * A file added there during the start, after the daemon's clear, is found; a listed file changed in
+ * place is not (agy compares only `.checksum`, which nothing here can recompute). One line per finding.
+ */
+export function agyBuiltinProblems(geminiDir: string): string[] {
+  const b = join(geminiDir, 'antigravity-cli', 'builtin');
+  const st = lst(b);
+  if (!st) return [];
+  if (!st.isDirectory()) return [`${b}: a link or not a folder, where agy extracts its own built-ins; remove it`];
+  let listed: Set<string>;
+  try {
+    listed = new Set(readPlainText(join(b, '.manifest'), { follow: false, max: 1 << 20 }).split('\n').map((l) => l.trim()).filter(Boolean));
+  } catch { listed = new Set(); }
+  for (const own of ['.manifest', '.checksum']) listed.add(own);
+  const out: string[] = [];
+  const walk = (dir: string, rel: string) => {
+    let names: string[] = [];
+    try { names = readdirSync(dir); } catch { out.push(`${dir}: cannot be read, so agy's built-ins cannot be checked; remove it`); return; }
+    for (const n of names) {
+      const f = join(dir, n), r = rel ? `${rel}/${n}` : n, e = lst(f);
+      if (e?.isDirectory()) { walk(f, r); continue; }
+      if (!e?.isFile()) out.push(`${f}: a link or not a plain file in agy's built-ins; agy may load it; remove it`);
+      else if (!listed.has(r)) out.push(`${f}: not one of agy's own built-ins (its .manifest does not list it), written there during the start; agy may load it; remove it`);
+    }
+  };
+  walk(b, '');
+  return out;
+}
+
+/** The start's own check of a chat's agy: clear what agy remakes itself, when no other agy of this
+ *  daemon runs on the folder (agyLive; a running one would lose its built-ins and project registry
+ *  under it, review H1), then refuse what it would load that Angelia did not give it. The history
+ *  replay calls no model and clears nothing: it runs agyLaunchProblems only. */
 export function agyStartProblems(cwd: string, addDirs: string[], geminiDir: string, skills?: string[], home = homedir()): string[] {
-  return [...agyClearOwn(geminiDir), ...agyLaunchProblems(cwd, addDirs, geminiDir, skills, home)];
+  return [...(agyLive(geminiDir) ? [] : agyClearOwn(geminiDir)), ...agyLaunchProblems(cwd, addDirs, geminiDir, skills, home)];
 }
 
 /** How many servers an agy mcp_config.json names: 0 for an empty file or `{}`; -1 when it cannot be read. */
