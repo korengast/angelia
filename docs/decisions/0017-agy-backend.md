@@ -205,14 +205,30 @@ because they run in the same process tree), but the work is lost and a wake-up m
   `antigravity-cli/settings.json` are closed to writing after that rule (the sandbox takes the last match), and so is
   `antigravity-cli/builtin/` (measured 2026-11-21, agy 1.5.14: agy makes no such folder in its own gemini dir, starts
   and answers with it closed, and a command cannot create it).
-- **What agy remakes itself (agy 1.5.19, measured 2026-11-29 on 1.5.20 in a scratch gemini dir):** on session/new,
-  signed in or not, agy writes `config/.migrated` (an empty migration marker), `config/projects/` (its project
-  registry; a project file can carry `settings`: auto_execution_policy, shell_setup_script, permission_grants,
-  sandbox_mode, security_plugins) and `antigravity-cli/builtin/` (its plugins and skills from its binary, with
-  `.manifest` and `.checksum`). A file changed or added in `builtin/` afterwards is kept: agy compares only the
-  checksum line. Removed, agy extracts it again. So the daemon removes `builtin/` and `projects/` before each
-  start (with `bin/`, not through a link), the check no longer counts them, and `.migrated` passes only as an
-  empty plain file. In the sandbox all three stay closed: agy logs that it cannot make them and starts.
+- **What agy remakes itself (agy 1.5.19, measured 2026-11-29 on 1.5.20 in a scratch gemini dir):** on the first
+  session/new or session/resume, signed in or not, agy writes `config/.migrated` (an empty migration marker),
+  `config/projects/` (its project registry; a project file can carry `settings`: auto_execution_policy,
+  shell_setup_script, permission_grants, sandbox_mode, security_plugins) and `antigravity-cli/builtin/` (its
+  plugins and skills from its binary, with `.manifest` and `.checksum`), all done before it answers. A file
+  changed or added in `builtin/` afterwards is kept: agy compares only the checksum line. Removed, agy extracts
+  it again. So the daemon removes `builtin/` and `projects/` (with `bin/`) before a chat's start, the check no
+  longer counts them, and `.migrated` passes only as an empty plain file. In the sandbox all three stay closed:
+  agy logs that it cannot make them and starts.
+- **The removal (review of 0.4.12):** only when no other agy of this daemon runs on the gemini dir (a count per
+  folder, from spawn to exit, of chats' agy and history replays); a running one keeps its folders. The history
+  replay calls no model and removes nothing. Never by a path through a link: each entry is renamed into
+  `.angelia-trash/` in the gemini dir (the daemon's own, closed in the sandbox), the gemini dir, the folder above,
+  the entry and that folder are compared by device and inode before and after, and only a move that matches is
+  removed there (the system's `chmod -R` and `rm -rf`, which walk without following links; an unreadable folder
+  does not stop the start). A move that does not match is kept as `kept-*`, and compile, the launch guard and
+  the start refuse the profile until the owner removes it. An entry written again at once is moved once more,
+  then the start is refused.
+- **What the removal does not stop (`sandbox: false`):** it stops a static plant, a file left in these folders
+  by an earlier session. An agent that already runs commands as the owner can write them again while agy
+  starts, after the removal. After session/new or session/resume the daemon checks `builtin/` against agy's own
+  `.manifest` (no file it does not list, no link) and stops agy on a difference; a listed file changed in place
+  passes, since the checksum cannot be recomputed. This is persistence across sessions, not a right the agent
+  did not already have.
 - **~/.gemini:** the owner's whole `~/.gemini` is in an agy profile's floor (its agy has its own folder). A profile on
   another backend keeps it open, as before this backend, since it may run the owner's own agy as a tool. Every
   backend's floor closes `<state>/agy/**` (an agy profile: every other profile's folder there).
