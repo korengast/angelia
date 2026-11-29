@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readPlainText } from '../core/paths.js';
@@ -15,6 +15,22 @@ import { readPlainText } from '../core/paths.js';
  */
 export const AGY_INSTRUCTIONS = 'GEMINI.md';
 
+/**
+ * What agy writes into its --gemini-dir itself and Angelia cannot vet file by file, removed by the
+ * daemon before each agy start (agyClearOwn), so nothing planted there outlives the session:
+ * - `antigravity-cli/bin`: its shell helpers, which must stay writable (AGY_CLOSED_DIRS, below).
+ * - `antigravity-cli/builtin`: its built-in plugins (swarm, with sidecar programs) and skills, extracted
+ *   from its own binary. Measured 2026-11-29, agy 1.5.20: extracted on session/new when missing, signed
+ *   in or not; a file changed or added there afterwards is kept (agy compares only its `.checksum`), so
+ *   a planted skill or plugin would load. Removed, agy extracts a fresh copy. In the sandbox the folder
+ *   stays closed (AGY_CLOSED_DIRS): agy logs "failed to populate builtins" and starts without it.
+ * - `config/projects`: agy's project registry (from 1.5.19). A project file can carry settings
+ *   (auto_execution_policy, shell_setup_script, permission_grants, sandbox_mode, security_plugins: the
+ *   ProjectSettings fields in agy's binary). The owner's own registry names folders, never a
+ *   conversation; in the sandbox agy cannot make the folder ("failed to start projects watcher") and starts.
+ */
+export const AGY_CLEARED = [join('antigravity-cli', 'bin'), join('antigravity-cli', 'builtin'), join('config', 'projects')];
+
 /** The folders in agy's --gemini-dir that agy loads code or settings from (red team round 2: a plugin
  *  with a hook planted in config/plugins ran on the next start, unasked), closed to writing after the
  *  folder itself is opened again (agySandboxProfile): the whole config/ (rules, MCP servers, skills,
@@ -25,7 +41,6 @@ export const AGY_INSTRUCTIONS = 'GEMINI.md';
  *  `antigravity-cli/bin` cannot be closed: agy writes its shell helper there before each command
  *  (measured: closed, every run_command fails "failed to create bin directory"); the daemon removes
  *  it before each start instead (AGY_CLEARED), so nothing planted there outlives the session. */
-export const AGY_CLEARED = [join('antigravity-cli', 'bin')];
 export const AGY_CLOSED_DIRS = ['mcp', 'builtin', 'plugins', 'hooks', 'knowledge', 'skills', 'extensions'];
 export function agyGeminiInputs(geminiDir: string): string[] {
   return [join(geminiDir, 'GEMINI.md'), join(geminiDir, 'AGENTS.md'), join(geminiDir, 'config', '**'),
@@ -156,6 +171,8 @@ function present(p: string): boolean {
  * - in the profile's --gemini-dir: GEMINI.md and config/GEMINI.md (rules for every session),
  *   config/mcp_config.json (servers), config/config.json beyond agy's default (plugins),
  *   antigravity-cli/settings.json (hooks), and in config/skills anything compile did not link (`skills`).
+ * - in config/ and antigravity-cli/ any other entry, and either folder as a link. Not counted: what agy
+ *   writes itself and the start removes first (AGY_CLEARED, agyStartProblems), and its empty `.migrated`.
  */
 export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: string, skills?: string[], home = homedir()): string[] {
   const out: string[] = [];
@@ -197,14 +214,25 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
   if (present(settings) && (() => { try { return readPlainText(settings).trim() !== ''; } catch { return true; } })()) {
     out.push(`${settings}: agy applies these settings (hooks among them) to every session of this profile, and Angelia writes none there; remove it`);
   }
+  // The folders agy loads from are read, and AGY_CLEARED removed, only as plain folders: a link there
+  // would put another folder's plugins in, or take the daemon's removal somewhere else.
+  for (const d of [geminiDir, join(geminiDir, 'config'), join(geminiDir, 'antigravity-cli')]) {
+    if (notPlainFolder(d)) out.push(`${d}: a link or not a folder; agy's settings live in its own plain folder, and Angelia follows no link there; remove it`);
+  }
   // Anything else in config/ (a plugin folder with hooks, a second skills folder), or a folder of
   // programs, plugins or hooks in antigravity-cli/, is not Angelia's (red team round 2): agy may load it.
+  // What agy writes there itself and the daemon removes before each start (AGY_CLEARED) is not counted.
   let inConfig: string[] = [];
   try { inConfig = readdirSync(join(geminiDir, 'config')); } catch { /* none */ }
-  for (const n of inConfig) if (!['mcp_config.json', 'config.json', 'skills', 'GEMINI.md'].includes(n)) out.push(`${join(geminiDir, 'config', n)}: agy may load it (plugins, hooks, skills) for every session of this profile, and Angelia put none there; remove it`);
+  for (const n of inConfig) {
+    if (['mcp_config.json', 'config.json', 'skills', 'GEMINI.md'].includes(n) || cleared(join('config', n))) continue;
+    // agy's migration marker (from 1.5.19): an empty file, so nothing can be carried in it.
+    if (n === AGY_MIGRATED && emptyFile(join(geminiDir, 'config', n))) continue;
+    out.push(`${join(geminiDir, 'config', n)}: agy may load it (plugins, hooks, skills) for every session of this profile, and Angelia put none there; remove it`);
+  }
   for (const d of AGY_CLOSED_DIRS) {
     const f = join(geminiDir, 'antigravity-cli', d);
-    if (present(f)) out.push(`${f}: agy may load programs, plugins or hooks from it for every session of this profile, and Angelia put none there; remove it`);
+    if (!cleared(join('antigravity-cli', d)) && present(f)) out.push(`${f}: agy may load programs, plugins or hooks from it for every session of this profile, and Angelia put none there; remove it`);
   }
   if (skills) {
     let names: string[] = [];
@@ -212,6 +240,42 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
     for (const n of names) if (!skills.includes(n)) out.push(`${join(geminiDir, 'config', 'skills', n)}: a skill compile did not put there; remove it`);
   }
   return out;
+}
+
+/** agy's migration marker in config/ (measured 2026-11-29, agy 1.5.20: made empty on the first start). */
+export const AGY_MIGRATED = '.migrated';
+
+const cleared = (rel: string) => AGY_CLEARED.includes(rel);
+const notPlainFolder = (p: string): boolean => { try { const st = lstatSync(p); return !st.isDirectory(); } catch { return false; } };
+const emptyFile = (p: string): boolean => { try { const st = lstatSync(p); return st.isFile() && st.size === 0; } catch { return false; } };
+
+/**
+ * Removes what agy writes into its --gemini-dir itself (AGY_CLEARED), before each agy start, by the
+ * daemon, outside any sandbox: agy makes it fresh. Not through a link: when the gemini dir or the
+ * folder above an entry is a link (or not a folder), nothing there is removed and the line says so.
+ * A link at the entry itself is removed, not followed (rm does not follow links). One line per entry
+ * that is still there afterwards; empty means all are gone.
+ */
+export function agyClearOwn(geminiDir: string): string[] {
+  const out: string[] = [];
+  for (const rel of AGY_CLEARED) {
+    const f = join(geminiDir, rel);
+    const link = [geminiDir, dirname(f)].find(notPlainFolder);
+    if (link) {
+      if (present(f)) out.push(`${f}: not removed before the start, because ${link} is a link or not a folder; remove it`);
+      continue;
+    }
+    try { rmSync(f, { recursive: true, force: true }); } catch (e) {
+      out.push(`${f}: agy's own copy is removed before each start, and it could not be (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}); remove it`);
+    }
+  }
+  return out;
+}
+
+/** The start's own check (a chat's agy, the history replay): clear what agy remakes itself, then
+ *  refuse what it would load that Angelia did not give it. */
+export function agyStartProblems(cwd: string, addDirs: string[], geminiDir: string, skills?: string[], home = homedir()): string[] {
+  return [...agyClearOwn(geminiDir), ...agyLaunchProblems(cwd, addDirs, geminiDir, skills, home)];
 }
 
 /** How many servers an agy mcp_config.json names: 0 for an empty file or `{}`; -1 when it cannot be read. */

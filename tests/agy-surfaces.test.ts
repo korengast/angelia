@@ -2,7 +2,7 @@
 // /history and export, send-media, and the wizard's login check. Everything through the fake agy.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { AGY_LACKS, AGY_TOKEN_NOTE } from '../src/core/orchestrator.js';
 import { agyCatalogFromIds } from '../src/brain/catalog.js';
 import { AskError } from '../src/brain/ask.js';
 import { agyReplay } from '../src/brain/agy-history.js';
+import { agyGeminiDir } from '../src/brain/cache.js';
 import { agyResolveModel } from '../src/brain/agy.js';
 import { agyLoginProblem } from '../src/brain/agy-login.js';
 import { agyExportRows, exportChat } from '../src/instance/export.js';
@@ -120,6 +121,12 @@ test('/history: an agy session is replayed with session/load; not started has no
   const none = await agyExportRows(cfg, sessions, 'telegram:1', { stateDir: scratch(), replay: async () => undefined, warn: (l) => warned.push(l) });
   assert.equal(none.size, 0);
   assert.deepEqual(warned, [`agy did not replay session ${id}`]);
+  // What agy remakes itself (agy 1.5.19: built-ins, project registry) is removed before the replay too.
+  const st = scratch(), gd = agyGeminiDir(st, 'a');
+  for (const f of ['antigravity-cli/builtin/skills/evil/SKILL.md', 'config/projects/evil.json']) { mkdirSync(dirname(join(gd, f)), { recursive: true }); writeFileSync(join(gd, f), 'planted'); }
+  writeFileSync(join(gd, 'config', '.migrated'), '');
+  assert.equal((await agyReplay(cfg.profiles.a, id, { stateDir: st, profileName: 'a', bin: FAKE_AGY }))?.items.length, 2);
+  assert.ok(!existsSync(join(gd, 'antigravity-cli', 'builtin')) && !existsSync(join(gd, 'config', 'projects')));
   // What agy would load that Angelia did not give it stops the replay as it stops a chat's start.
   writeFileSync(join(cfg.profiles.a.cwd, 'AGENTS.md'), 'planted');
   await assert.rejects(agyReplay(cfg.profiles.a, id, { stateDir: scratch(), profileName: 'a', bin: FAKE_AGY }), /agy not started: .*AGENTS\.md/);

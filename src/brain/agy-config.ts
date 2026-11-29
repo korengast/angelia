@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { isInside, readPlainText } from '../core/paths.js';
 import type { Profile } from '../instance/config/schema.js';
 import { placedPermissions, readGuard, writePlain, type AgyMcpServer } from '../capabilities/compile.js';
-import { AGY_INSTRUCTIONS, agyInstructionsText, agyLaunchProblems } from './agy-instructions.js';
+import { AGY_INSTRUCTIONS, agyInstructionsText, agyStartProblems } from './agy-instructions.js';
 import { parseRules, real } from './pi-gate.js';
 
 /**
@@ -30,14 +30,15 @@ export function agyMcpServers(stateDir: string, name: string, env: NodeJS.Proces
 }
 
 /**
- * Before agy starts: refuse what it would load that Angelia did not give it, then write
+ * Before agy starts, sandboxed or not: remove what agy remakes itself (agyClearOwn), refuse what it
+ * would load that Angelia did not give it, then write
  * `<cwd>/GEMINI.md` from CLAUDE.md. An import the profile's Read rules deny (compiled, or in its
  * settings now) is left out. Throws with the reasons; the start then fails with them.
  */
 export function prepareAgyStart(p: Profile, o: { stateDir: string; name: string; geminiDir: string; home?: string; stateOpen?: string[] }): void {
   const home = o.home ?? homedir();
   const guard = readGuard(o.stateDir, o.name);
-  const problems = agyLaunchProblems(p.cwd, p.add_dirs, o.geminiDir, guard?.agy?.skills ?? [], home);
+  const problems = agyStartProblems(p.cwd, p.add_dirs, o.geminiDir, guard?.agy?.skills ?? [], home);
   if (problems.length) throw new Error(`agy not started: ${problems.join('; ')}`);
   const deny = [...new Set([...(guard?.deny ?? []), ...placedPermissions(p.cwd, home).deny])].filter((r) => r.startsWith('Read('));
   const rules = parseRules(deny, home);

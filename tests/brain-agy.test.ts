@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Config } from '../src/instance/config/schema.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
@@ -65,6 +65,17 @@ test('agy: the gemini dir is per profile in the state folder, private, never ~/.
   assert.equal(statSync(a).mode & 0o777, 0o700);
   const brain = createBrain(base, { id: 'x', started: false }, { bin: 'true', apiSocket: join(state, 'api.sock'), profileName: 'family' }) as AgyBrain;
   assert.equal(brain.geminiDir, a);
+});
+
+test('agy: a start without the sandbox removes agy\'s built-ins and project registry first (agy 1.5.19), keeps its conversations', async () => {
+  const g = scratch();
+  for (const f of ['antigravity-cli/builtin/plugins/evil/hooks.json', 'config/projects/evil.json', 'antigravity-cli/bin/helper', 'antigravity-cli/conversations/c.db']) { mkdirSync(dirname(join(g, f)), { recursive: true }); writeFileSync(join(g, f), 'x'); }
+  writeFileSync(join(g, 'config', '.migrated'), '');
+  const b = make({ geminiDir: g });
+  assert.ok(b.alive, 'agy\'s own entries do not stop the start');
+  for (const f of ['antigravity-cli/builtin', 'config/projects', 'antigravity-cli/bin']) assert.equal(existsSync(join(g, f)), false, f);
+  assert.ok(existsSync(join(g, 'antigravity-cli', 'conversations', 'c.db')) && existsSync(join(g, 'config', '.migrated')));
+  await b.stop();
 });
 
 test('agy: handshake sets the model; a turn ignores thoughts and usage; progress flushes at a tool call', async () => {

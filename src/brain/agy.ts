@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, rmSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { open, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -14,7 +14,7 @@ import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js'
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CLEARED, AGY_CONFIG_DEFAULT, agyGeminiInputs } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, agyGeminiInputs } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -289,8 +289,6 @@ export class AgyBrain extends AcpBrain {
       // The folders above the closed files cannot be made from inside, and agy makes an empty MCP
       // config on its first start if there is none (compile makes it for a profile's own dir).
       for (const d of ['config', 'antigravity-cli']) mkdirSync(join(this.geminiDir, d), { recursive: true, mode: 0o700 });
-      // What agy writes itself where nothing can close it (its shell helpers): made fresh each start.
-      for (const d of AGY_CLEARED) rmSync(join(this.geminiDir, d), { recursive: true, force: true });
       const mcp = join(this.geminiDir, 'config', 'mcp_config.json');
       // Created only where nothing is, a dangling link included (existsSync follows one).
       createOnly(mcp, '', 0o600);
@@ -324,7 +322,8 @@ export class AgyBrain extends AcpBrain {
     super.start();
   }
 
-  /** Refuse what agy would load that Angelia did not give it, then write agy's copy of CLAUDE.md
+  /** Remove what agy remakes itself (AGY_CLEARED: its shell helpers, built-ins and project registry),
+   *  refuse what agy would load that Angelia did not give it, then write agy's copy of CLAUDE.md
    *  (GEMINI.md, `@` imports expanded) before agy starts and reads it (agy-config.ts). */
   protected writeInstructions(): void {
     prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
