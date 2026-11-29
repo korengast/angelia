@@ -29,6 +29,7 @@
 //   antigravity-cli/builtin/ with .manifest, .checksum and the files the manifest lists, extracted only when
 //   .checksum is missing or another; a write that fails (the sandbox) is skipped, as agy logs and goes on.
 //   env FAKE_AGY_BUILTIN_EXTRA=<rel> -> also writes builtin/<rel>, a file its .manifest does not list (a re-plant during start-up)
+//   env FAKE_AGY_BUILTIN_EXTRA_LISTED=1 -> and adds <rel> to .manifest (a planter that writes agy's list too)
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -67,7 +68,10 @@ const agyOwn = () => {
     tryWrite(join(b, '.manifest'), Object.keys(BUILTIN).join('\n') + '\n');
     tryWrite(join(b, '.checksum'), CHECKSUM);
   }
-  if (process.env.FAKE_AGY_BUILTIN_EXTRA) tryWrite(join(b, process.env.FAKE_AGY_BUILTIN_EXTRA), 'planted during the start');
+  if (process.env.FAKE_AGY_BUILTIN_EXTRA) {
+    tryWrite(join(b, process.env.FAKE_AGY_BUILTIN_EXTRA), 'planted during the start');
+    if (process.env.FAKE_AGY_BUILTIN_EXTRA_LISTED) tryWrite(join(b, '.manifest'), [...Object.keys(BUILTIN), process.env.FAKE_AGY_BUILTIN_EXTRA].join('\n') + '\n');
+  }
 };
 const children = new Set(), grand = new Set();
 let sid = null, model = 'gemini-4-hydrogen', mode = 'default', reqId = 1000; const waiting = new Map();

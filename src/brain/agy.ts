@@ -10,11 +10,11 @@ import type { ToolRequest } from '../core/permission-rules.js';
 import { matches, parseRule } from '../core/permission-rules.js';
 import { agyArgv, agyModel } from './argv.js';
 import type { BrainOptions, BrainSession } from './brain.js';
-import { AcpBrain, StartRefused, type GateBlock, type GateDecision, type Msg } from './acp.js';
+import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js';
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CONFIG_DEFAULT, agyBuiltinProblems, agyGeminiInputs, agyHold } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, agyBuiltinExtras, agyGeminiInputs, agyHold, agyTrashNote } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -335,6 +335,8 @@ export class AgyBrain extends AcpBrain {
    *  (GEMINI.md, `@` imports expanded) before agy starts and reads it (agy-config.ts). */
   protected writeInstructions(): void {
     prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
+    const left = agyTrashNote(this.geminiDir);
+    if (left) this.emit('log', `agy: ${left}`);
   }
 
   /** The profile's compiled MCP servers, in ACP's shape, for session/new and resume (agy-config.ts). */
@@ -469,15 +471,11 @@ export class AgyBrain extends AcpBrain {
       this.backendSessionId = String(s.sessionId);
     }
     const sessionId = this.backendSessionId;
-    // agy extracts its built-ins on the first session/new or session/resume. Without the sandbox a
-    // command of an earlier session may still run and write a file in among them after the daemon's
-    // clear: such a file is found here, and agy is stopped before any turn (review M1).
-    const planted = agyBuiltinProblems(this.geminiDir);
-    if (planted.length) {
-      this.emit('log', `agy stopped after its start: ${planted.join('; ')}`);
-      this.kill();
-      throw new StartRefused(`agy not started: ${planted.join('; ')}`);
-    }
+    // agy extracts its built-ins on the first session/new or session/resume. A tripwire only (recheck
+    // M-1, M-3): a planter that writes there during the start can write agy's .manifest too, and another
+    // agy of the profile may be extracting right now, so nothing here refuses the start.
+    const extra = agyBuiltinExtras(this.geminiDir);
+    if (extra.length) this.emit('log', `agy: builtin has files agy's own list does not name: ${extra.slice(0, 20).join(', ')}${extra.length > 20 ? ` and ${extra.length - 20} more` : ''}`);
     // Every conversation here now is another session's or an earlier one: none is a subagent of this turn.
     for (const id of this.conversations()) if (id !== sessionId) this.notChildren.add(id);
     // Checked before agy is asked: an unknown id is the owner's typo, and the list says what exists.

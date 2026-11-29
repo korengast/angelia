@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Config } from '../src/instance/config/schema.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
@@ -105,16 +105,39 @@ test('agy 1.5.19+: a second start of the same profile without the sandbox is acc
   await c.stop();
 });
 
-test('agy: a file written into builtin/ while agy starts, after the clear, is found after session/new: agy is stopped and the start refused (review M1)', async () => {
-  const g = scratch();
+test('agy: a file written into builtin/ while agy starts, after the clear, that agy\'s list does not name is logged, never refused; with the list written too it passes unseen (recheck M-1)', async () => {
+  const g = scratch(), logs: string[] = [];
   const b = make({ geminiDir: g, env: { FAKE_AGY_BUILTIN_EXTRA: 'skills/evil/SKILL.md' } });
-  const ev = await collect(b, 'hi');
-  assert.equal(ev.length, 1);
-  const r = ev[0] as Extract<BrainEvent, { kind: 'result' }>;
-  assert.equal(r.isError, true);
-  assert.match(r.reason ?? '', /^handshake: agy not started: .*builtin\/skills\/evil\/SKILL\.md: not one of agy's own built-ins/);
-  for (let i = 0; i < 50 && b.alive; i++) await new Promise((res) => setTimeout(res, 20));
-  assert.equal(b.alive, false, 'agy is stopped');
+  b.on('log', (l: string) => logs.push(l));
+  assert.deepEqual(await collect(b, 'hi'), [{ kind: 'result', text: 'echo: hi', isError: false }]);
+  assert.ok(logs.includes('agy: builtin has files agy\'s own list does not name: skills/evil/SKILL.md'), logs.join('\n'));
+  await b.stop();
+  // The documented limit: a planter that writes agy's .manifest too is not seen.
+  const g2 = scratch(), logs2: string[] = [];
+  const c = make({ geminiDir: g2, env: { FAKE_AGY_BUILTIN_EXTRA: 'skills/evil/SKILL.md', FAKE_AGY_BUILTIN_EXTRA_LISTED: '1' } });
+  c.on('log', (l: string) => logs2.push(l));
+  assert.deepEqual(await collect(c, 'hi'), [{ kind: 'result', text: 'echo: hi', isError: false }]);
+  assert.ok(existsSync(join(g2, 'antigravity-cli', 'builtin', 'skills', 'evil', 'SKILL.md')));
+  assert.ok(!logs2.some((l) => l.includes('builtin has files')), logs2.join('\n'));
+  await c.stop();
+});
+
+test('agy: a start beside a running agy is not refused by a .DS_Store in builtin/ or by another agy\'s extraction under way (no .manifest yet; recheck M-3)', async () => {
+  const g = scratch(), logs: string[] = [];
+  const a = make({ geminiDir: g });
+  assert.deepEqual(await collect(a, 'one'), [{ kind: 'result', text: 'echo: one', isError: false }]);
+  const b0 = join(g, 'antigravity-cli', 'builtin');
+  writeFileSync(join(b0, '.DS_Store'), 'Finder');
+  const b = make({ geminiDir: g, id: 'sess-2' });
+  b.on('log', (l: string) => logs.push(l));
+  assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
+  // As if a third agy were extracting right now: its files there, its .manifest not yet.
+  rmSync(join(b0, '.manifest'));
+  const c = make({ geminiDir: g, id: 'sess-3' });
+  c.on('log', (l: string) => logs.push(l));
+  assert.deepEqual(await collect(c, 'three'), [{ kind: 'result', text: 'echo: three', isError: false }]);
+  assert.ok(!logs.some((l) => l.includes('builtin has files')), logs.join('\n'));
+  await a.stop(); await b.stop(); await c.stop();
 });
 
 test('agy: a history replay while the chat\'s agy runs removes nothing under it, and counts as one on the folder (review H1)', async () => {

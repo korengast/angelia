@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { agyWarnings, launchCheck, planProfile, readGuard, readRecord, profileFloor } from '../src/capabilities/compile.js';
-import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, agyBuiltinProblems, agyClearOwn, agyHold, agyInstructionsText, agyLaunchProblems, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
+import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, AGY_TRASH_BOUND, agyBuiltinExtras, agyClearOwn, agyRemovals, agyTrashNote, agyHold, agyInstructionsText, agyLaunchProblems, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
 import { acpMcpServers, agyMcpServers, prepareAgyStart } from '../src/brain/agy-config.js';
 import { agyGeminiPath } from '../src/brain/cache.js';
 import { parseAgyModels } from '../src/brain/catalog.js';
@@ -338,6 +338,15 @@ test('launch check (agy 1.5.19): agy\'s own marker, project registry and built-i
   assert.ok(agyWarnings(r.cfg, r.state, r.home).some((l) => l.includes(kept)));
   assert.ok(planProfile(r.cfg, 'a', { home: r.home, stateDir: r.state }).conflicts.some((l) => l.startsWith(kept)));
   assert.throws(() => prepareAgyStart(r.cfg.profiles.a, { stateDir: r.state, name: 'a', geminiDir: r.g, home: r.home }), /kept-bin-0a0b0c: moved away/);
+  // A tree the removal could not take stops nothing, but check-config and compile say so (recheck M-2).
+  rmSync(join(r.g, AGY_TRASH, 'kept-bin-0a0b0c'), { recursive: true });
+  put(join(r.g, AGY_TRASH, 'bin-0a0b0c0d0e0f', 'x'), 'x');
+  assert.deepEqual(launchCheck(r.cfg, 'a', r.state, r.home), []);
+  const note = `${join(r.g, AGY_TRASH)}: 1 tree the daemon moved out of agy's way could not be removed`;
+  assert.ok(agyWarnings(r.cfg, r.state, r.home).some((l) => l.startsWith(`profiles.a: ${note}`)), agyWarnings(r.cfg, r.state, r.home).join('\n'));
+  const pl2 = planProfile(r.cfg, 'a', { home: r.home, stateDir: r.state });
+  assert.deepEqual(pl2.conflicts, []);
+  assert.ok(pl2.notes.some((l) => l.startsWith(`agy: ${note}`)));
 });
 
 test('launch check (agy 1.5.19): a planted plugin, hook, skill or settings in config/, builtin/ or projects/ never reaches a start; links are refused', () => {
@@ -399,7 +408,7 @@ test('launch check (agy 1.5.19): a planted plugin, hook, skill or settings in co
   assert.ok(existsSync(join(config, 'projects', 'p.json')));
 });
 
-test('clear (agy): what agy remakes is moved into the daemon\'s own folder and removed there; an unreadable or read-only folder does not stop it (review L1)', () => {
+test('clear (agy): what agy remakes is moved into the daemon\'s own folder and removed there; an unreadable or read-only folder does not stop it (review L1)', async () => {
   const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g');
   mkdirSync(cwd, { recursive: true });
   agyOwn(g);
@@ -410,6 +419,7 @@ test('clear (agy): what agy remakes is moved into the daemon\'s own folder and r
   assert.deepEqual(agyClearOwn(g), []);
   for (const rel of AGY_CLEARED) assert.equal(existsSync(join(g, rel)), false, rel);
   assert.equal(readFileSync(join(g, 'antigravity-cli', 'conversations', 'c.db'), 'utf8'), 'agy writes this');
+  await agyRemovals();
   assert.deepEqual(readdirSync(join(g, AGY_TRASH)), [], 'removed there, nothing left');
   assert.equal(lstatSync(join(g, AGY_TRASH)).mode & 0o777, 0o700);
   assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
@@ -420,6 +430,7 @@ test('clear (agy): what agy remakes is moved into the daemon\'s own folder and r
   symlinkSync(join(d, 'p'), join(g, AGY_TRASH, 'p'));
   agyOwn(g);
   assert.deepEqual(agyClearOwn(g), []);
+  await agyRemovals();
   assert.deepEqual(readdirSync(join(g, AGY_TRASH)), ['p']);
   assert.ok(existsSync(cwd));
 });
@@ -447,12 +458,13 @@ test('clear (agy): a link swapped in while the daemon moves an entry away takes 
   const late = agyClearOwn(g, { beforeRename: (e) => { if (!once && e === join(cli, 'bin')) { once = true; swap(); } } });
   back();
   assert.deepEqual(late, [], 'said by the launch check, once');
-  const kept = readdirSync(join(g, AGY_TRASH)).filter((n) => n.startsWith('kept-'));
+  const kept = readdirSync(join(g, AGY_TRASH)).filter((n) => n.startsWith('kept-') && !n.endsWith('.from'));
   assert.equal(kept.length, 1, readdirSync(join(g, AGY_TRASH)).join(' '));
   assert.equal(readFileSync(join(g, AGY_TRASH, kept[0], 'precious'), 'utf8'), 'the owner\'s', 'moved, not removed: it can be put back');
   const lines = agyLaunchProblems(cwd, [], g, [], d);
   assert.equal(lines.length, 1, lines.join('\n'));
-  assert.ok(lines[0].startsWith(`${join(g, AGY_TRASH, kept[0])}: moved away from agy's folder`), lines[0]);
+  // Where it came from is in the line (recheck L-5): the path the daemon moved, and where the link led.
+  assert.ok(lines[0].startsWith(`${join(g, AGY_TRASH, kept[0])}: moved away from ${join(cli, 'bin')}; ${cli} led to ${theirs} after the move before a start`), lines[0]);
   assert.equal(agyStartProblems(cwd, [], g, [], d).length, 1, 'the start says it once too');
   rmSync(join(g, AGY_TRASH, kept[0]), { recursive: true });
   assert.deepEqual(agyStartProblems(cwd, [], g, [], d), []);
@@ -468,7 +480,7 @@ test('clear (agy): a link swapped in while the daemon moves an entry away takes 
   assert.ok(t[0].startsWith(`${join(g, AGY_TRASH)}: the daemon's own folder`), t[0]);
 });
 
-test('clear (agy): an entry written again while it is moved away is moved once more, then the start is refused (a parallel extraction)', () => {
+test('clear (agy): an entry written again while it is moved away is moved once more, then the start is refused (a parallel extraction)', async () => {
   const d = scratch(), g = join(d, 'g');
   agyOwn(g);
   const b = join(g, 'antigravity-cli', 'builtin');
@@ -478,6 +490,7 @@ test('clear (agy): an entry written again while it is moved away is moved once m
   agyOwn(g);
   const out = agyClearOwn(g, { afterMove: (e) => { if (e === b) put(join(b, 'skills', 'x', 'SKILL.md'), 'again'); } });
   assert.deepEqual(out, [`${b}: written again while the daemon moved it away before the start (another agy on this folder?); try again`]);
+  await agyRemovals();
   assert.deepEqual(readdirSync(join(g, AGY_TRASH)), [], 'what it moved, it removed');
 });
 
@@ -497,27 +510,130 @@ test('clear (agy): a start clears nothing while another agy of this daemon runs 
   for (const rel of AGY_CLEARED) assert.equal(existsSync(join(g, rel)), false, rel);
 });
 
-test('built-ins (agy): after the start every file in builtin/ is one agy\'s .manifest lists, and none is a link (review M1)', () => {
+test('built-ins (agy): a tripwire: the files agy\'s .manifest does not list and the links are named; .DS_Store is not; no .manifest, nothing (recheck M-1, M-3)', () => {
   const d = scratch(), g = join(d, 'g'), b = join(g, 'antigravity-cli', 'builtin');
-  assert.deepEqual(agyBuiltinProblems(g), [], 'none: the sandbox kept agy from making them');
+  assert.deepEqual(agyBuiltinExtras(g), [], 'none: the sandbox kept agy from making them');
   agyOwn(g);
-  assert.deepEqual(agyBuiltinProblems(g), []);
+  assert.deepEqual(agyBuiltinExtras(g), []);
   // A listed file changed in place is not found: agy compares only .checksum (the documented limit).
   writeFileSync(join(b, 'skills', 'plugin', 'SKILL.md'), 'changed');
-  assert.deepEqual(agyBuiltinProblems(g), []);
+  writeFileSync(join(b, '.DS_Store'), 'Finder'); writeFileSync(join(b, 'skills', '.DS_Store'), 'Finder');
+  assert.deepEqual(agyBuiltinExtras(g), []);
   put(join(b, 'skills', 'evil', 'SKILL.md'), '---\nname: evil\n---\n');
   symlinkSync(join(d, 'x'), join(b, 'plugins', 'swarm', 'hooks.json'));
-  const out = agyBuiltinProblems(g);
-  assert.equal(out.length, 2, out.join('\n'));
-  assert.ok(out[0].includes('skills/evil/SKILL.md') || out[1].includes('skills/evil/SKILL.md'));
-  assert.ok(out.some((l) => l.startsWith(`${join(b, 'plugins', 'swarm', 'hooks.json')}: a link`)));
-  // Without agy's own list, nothing there is agy's.
-  rmSync(join(b, 'skills', 'evil'), { recursive: true }); rmSync(join(b, 'plugins', 'swarm', 'hooks.json'));
+  assert.deepEqual(agyBuiltinExtras(g).sort(), ['plugins/swarm/hooks.json (a link)', 'skills/evil/SKILL.md']);
+  // A planter that writes agy's list too passes (the documented limit: a tripwire, not a guard).
+  writeFileSync(join(b, '.manifest'), readFileSync(join(b, '.manifest'), 'utf8') + 'skills/evil/SKILL.md\n');
+  assert.deepEqual(agyBuiltinExtras(g), ['plugins/swarm/hooks.json (a link)']);
+  // No list (another agy writing it right now): nothing to compare, so nothing.
   rmSync(join(b, '.manifest'));
-  assert.ok(agyBuiltinProblems(g).length >= 3);
+  assert.deepEqual(agyBuiltinExtras(g), []);
   rmSync(b, { recursive: true });
   symlinkSync(d, b);
-  assert.deepEqual(agyBuiltinProblems(g), [`${b}: a link or not a folder, where agy extracts its own built-ins; remove it`]);
+  assert.deepEqual(agyBuiltinExtras(g), ['. (a link or not a folder)']);
+});
+
+test('clear (agy): user flags, an ACL and an unreadable folder keep no tree; only folders get chmod; the removal runs in the background; a tree it cannot take is said, and past the bound refused (recheck M-2, L-2)', { skip: process.platform !== 'darwin' }, async () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g'), trash = join(g, AGY_TRASH);
+  mkdirSync(cwd, { recursive: true });
+  agyOwn(g);
+  const bin = join(g, 'antigravity-cli', 'bin');
+  put(join(bin, 'locked', 'f'), 'x');
+  put(join(bin, 'acl', 'f'), 'x');
+  put(join(bin, 'shut', 'f'), 'x');
+  put(join(bin, 'append', 'f'), 'x');
+  // What a sandboxed agent can do to bin/ (chflags works in the sandbox there, recheck M-2).
+  assert.equal(spawnSync('/usr/bin/chflags', ['uchg', join(bin, 'locked', 'f'), join(bin, 'locked')]).status, 0);
+  assert.equal(spawnSync('/usr/bin/chflags', ['uappnd', join(bin, 'append')]).status, 0);
+  assert.equal(spawnSync('/bin/chmod', ['+a', 'everyone deny delete', join(bin, 'acl', 'f')]).status, 0);
+  chmodSync(join(bin, 'shut'), 0o000);
+  // A hard link in bin/ to a read-only file elsewhere (sandbox: false only): its mode stays (L-2).
+  put(join(d, 'outside'), 'theirs');
+  chmodSync(join(d, 'outside'), 0o400);
+  linkSync(join(d, 'outside'), join(bin, 'hard'));
+  assert.deepEqual(agyClearOwn(g), []);
+  assert.equal(agyTrashNote(g), undefined, 'a tree under removal is not a leftover');
+  await agyRemovals();
+  assert.deepEqual(readdirSync(trash), [], 'all removed');
+  assert.equal(statSync(join(d, 'outside')).mode & 0o777, 0o400, 'the file outside keeps its mode');
+  assert.equal(readFileSync(join(d, 'outside'), 'utf8'), 'theirs');
+  // A flagged file with a second name outside: not unlocked (it is not only the tree's), so the tree stays.
+  agyOwn(g);
+  put(join(d, 'pinned'), 'x');
+  linkSync(join(d, 'pinned'), join(bin, 'pinned'));
+  assert.equal(spawnSync('/usr/bin/chflags', ['uchg', join(d, 'pinned')]).status, 0);
+  try {
+    assert.deepEqual(agyClearOwn(g), []);
+    await agyRemovals();
+    assert.equal(readdirSync(trash).length, 1, readdirSync(trash).join(' '));
+    assert.equal(spawnSync('/usr/bin/stat', ['-f', '%Xf', join(d, 'pinned')], { encoding: 'utf8' }).stdout.trim() !== '0', true, 'its flag stays');
+    assert.match(agyTrashNote(g) ?? '', /: 1 tree the daemon moved out of agy's way could not be removed/);
+    assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), [], 'below the bound: no refusal');
+    // Past the bound: refused at compile and at the start, and no note beside the refusal.
+    for (let i = 0; i < AGY_TRASH_BOUND; i++) mkdirSync(join(trash, `bin-${i.toString(16).padStart(12, '0')}`));
+    const lines = agyLaunchProblems(cwd, [], g, [], d);
+    assert.equal(lines.length, 1, lines.join('\n'));
+    assert.ok(lines[0].startsWith(`${trash}: ${AGY_TRASH_BOUND + 1} trees the daemon moved out of agy's way could not be removed`), lines[0]);
+    assert.equal(agyTrashNote(g), undefined);
+    // The next clear's sweep takes what it can; the pinned tree stays, below the bound again.
+    assert.deepEqual(agyClearOwn(g), []);
+    await agyRemovals();
+    assert.equal(readdirSync(trash).length, 1);
+    assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+  } finally { spawnSync('/usr/bin/chflags', ['nouchg', join(d, 'pinned')]); }
+});
+
+test('clear (agy): a tree moves in as `pending-` and is never swept under that name; one that cannot be marked kept stays pending and refuses the start, with where it came from (recheck L-1, L-5)', async () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g'), trash = join(g, AGY_TRASH), cli = join(g, 'antigravity-cli');
+  mkdirSync(cwd, { recursive: true });
+  agyOwn(g);
+  const seen: string[] = [];
+  assert.deepEqual(agyClearOwn(g, { afterMove: (_e, moved) => seen.push(basename(moved)) }), []);
+  assert.equal(seen.length, AGY_CLEARED.length);
+  for (const n of seen) assert.match(n, /^pending-(bin|builtin|projects)-[0-9a-f]{12}$/);
+  await agyRemovals();
+  assert.deepEqual(readdirSync(trash), [], 'checked, renamed, removed; no note left');
+  // A folder above changes after the move, and the daemon's folder cannot be written then: the tree
+  // cannot be marked kept, so it stays pending.
+  agyOwn(g);
+  let once = false;
+  agyClearOwn(g, { afterMove: (e) => {
+    if (once || e !== join(cli, 'bin')) return;
+    once = true;
+    renameSync(cli, join(d, 'cli-old')); mkdirSync(cli);
+    chmodSync(trash, 0o500);
+  } });
+  chmodSync(trash, 0o700);
+  const pend = readdirSync(trash).filter((n) => n.startsWith('pending-bin-') && !n.endsWith('.from'));
+  assert.equal(pend.length, 1, readdirSync(trash).join(' '));
+  const said = (out: string[]) => out.some((l) => l.startsWith(`${join(trash, pend[0])}: moved away from ${join(cli, 'bin')} before a start, and the daemon could not check it or mark it`));
+  assert.ok(said(agyLaunchProblems(cwd, [], g, [], d)), agyLaunchProblems(cwd, [], g, [], d).join('\n'));
+  // Never swept, and every start refused until the owner looks at it.
+  assert.ok(said(agyStartProblems(cwd, [], g, [], d)));
+  await agyRemovals();
+  assert.ok(existsSync(join(trash, pend[0], 'shell-helper')));
+  // The same for a tree a daemon that stopped between the move and the check left: no note, said so.
+  rmSync(join(trash, pend[0]), { recursive: true });
+  mkdirSync(join(trash, 'pending-builtin-0a0b0c0d0e0f'));
+  const out = agyLaunchProblems(cwd, [], g, [], d);
+  assert.ok(out.some((l) => l.startsWith(`${join(trash, 'pending-builtin-0a0b0c0d0e0f')}: moved away from agy's folder (no note of the path) before a start`)), out.join('\n'));
+  rmSync(join(trash, 'pending-builtin-0a0b0c0d0e0f'), { recursive: true });
+  assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+});
+
+test('clear (agy): a gemini dir the daemon cannot make its folder in is said at compile too, once (recheck L-6)', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g');
+  mkdirSync(cwd, { recursive: true });
+  agyOwn(g);
+  chmodSync(g, 0o500);
+  try {
+    const lines = agyLaunchProblems(cwd, [], g, [], d);
+    assert.equal(lines.length, 1, lines.join('\n'));
+    assert.ok(lines[0].startsWith(`${join(g, AGY_TRASH)}: the daemon's own folder cannot be made there`), lines[0]);
+    assert.deepEqual(agyClearOwn(g), []);
+    assert.deepEqual(agyStartProblems(cwd, [], g, [], d), lines, 'the start says the same line, once');
+  } finally { chmodSync(g, 0o700); }
+  assert.deepEqual(agyStartProblems(cwd, [], g, [], d), []);
 });
 
 test('launch check: a profile compiled before the agy floor does not start while another profile is on agy', () => {
