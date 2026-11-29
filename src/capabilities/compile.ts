@@ -9,7 +9,7 @@ import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, comm
 import { expandHome, isInside, openNoFollow, readPlainText } from '../core/paths.js';
 import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
-import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblems } from '../brain/agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblems, agyTrashNote } from '../brain/agy-instructions.js';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -798,11 +798,14 @@ export function stateOpenPaths(cfg: Config, name: string, stateDir: string, home
 }
 
 /** One warning per agy profile that would not start: what agy would load that Angelia did not give
- *  it (agyLaunchProblems), for check-config. The daemon refuses the start on the same lines. */
+ *  it (agyLaunchProblems), for check-config. The daemon refuses the start on the same lines. And one
+ *  for trees the daemon could not remove from its folder there (agyTrashNote), which stop no start. */
 export function agyWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homedir()): string[] {
   return Object.entries(cfg.profiles).filter(([, p]) => p.backend === 'agy').flatMap(([name, p]) => {
-    const problems = agyLaunchProblems(p.cwd, p.add_dirs, agyGeminiPath(stateDir, name), readGuard(stateDir, name)?.agy?.skills ?? [], home);
-    return problems.length ? [`profiles.${name}: agy will not start: ${problems.join('; ')}`] : [];
+    const gdir = agyGeminiPath(stateDir, name);
+    const problems = agyLaunchProblems(p.cwd, p.add_dirs, gdir, readGuard(stateDir, name)?.agy?.skills ?? [], home);
+    const left = agyTrashNote(gdir);
+    return [...(problems.length ? [`profiles.${name}: agy will not start: ${problems.join('; ')}`] : []), ...(left ? [`profiles.${name}: ${left}`] : [])];
   });
 }
 
@@ -1491,6 +1494,8 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     const lacks = ['tmux mode (tui)', ...(p.chrome ? ['chrome: true (agy has no browser tool here)'] : []), 'prompt caching'];
     notes.push(`agy has none of these Claude Code features: ${lacks.join(', ')}`);
     conflicts.push(...agyLaunchProblems(p.cwd, p.add_dirs, gdir!, undefined, home));
+    const left = agyTrashNote(gdir!);
+    if (left) notes.push(`agy: ${left}`);
   }
   if (p.sandbox && p.backend === 'grok') notes.push('sandbox: true is for Claude Code, Codex and pi; grok has no such setting here, so it is ignored');
   if (p.backend === 'pi') notes.push(p.sandbox === false ? 'pi: sandbox: false, so shell commands run outside the sandbox: the deny rules hold only pi\'s file tools' : 'pi: the deny rules hold pi\'s file tools (Angelia\'s gate) and every shell command (each runs in a macOS sandbox made from them)');

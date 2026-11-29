@@ -205,6 +205,61 @@ because they run in the same process tree), but the work is lost and a wake-up m
   `antigravity-cli/settings.json` are closed to writing after that rule (the sandbox takes the last match), and so is
   `antigravity-cli/builtin/` (measured 2026-11-21, agy 1.5.14: agy makes no such folder in its own gemini dir, starts
   and answers with it closed, and a command cannot create it).
+- **What agy remakes itself (agy 1.5.19, measured 2026-11-29 on 1.5.20 in a scratch gemini dir):** on the first
+  session/new or session/resume, signed in or not, agy writes `config/.migrated` (an empty migration marker),
+  `config/projects/` (its project registry; a project file can carry `settings`: auto_execution_policy,
+  shell_setup_script, permission_grants, sandbox_mode, security_plugins) and `antigravity-cli/builtin/` (its
+  plugins and skills from its binary, with `.manifest` and `.checksum`), all done before it answers. A file
+  changed or added in `builtin/` afterwards is kept: agy compares only the checksum line. Removed, agy extracts
+  it again. So the daemon removes `builtin/` and `projects/` (with `bin/`) before a chat's start, the check no
+  longer counts them, and `.migrated` passes only as an empty plain file. In the sandbox all three stay closed:
+  agy logs that it cannot make them and starts.
+- **The removal (review of 0.4.12):** only when no other agy of this daemon runs on the gemini dir (a count per
+  folder, from spawn to exit, of chats' agy and history replays); a running one keeps its folders. The history
+  replay calls no model and removes nothing. Never by a path through a link: each entry is renamed into
+  `.angelia-trash/` in the gemini dir (the daemon's own, closed in the sandbox) as `pending-<name>-<hex>`, with a
+  note of the path it came from; the gemini dir, the folder above, the entry and that folder are compared by
+  device and inode before and after, and only a move that matches is renamed to `<name>-<hex>`, the one name a
+  removal takes. A move that does not match becomes `kept-*`, with its note (and where the folder above led); one
+  that cannot be renamed stays `pending-*`, which no sweep removes. Compile, the launch guard and the start
+  refuse the profile while a `kept-*` or `pending-*` tree is there, and the line names where it came from.
+  An entry written again at once is moved once more, then the start is refused.
+- **The removal itself (recheck of 0.4.12):** a detached child the daemon never waits for, run in
+  `.angelia-trash/` by the device and inode the daemon checked (a folder or a link put at its path later takes it
+  nowhere). Each change runs in the folder that holds the name (`find -execdir`, so a path longer than PATH_MAX
+  does not stop it) and on the name itself (`-h`). Folders first: the user flags `uchg` and `uappnd` and an ACL
+  off, then the owner's rwx, folders only (find without `-L`; a hard link in the tree to a file elsewhere keeps
+  its mode). Then the flags and ACL of links, of files with no second name, and of files whose every name is in
+  the tree (counted by inode), then `rm -rf`. A tree it cannot take stays, out of agy's way: a flagged file with
+  a second name outside the tree, which a sandboxed agent can make too (a hard link in `bin/` to a file of the
+  profile folder, then `chflags uchg`), so at most one such tree per start. The start logs them and check-config
+  notes them, with the count, of trees there longer than a minute (a removal that works ends within seconds,
+  and a compile in the CLI does not see the daemon's); the start counts them before its own clear hands them to
+  a removal again. Above 30 such trees (ten starts in a row; each start moves at most three) the start is
+  refused, which caps the folder. A gemini dir where the daemon cannot make its folder, or an entry on another
+  volume than it, is said at compile too. A note left without its tree (a stop between the note and the move)
+  is removed by the next start.
+- **A locked entry (recheck 2 of 0.4.12, M-1):** a sandboxed agent can put `uchg` or an ACL (`deny delete`) on
+  `bin/`, which stops the move. On EPERM or EACCES the daemon takes the user flags and the ACL off the entry and
+  the folder above it (a short child in that folder, only while both are the device and inode it checked),
+  then tries the move once more. If that fails too, the start is refused with a line that names the commands.
+  What the daemon cannot take off (a system flag, or a user flag on an entry of another user) is said by
+  compile and check-config too.
+- **What the removal does not stop (`sandbox: false`):** the clear stops only a file left behind. An agent that
+  runs commands as the owner can write `builtin/`, its `.manifest` and `config/projects/` again during agy's
+  start-up, after the clear, and agy keeps what it finds. That gives the agent persistence across sessions, not a
+  right it did not have. `sandbox: true` closes these folders (`bin/` stays writable and is cleared). After
+  session/new or session/resume the daemon logs the files in `builtin/` that agy's own `.manifest` does not name
+  (Finder's `.DS_Store` aside): a tripwire, never a refusal, since a planter can write the list too, a listed file
+  changed in place passes, and another agy of the profile may be writing the folder right then. `config/projects/`
+  is not checked. While any agy of the profile runs in the daemon nothing is cleared, so with sessions that overlap
+  a plant lives as long as one of them does.
+- **One daemon (recheck of 0.4.12, L-4; documented, no lock file):** the count of running agy is the daemon's own.
+  `angelia export` replays history in the CLI's process, and an agy that outlived a killed daemon is counted by
+  nobody, so a chat start in the daemon may clear under either. Neither is a way in: that export's replay may
+  fail and is run again, the orphan agy has no chat to answer, and the clear takes only agy's own copies, which agy
+  makes again. A lock file would need the agy's pid and a check against pid reuse, which a stale file gets wrong
+  in the unsafe direction for days (no clear at all).
 - **~/.gemini:** the owner's whole `~/.gemini` is in an agy profile's floor (its agy has its own folder). A profile on
   another backend keeps it open, as before this backend, since it may run the owner's own agy as a tool. Every
   backend's floor closes `<state>/agy/**` (an agy profile: every other profile's folder there).

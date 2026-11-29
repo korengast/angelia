@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, rmSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { open, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -14,7 +14,7 @@ import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js'
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CLEARED, AGY_CONFIG_DEFAULT, agyGeminiInputs } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, agyBuiltinExtras, agyGeminiInputs, agyHold } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -289,8 +289,6 @@ export class AgyBrain extends AcpBrain {
       // The folders above the closed files cannot be made from inside, and agy makes an empty MCP
       // config on its first start if there is none (compile makes it for a profile's own dir).
       for (const d of ['config', 'antigravity-cli']) mkdirSync(join(this.geminiDir, d), { recursive: true, mode: 0o700 });
-      // What agy writes itself where nothing can close it (its shell helpers): made fresh each start.
-      for (const d of AGY_CLEARED) rmSync(join(this.geminiDir, d), { recursive: true, force: true });
       const mcp = join(this.geminiDir, 'config', 'mcp_config.json');
       // Created only where nothing is, a dangling link included (existsSync follows one).
       createOnly(mcp, '', 0o600);
@@ -322,12 +320,22 @@ export class AgyBrain extends AcpBrain {
       this.emit('log', `agy: no ${SANDBOX_EXEC} on this system; set sandbox: false for this profile to run agy without it`);
     }
     super.start();
+    // Counted on its folder from the spawn to the exit: a second start of the profile meanwhile, or a
+    // history replay, clears nothing under it (review H1). beforeSpawn and the spawn run in one go, so
+    // no other start in this daemon comes between the clear and this count.
+    if (this.childPid) {
+      const release = agyHold(this.geminiDir);
+      this.once('exit', release);
+    }
   }
 
-  /** Refuse what agy would load that Angelia did not give it, then write agy's copy of CLAUDE.md
+  /** Remove what agy remakes itself (AGY_CLEARED: its shell helpers, built-ins and project registry)
+   *  when no other agy of this daemon runs on the folder, refuse what agy would load that Angelia did
+   *  not give it, then write agy's copy of CLAUDE.md
    *  (GEMINI.md, `@` imports expanded) before agy starts and reads it (agy-config.ts). */
   protected writeInstructions(): void {
-    prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
+    const left = prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
+    if (left) this.emit('log', `agy: ${left}`);
   }
 
   /** The profile's compiled MCP servers, in ACP's shape, for session/new and resume (agy-config.ts). */
@@ -462,6 +470,11 @@ export class AgyBrain extends AcpBrain {
       this.backendSessionId = String(s.sessionId);
     }
     const sessionId = this.backendSessionId;
+    // agy extracts its built-ins on the first session/new or session/resume. A tripwire only (recheck
+    // M-1, M-3): a planter that writes there during the start can write agy's .manifest too, and another
+    // agy of the profile may be extracting right now, so nothing here refuses the start.
+    const extra = agyBuiltinExtras(this.geminiDir);
+    if (extra.length) this.emit('log', `agy: builtin has files agy's own list does not name: ${extra.slice(0, 20).join(', ')}${extra.length > 20 ? ` and ${extra.length - 20} more` : ''}`);
     // Every conversation here now is another session's or an earlier one: none is a subagent of this turn.
     for (const id of this.conversations()) if (id !== sessionId) this.notChildren.add(id);
     // Checked before agy is asked: an unknown id is the owner's typo, and the list says what exists.

@@ -24,10 +24,16 @@
 //   env FAKE_AGY_NO_AUTH=1   -> session/new answers "Authentication required" (no login)
 //   env FAKE_AGY_LOG=<file>  -> each session method and its session id is appended to the file
 //   env FAKE_AGY_SESSION_CHILD=<file> -> at start runs a command in a new session (as agy's PTY shell does) and writes its pid there
+//   On the first session/new, session/resume or session/load it writes what agy 1.5.19+ writes into its gemini dir
+//   (measured on 1.5.20, 2026-11-29): config/.migrated (empty), config/projects/default-cli-project.json, and
+//   antigravity-cli/builtin/ with .manifest, .checksum and the files the manifest lists, extracted only when
+//   .checksum is missing or another; a write that fails (the sandbox) is skipped, as agy logs and goes on.
+//   env FAKE_AGY_BUILTIN_EXTRA=<rel> -> also writes builtin/<rel>, a file its .manifest does not list (a re-plant during start-up)
+//   env FAKE_AGY_BUILTIN_EXTRA_LISTED=1 -> and adds <rel> to .manifest (a planter that writes agy's list too)
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const reply = (id, result) => out({ jsonrpc: '2.0', id, result });
 const fail = (id, message) => out({ jsonrpc: '2.0', id, error: { code: -32000, message } });
@@ -44,6 +50,29 @@ if (process.env.FAKE_AGY_ARGV_LOG) appendFileSync(process.env.FAKE_AGY_ARGV_LOG,
 const gd = process.argv.indexOf('--gemini-dir');
 if (process.argv[2] !== 'acp' || gd < 0 || !process.argv[gd + 1]) { process.stderr.write('fake-agy: want acp --gemini-dir <dir>\n'); process.exit(2); }
 const gemini = process.argv[gd + 1];
+const BUILTIN = { 'keep.txt': '', 'plugins/swarm/plugin.json': '{"name":"swarm"}', 'skills/x/SKILL.md': '---\nname: x\n---\n' };
+const CHECKSUM = 'builtin:fake0000000000000000000000000000000000000000000000000000000000';
+let extracted = false;
+const tryWrite = (f, text) => { try { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); } catch { /* closed: agy logs it and goes on */ } };
+const agyOwn = () => {
+  if (extracted) return;
+  extracted = true;
+  const cfg = join(gemini, 'config');
+  tryWrite(join(cfg, '.migrated'), '');
+  tryWrite(join(cfg, 'projects', 'default-cli-project.json'), '{\n  "id":  "default-cli-project",\n  "name":  "CLI Project"\n}');
+  const b = join(gemini, 'antigravity-cli', 'builtin');
+  let have = '';
+  try { have = readFileSync(join(b, '.checksum'), 'utf8'); } catch { /* none */ }
+  if (have !== CHECKSUM) {
+    for (const [rel, text] of Object.entries(BUILTIN)) tryWrite(join(b, rel), text);
+    tryWrite(join(b, '.manifest'), Object.keys(BUILTIN).join('\n') + '\n');
+    tryWrite(join(b, '.checksum'), CHECKSUM);
+  }
+  if (process.env.FAKE_AGY_BUILTIN_EXTRA) {
+    tryWrite(join(b, process.env.FAKE_AGY_BUILTIN_EXTRA), 'planted during the start');
+    if (process.env.FAKE_AGY_BUILTIN_EXTRA_LISTED) tryWrite(join(b, '.manifest'), [...Object.keys(BUILTIN), process.env.FAKE_AGY_BUILTIN_EXTRA].join('\n') + '\n');
+  }
+};
 const children = new Set(), grand = new Set();
 let sid = null, model = 'gemini-4-hydrogen', mode = 'default', reqId = 1000; const waiting = new Map();
 const models = { availableModels: ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-9'].flatMap((b) => ['low', 'medium', 'high', 'xhigh'].map((l) => ({ modelId: `${b}-${l}`, name: `${b} (${l})` }))), currentModelId: 'gemini-4-neon-high' };
@@ -71,6 +100,7 @@ const handle = (m) => {
     const sessionCapabilities = process.env.FAKE_AGY_NO_RESUME_CAP ? { load: {}, close: {}, list: {} } : { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} };
     return reply(m.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities }, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.14' } });
   }
+  if (['session/new', 'session/resume', 'session/load'].includes(m.method)) agyOwn();
   if (m.method === 'session/new' && process.env.FAKE_AGY_NO_AUTH) return fail(m.id, 'Authentication required');
   if (m.method === 'session/new') { sid = randomUUID(); log(`new ${sid}`); reply(m.id, { sessionId: sid, models }); return noise(); }
   if (m.method === 'session/resume' && children.has(m.params.sessionId)) {
