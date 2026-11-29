@@ -23,10 +23,6 @@ export interface BlockedRequest { tool: string; preview: string; at: number; rea
  * turn's text and progress, `session/request_permission` relayed to the chat (or decided by `gate`),
  * stop and kill, and a start timeout. A subclass gives the launch line and the session handshake.
  */
-/** A start the client itself refused during the handshake (what agy loaded is not its own): its reason
- *  is the turn's, even when the child, stopped for it, has already exited. */
-export class StartRefused extends Error {}
-
 export abstract class AcpBrain extends EventEmitter implements Brain {
   /** How long `initialize` and the session handshake may take. Read from the subclass, so a test may set it per backend. */
   static startTimeoutMs = 60_000;
@@ -199,7 +195,7 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
     this.lastUsedAt = Date.now();
     let sid: string;
     try { sid = await this.ready; }
-    catch (e) { yield { kind: 'result', text: '', isError: true, reason: this.exited && !(e instanceof StartRefused) ? exitReason(this.failure) : `handshake: ${(e as Error).message}` }; return; }
+    catch (e) { yield { kind: 'result', text: '', isError: true, reason: this.exited ? exitReason(this.failure) : `handshake: ${(e as Error).message}` }; return; }
 
     const queue: Msg[] = [];
     let wake: (() => void) | null = null;
