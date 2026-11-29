@@ -10,6 +10,8 @@ import { AgyBrain } from '../src/brain/agy.js';
 import type { GateDecision, Msg } from '../src/brain/acp.js';
 import { AGY_DEFAULT_MODEL, agyArgv, agyModel } from '../src/brain/argv.js';
 import { agyGeminiDir } from '../src/brain/cache.js';
+import { agyLive } from '../src/brain/agy-instructions.js';
+import { agyReplay } from '../src/brain/agy-history.js';
 import { DEFAULT_BIN } from '../src/brain/locate.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import type { BrainEvent, Inbound } from '../src/core/types.js';
@@ -76,6 +78,61 @@ test('agy: a start without the sandbox removes agy\'s built-ins and project regi
   for (const f of ['antigravity-cli/builtin', 'config/projects', 'antigravity-cli/bin']) assert.equal(existsSync(join(g, f)), false, f);
   assert.ok(existsSync(join(g, 'antigravity-cli', 'conversations', 'c.db')) && existsSync(join(g, 'config', '.migrated')));
   await b.stop();
+});
+
+test('agy 1.5.19+: a second start of the same profile without the sandbox is accepted; one while another runs clears nothing under it; a resume after a stop gets fresh built-ins', async () => {
+  const g = scratch(), checksum = join(g, 'antigravity-cli', 'builtin', '.checksum');
+  const ino = () => statSync(checksum).ino;
+  const a = make({ geminiDir: g });
+  assert.deepEqual(await collect(a, 'one'), [{ kind: 'result', text: 'echo: one', isError: false }]);
+  // What the fake writes as agy 1.5.19+ does: the start before the fix refused every later start for it.
+  assert.ok(existsSync(checksum) && existsSync(join(g, 'config', 'projects', 'default-cli-project.json')) && statSync(join(g, 'config', '.migrated')).size === 0);
+  const first = a.backendSessionId!, was = ino();
+  writeFileSync(join(g, 'antigravity-cli', 'bin-marker'), 'x');
+  mkdirSync(join(g, 'antigravity-cli', 'bin'), { recursive: true }); writeFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'a\'s shell helper');
+  const b = make({ geminiDir: g, id: 'sess-2' });
+  assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
+  assert.equal(ino(), was, 'the running agy keeps its built-ins');
+  assert.equal(readFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'utf8'), 'a\'s shell helper', 'and its shell helper');
+  assert.deepEqual(await collect(a, 'still'), [{ kind: 'result', text: 'echo: still', isError: false }]);
+  await a.stop(); await b.stop();
+  // Both stopped: the next start clears, and agy extracts its built-ins again on the resume.
+  const c = make({ geminiDir: g, started: true, id: first });
+  assert.equal(existsSync(checksum), false, 'cleared before the start');
+  assert.deepEqual(await collect(c, 'three'), [{ kind: 'result', text: 'echo: three', isError: false }]);
+  assert.equal(c.backendSessionId, first, 'the first session resumed');
+  assert.ok(existsSync(checksum) && ino() !== was, 'a fresh extraction');
+  await c.stop();
+});
+
+test('agy: a file written into builtin/ while agy starts, after the clear, is found after session/new: agy is stopped and the start refused (review M1)', async () => {
+  const g = scratch();
+  const b = make({ geminiDir: g, env: { FAKE_AGY_BUILTIN_EXTRA: 'skills/evil/SKILL.md' } });
+  const ev = await collect(b, 'hi');
+  assert.equal(ev.length, 1);
+  const r = ev[0] as Extract<BrainEvent, { kind: 'result' }>;
+  assert.equal(r.isError, true);
+  assert.match(r.reason ?? '', /^handshake: agy not started: .*builtin\/skills\/evil\/SKILL\.md: not one of agy's own built-ins/);
+  for (let i = 0; i < 50 && b.alive; i++) await new Promise((res) => setTimeout(res, 20));
+  assert.equal(b.alive, false, 'agy is stopped');
+});
+
+test('agy: a history replay while the chat\'s agy runs removes nothing under it, and counts as one on the folder (review H1)', async () => {
+  const g = scratch(), state = scratch();
+  const a = make({ geminiDir: g });
+  assert.deepEqual(await collect(a, 'one'), [{ kind: 'result', text: 'echo: one', isError: false }]);
+  const checksum = join(g, 'antigravity-cli', 'builtin', '.checksum'), was = statSync(checksum).ino;
+  mkdirSync(join(g, 'antigravity-cli', 'bin'), { recursive: true }); writeFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'h');
+  assert.equal(agyLive(g), 1);
+  const got = await agyReplay(base, a.backendSessionId!, { stateDir: state, profileName: 'a', bin: FAKE_AGY, geminiDir: g });
+  assert.equal(got?.items.length, 2);
+  assert.equal(statSync(checksum).ino, was);
+  assert.equal(readFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'utf8'), 'h');
+  assert.ok(existsSync(join(g, 'config', 'projects')));
+  assert.deepEqual(await collect(a, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
+  await a.stop();
+  for (let i = 0; i < 100 && agyLive(g); i++) await new Promise((res) => setTimeout(res, 30));
+  assert.equal(agyLive(g), 0, 'the chat\'s agy and the replay\'s both released at their exit');
 });
 
 test('agy: handshake sets the model; a turn ignores thoughts and usage; progress flushes at a tool call', async () => {
