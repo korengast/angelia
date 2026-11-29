@@ -205,6 +205,14 @@ because they run in the same process tree), but the work is lost and a wake-up m
   `antigravity-cli/settings.json` are closed to writing after that rule (the sandbox takes the last match), and so is
   `antigravity-cli/builtin/` (measured 2026-11-21, agy 1.5.14: agy makes no such folder in its own gemini dir, starts
   and answers with it closed, and a command cannot create it).
+- **What agy remakes itself (agy 1.5.19, measured 2026-11-29 on 1.5.20 in a scratch gemini dir):** on session/new,
+  signed in or not, agy writes `config/.migrated` (an empty migration marker), `config/projects/` (its project
+  registry; a project file can carry `settings`: auto_execution_policy, shell_setup_script, permission_grants,
+  sandbox_mode, security_plugins) and `antigravity-cli/builtin/` (its plugins and skills from its binary, with
+  `.manifest` and `.checksum`). A file changed or added in `builtin/` afterwards is kept: agy compares only the
+  checksum line. Removed, agy extracts it again. So the daemon removes `builtin/` and `projects/` before each
+  start (with `bin/`, not through a link), the check no longer counts them, and `.migrated` passes only as an
+  empty plain file. In the sandbox all three stay closed: agy logs that it cannot make them and starts.
 - **~/.gemini:** the owner's whole `~/.gemini` is in an agy profile's floor (its agy has its own folder). A profile on
   another backend keeps it open, as before this backend, since it may run the owner's own agy as a tool. Every
   backend's floor closes `<state>/agy/**` (an agy profile: every other profile's folder there).
