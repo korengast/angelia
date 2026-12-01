@@ -50,7 +50,7 @@ describe('midturn final look, through the real orchestrator with stub panes', { 
     // A prompt row in a form the reader does not know; the hook keys it all the same.
     p.rows({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'image' }] } }, ROW.text('Second.'));
     p.show('idle');
-    p.mark({ text: 'Second.', origin: 'prompt', prompt_key: promptKey(p.queued[0]), prompts: 1 });
+    p.mark({ text: 'Second.', origin: 'prompt', prompt_key: promptKey(p.queued[0]), prompts: 1, prompt_keys: [promptKey(p.queued[0])], joins: 0 });
     await first;
     assert.deepEqual(c.sent, ['First.', 'Second.']);
   });

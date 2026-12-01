@@ -477,12 +477,12 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     });
   }
 
-  test('X6 control, no restart: the owner runs /cost in a chat turn: its answer is delivered as before', { timeout: 60_000 }, async (t) => {
+  test('X6 control, no restart: the owner runs /cost in a chat turn: held as an adopted turn is (ADR 0018, every turn)', { timeout: 60_000 }, async (t) => {
     const one = await stubChat(); t.after(() => one.o.shutdown());
     one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
     const s = one.say('one'); await until(() => one.pane()?.enters === 1); const p = one.pane(); await wait(800);
     p.rows(ROW.result('t1'), ...costRows(), ROW.text('Normal answer.')); p.show('idle'); p.stop('Normal answer.');
     await Promise.race([s, wait(20_000)]);
-    assert.deepEqual(one.sent, ['Normal answer.']);
+    assert.ok(!one.sent.includes('Normal answer.'), one.sent.join('\n'));
   });
 });

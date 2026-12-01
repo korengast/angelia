@@ -227,6 +227,8 @@ export const KEY_KEPT_LINE = 'tmux: prompt key miss, answer kept:';
  *  (its last typed prompt, or its Stop marker's, is not one Angelia typed for this chat): nothing of it
  *  goes to the chat. Followed by the reason, never the words. */
 export const ADOPT_HELD_LINE = 'tmux: adopted turn held, not proven the chat\'s:';
+/** The same for a turn this daemon typed (ADR 0018: every turn is held to its keys). */
+export const HELD_LINE = 'tmux: turn held, not proven the chat\'s:';
 /** takeMarker took the marker, and its judge held it: no answer of it goes anywhere. */
 const HELD = Symbol('held');
 /** lastPrompt after a row nobody typed that starts a turn: never one of the chat's keys. */
@@ -405,6 +407,13 @@ export function backgroundStarts(chunk: string, calls: Map<string, 'bash' | 'age
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** The slash command a text names: typed (`/review args`, `row` false), or as Claude Code writes its row
+ *  (`<command-name>/review</command-name>`, `row` true). '' for none. */
+export function commandName(text: string, row = false): string {
+  if (row) return /^\s*<command-(?:name|message|args)>/.test(text) ? (/<command-name>\s*(\/[^\s<]{1,64})\s*<\/command-name>/.exec(text)?.[1] ?? '') : '';
+  return /^\s*(\/[^\s/][^\s]{0,63})/.exec(text)?.[1] ?? '';
+}
 
 /** Settings files Claude Code merges with ours that carry a Stop hook of their own. */
 export function otherStopHooks(cwd: string, home = homedir()): string[] {
@@ -711,6 +720,17 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  keptOnMiss (restoreTurnKey), with the keys of rows that passed that net (notePrompt). */
   private mergedKeys: string[] = [];
   private adoptForm = '';
+  /** The message the turn read now typed (turn()), in promptForm, when it is long enough for the net of
+   *  keptOnMiss: a prompt that starts or ends with it is the turn's own from its row on (notePrompt). */
+  private liveForm = '';
+  /** The command name the turn read now typed (`/review`), and the key of its row once read: Claude Code
+   *  writes a slash command as its own row, not as the text typed (notePrompt). */
+  private cmdName = '';
+  private cmdKey = '';
+  /** The keys of the chat's messages whose own turn (Claude Code ran them by themselves) was answered
+   *  since the turn read now began (judgeIdle, followerOf): rows after their prompt row are still the
+   *  chat's (chatTyped), though they wait for nothing any more. */
+  private followed = new Set<string>();
   private adoptKept = new Set<string>();
   /** Since the last typed row that starts a turn with one of the chat's keys (notePrompt): a prompt
    *  someone else typed (a row or a queued one, a slash command too), or a row nobody typed queued into
@@ -1246,6 +1266,7 @@ export class TuiBrain extends EventEmitter implements Brain {
       if (this.heldSince !== undefined) this.readTranscript();
       // A Stop marker still here is of a turn that ended before this one: read as between turns, so a
       // late answer or a task's result is told before this turn's answer, never just deleted.
+      this.followed.clear();
       left.over = this.takeIdle() ?? undefined;
       this.dropEnded([...this.endedAtEnter].filter((n) => this.endedTeammates.has(n)));
       this.endedAtEnter = new Set(this.endedTeammates);
@@ -1257,6 +1278,11 @@ export class TuiBrain extends EventEmitter implements Brain {
       this.restoredKeys = [];
       this.mergedKeys = []; this.adoptForm = ''; this.adoptKept.clear();
       this.openCalls.clear();
+      // What proves the turn's rows the chat's starts again with its own prompt row (notePrompt, ADR 0018).
+      this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.cmdKey = '';
+      const form = promptForm(cleanText(text));
+      this.liveForm = !o.peer && form.length >= KEPT_MIN_CHARS && form.length <= TURN_FORM_MAX ? form : '';
+      this.cmdName = commandName(text);
       // Messages typed into an earlier turn whose answer never came: none is waited for any more, so a
       // later turn with the same words is never taken for theirs.
       this.absorbed = [];
@@ -1631,6 +1657,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.followKeys = f.keys;
     this.restoredKeys = [];
     this.mergedKeys = []; this.adoptForm = ''; this.adoptKept.clear();
+    this.liveForm = ''; this.cmdName = ''; this.cmdKey = '';
+    // Its prompt row is read past (skipToPrompt), which says it is one of these messages.
+    this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false;
     this.typedKey = this.tieKey = f.keys[0];
     this.typedBy = 'follow';
     this.typedForm = '';
@@ -1757,7 +1786,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         try { row = JSON.parse(line); } catch { continue; }
         if (!row || row.type !== 'user' || row.isSidechain === true || row.isMeta === true) continue;
         const text = promptText(row.message?.content);
-        if (text && keys.includes(promptKey(text))) { this.at = at + start; return true; }
+        if (text && keys.includes(promptKey(text))) { this.at = at + start; this.lastPrompt = promptKey(text); return true; }
       }
       this.at = Math.max(seen, at + start);
       return false;
@@ -1876,13 +1905,19 @@ export class TuiBrain extends EventEmitter implements Brain {
     const over = (): void => { if (!this.recording) this.settleSpawns(false); this.turnSentAt = undefined; this.recording = false; this.lastUsedAt = Date.now(); this.permissions.clear(); if (!background) { this.stopBeat(); this.startIdle(); } };
     // How the turn ended, for the log: which path, how long it ran and how long its answer is, never the words.
     const ended = (how: string, answer: string): void => { this.emit('log', `tmux: turn ended by ${how} after ${Math.round((Date.now() - sentAt) / 1000)} s, answer ${answer.length} chars pane=${this.name}`); };
-    // Why an adopted turn's rows are not the chat's ('' when they are, or the turn is not adopted).
-    const unproven = (): string => !adopted ? '' : this.lastPrompt === undefined ? 'no typed prompt read'
+    // Why the turn's rows are not the chat's ('' when they are). ADR 0018: every turn read for the chat,
+    // not only one adopted after a restart: its last typed prompt row is one Angelia typed for this chat,
+    // and nobody else typed into it and no row nobody typed joined it that is not the chat's own work.
+    // A turn read in the background is read for nobody.
+    // Its slash command's row (not the text typed) is its own from the turn's first prompt row on (cmdKey).
+    const unproven = (): string => background ? '' : this.lastPrompt === undefined ? 'no typed prompt read'
       : this.lastPrompt === NOT_PROVEN ? 'a row nobody typed started or joined it (a peer, a task\'s end, a schedule, a cut, a kind not known)'
         : this.othersJoined ? 'someone else typed into it, or a row nobody typed (another session, a kind not known) joined it'
-          : this.ownKeys().has(this.lastPrompt) ? '' : 'its last typed prompt is not one Angelia typed for this chat';
+          : this.chatTyped(this.lastPrompt) ? '' : 'its last typed prompt is not one Angelia typed for this chat';
     let heldSaid = false;
-    const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${ADOPT_HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
+    const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${adopted ? ADOPT_HELD_LINE : HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
+    // A key the net of keptOnMiss proved this turn's (its prompt starts or ends with the message typed).
+    const kept = new Set<string>();
     if (!background) this.startBeat(gen);
     try {
       for (;;) {
@@ -1964,6 +1999,7 @@ export class TuiBrain extends EventEmitter implements Brain {
             if (this.keptOnMiss(m, sentAt, typed)) {
               // The prompt Claude Code ran starts or ends with the message typed, after this turn's Enter: the
               // turn is this message's, with something more in its prompt. Its answer goes to the chat.
+              kept.add(m.prompt_key);
               this.emit('log', `${KEY_KEPT_LINE} prompts=1 chars=${text.length} ${keys}: the turn's one typed prompt starts or ends with the typed message, so its answer is delivered pane=${this.name}`);
             } else {
               rmSync(this.markerPath, { force: true });
@@ -1979,10 +2015,11 @@ export class TuiBrain extends EventEmitter implements Brain {
         // of while they are (a restart): then the marker stays for whoever reads the pane next.
         if (deciding.size) yield* this.decide(deciding, (this.readMarker()?.at ?? 0) >= sentAt);
         if (gen !== this.gen) { this.recording = false; yield { kind: 'result', text: '', isError: true, reason: 'released' }; return; }
-        // An adopted turn's marker: judged by its own prompt (a later row may be the next turn's, read in
-        // the same poll), taken only when that is one of the chat's keys.
-        const done = this.takeMarker(sentAt, adopted ? (row) => {
+        // The marker: judged by its own prompt (a later row may be the next turn's, read in the same poll),
+        // taken only when that is one of the chat's keys (ADR 0018: every turn read for the chat).
+        const done = this.takeMarker(sentAt, !background ? (row) => {
           const o = originOf(row), own = this.ownKeys();
+          for (const k of kept) own.add(k);
           const why = typeof row.prompt_key !== 'string' ? 'its Stop marker names no prompt'
             : !own.has(row.prompt_key) ? 'its Stop marker\'s prompt is not one Angelia typed for this chat'
               : !o?.promptKeys || o.promptKeys.length !== o.prompts ? 'its Stop marker does not list every prompt typed into the turn'
@@ -1994,7 +2031,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         } : undefined);
         if (done === HELD) {
           over();
-          ended('a Stop marker not proven the chat\'s (adopted after a restart)', '');
+          ended(`a Stop marker not proven the chat's${adopted ? ' (adopted after a restart)' : ''}`, '');
           yield { kind: 'result', text: '', isError: false };
           return;
         }
@@ -2106,7 +2143,7 @@ export class TuiBrain extends EventEmitter implements Brain {
               yield { kind: 'result', text: apiFailed, isError: true, reason: apiErrorReason(apiFailed) };
               return;
             }
-            if (notOurs) hold(notOurs);
+            if (notOurs && pending !== null) hold(notOurs);
             const answer = notOurs ? '' : pending ?? '';
             ended(how, answer);
             // The Stop marker may still come (a failed read of the screen, a slow hook): then it is this
@@ -2337,11 +2374,18 @@ export class TuiBrain extends EventEmitter implements Brain {
       const said = kindOf(a.origin);
       const p = a.prompt;
       const text = typeof p === 'string' ? p : promptText(p);
-      if (said === 'task-notification') return; // a task's end joins the running turn: it goes on
+      // A task's end joins the running turn, which goes on: still the chat's only when each task it names
+      // is the chat's own work (joinedOurs, as the marker is held to it). The owner's task, or one not
+      // known here, makes what the model says from here on not provably the chat's.
+      if (said === 'task-notification') {
+        const ids = [...text.matchAll(/<tool-use-id>\s*([A-Za-z0-9_-]{1,100})\s*<\/tool-use-id>/g)].map((m) => m[1]);
+        if (!ids.length || this.workOf({ origin: 'notification', ids }) !== 'chat') this.othersJoined = true;
+        return;
+      }
       if ((said && said !== 'human') || (!said && (a.rowSource ?? row.rowSource) === 'recorded')) { this.lastPrompt = NOT_PROVEN; this.othersJoined = true; return; }
       this.lastPrompt = promptKey(text);
       // Queued into the running turn: one someone else typed marks it; one of the chat's clears nothing.
-      if (!this.ownKeys().has(this.lastPrompt)) this.othersJoined = true;
+      if (!this.chatTyped(this.lastPrompt)) this.othersJoined = true;
       return;
     }
     if (row.type !== 'user' || row.isCompactSummary === true || row.isVisibleInTranscriptOnly === true) return;
@@ -2359,21 +2403,26 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (!text.trim() && !blocks.length) return;
     if (said !== 'human' && (said || queued || WRAPPED_TAG.test(text) || row.rowSource === 'recorded')) { this.lastPrompt = NOT_PROVEN; return; }
     const key = promptKey(text);
+    // The turn's first prompt row, when the turn typed a slash command and this is that command's row:
+    // its own (Claude Code writes the command, not the text typed).
+    if (this.cmdName && this.lastPrompt === undefined && commandName(text, true) === this.cmdName) this.cmdKey = key;
     this.lastPrompt = key;
-    // The net of keptOnMiss for an adopted turn: the prompt starts or ends with the message the last
-    // daemon typed, and was written within KEPT_WINDOW_MS of its Enter.
+    // The net of keptOnMiss: the prompt starts or ends with the message typed (by this daemon, or by the
+    // last one for an adopted turn), and was written within KEPT_WINDOW_MS of its Enter.
     const at = Date.parse(String(row.timestamp ?? ''));
     const sentAt = this.turnSentAt;
+    const net = this.adoptForm || this.liveForm;
     // Not for a key that is the chat's already (nothing was missed: no line), nor after a cut.
-    if (this.adoptForm && !this.cutSeen && sentAt !== undefined && !Number.isNaN(at) && !this.ownKeys().has(key) && at >= sentAt - 1000 && at <= sentAt + KEPT_WINDOW_MS && !COMMAND_ROW_RE.test(text)) {
+    if (net && !this.cutSeen && sentAt !== undefined && !Number.isNaN(at) && !this.ownKeys().has(key) && at >= sentAt - 1000 && at <= sentAt + KEPT_WINDOW_MS && !COMMAND_ROW_RE.test(text)) {
       const form = promptForm(text);
-      if ((form.startsWith(this.adoptForm) || form.endsWith(this.adoptForm)) && !this.adoptKept.has(key)) {
+      if ((form.startsWith(net) || form.endsWith(net)) && !this.adoptKept.has(key)) {
         this.adoptKept.add(key);
-        this.emit('log', `${KEY_KEPT_LINE} adopted turn chars=${form.length} typed=${this.adoptForm.length}: its prompt starts or ends with the message typed before the restart pane=${this.name}`);
+        // A live turn's is logged where its marker is taken (keptOnMiss).
+        if (this.adoptForm) this.emit('log', `${KEY_KEPT_LINE} adopted turn chars=${form.length} typed=${this.adoptForm.length}: its prompt starts or ends with the message typed before the restart pane=${this.name}`);
       }
     }
     // A turn of the chat's begins here (its rows are read from here on), or someone else typed.
-    this.othersJoined = !this.ownKeys().has(key);
+    this.othersJoined = !this.chatTyped(key);
   }
 
   /** One row read: when it begins a turn, its offset and time go to turnStarts. A turn begins after a
@@ -2435,6 +2484,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (follower) {
       {
         ours();
+        for (const a of follower) this.followed.add(a.key);
+        if (this.followed.size > OURS_MAX) this.followed.clear();
         this.absorbed = this.absorbed.filter((a) => !follower.includes(a));
         // An unsure one answered here is not answered again when its own turn finds it taken late.
         for (const u of this.unsure.values()) if (follower.some((a) => a.turn === u.turn && a.key === u.key && a.at === u.at)) u.answered = true;
@@ -2703,7 +2754,7 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  it, and those of the last turn that Claude Code runs as this one (followAbsorbed). */
   private ownKeys(): Set<string> {
     const sentAt = this.turnSentAt;
-    return new Set([this.tieKey, ...this.followKeys, ...this.restoredKeys, ...this.mergedKeys, ...this.adoptKept, ...this.absorbed.filter((a) => a.turn === sentAt).map((a) => a.key)].filter(Boolean));
+    return new Set([this.tieKey, this.cmdKey, ...this.followKeys, ...this.restoredKeys, ...this.mergedKeys, ...this.adoptKept, ...this.absorbed.filter((a) => a.turn === sentAt).map((a) => a.key)].filter(Boolean));
   }
 
   /**
@@ -2750,6 +2801,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.adoptForm = typeof form === 'string' && form.length >= KEPT_MIN_CHARS && form.length <= TURN_FORM_MAX ? promptForm(form) : '';
     this.adoptKept.clear();
     this.cutSeen = false;
+    this.liveForm = ''; this.cmdName = ''; this.cmdKey = '';
   }
 
   /** Every key of the turn read now when Claude Code ran it for several messages (followAbsorbed), and
@@ -2775,6 +2827,13 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (this.up && this.turnSentAt === undefined && this.openTasks.size) this.readTranscript();
     for (const [id, at] of this.openTasks) if (Date.now() - at >= TEAMMATE_MAX_MS) this.openTasks.delete(id);
     return this.openTasks.size;
+  }
+
+  /** A prompt row's key is one Angelia typed for this chat: of the turn read now (ownKeys), or a message
+   *  of the chat's that Claude Code runs as a turn of its own (typedByUs). What the rows after it say is
+   *  the chat's (watch, unproven). */
+  private chatTyped(key: string): boolean {
+    return this.ownKeys().has(key) || this.typedByUs(key) || this.followed.has(key);
   }
 
   /** A typed prompt's key is one of the chat's own: the turn closed on the quiet path, or a message

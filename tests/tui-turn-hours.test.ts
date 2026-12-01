@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
+import { hookMarker, ROW } from './tui-stub.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-tui.sh');
@@ -19,7 +20,7 @@ test('a turn has no end time: past the hour it says so once in the chat, and sti
   const state = mkdtempSync(join(tmpdir(), 'angelia-tuihours-'));
   process.env.ANGELIA_TMUX_SOCKET = socket;
   process.env.ANGELIA_STATE_DIR = state;
-  const { TuiBrain } = await import('../src/brain/tui.js');
+  const { TuiBrain, promptKey } = await import('../src/brain/tui.js');
   t.after(() => { try { tmuxIn(socket)('kill-server'); } catch { /* already gone */ } });
 
   const cwd = mkdtempSync(join(tmpdir(), 'angelia-tuihours-cwd-'));
@@ -28,11 +29,17 @@ test('a turn has no end time: past the hour it says so once in the chat, and sti
   brain.start();
   assert.equal(await (brain as any).ready, null);
 
-  // A turn sent two and a half hours ago is still read, not failed.
+  // A turn sent two and a half hours ago is still read, not failed. This brain typed it (its key), and
+  // its rows are in a transcript of its own.
+  const b = brain as any;
+  b.transcript = join(cwd, 'transcript.jsonl');
+  writeFileSync(b.transcript, `${JSON.stringify(ROW.prompt('the long one'))}\n`);
+  b.tieKey = promptKey('the long one');
   brain.turnSentAt = Date.now() - 150 * 60_000;
   const fg = brain.follow();
   assert.deepEqual((await fg.next()).value, { kind: 'notice', text: 'Still working on this turn after 2 hours. /stop ends it.' });
-  writeFileSync(join(state, 'tui', brain.name, 'turn.json'), JSON.stringify({ text: 'done at last', at: Date.now() }));
+  writeFileSync(b.transcript, `${JSON.stringify(ROW.text('done at last'))}\n`, { flag: 'a' });
+  hookMarker(join(state, 'tui', brain.name, 'turn.json'), b.transcript, 'done at last');
   assert.deepEqual((await fg.next()).value, { kind: 'result', text: 'done at last', isError: false });
 });
 

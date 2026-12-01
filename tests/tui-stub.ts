@@ -40,6 +40,16 @@ const suggestionColours = idle.replace(/❯\s+Try "refactor <filepath>"/, '\x1b[
 // An old message in the box; once Ctrl-K Ctrl-U clear it, Claude Code draws its guess there.
 const draftGuess = idle.replace(/❯\s+Try "refactor <filepath>"/, '❯ an old message before a guess');
 
+/** The Stop marker as the real hook writes it at `marker` for the turn the transcript ends with: the
+ *  answer, and what started the turn and was typed into it (scripts/turn-origin.mjs). Since 0.4.16 a turn
+ *  read for the chat delivers only a marker that proves it the chat's (ADR 0018), as the hook's does. */
+export function hookMarker(marker: string, transcript: string, text: string): void {
+  execFileSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'Stop', transcript_path: transcript, session_id: 's', last_assistant_message: text }),
+    env: { ...process.env, ANGELIA_TUI_MARKER: marker },
+  });
+}
+
 /** Rows shaped as the readers in src/brain take them from a session's transcript. Content made up. */
 export const ROW = {
   /** A typed message, as Claude Code 2.1.329 marks it (`origin.kind: human`, measured live). */
@@ -103,7 +113,7 @@ export interface PaneStub {
   stop(lastMessage: string): void;
   rows(...rows: object[]): void;
   /** The Stop hook's file, as the hook writes it: `at` is now unless given. */
-  mark(m: { text: string; origin?: string; origin_why?: string; prompt_at?: number; prompt_key?: string; prompts?: number; origin_ids?: string[]; origin_teammates?: string[]; origin_idle?: boolean; at?: number; transcript_path?: string }): void;
+  mark(m: { text: string; origin?: string; origin_why?: string; prompt_at?: number; prompt_key?: string; prompts?: number; prompt_keys?: string[]; joins?: number; origin_ids?: string[]; origin_teammates?: string[]; origin_idle?: boolean; at?: number; transcript_path?: string }): void;
   /** What Angelia last typed into the pane, as it typed it. */
   typed: string;
   /** That, as the user row Claude Code writes for it. */

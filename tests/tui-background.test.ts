@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
+import { hookMarker, ROW } from './tui-stub.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-tui.sh');
@@ -17,7 +18,7 @@ test('a pane sent to the background: its dialog is seen once, nobody answers it,
   const state = mkdtempSync(join(tmpdir(), 'angelia-tuibg-'));
   process.env.ANGELIA_TMUX_SOCKET = socket;
   process.env.ANGELIA_STATE_DIR = state;
-  const { TuiBrain } = await import('../src/brain/tui.js');
+  const { TuiBrain, promptKey } = await import('../src/brain/tui.js');
   const tmux = (...a: string[]) => execFileSync('tmux', ['-L', socket, ...a], { encoding: 'utf8' }).trim();
   t.after(() => { try { tmux('kill-server'); } catch { /* already gone */ } });
 
@@ -28,9 +29,15 @@ test('a pane sent to the background: its dialog is seen once, nobody answers it,
   brain.start();
   assert.equal(await (brain as any).ready, null);
   const dialog = () => tmux('respawn-pane', '-k', '-t', brain.name, 'env', 'FAKE_TUI_FRAME=pane-permission.txt', FAKE);
-  const marker = (text: string) => writeFileSync(join(state, 'tui', brain.name, 'turn.json'), JSON.stringify({ text, at: Date.now() }));
+  // The turn's rows in a transcript of its own, and the real hook's marker for them.
+  const b = brain as any;
+  b.transcript = join(cwd, 'transcript.jsonl');
+  writeFileSync(b.transcript, `${JSON.stringify(ROW.prompt('run the check'))}\n`);
+  const marker = (text: string) => { writeFileSync(b.transcript, `${JSON.stringify(ROW.text(text))}\n`, { flag: 'a' }); hookMarker(join(state, 'tui', brain.name, 'turn.json'), b.transcript, text); };
 
-  // A turn is running when the handoff comes: the pane is let go of, and read in the background.
+  // A turn is running when the handoff comes: the pane is let go of, and read in the background. This
+  // brain typed it: its key ties the turn to the chat (ADR 0018).
+  b.tieKey = promptKey('run the check');
   brain.turnSentAt = Date.now() - 1000;
   await brain.release();
   dialog();

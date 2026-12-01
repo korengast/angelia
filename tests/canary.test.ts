@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { parseCommand } from '../src/core/commands.js';
 import { tmp } from './tmp.js';
-import { drawnPaste, idleWith } from './tui-stub.js';
+import { drawnPaste, hookMarker, idleWith } from './tui-stub.js';
 // @ts-expect-error: a plain script, no types
-import { requestOrigin, turnOrigin } from '../scripts/turn-origin.mjs';
+import { requestOrigin } from '../scripts/turn-origin.mjs';
 
 // Own state dir before tui.js reads it at import, so nothing here can touch a live Angelia.
 const ownState = process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-canary-test-'));
@@ -82,7 +82,8 @@ async function rigWith(t: { after(fn: () => unknown): void }, fault: Fault = {})
   t.after(() => { for (const x of timers) clearTimeout(x); });
   const later = (ms: number, fn: () => void) => { timers.push(setTimeout(fn, ms)); };
   const rows = (...r: object[]) => appendFileSync(b.transcript, jsonl(r));
-  const stop = (text: string) => { writeFileSync(join(b.dir, 'turn.json'), JSON.stringify({ text, at: Date.now() })); screen = 'idle'; };
+  // The real Stop hook writes the marker, with what started the turn (the reader holds it to its keys).
+  const stop = (text: string) => { hookMarker(join(b.dir, 'turn.json'), b.transcript, text); screen = 'idle'; };
   /** Claude Code's PermissionRequest hook, as scripts/tui-permission-hook.mjs does it: the request in
    *  the pane's own folder, with what started the turn, then a wait for the answer written beside it. */
   const ask = (command: string, then: (allow: boolean) => void) => {
@@ -104,7 +105,7 @@ async function rigWith(t: { after(fn: () => unknown): void }, fault: Fault = {})
         // As 2.1.330 writes a paste of several lines (measured live), or in a wrapper the hook does not know.
         const row = fault.pasteNewWrapper ? `<paste-v2 n="1">\n${pasted}\n</paste-v2>` : `<pasted_content id="3f0a">\n${pasted}\n</pasted_content id="3f0a">\n`;
         rows(R.prompt(row), R.text('pasted'));
-        writeFileSync(join(b.dir, 'turn.json'), JSON.stringify({ text: 'pasted', at: Date.now(), ...turnOrigin(jsonl([R.prompt(row), R.text('pasted')])) }));
+        hookMarker(join(b.dir, 'turn.json'), b.transcript, 'pasted');
         screen = 'idle';
       });
     } else if (pasted.includes('pong')) {

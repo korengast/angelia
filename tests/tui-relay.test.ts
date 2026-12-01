@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
+import { hookMarker } from './tui-stub.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-tui.sh');
@@ -62,7 +63,7 @@ test('a turn read from the chat: the hook\'s request is relayed whole, the answe
   assert.equal(tmux('capture-pane', '-p', '-t', brain.name), screen, 'no key reached the pane');
   assert.equal(brain.pendingPermissionCount, 0);
 
-  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'done', at: Date.now() }));
+  hookMarker(join(dir, 'turn.json'), transcript, 'done');
   assert.deepEqual((await fg.next()).value, { kind: 'result', text: 'done', isError: false });
   // The turn is over: the reader between turns beats instead (`idle`), so a turn the agent starts by
   // itself still reaches the chat; the hook then says what started the turn that asks (tui-between.test.ts).
@@ -136,6 +137,6 @@ test('a request answered in the pane or the Claude app is reported, with its out
   assert.deepEqual((await fg.next()).value, { kind: 'permission-answered', id: yes.id, allow: true });
   assert.ok(Date.now() - started >= 2500, 'a call with no result yet is given time to show a refusal');
 
-  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'done', at: Date.now() }));
+  hookMarker(join(dir, 'turn.json'), transcript, 'done');
   assert.deepEqual((await fg.next()).value, { kind: 'result', text: 'done', isError: false });
 });
