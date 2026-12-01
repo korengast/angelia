@@ -60,7 +60,7 @@ never reached a prompt. The chat line carries the same reason.
 
 **The daemon itself down.** `angelia service install` sets up a watchdog beside the service that
 runs `angelia watchdog` every 5 minutes. Down 10 minutes (`defaults.daemon_down_alert_minutes`) with
-the service loaded, it tells you once by Telegram (a direct chat with an owner in the table), else on
+the service installed, it tells you once by Telegram (a direct chat with an owner in the table), else on
 the Mac's screen, and once when it runs again; `daemon.log` gets `watchdog:` lines. Run `angelia
 watchdog` by hand to see what it sees. WhatsApp cannot carry this line: only the daemon holds that link.
 

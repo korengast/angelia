@@ -167,8 +167,12 @@ export async function serviceCommand(argv: string[]): Promise<void> {
         if (advice) console.log(advice);
       }
       // By default beside the service: the one check that can tell the owner the daemon itself is down.
-      try { console.log(installWatchdog(svc.name, prog)); }
-      catch (e) { console.log(`watchdog: not installed (${(e as Error).message}); the service runs without it`); }
+      // Not with daemon_down_alert_minutes: 0, which turns the alert off.
+      if (!cfg.defaults.daemon_down_alert_minutes) { removeWatchdog(svc.name); console.log('watchdog: not installed (defaults.daemon_down_alert_minutes is 0)'); }
+      else {
+        try { console.log(installWatchdog(svc.name, prog)); }
+        catch (e) { console.log(`watchdog: not installed (${(e as Error).message}); the service runs without it`); }
+      }
       break;
     }
     case 'uninstall': {

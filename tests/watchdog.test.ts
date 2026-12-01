@@ -148,3 +148,22 @@ test('the timer files: launchd every 5 minutes running angelia watchdog; systemd
   assert.equal(watchdogExists('systemd', i.home), false);
   rmSync(i.home, { recursive: true, force: true });
 });
+
+test('the instance\'s own owner comes first; a route\'s owner after', () => {
+  const cfg = Config.parse({
+    telegram: { token_env: 'TG_TOKEN' }, onboard: { owners: ['7'] },
+    profiles: { a: { cwd: tmp() } },
+    routes: [{ platform: 'telegram', chat: '42', profile: 'a', owners: ['42'] }, { platform: 'telegram', chat: '7', profile: 'a' }],
+  });
+  assert.equal(telegramOwnerChat(cfg), '7');
+  const noOnboard = Config.parse({ telegram: { token_env: 'TG_TOKEN' }, profiles: { a: { cwd: tmp() } }, routes: [{ platform: 'telegram', chat: '42', profile: 'a', owners: ['42'] }] });
+  assert.equal(telegramOwnerChat(noOnboard), '42');
+});
+
+test('Linux: a unit stopped cleanly is a stop on purpose; a failed or restarting one is down', async () => {
+  const { cleanlyStopped } = await import('../src/daemon/watchdog-cli.js');
+  assert.equal(cleanlyStopped('ActiveState=inactive\nResult=success\n'), true);
+  assert.equal(cleanlyStopped('ActiveState=failed\nResult=exit-code\n'), false);
+  assert.equal(cleanlyStopped('ActiveState=activating\nResult=exit-code\n'), false);
+  assert.equal(cleanlyStopped('ActiveState=active\nResult=success\n'), false);
+});

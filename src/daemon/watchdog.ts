@@ -15,8 +15,8 @@ import { exec } from './launchd.js';
  * check, which runs outside the daemon every WATCH_EVERY_S seconds (a second LaunchAgent on macOS, a
  * systemd user timer on Linux) and runs no model: `angelia watchdog`.
  *
- * Down means: the service is installed and loaded for this instance (an uninstalled or booted-out
- * service is a stop on purpose, never an alert), and either no daemon process is running or its API
+ * Down means: the service is installed for this instance (its file on disk; an uninstalled service is
+ * a stop on purpose, never an alert; on Linux a unit stopped cleanly is too), and either no daemon process is running or its API
  * socket gives no answer within API_WAIT_MS. Down for `defaults.daemon_down_alert_minutes` (default
  * 10; 0 never): the owner is told once, and once more when it runs again.
  *
@@ -48,12 +48,10 @@ export function upText(ms: number, host = hostname()): string {
 /** A direct Telegram chat with an owner, from the table alone (Orchestrator.ownerChat reads the same
  *  routes, and its session map too, which this process does not have). */
 export function telegramOwnerChat(cfg: Config): string | undefined {
-  for (const r of cfg.routes) {
-    const chat = String(r.chat);
-    if (r.platform !== 'telegram' || r.thread !== undefined || isGroupChat('telegram', chat)) continue;
-    if ([...(cfg.onboard?.owners ?? []), ...r.owners].map(String).includes(chat)) return chat;
-  }
-  return undefined;
+  const dms = cfg.routes.filter((r) => r.platform === 'telegram' && r.thread === undefined && !isGroupChat('telegram', String(r.chat))).map((r) => ({ chat: String(r.chat), owners: r.owners.map(String) }));
+  // The instance's own owners first (onboard.owners): the person who runs it. Then a route's owner.
+  const instance = (cfg.onboard?.owners ?? []).map(String);
+  return dms.find((d) => instance.includes(d.chat))?.chat ?? dms.find((d) => d.owners.includes(d.chat))?.chat;
 }
 
 /** One line to the owner: Telegram when the table has a way there, else the Mac's screen. */

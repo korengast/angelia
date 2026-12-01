@@ -384,7 +384,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   // second `angelia service install`. Only a daemon the service started, and only when there is none.
   if (backend()?.startedByService()) {
     const svc = backend()!, prog = readService();
-    if (prog && !watchdogExists(svc.name)) {
+    if (prog && cfg.defaults.daemon_down_alert_minutes && !watchdogExists(svc.name)) {
       try { logLine(installWatchdog(svc.name, { node: prog.node, entry: prog.entry, stateDir: STATE_DIR, path: process.env.PATH ?? '', home: homedir() })); }
       catch (e) { logLine(`watchdog: not installed: ${(e as Error).message}`); }
     }
