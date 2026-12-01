@@ -298,6 +298,8 @@ export class Orchestrator {
   private peerSends = new Map<string, number[]>();
   /** The restarts each adopted turn's message was carried through so far (cut-turns.ts, MAX_RECOVERIES). */
   private recovered = new WeakMap<Inbound, number>();
+  /** Chats whose turn waits to be tried again after an API error: at a stop, cut, never adopted. */
+  private retryWaiting = new Set<string>();
   /** Messages in a row between two chats with no person writing in either, by the pair (peerPair); `told`:
    *  the chat whose agent was refused at the limit heard so (defaults.peer_in_a_row). */
   private peerRow = new Map<string, { n: number; told: boolean }>();
@@ -1513,7 +1515,10 @@ export class Orchestrator {
         return result.reason ?? 'not delivered';
       }
       const tries = o.apiRetries ?? 0, waits = this.apiRetryWaits();
-      if (tries < waits.length && retryableApiError(result?.reason)) {
+      // A lost login gets one short try (a token refresh answers it), then the line on what to do:
+      // the longer waits only keep the chat waiting for something a person must fix.
+      const lost = isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '');
+      if (tries < (lost ? Math.min(1, waits.length) : waits.length) && retryableApiError(result?.reason)) {
         // The CLI wrote a failed API call as its answer (not logged in, a 5xx): never post it as the
         // agent's words. Only one a wait may answer is tried again (retryableApiError).
         // Again in the same session after each wait of the ladder (1, 5, 15 minutes by default), which a
@@ -1526,9 +1531,13 @@ export class Orchestrator {
         // The first wait is short and quiet; before a longer one the chat hears what happens, once.
         if (tries === 1) await this.told(i, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1))).catch(() => {});
         // Looked at each second: /stop, /new or a shutdown in a 15-minute wait must not hold the chat's queue.
-        for (const until = Date.now() + wait; Date.now() < until && (this.era.get(key) ?? 0) === era && !this.stopping;) {
-          await new Promise((r) => setTimeout(r, Math.min(1000, until - Date.now())));
-        }
+        // A stop meanwhile puts the chat on the cut list (cutTurns), so the next daemon tells it to send again.
+        this.retryWaiting.add(key);
+        try {
+          for (const until = Date.now() + wait; Date.now() < until && (this.era.get(key) ?? 0) === era && !this.stopping;) {
+            await new Promise((r) => setTimeout(r, Math.min(1000, until - Date.now())));
+          }
+        } finally { this.retryWaiting.delete(key); }
         // /stop or /new in the wait: the chat moved on, and the turn is not typed again. Nor at a shutdown.
         if ((this.era.get(key) ?? 0) !== era || this.stopping) { this.log(`api retry dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'stopped by the user'}`); return 'stopped'; }
         // A message for the model gets one fixed line in front: check what the try before did, then go on.
@@ -2816,6 +2825,9 @@ export class Orchestrator {
     const adopt: AdoptTurn[] = [];
     for (const [key, inbound] of told) {
       const b = this.brains.get(key), row = this.map.getActive(key);
+      // Waiting to try again after an API error: nothing runs in the pane to follow. Cut: the next daemon
+      // tells the chat to send the message again.
+      if (this.retryWaiting.has(key)) { this.log(`shutdown: a turn waiting to be tried again after an API error is cut key=${key}`); continue; }
       if (!(b?.alive && b.follow && b.adopt && b.release && b.turnSentAt !== undefined && row && this.cfg.profiles[this.profileName(key) ?? '']?.tui)) continue;
       const all = this.queue.heldTags(key).length + this.queue.waitingTags(key).length;
       const waiting = waitingOf(key);
