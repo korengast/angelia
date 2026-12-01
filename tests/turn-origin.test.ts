@@ -261,7 +261,7 @@ const stop = (s: { transcript: string; marker: string }, last: string) => {
 test('the Stop hook writes what started the turn into its marker, whole', () => {
   const typed = session([R.typed('hello', 5), R.text('Hi.')]);
   const a = stop(typed, 'Hi.');
-  assert.deepEqual({ ...a, at: 0 }, { text: 'Hi.', transcript_path: typed.transcript, session_id: 's1', at: 0, origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 5000, ...typedOne('hello'), joins: 0 });
+  assert.deepEqual({ ...a, at: 0 }, { text: 'Hi.', transcript_path: typed.transcript, session_id: 's1', at: 0, origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 5000, ...typedOne('hello'), prompt_keys: [promptKey('hello')], joins: 0 });
   assert.ok(Math.abs(a.at - Date.now()) < 10_000);
   assert.equal(existsSync(`${typed.marker}.tmp`), false, 'written beside the marker and moved into place');
 
@@ -323,19 +323,21 @@ test('a person who types "Stop hook feedback:" typed a prompt: only a row with n
   assert.equal(origin(R.typed('שלום', 3), R.text('Hello.'), R.feedback(), R.text('שלום.')).prompt_at, T0 + 3000);
 });
 
-test('a local slash command typed while a turn runs (/cost) is no prompt of that turn', () => {
+test('a slash command typed while a turn runs counts as a typed prompt of it, a local one (/cost) too', () => {
   const o = origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.'));
-  assert.equal(o.prompt_key, promptKey('the chat message'));
-  assert.equal(o.prompts, 1);
-  // One that makes a prompt (a skill's text follows as a meta row) still counts.
-  assert.equal(origin(R.typed('x', 1), R.call('t1'), R.result('t1'), R.command('/review', 5), R.meta('skill text'), R.text('Reviewed.')).prompt_key, promptKey('<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args></command-args>'));
+  assert.equal(o.prompt_key, promptKey('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'));
+  assert.equal(o.prompts, 2);
 });
 
 test('turnJoins: what joined a typed turn that nobody typed, as the Stop marker writes it', () => {
   const peer = { type: 'attachment', timestamp: iso(5), attachment: { type: 'queued_command', prompt: '<cross-session-message from="o">x</cross-session-message>', origin: { kind: 'peer' } } };
-  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.text('X.')])), { joins: 0 });
-  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), peer, R.text('X.')])), { joins: 1, joined: [{ kind: 'other' }] });
-  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.note(9), R.text('X.')])), { joins: 1, joined: [{ kind: 'notification', ids: ['toolu_1'] }] });
+  const k = [promptKey('x')];
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.text('X.')])), { prompt_keys: k, joins: 0 });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), peer, R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'other' }] });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.note(9), R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'notification', ids: ['toolu_1'] }] });
+  // Every prompt typed into the turn, a queued one too.
+  const queued = { type: 'attachment', timestamp: iso(5), attachment: { type: 'queued_command', prompt: 'y', origin: { kind: 'human' } } };
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), queued, R.text('X.')])).prompt_keys, [promptKey('x'), promptKey('y')]);
 });
 
 test('the Stop hook writes what joined a typed turn into the marker', () => {
@@ -347,5 +349,6 @@ test('the Stop hook writes what joined a typed turn into the marker', () => {
   const m = JSON.parse(readFileSync(marker, 'utf8'));
   assert.equal(m.origin, 'prompt');
   assert.equal(m.joins, 1);
+  assert.deepEqual(m.prompt_keys, [promptKey('x')]);
   assert.deepEqual(m.joined, [{ kind: 'notification', ids: ['toolu_1'] }]);
 });

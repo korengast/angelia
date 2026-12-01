@@ -175,15 +175,11 @@ export function turnStarters(raw) {
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
-  /** A slash command typed while a turn runs (its starter's index), until the next row: when the CLI
-   *  answers it itself (a local command such as /cost), it started nothing and is taken out again. */
-  let openCommand = -1;
   /** One row that may start a turn, pushed where the turn stands. */
   const push = (starter, command = false) => {
     const closed = state === 'none' || state === 'said' || state === 'error';
     if (closed) starters = [];
     starters.push(starter);
-    openCommand = command && !closed ? starters.length - 1 : -1;
     // A command typed while a turn runs does not close it.
     state = command && closed ? 'command' : command ? state : 'open';
   };
@@ -253,13 +249,8 @@ export function turnStarters(raw) {
     // A refusal with no such row after it is a "No" with words for the model (or a tool's error that
     // reads like one, which a model can shape): the turn goes on, and what started it still did.
     if (results.length) { state = 'open'; continue; }
-    // The CLI answered a slash command itself: that was no turn, nor a prompt of the turn it was typed in.
-    if (LOCAL_ROW.test(text)) {
-      if (state === 'command') { state = 'none'; starters = []; }
-      else if (openCommand >= 0 && openCommand < starters.length) starters.splice(openCommand, 1);
-      openCommand = -1;
-      continue;
-    }
+    // The CLI answered a slash command itself: that was no turn.
+    if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } continue; }
     // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
     // person who types those words typed a prompt.
     if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
@@ -321,13 +312,16 @@ export function turnOrigin(raw) {
  * What the permission hook writes with a request (scripts/tui-permission-hook.mjs): turnOrigin's
  * fixed words, keys, ids, names, time and counts, never the conversation.
  */
-/** For a turn a prompt was typed into (`origin: prompt`): `joins` (how many) and `joined` (the last
- *  IDS_MAX) of the rows nobody typed that joined it, each its kind (`notification`, `scheduled`,
- *  `other`) and the task ids or teammates it names. The Stop hook writes them too: the daemon delivers
- *  a turn it adopted after a restart only when nothing but its own work joined it. */
+/** For a turn a prompt was typed into (`origin: prompt`): `prompt_keys` (the keys of its typed prompts,
+ *  the last IDS_MAX), and `joins` (how many) and `joined` (the last IDS_MAX) of the rows nobody typed that
+ *  joined it, each its kind (`notification`, `scheduled`, `other`) and the task ids or teammates it
+ *  names. The Stop hook writes them too: the daemon delivers a turn it adopted after a restart only
+ *  when every prompt typed into it is the chat's and nothing but its own work joined it. */
 export function turnJoins(raw) {
-  const joined = turnStarters(raw).filter((s) => s.kind !== 'prompt');
+  const starters = turnStarters(raw);
+  const joined = starters.filter((s) => s.kind !== 'prompt');
   return {
+    prompt_keys: starters.filter((s) => s.kind === 'prompt').slice(-IDS_MAX).map((s) => s.key),
     joins: joined.length,
     ...(joined.length ? { joined: joined.slice(-IDS_MAX).map((s) => ({
       kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind,
