@@ -35,6 +35,12 @@ shared transcript.
    row, read by Angelia, is proven. Before such a row is read, a Stop marker not keyed as the chat's is
    the end of a turn that began before Angelia's Enter: it is dropped, and the turn waits for its own.
    A background task or teammate started at a row where the turn is not proven is not the chat's work.
+   Inside the turn, the end of the chat's own task and a message of the chat's own open teammate keep
+   it going. A row nobody typed that begins a new turn after the chat's proven turn closed ends that
+   turn as it stood: its text read before stays its answer (the quiet path delivers it), and nothing
+   after is its. Text proven the chat's and read before a row that marks the turn stays a progress line
+   even when the poll ends held. A slash command's row is the turn's own even under another name (a
+   plugin's skill) when it is the turn's first command row, written from its Enter on.
    Proof is judged at each row: text
    read before the row that proves the turn (a turn that began before Angelia's Enter, read in the
    same poll) is dropped, and the chat's message queued into a turn whose own prompt row was not read
@@ -48,8 +54,12 @@ shared transcript.
    both are proven by the key of what Angelia typed.
 2. **A woken turn's words are never sent.** A turn Claude Code started by itself returns `waiting`
    (no text) from the reader between turns, whatever ties it. The agent posts its own result with
-   `angelia send "$ANGELIA_SESSION_KEY" "<result>"`. Every tmux pane launches with that rule after
-   the self prompt (`TUI_WOKEN_NOTE`, src/brain/tui.ts), and `angelia guide routing` says it too.
+   `angelia send "$ANGELIA_SESSION_KEY" "<result>"`, but only when a chat message started that work:
+   one whose first line is Angelia's envelope (`[whatsapp group …]`, `[telegram dm …]`). Work a prompt
+   with no envelope started (typed in the Claude app or the pane), a desk-app turn, or a scheduled
+   prompt the owner made is the owner's, and is never posted to the chat; when unsure, the agent does
+   not post. Every tmux pane launches with that rule after the self prompt (`TUI_WOKEN_NOTE`,
+   src/brain/tui.ts), and `angelia guide routing` says it too.
 3. **One line with no content when the agent posted nothing.** When a woken turn that is tied to the
    chat's own work ends with an answer (not empty, not `[SILENT]`, not an error or a usage limit, not
    only a teammate's idle note), and the chat's own agent did not post to the chat since that turn
@@ -57,8 +67,11 @@ shared transcript.
    script's labelled post does not count), the chat hears `WOKEN_LINE`:
    "Background work ended; the agent's answer is in the session (the Claude app), not posted here."
    At most once in 30 minutes per chat, counted from a line that went out; `woken_line: false` on the
-   profile turns it off. While a turn of the chat's starts or runs, the line waits for that turn's end,
-   and goes then only if the agent posted nothing since the woken turn began. The pane belongs to one chat (its
+   profile turns it off. While a turn of the chat's starts or runs, the line waits for that turn's end;
+   when that turn answered, the line is dropped (the answer came after the woken turn, in the same
+   session), and it goes only when that turn gave no answer and the agent posted nothing.
+   A late answer of a turn the chat was told gave no answer is dropped once a newer message of the chat
+   is queued or running. The late and follower answers hold to every prompt the hook lists. The pane belongs to one chat (its
    `ANGELIA_SESSION_KEY` is pinned at launch), so the line goes to that chat; a turn not tied to the
    chat's work (the owner's task, a scheduled prompt, a turn the hook cannot place) gives no line.
 4. **A local command proves nothing either way.** A slash command typed into a running turn that the
@@ -68,7 +81,8 @@ shared transcript.
 5. **The chat's own work goes through a restart.** Every release of a pane (a shutdown, the idle
    reap, a handoff) and every turn's end writes the chat's own task ids to `own-work.json` in the pane's state folder (0600,
    written aside and renamed, never through a link, at most 128 KB read back), and the next brain of
-   that session reads it; `stop` removes it. A teammate's name is not kept that way (anyone can spawn
+   that session reads it; `stop` removes it. An adopted turn is read for the chat from its first
+   read, so a task it started in the restart gap is the chat's too. A teammate's name is not kept that way (anyone can spawn
    one of the same name while nobody reads the pane); an adopted turn carries the teammates too, in
    `adopt-turns.json` (`work`), each with the id of its spawn, taken back only while the transcript
    shows that very spawn open. The task ids are in place before an adopted turn's rows are read again,
