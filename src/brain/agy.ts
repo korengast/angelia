@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readd
 import { randomBytes } from 'node:crypto';
 import { open, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readPlainText } from '../core/paths.js';
 import type { Profile } from '../instance/config/schema.js';
 import type { ToolRequest } from '../core/permission-rules.js';
@@ -67,14 +67,17 @@ const refreshOf = (text: string | undefined): string | undefined => { try { retu
  * is kept. True when the file is there afterwards.
  */
 export function agySeedLogin(geminiDir: string, read: () => string | undefined = keychainAgyLogin): boolean {
-  const dest = join(geminiDir, AGY_TOKEN);
-  // The folder is the agent's to write in: a link planted at the folder would carry the owner's
-  // sign-in, or the daemon's write, somewhere else; it is not followed (fails closed).
-  if (isLink(dirname(dest))) return false;
+  // The folder is the agent's to write in: a link planted at it, or at the gemini dir, would carry the
+  // owner's sign-in, or the daemon's write, somewhere else. It is looked at first, as a plain folder,
+  // and every step below runs only while it is still that folder (review L2 of agy-carry).
+  const d = agyPlainSubdir(geminiDir, 'antigravity-cli');
+  if ('problem' in d) return false;
+  const name = basename(AGY_TOKEN), dest = join(d.dir, name);
   // A link, a named pipe or a folder planted at the file itself is removed, then the file is seeded
   // (review 3, L4): left there, it would keep the sign-in out for good. A folder with files in it stays,
   // and the seed fails.
   try {
+    if (!sameDir(d.dir, d.st)) return false;
     const st = lstatSync(dest);
     if (st.isDirectory()) rmdirSync(dest);
     else if (!st.isFile()) unlinkSync(dest);
@@ -85,13 +88,13 @@ export function agySeedLogin(geminiDir: string, read: () => string | undefined =
   const login = read();
   const fresh = login && refreshOf(login);
   if (fresh && fresh !== refreshOf(have)) {
-    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
-    if (isLink(dirname(dest))) return false;
-    const tmp = `${dest}.${randomBytes(8).toString('hex')}.tmp`;
-    if (!createOnly(tmp, login, 0o600)) return false;
+    const tmpName = `${name}.${randomBytes(8).toString('hex')}.tmp`, tmp = join(d.dir, tmpName);
+    const made = createIn(d, tmpName, login, 0o600);
+    if (made === 'moved') { try { unlinkSync(tmp); } catch { /* gone */ } return false; }
+    if (made !== 'made') return false;
     // rename replaces a link, never writes through one; checked again so a link planted meanwhile is
-    // refused, not replaced silently.
-    if (isLink(dest)) { try { unlinkSync(tmp); } catch { /* gone */ } return false; }
+    // refused, not replaced silently, and the folder must still be the one checked.
+    if (isLink(dest) || !sameDir(d.dir, d.st)) { try { unlinkSync(tmp); } catch { /* gone */ } return false; }
     renameSync(tmp, dest);
     return true;
   }
@@ -112,16 +115,20 @@ export function createOnly(path: string, text: string, mode: number): boolean {
 /** A folder in the gemini dir as the daemon checked it: its path and its device and inode. */
 export interface PlainDir { dir: string; st: Stats }
 
-/** `<geminiDir>/<sub>`, made when missing (the gemini dir too), as a plain folder: undefined when the
- *  gemini dir or the folder is a link or not a folder (review L3). Nothing is made through a link. */
-export function agyPlainSubdir(geminiDir: string, sub: string): PlainDir | undefined {
-  if (!lstatOf(geminiDir)) { try { mkdirSync(geminiDir, { recursive: true, mode: 0o700 }); } catch { return undefined; } }
-  if (!lstatOf(geminiDir)?.isDirectory()) return undefined;
+/** `<geminiDir>/<sub>`, made when missing (the gemini dir too), as a plain folder, or the problem that
+ *  stops the start: the gemini dir or the folder a link or not a folder (review L3), or a folder that
+ *  cannot be made (EACCES, ENOSPC: review L3 of agy-carry). Nothing is made through a link. */
+export function agyPlainSubdir(geminiDir: string, sub: string): PlainDir | { problem: string } {
+  const link = (p: string) => ({ problem: `${p}: a link or not a folder; agy's settings live in its own plain folder, and Angelia follows no link there; remove it` });
+  const failed = (p: string, e: unknown) => ({ problem: `${p}: the daemon cannot make agy's folder there (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}); make it writable to you, or free space` });
+  if (!lstatOf(geminiDir)) { try { mkdirSync(geminiDir, { recursive: true, mode: 0o700 }); } catch (e) { return failed(geminiDir, e); } }
+  if (!lstatOf(geminiDir)?.isDirectory()) return link(geminiDir);
   const dir = join(geminiDir, sub);
-  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return undefined; }
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return failed(dir, e); }
   const st = lstatOf(dir);
+  if (!st?.isDirectory()) return link(dir);
   // A gemini dir swapped for a link meanwhile is caught here too: the folder is then reached through it.
-  return st?.isDirectory() && lstatOf(geminiDir)?.isDirectory() ? { dir, st } : undefined;
+  return lstatOf(geminiDir)?.isDirectory() ? { dir, st } : link(geminiDir);
 }
 
 const lstatOf = (p: string): Stats | undefined => { try { return lstatSync(p); } catch { return undefined; } };
@@ -319,7 +326,9 @@ export class AgyBrain extends AcpBrain {
       // antigravity-cli/ the daemon writes nothing, and the launch check below refuses the start.
       const config = agyPlainSubdir(this.geminiDir, 'config');
       const cli = agyPlainSubdir(this.geminiDir, 'antigravity-cli');
-      if (config && cli) {
+      const bad = [config, cli].flatMap((x) => ('problem' in x ? [x.problem] : []));
+      if (bad.length) throw new Error(`agy not started: ${[...new Set(bad)].join('; ')}`);
+      if (!('problem' in config)) {
         // Created only where nothing is, a dangling link included; never through a link. The empty
         // `.migrated` marker too (review L5): agy cannot make it in the closed config/, so its one-time
         // migration (from antigravity-cli/ into config/) ran on every sandboxed start and failed at the

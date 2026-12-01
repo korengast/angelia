@@ -2,7 +2,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { lstatSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { AgyBrain, AGY_LOST_SUBAGENT_LINE, AGY_PTY, AGY_TOKEN, agyGate, agyPlainSubdir, createIn, agySeedLogin, agyMcpName, agyMode, agyPolicy, agySandboxProfile, mcpDenied } from '../src/brain/agy.js';
@@ -508,8 +508,8 @@ test('agy (review L3): before a sandboxed start the daemon writes nothing throug
 
 test('agy (review L3): createIn writes only into the folder that was checked', () => {
   const g = scratch();
-  const d = agyPlainSubdir(g, 'config')!;
-  assert.ok(d);
+  const d = agyPlainSubdir(g, 'config');
+  assert.ok(!('problem' in d));
   assert.equal(createIn(d, 'a.json', 'x', 0o600), 'made');
   assert.equal(createIn(d, 'a.json', 'y', 0o600), 'there', 'never over a file');
   assert.equal(readFileSync(join(g, 'config', 'a.json'), 'utf8'), 'x');
@@ -519,7 +519,8 @@ test('agy (review L3): createIn writes only into the folder that was checked', (
   symlinkSync(other, join(g, 'config'));
   assert.equal(createIn(d, 'b.json', 'x', 0o600), 'there');
   assert.equal(existsSync(join(other, 'b.json')), false);
-  assert.equal(agyPlainSubdir(g, 'config'), undefined, 'a link is not a plain folder');
+  const l = agyPlainSubdir(g, 'config');
+  assert.ok('problem' in l && /config: a link or not a folder/.test(l.problem), 'a link is not a plain folder');
 });
 
 test('agy (review L5): a sandboxed start makes agy\'s empty .migrated marker, so agy\'s one-time migration stops running every start; a link there is not followed and refuses', () => {
@@ -535,4 +536,30 @@ test('agy (review L5): a sandboxed start makes agy\'s empty .migrated marker, so
   const c = new AgyBrain(p, { id: 's', started: false }, { bin: FAKE_AGY, geminiDir: g2, stateDir: scratch() });
   assert.throws(() => (c as any).beforeSpawn(), /\.migrated: agy may load it/);
   assert.equal(existsSync(target), false, 'nothing written through the link');
+});
+
+test('agy (review L3 of agy-carry): a folder the daemon cannot make refuses the start with a line, never a silent start', { skip: process.getuid?.() === 0 && 'root writes anywhere' }, (t) => {
+  const root = scratch(), g = join(root, 'g');
+  mkdirSync(g); chmodSync(g, 0o500);
+  t.after(() => chmodSync(g, 0o700));
+  const r = agyPlainSubdir(g, 'config');
+  assert.ok('problem' in r && r.problem.startsWith(`${join(g, 'config')}: the daemon cannot make agy's folder there (EACCES)`), JSON.stringify(r));
+  const p = { cwd: ws(), add_dirs: [], unsafe_ok: false, shell: false, shell_timeout_seconds: 60, chrome: false, backend: 'agy', permission_mode: 'default', sandbox: true } as unknown as Profile;
+  const b = new AgyBrain(p, { id: 's', started: false }, { bin: FAKE_AGY, geminiDir: g, stateDir: scratch() });
+  assert.throws(() => (b as any).beforeSpawn(), /^Error: agy not started: .*cannot make agy's folder there \(EACCES\)/);
+});
+
+test('agy (review L2 of agy-carry): the sign-in copy goes only into a plain antigravity-cli/ in a plain gemini dir; through a link nothing is written', () => {
+  const read = () => JSON.stringify({ token: { refresh_token: 'r1' } });
+  for (const at of ['antigravity-cli', '.']) {
+    const root = scratch(), elsewhere = join(root, 'elsewhere'), g = join(root, 'g');
+    mkdirSync(elsewhere);
+    if (at === '.') symlinkSync(elsewhere, g); else { mkdirSync(g); symlinkSync(elsewhere, join(g, at)); }
+    assert.equal(agySeedLogin(g, read), false, at);
+    assert.equal(spawnSync('/usr/bin/find', [elsewhere, '-type', 'f'], { encoding: 'utf8' }).stdout.trim(), '', `${at}: nothing in the link's target`);
+  }
+  const g = scratch();
+  assert.equal(agySeedLogin(g, read), true);
+  assert.equal(readFileSync(join(g, AGY_TOKEN), 'utf8'), read());
+  assert.deepEqual(readdirSync(join(g, 'antigravity-cli')), ['antigravity-oauth-token'], 'no temp file left');
 });
