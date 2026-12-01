@@ -104,16 +104,22 @@ export type BrainEvent =
   | { kind: 'result'; text: string; isError: boolean; reason?: string; keep?: boolean };
 
 /**
- * An answer of a session that no turn of Angelia's is waiting for (tmux mode, brain/tui.ts).
- * `late`: the answer of a turn Angelia typed and closed without it, come after all.
- * `self`: the answer of a turn the CLI started by itself: the end of a background task that a turn of
- * Angelia's started. Never a turn a person typed in the CLI's own app or pane.
- * `midturn`: the answer of a turn the CLI ran by itself for a chat message Angelia typed into the turn
- * before it, which that turn did not take (brain/tui.ts, absorb).
+ * An answer of a session that no turn of Angelia's is waiting for.
+ * `late` (tmux mode, brain/tui.ts): the answer of a turn Angelia typed and closed without it, come after
+ * all; proven by the key of the prompt Angelia typed.
+ * `midturn` (tmux mode): the answer of a turn the CLI ran by itself for a chat message Angelia typed into
+ * the turn before it, which that turn did not take (brain/tui.ts, absorb); proven the same way.
+ * `self` (agy, ADR 0017 H): what the agent said between turns, read off its own stream. tmux mode never
+ * sends one: its session's transcript is shared with turns nobody typed for the chat (ADR 0018).
+ * `waiting` (tmux mode, ADR 0018): a turn the CLI started by itself, woken by the end of work a turn of
+ * the chat started, ended with an answer. The answer is not delivered (`text` is empty): the agent
+ * posts its own result with `angelia send`. `since`: when that turn began (ms), so the orchestrator
+ * can tell whether the agent posted to the chat during it; when it did not, the chat gets one short
+ * line with no content (Orchestrator.wokenLine).
  */
 /** `by`, of a `self` answer: `teammate` when only teammates' messages started the turn (no task's end).
  *  `idle`: every message that started it is a teammate's idle note. */
-export interface UnaskedAnswer { answer: 'late' | 'self' | 'midturn'; text: string; by?: 'teammate'; idle?: boolean }
+export interface UnaskedAnswer { answer: 'late' | 'self' | 'midturn' | 'waiting'; text: string; by?: 'teammate'; idle?: boolean; since?: number }
 
 export function sessionKey(i: Pick<Inbound, 'platform' | 'chat' | 'thread'>): string {
   return i.thread ? `${i.platform}:${i.chat}:${i.thread}` : `${i.platform}:${i.chat}`;

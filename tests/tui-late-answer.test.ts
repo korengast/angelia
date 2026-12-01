@@ -100,7 +100,7 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     assert.deepEqual(c.sent, [NO_ANSWER_LINE]);
   });
 
-  test('a marker of a turn the agent started by itself, come once a turn is typed, is told as such: the turn waits for its own', { timeout: 18_000 }, async (t) => {
+  test('a marker of a turn the agent started by itself, come once a turn is typed, is not sent: the turn waits for its own', { timeout: 18_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => {
       if (n === 1) { p.rows(p.prompt(), ...ROW.background('toolu_1'), ROW.text('Started.')); p.stop('Started.'); }
@@ -114,8 +114,10 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     });
     await c.say('first');
     await c.say('second');
-    assert.deepEqual(c.sent, ['Started.', 'The build passed.', 'Second.'], 'the task\'s answer as its own message, then the turn\'s');
-    assert.deepEqual(c.lines(), [`self-started answer delivered key=${c.key} chars=17`]);
+    // ADR 0018: the woken turn's words are not sent, and no waiting line while the chat's own turn runs.
+    assert.deepEqual(c.sent, ['Started.', 'Second.'], 'the turn\'s own answer only');
+    assert.equal(c.lines().length, 1);
+    assert.ok(c.lines()[0].startsWith('tmux: a turn ended between turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result with angelia send; 17 chars'), c.lines()[0]);
   });
 
   test('a marker that comes as a turn is typed, of work no turn of this chat started, is neither the turn\'s answer nor sent', { timeout: 18_000 }, async (t) => {
@@ -210,7 +212,7 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     assert.match(c.lines()[0], /late, but the prompt the hook read is not the one Angelia typed; 31 chars/);
   });
 
-  test('an answer that ends while the next message waits to be typed goes out first, then the turn\'s', { timeout: 18_000 }, async (t) => {
+  test('a woken turn\'s answer that ends while the next message waits to be typed is not sent; the turn\'s is', { timeout: 18_000 }, async (t) => {
     const c = await stubChat({ idlePollMs: 600_000 }); t.after(() => c.o.shutdown());
     c.onPaste((n, p) => {
       // A task's end is answered just before the Enter of message 2.
@@ -222,7 +224,9 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     });
     await c.say('first');
     await c.say('second');
-    assert.deepEqual(c.sent, ['First.', 'The build passed.', 'Second.']);
-    assert.deepEqual(c.lines(), [`self-started answer delivered key=${c.key} chars=17`]);
+    // ADR 0018: the woken turn's words are not sent, and no waiting line as the chat's own turn starts.
+    assert.deepEqual(c.sent, ['First.', 'Second.']);
+    assert.equal(c.lines().length, 1);
+    assert.ok(c.lines()[0].startsWith('tmux: a turn ended between turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result with angelia send; 17 chars'), c.lines()[0]);
   });
 });

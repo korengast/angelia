@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { heldLine, selfCapLine } from '../src/core/deliver/text.js';
+import { heldLine, selfCapLine, WOKEN_LINE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
 // Own state dir and socket before the brain modules load: nothing here can touch a live Angelia. The
@@ -17,9 +17,11 @@ const taken = async (p: PaneStub) => { await until(() => !p.marked()); await wai
 // tmux mode: a named teammate (the Agent tool with `name`) sends the lead its report, and Claude Code
 // starts a turn with it (measured on claude 2.1.332; 62 such answers were dropped on 2026-11-25 as
 // "a person typed it"). A teammate spawned in a turn of the chat's is the chat's work, as a background
-// task is: the answer to its message reaches the chat.
+// task is. Since 0.4.16 (ADR 0018) the answer to its message is not sent: the chat hears the waiting
+// line (WOKEN_LINE), and only for a turn tied to its work.
+const tiedLines = (c: { lines: () => string[] }) => c.lines().filter((l) => l.includes('the agent posts its result with angelia send')).length;
 describe('tmux mode: a turn a teammate\'s message started, between turns', { concurrency: true }, () => {
-  test('the answer to the report of a teammate the chat spawned reaches the chat; its idle note only when not [SILENT]', { timeout: 18_000 }, async (t) => {
+  test('the report of a teammate the chat spawned gives the chat the waiting line, never its words; its idle note gives none', { timeout: 18_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ...ROW.teammate('toolu_s', 'scout'), ROW.text('spawned')); p.stop('spawned'); } });
     await c.say('send a scout');
@@ -29,18 +31,21 @@ describe('tmux mode: a turn a teammate\'s message started, between turns', { con
     p.rows(ROW.teammateMessage('scout', 'SCOUT-DONE: the sleep finished'), ROW.text('The scout is done: the sleep finished.'));
     p.stop('The scout is done: the sleep finished.');
     await until(() => c.sent.length === 2);
-    assert.equal(c.sent[1], 'The scout is done: the sleep finished.');
+    assert.equal(c.sent[1], WOKEN_LINE);
 
     // The teammate then goes idle: the agent has nothing to add.
     p.rows(ROW.teammateIdle('scout'), ROW.text('[SILENT]'));
     p.stop('[SILENT]');
     await taken(p);
     assert.match(c.lines().at(-1)!, /is not delivered: a teammate's idle note, and \[SILENT\]; 8 chars/);
-    // An idle note the agent answers with words: sent, as any answer of the chat's work is.
+    // An idle note the agent answers with words: not sent, and no line for an idle note either.
+    (c.o as any).wokenToldAt.clear();
     p.rows(ROW.teammateIdle('scout'), ROW.text('The scout waits for more work.'));
     p.stop('The scout waits for more work.');
-    await until(() => c.sent.length === 3);
-    assert.deepEqual(c.sent, ['spawned', 'The scout is done: the sleep finished.', 'The scout waits for more work.']);
+    await taken(p);
+    await wait(150);
+    assert.equal(tiedLines(c), 2, 'tied to the chat\'s work both times');
+    assert.deepEqual(c.sent, ['spawned', WOKEN_LINE]);
   });
 
   test('a teammate the owner spawned in the app, or one of the same name spawned there later, stays in the app', { timeout: 18_000 }, async (t) => {
@@ -97,8 +102,9 @@ describe('tmux mode: a turn a teammate\'s message started, between turns', { con
     await until(() => c.sent.length === 2);
     p.rows(ROW.over(), ROW.teammateMessage('builder', 'fixed'), ROW.text('The builder fixed it.'));
     p.stop('The builder fixed it.');
-    await until(() => c.sent.length === 3);
-    assert.deepEqual(c.sent, ['spawned', 'The scout found it; a builder fixes it.', 'The builder fixed it.']);
+    await taken(p);
+    await until(() => tiedLines(c) === 2);
+    assert.deepEqual(c.sent, ['spawned', WOKEN_LINE], 'both turns tied to the chat\'s work; the line once in 30 minutes');
 
     // A turn of the owner's that spawns a "tester": not the chat's, and nor is the tester's report.
     p.rows(ROW.over(), ROW.prompt('and a tester'), ...ROW.teammate('toolu_t', 'tester'), ROW.text('Spawned the tester.'));
@@ -116,7 +122,8 @@ describe('tmux mode: a turn a teammate\'s message started, between turns', { con
     p.stop('Mail came.');
     await taken(p);
     assert.match(c.lines().at(-1)!, /the teammate that sent it was not started by a turn of this chat/);
-    assert.equal(c.sent.length, 3);
+    assert.equal(c.sent.length, 2);
+    assert.equal(tiedLines(c), 2);
   });
 
   test('let go of between turns: no teammate name is the chat\'s any more', { timeout: 18_000 }, async (t) => {
@@ -147,27 +154,26 @@ describe('tmux mode: a turn a teammate\'s message started, between turns', { con
     assert.equal(b2.oursTeammates.size, 0);
   });
 
-  test('teammates\' reports have their own hourly count (30), idle notes among them', { timeout: 30_000 }, async (t) => {
+  test('teammates\' reports have their own hourly count (30), idle notes among them (the orchestrator\'s caps, for agy since 0.4.16)', { timeout: 30_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
-    c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ...ROW.teammate('toolu_s', 'scout'), ...ROW.background('toolu_1'), ROW.text('spawned')); p.stop('spawned'); } });
+    c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ROW.text('spawned')); p.stop('spawned'); } });
     await c.say('send a scout');
-    const p = c.pane();
-    const report = (n: number) => ({ text: `Report ${n}.`, origin: 'notification', origin_teammates: ['scout'] });
+    const o = c.o as any;
+    const report = (n: number) => o.unasked(c.key, { answer: 'self', text: `Report ${n}.`, by: 'teammate' });
     // Eight reports and two idle notes: all reach the chat, past the six an hour of a task's ends.
     for (let n = 1; n <= 8; n++) {
-      p.mark(report(n)); await taken(p);
-      if (n % 3 === 0) { p.mark({ text: `Idle ${n}.`, origin: 'notification', origin_teammates: ['scout'], origin_idle: true }); await taken(p); }
+      await report(n);
+      if (n % 3 === 0) await o.unasked(c.key, { answer: 'self', text: `Idle ${n}.`, by: 'teammate', idle: true });
     }
     assert.equal(c.sent.length, 11);
-    const o = c.o as any;
     assert.equal(o.teammateSent.get(c.key).at.length, 10, 'idle notes are counted');
     assert.equal(o.selfSent.get(c.key), undefined, 'a task\'s ends keep their own count');
     // A task's end still has its six.
-    for (let n = 1; n <= 7; n++) { p.mark({ text: `Task ${n}.`, origin: 'notification', origin_ids: ['toolu_1'] }); await taken(p); }
+    for (let n = 1; n <= 7; n++) await o.unasked(c.key, { answer: 'self', text: `Task ${n}.` });
     assert.deepEqual(c.sent.slice(11), ['Task 1.', 'Task 2.', 'Task 3.', 'Task 4.', 'Task 5.', 'Task 6.', selfCapLine(6)]);
     // And the teammates' count stops at 30, with the line once.
     o.teammateSent.get(c.key).at.push(...Array.from({ length: 19 }, () => Date.now()));
-    for (let n = 30; n <= 32; n++) { p.mark(report(n)); await taken(p); }
+    for (let n = 30; n <= 32; n++) await report(n);
     assert.equal(c.sent.at(-2), 'Report 30.');
     assert.equal(c.sent.at(-1), selfCapLine(30));
     assert.equal(c.lines().filter((l) => /self-started answer held .*reason=hourly-limit/.test(l)).length, 3);

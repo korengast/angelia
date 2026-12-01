@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { WOKEN_LINE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
 // The Fable recheck of 0.4.4: a message typed into a turn whose tmux stalled, and the owner's teammate
@@ -66,7 +67,7 @@ test('a teammate the owner spawned in a turn cut with Esc stays theirs when the 
   p.stop('Your helper is back.');
   await taken(p);
   assert.match(c.lines().at(-1)!, /the teammate that sent it was not started by a turn of this chat/);
-  assert.deepEqual(c.sent, ['spawned', 'The scout is done.']);
+  assert.deepEqual(c.sent, ['spawned', WOKEN_LINE], 'the scout\'s turn is tied (its line), never its words (ADR 0018)');
 });
 
 test('a teammate spawned in a turn typed in the desk app is the owner\'s, though a tied turn comes next', { timeout: 18_000 }, async (t) => {
@@ -91,5 +92,5 @@ test('a teammate spawned in a turn typed in the desk app is the owner\'s, though
   p.stop('Your helper is back.');
   await taken(p);
   assert.match(c.lines().at(-1)!, /the teammate that sent it was not started by a turn of this chat/);
-  assert.deepEqual(c.sent, ['spawned', 'The scout is done.']);
+  assert.deepEqual(c.sent, ['spawned', WOKEN_LINE], 'the scout\'s turn is tied (its line), never its words (ADR 0018)');
 });

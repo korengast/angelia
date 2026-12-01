@@ -233,3 +233,23 @@ test('api: profiles message each other with their own token and their own chat a
   assert.equal(status, 403);
   assert.ok(n <= 31, `stopped after ${n}`);
 });
+
+test('api: a send or a file with the chat\'s own token is marked as its agent\'s (byChat); the owner\'s is not (ADR 0018)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-api-'));
+  const token = loadOrMintToken(join(dir, 'api.token'));
+  const got: { route: string; key: string; byChat?: boolean }[] = [];
+  const api = new ApiServer({
+    send: async (key, _x, _f, _s, byChat) => { got.push({ route: 'send', key, byChat }); },
+    turn: async () => {},
+    sendMedia: async (key, _m, _o, _s, byChat) => { got.push({ route: 'media', key, byChat }); },
+    routed: () => true,
+  }, token);
+  const socket = join(dir, API_SOCKET);
+  await api.listen(socket); t.after(() => api.close());
+  const call = caller(socket);
+  const mine = sessionToken(token, 'telegram:1');
+  assert.equal((await call('/send', { token: mine, key: 'telegram:1', text: 'result' })).status, 200);
+  assert.equal((await call('/send', { token, key: 'telegram:1', text: 'a script' })).status, 200);
+  assert.equal((await call('/send-media', { token: mine, key: 'telegram:1', path: '/tmp/x.png' })).status, 200);
+  assert.deepEqual(got, [{ route: 'send', key: 'telegram:1', byChat: true }, { route: 'send', key: 'telegram:1', byChat: false }, { route: 'media', key: 'telegram:1', byChat: true }]);
+});

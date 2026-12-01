@@ -32,7 +32,7 @@ import { profileCacheDir } from '../brain/cache.js';
 import { chunk, LIMITS } from './deliver/chunk.js';
 import { assertOrigin, extractMediaTags, resolveMedia, snapshotMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { finalSendError, ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
@@ -247,6 +247,10 @@ const SELF_PER_HOUR = 6;
  *  own count, as a team of several sends many in an hour. A turn only idle notes started counts here
  *  too: nothing bounds how often a busy team sends them. */
 const TEAMMATE_PER_HOUR = 30;
+/** tmux mode (ADR 0018): a chat hears WOKEN_LINE at most once in this time. */
+export const WOKEN_LINE_MS = 30 * 60_000;
+/** Slack for the clocks of the transcript's rows and the daemon's, when a post is held to a woken turn. */
+const WOKEN_SLACK_MS = 500;
 /** What one chat's held-back answers may be, both caps together; past either the oldest go. */
 const HELD_MAX = 20;
 const HELD_CHARS = 20_000;
@@ -412,6 +416,11 @@ export class Orchestrator {
   private selfSent = new Map<string, { at: number[]; toldAt: number }>();
   /** The same for answers to teammates' messages (TEAMMATE_PER_HOUR). */
   private teammateSent = new Map<string, { at: number[]; toldAt: number }>();
+  /** Per chat (chatKey), when its own agent last posted to it (`angelia send`, `send-media` with the
+   *  chat's token): a woken turn during which it did is answered (wokenLine). */
+  private agentPostedAt = new Map<string, number>();
+  /** Per chat, when it last heard WOKEN_LINE (WOKEN_LINE_MS). */
+  private wokenToldAt = new Map<string, number>();
   /** Per chat, the answers those caps held back, oldest first, and how many were dropped for room. In
    *  memory only: a restart loses them. */
   private held = new Map<string, { list: { teammate: boolean; text: string }[]; dropped: number }>();
@@ -1957,6 +1966,7 @@ export class Orchestrator {
    * teammate's idle note among them), and the ones past it are held for later (sendHeld). Both are the agent's words, sent as an answer is. Never throws.
    */
   private async unasked(key: string, a: UnaskedAnswer): Promise<void> {
+    if (a.answer === 'waiting') return this.wokenLine(key, a.since ?? 0);
     const what = a.answer === 'late' ? 'late answer' : a.answer === 'midturn' ? 'mid-turn answer' : 'self-started answer';
     const text = a.text.trim();
     const no = (why: string): void => this.log(`${what} not delivered key=${key} reason=${why} chars=${text.length}`);
@@ -1989,6 +1999,29 @@ export class Orchestrator {
       }
       await this.sendUnasked(key, to, text, profile, what);
     } catch (err) { this.log(`${what} failed key=${key} ${(err as Error).message}`); }
+  }
+
+  /**
+   * tmux mode (ADR 0018): a turn the agent started by itself, woken by the end of the chat's own work,
+   * ended with an answer, which is never sent (the transcript proves no such turn the chat's). The agent
+   * posts its result with `angelia send`. When it did not post to this chat since that turn began
+   * (`since`), the chat hears WOKEN_LINE, which carries no words of the session: at most once in
+   * WOKEN_LINE_MS, and not at all with the profile's `woken_line: false`. Never throws.
+   */
+  private async wokenLine(key: string, since: number): Promise<void> {
+    const no = (why: string): void => this.log(`woken turn: no waiting line key=${key} reason=${why}`);
+    try {
+      const profile = this.profileFor(key);
+      if (!profile) return no('not-routed');
+      if (profile.woken_line === false) return no('off');
+      const chat = this.chatKey(key) ?? key;
+      if ((this.agentPostedAt.get(chat) ?? 0) >= since - WOKEN_SLACK_MS) return no('the agent posted to the chat');
+      const now = Date.now();
+      if (now - (this.wokenToldAt.get(chat) ?? 0) < WOKEN_LINE_MS) return no('said in the last 30 minutes');
+      this.wokenToldAt.set(chat, now);
+      await this.told(this.chatOf(key), WOKEN_LINE);
+      this.log(`woken turn: waiting line sent key=${key}`);
+    } catch (err) { this.log(`woken turn: waiting line failed key=${key} ${(err as Error).message}`); }
   }
 
   private async sendUnasked(key: string, to: Inbound, text: string, profile: Profile, what: string): Promise<void> {
@@ -2716,11 +2749,17 @@ export class Orchestrator {
   /** Post into the chat behind a session key (`angelia send`, a cron launcher). `fromKey`: another
    *  profile's agent posted it; the line starts with that profile's name. `o.mentions`: the text is an
    *  agent's or a script's (`angelia send`), not one of Angelia's own lines, so it may tag (SendOptions). */
-  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null } = {}): Promise<void> {
+  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<void> {
     const k = parseSessionKey(key);
+    if (o.byChat && !fromKey) this.agentPosted(key);
     const said = fromKey ? `[from ${this.profileName(fromKey) ?? fromKey}] ${text}` : text;
     await this.reply({ ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] }, said, false, !!o.mentions);
     this.keepSent(key, said, fromKey, o.source);
+  }
+
+  /** The chat's own agent posted to it (its token): a woken turn then needs no waiting line (wokenLine). */
+  private agentPosted(key: string): void {
+    this.agentPostedAt.set(this.chatKey(key) ?? key, Date.now());
   }
 
   /** What the chat saw, kept for its agent's next turn and for `angelia export` (session/notes.ts).
@@ -2797,7 +2836,8 @@ export class Orchestrator {
    * (`byOwner`), the request is the agent's, and is held to its profile's deny rules as well.
    * `source`: as notify's; `null`, the default, for the agent's own file, which it knows it sent.
    */
-  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null): Promise<void> {
+  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, byChat = false): Promise<void> {
+    if (byChat && !byOwner) this.agentPosted(key);
     const { platform: p, chat, thread } = parseSessionKey(key);
     const sender = this.senders[p];
     if (!sender?.sendMedia) throw new MediaError(`${p}: this adapter cannot send files`);

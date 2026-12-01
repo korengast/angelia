@@ -489,6 +489,20 @@ export function tmuxWarnings(profiles: Record<string, Profile>, version: string 
 /** The start of the reason a pane gives when it died before its first prompt. */
 export const START_EXIT = 'the agent exited while starting';
 
+/**
+ * What a tmux-mode agent is told on every turn, after the self prompt (ADR 0018): a turn that starts by
+ * itself is never delivered from the session, so the agent posts its result itself, to the chat whose
+ * pane this is (ANGELIA_SESSION_KEY, pinned in the pane's environment at launch). Not part of the self
+ * prompt an owner may replace: it is how delivery works here. In the launch fingerprint, as the self
+ * prompt is: an idle pane launched before it is started again (with --resume) at its next message.
+ */
+export const TUI_WOKEN_NOTE = `Delivery in this tmux session: only your answer to a chat message reaches the chat. A turn that starts by itself (a background task, subagent or teammate you started ends, or a prompt you scheduled fires) is not delivered: post its result with \`angelia send "$ANGELIA_SESSION_KEY" "<result>"\` (this session's chat, the one that started the work), once, or answer [SILENT] when there is nothing to tell. If you post nothing, the chat only hears that an answer waits in the session.`;
+
+/** The system prompt a tmux pane launches with: the self prompt, then TUI_WOKEN_NOTE. */
+export function tuiSystem(self: string | undefined): string {
+  return self ? `${self}\n${TUI_WOKEN_NOTE}` : TUI_WOKEN_NOTE;
+}
+
 /** What a pane was launched with, minus the one pair that differs between a first launch and a
  *  resume of the same session. A pane from before fingerprints existed has none, so it counts as stale.
  *  The Stop hook's script path counts too: Claude reads its settings once, at launch, so a pane
@@ -660,6 +674,9 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  spawns of the marker's own turn (turnSpan): an owner's turn before it, cut by Esc or typed in the
    *  desk app, or one after it, keeps its spawns out of the chat's. */
   private turnStarts: { at: number; time: number }[] = [];
+  /** When the last Stop marker taken between turns was written: the start of the next woken turn's
+   *  window when no row of it says when it began (turnStartTime). */
+  private lastMarkerAt = 0;
   /** turnRows of the rows read so far, for turnStarts. */
   private startState: TurnRows = 'none';
   /** The session's tool calls still owed a result, for noteStart. */
@@ -963,7 +980,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   }
 
   private argv(resume: boolean): string[] {
-    return claudeTuiArgv(this.profile, { ...this.session, started: resume }, this.opts.bin ?? 'claude', this.settingsPath, this.name, this.opts.system, this.opts.mcp);
+    return claudeTuiArgv(this.profile, { ...this.session, started: resume }, this.opts.bin ?? 'claude', this.settingsPath, this.name, tuiSystem(this.opts.system), this.opts.mcp);
   }
 
   private launchedWith(): string | undefined {
@@ -1259,7 +1276,8 @@ export class TuiBrain extends EventEmitter implements Brain {
       mine = { key: this.typedKey, by: this.typedBy, form: this.typedForm };
     };
     const typed = await this.paste(text, submit, gen);
-    if (left.over) yield { kind: 'unasked', ...left.over };
+    // A woken turn's waiting line is not said as the chat's own turn starts: its answer is coming.
+    if (left.over && left.over.answer !== 'waiting') yield { kind: 'unasked', ...left.over };
     if (!typed.ok) {
       // Typed or not, no turn of ours runs: a marker that comes now is not this message's answer.
       if (this.turnSentAt === sentAt) this.turnSentAt = undefined;
@@ -1914,7 +1932,8 @@ export class TuiBrain extends EventEmitter implements Brain {
             // this one. Text of this turn's own read after it in the same poll stays this turn's.
             if (pending !== null && sameAnswer(String(m.text ?? ''), pending)) pending = null;
             const a = this.takeIdle(true, failed);
-            if (a) yield { kind: 'unasked', ...a };
+            // A woken turn's waiting line is not said while the chat's own turn runs: its answer is coming.
+            if (a && a.answer !== 'waiting') yield { kind: 'unasked', ...a };
             // That error row was the other turn's: it says nothing of this turn's own answer.
             failed = false; apiFailed = null;
             continue;
@@ -1933,7 +1952,8 @@ export class TuiBrain extends EventEmitter implements Brain {
             // this turn's answer, which the quiet path needs when its Stop hook fails (review-keymiss2).
             if (pending !== null && sameAnswer(String(m!.text ?? ''), pending)) pending = null;
             const a = this.takeIdle(true, failed);
-            if (a) yield { kind: 'unasked', ...a };
+            // A woken turn's waiting line is not said while the chat's own turn runs: its answer is coming.
+            if (a && a.answer !== 'waiting') yield { kind: 'unasked', ...a };
             failed = false; apiFailed = null;
             continue;
           }
@@ -2247,13 +2267,17 @@ export class TuiBrain extends EventEmitter implements Brain {
    * afterwards is not. The key of the turn's one typed prompt must be the key of what Angelia typed
    * (`prompt_key`). Delivered unless the chat already has these words as that turn's answer.
    *
-   * Self-started: the hook says Claude Code queued what started the turn (`origin: notification`),
-   * and each task whose end it names (`origin_ids`) was started while a turn of Angelia's was read
-   * (`ours`), and each teammate whose message it names (`origin_teammates`) was spawned in one
-   * (`oursTeammates`); such a marker counts as use of the session (lastUsedAt), sent or not. A turn a person typed (`prompt`), one the hook could not place (`unknown`, or a marker
-   * of an older hook with no origin), or one that names no task of Angelia's turns, is never
-   * delivered: the owner is working in the app. `inTurn`: found while a turn of Angelia's waits for
-   * its own marker (that turn's reader reads the rows, and nothing is late).
+   * Self-started (ADR 0018): the hook says Claude Code queued what started the turn (`origin:
+   * notification`). Its words are never delivered: the transcript is shared with turns nobody typed for
+   * the chat, so nothing read from it proves an answer the chat's. The agent posts its result itself with
+   * `angelia send`. When each task whose end it names (`origin_ids`) was started while a turn of
+   * Angelia's was read (`ours`), and each teammate whose message it names (`origin_teammates`) was
+   * spawned in one (`oursTeammates`), the marker counts as use of the session (lastUsedAt), and a turn
+   * that ended with an answer returns `waiting` (no words): the orchestrator tells the chat in one line,
+   * unless the agent posted to it meanwhile. A turn a person typed (`prompt`), one the hook could not
+   * place (`unknown`, or a marker of an older hook with no origin), or one that names no task of
+   * Angelia's turns, returns nothing: the owner is working in the app. `inTurn`: found while a turn of
+   * Angelia's waits for its own marker (that turn's reader reads the rows, and nothing is late).
    *
    * Never the CLI's own error row or usage limit, an empty answer, or `[SILENT]`. Each marker not
    * delivered is one log line with the reason, never the words.
@@ -2262,11 +2286,14 @@ export class TuiBrain extends EventEmitter implements Brain {
     const m = this.readMarker();
     if (!m?.at) return null;
     rmSync(this.markerPath, { force: true });
+    // The marker before this one: where this turn's window starts when no row says (turnStartTime).
+    const before = this.lastMarkerAt;
+    this.lastMarkerAt = Math.max(before, m.at);
     if (!inTurn) this.selfTurn++;
     // What the turn started between turns is the chat's when the turn is (`ours` below), whatever it
     // then says; else it is not.
     let ours = false, peer = false;
-    try { return this.judgeIdle({ ...m, at: m.at }, inTurn, turnFailed, (p = false) => { ours = true; peer = p; }); }
+    try { return this.judgeIdle({ ...m, at: m.at }, inTurn, turnFailed, (p = false) => { ours = true; peer = p; }, before); }
     finally {
       this.settleSpawns(ours, this.turnSpan(m.at), peer);
       // The report of a teammate that has ended is judged: its name ties nothing from here on.
@@ -2385,7 +2412,7 @@ export class TuiBrain extends EventEmitter implements Brain {
 
   /** takeIdle's verdict on a marker it took. `ours`: called once the turn proves to be the chat's;
    *  `peer`: tied to a peer's work (a peer's turn closed on the quiet path, a peer's task or teammate). */
-  private judgeIdle(m: Marker & { at: number }, inTurn: boolean, turnFailed: boolean, ours: (peer?: boolean) => void): UnaskedAnswer | null {
+  private judgeIdle(m: Marker & { at: number }, inTurn: boolean, turnFailed: boolean, ours: (peer?: boolean) => void, markerBefore = 0): UnaskedAnswer | null {
     const text = String(m.text ?? '').trim();
     const no = (why: string): null => { this.emit('log', `tmux: a turn ended between turns and its answer is not delivered: ${why}; ${text.length} chars pane=${this.name}`); return null; };
     if (m.transcript_path && m.transcript_path !== this.transcript) {
@@ -2479,7 +2506,21 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (failedRow) return no('an API error of the CLI, not an answer');
     if (!text) return no('no text');
     if (text === SILENT) return no(m.origin_idle === true ? 'a teammate\'s idle note, and [SILENT]' : '[SILENT]');
-    return { answer: 'self', text, ...(ids.length ? {} : { by: 'teammate' as const }), ...(m.origin_idle === true ? { idle: true } : {}) };
+    // ADR 0018: the transcript is shared with turns nobody typed for the chat, so the words of a turn the
+    // CLI started by itself are never sent from it, tied or not. The agent posts its result itself
+    // (`angelia send`); the orchestrator says one line with no content when it did not (wokenLine).
+    no('a turn the agent started by itself: the agent posts its result with angelia send');
+    if (m.origin_idle === true) return null;
+    return { answer: 'waiting', text: '', since: this.turnStartTime(m.at, markerBefore) };
+  }
+
+  /** When the turn a marker written at `at` ends began (its first row's time), or, with no such row read,
+   *  the end of the turn before it: the window in which a post of the agent's counts as its answer. */
+  private turnStartTime(at: number, markerBefore: number): number {
+    let i = this.turnStarts.length - 1;
+    while (i >= 0 && this.turnStarts[i].time > at) i--;
+    const t = i >= 0 ? this.turnStarts[i].time : 0;
+    return t > 0 ? t : Math.max(markerBefore, this.heldSince ?? 0);
   }
 
   /** The tasks and teammates started since the last marker taken between turns become the chat's

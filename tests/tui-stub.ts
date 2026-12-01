@@ -281,6 +281,6 @@ export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Recor
     onPaste: (fn: (n: number, p: PaneStub) => void) => { pastes.push(fn); },
     say: (text: string) => o.handle({ platform: 'telegram', chat: '1', sender: 'u1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [] }),
     /** The brain's and the orchestrator's log lines about answers nobody asked for. */
-    lines: () => log.filter((l) => /late answer|self-started answer|ended between turns/.test(l)),
+    lines: () => log.filter((l) => /late answer|self-started answer|ended between turns|woken turn/.test(l)),
   };
 }
