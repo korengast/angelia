@@ -129,7 +129,7 @@ test('the daemon has a stop handler before it takes the turns back, and swaps it
   const early = src.indexOf("process.on('SIGTERM', earlyTerm)"), restore = src.indexOf('await orch.restoreTurns('), full = src.indexOf("process.on('SIGTERM', () => void shutdown('SIGTERM'))");
   assert.ok(early > 0 && restore > early && full > restore, 'early handler, restore, full handler, in that order');
   assert.ok(src.indexOf("process.off('SIGTERM', earlyTerm)") > restore);
-  assert.match(src.slice(src.indexOf('const earlyStop'), early), /orch\.cutTurns\(owedCut\(\)\)[\s\S]*process\.exit\(0\)/);
+  assert.match(src.slice(src.indexOf('const earlyStop'), early), /orch\.cutTurns\(owedCut\(\), counted\(sig\)\)[\s\S]*process\.exit\(0\)/);
   // The old cut list is taken before the early handler, and told from the same list it writes back.
   assert.ok(src.indexOf('const cutBefore = takeCutTurns(STATE_DIR)') > 0 && src.indexOf('const cutBefore = takeCutTurns(STATE_DIR)') < early);
   assert.equal(src.split('takeCutTurns(').length, 2, 'taken once');
