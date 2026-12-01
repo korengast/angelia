@@ -332,7 +332,8 @@ test('a retry of the turn carries the same block: under a fresh id, and after an
   await o.notify('telegram:1', 'before the retry', undefined, { source: 'owner' });
   await o.handle(dm('1', 'again'));
   assert.ok(sent.some((x) => x.startsWith('The previous conversation of this session was not found on disk')), sent.join(' | '));
-  assert.match(sent.at(-1)!, /^echo: \[Posted[^\n]*\]\n\[[^\n]* · owner\] before the retry\n\n\[telegram dm 1 · Owner \(u1\)\]\n\nagain$/, 'the retried turn has the block');
+  // The lost conversation's brief (session/recent.ts) goes first, then the block.
+  assert.match(sent.at(-1)!, /^echo: \[Angelia: this is a new session of this chat[^\n]*\]\n> Owner, \d\d:\d\d:\n> hello\n[\s\S]*\[End of the earlier messages\.\]\n\n\[Posted[^\n]*\]\n\[[^\n]* · owner\] before the retry\n\n\[telegram dm 1 · Owner \(u1\)\]\n\nagain$/, 'the retried turn has the block');
   await o.handle(dm('1', 'calm'));
   assert.equal(sent.at(-1), 'echo: [telegram dm 1 · Owner (u1)]\n\ncalm', 'given once');
   // An API error: the turn runs once more after the wait; the block is taken once and the failure line is recorded.
@@ -343,7 +344,8 @@ test('a retry of the turn carries the same block: under a fresh id, and after an
   assert.ok(!kept.find((n) => n.text === 'before the error')?.seen, 'the agent never got it: kept for the next turn');
   assert.ok(kept.some((n) => n.source === 'angelia' && /API|error|wrong|again/i.test(n.text)), `the failure line is recorded: ${kept.map((n) => n.text).join(' | ')}`);
   await o.handle(dm('1', 'after'));
-  assert.match(sent.at(-1)!, /^echo: \[Posted[^\n]*\]\n\[[^\n]* · owner\] before the error\n/, 'the next turn reads the kept line and the failure line');
+  // The failed turn let its session go, and the fake writes no transcript: the new start has the brief first.
+  assert.match(sent.at(-1)!, /^echo: (?:\[Angelia: this is a new session[\s\S]*\n\[End of the earlier messages\.\]\n\n)?\[Posted[^\n]*\]\n\[[^\n]* · owner\] before the error\n/, 'the next turn reads the kept line and the failure line');
   assert.match(sent.at(-1)!, / · angelia\] /);
 });
 

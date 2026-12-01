@@ -676,7 +676,7 @@ export class Orchestrator {
       this.resends.set(key, { i, name, at: reset });
       lines.push(resendOfferLine(reset));
     }
-    this.log(`usage limit key=${key} reset=${reset !== undefined ? new Date(reset).toISOString() : 'unknown'}`);
+    this.log(`usage limit reset key=${key} at=${reset !== undefined ? new Date(reset).toISOString() : 'unknown'}`);
     return lines;
   }
 
@@ -1807,7 +1807,8 @@ export class Orchestrator {
     // Kept for the brief of a later new session (session/recent.ts): the message and what the agent said.
     if (this.cfg.defaults.session_brief && !bare && !follow) {
       const said = result.text?.trim() === '[SILENT]' || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
-      this.recent.add(key, [{ role: 'user', who: i.senderName ?? i.sender, text: i.text }, { role: 'agent', text: said }]);
+      const who = i.sender === 'local' ? 'A scheduled turn' : i.sender === 'profile' ? 'Another profile' : i.senderName ?? i.sender;
+      this.recent.add(key, [{ role: 'user', who, text: i.text }, { role: 'agent', text: said }]);
     }
     // Delivery can fail on its own - a platform hiccup, a chat that no longer exists. That must not
     // escape the turn: the queue entry would reject and the agent child would be left running with
