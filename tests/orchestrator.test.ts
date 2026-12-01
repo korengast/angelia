@@ -628,7 +628,7 @@ test('a CLI that keeps writing lines with no text is working, not stalled', asyn
   const go = join(mkdtempSync(join(tmpdir(), 'angelia-quiet-')), 'go');
   const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, turn_stall_minutes: 0.01 } });
   const sent: string[] = [];
-  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE }, stallTickMs: 20, env: { ...process.env, FAKE_CLAUDE_QUIET_GO: go } });
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE }, stallTickMs: 20, monoNow: () => Date.now(), env: { ...process.env, FAKE_CLAUDE_QUIET_GO: go } });
   t.after(() => o.shutdown());
   const brains = (o as unknown as { brains: Map<string, { lastOutputAt?: number }> }).brains;
   // A line since the clock last moved. Not a Date deadline: that clock stands still.

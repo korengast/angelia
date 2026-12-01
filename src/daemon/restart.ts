@@ -12,6 +12,7 @@ import { effectiveTable } from '../instance/accepted.js';
 import { inServiceCgroup } from './systemd.js';
 import { DEFERRED_LINE } from './deferred-restart.js';
 import { apiSocket, post } from './api/client.js';
+import { clearRestart, markRestart } from './watchdog.js';
 
 /**
  * Stop the running daemon and start a new one in its OWN session.
@@ -108,6 +109,9 @@ async function restart(argv: string[]): Promise<void> {
   // disk, so a rewritten plist takes effect. A daemon still started by hand is stopped first, which
   // is how `angelia service install` hands over to the service.
   if (prog !== undefined) {
+    // For the watchdog: a stop that a start does not follow within a few minutes is an outage. For the
+    // daemon that stops: this stop is the owner's, and does not count against a running turn.
+    markRestart(STATE_DIR);
     serviceStop();
     if (running) signal(running);
     for (let i = 0; i < 80 && running && pidAlive(running); i++) await wait(250);
@@ -116,13 +120,15 @@ async function restart(argv: string[]): Promise<void> {
     serviceStart();
     for (let i = 0; i < 60; i++) {
       const now = readPid(pidFile);
-      if (now && now !== old && pidAlive(now) && serviceLoaded()) { console.log(`angelia is up under ${backend()!.name}, pid ${now}`); return; }
+      if (now && now !== old && pidAlive(now) && serviceLoaded()) { clearRestart(STATE_DIR); console.log(`angelia is up under ${backend()!.name}, pid ${now}`); return; }
       await wait(250);
     }
     throw new Error(`the service did not bring the daemon up within 15s. Last lines are in ${join(STATE_DIR, 'daemon.out')}`);
   }
 
   if (running) {
+    // As above: the daemon that stops now does not count this stop against a running turn.
+    markRestart(STATE_DIR);
     signal(running);
     for (let i = 0; i < 40 && pidAlive(running); i++) await wait(250);
     if (pidAlive(running)) throw new Error(`daemon ${running} did not stop; not starting a second one`);
@@ -143,7 +149,7 @@ async function restart(argv: string[]): Promise<void> {
   // The daemon writes its pid file as it comes up; wait for it so a failed start is not reported as a success.
   for (let i = 0; i < 40; i++) {
     const now = readPid(pidFile);
-    if (now && now !== old && pidAlive(now)) { console.log(`angelia is up, pid ${now}`); return; }
+    if (now && now !== old && pidAlive(now)) { clearRestart(STATE_DIR); console.log(`angelia is up, pid ${now}`); return; }
     await wait(250);
   }
   throw new Error(`the new daemon did not come up within 10s. Last lines are in ${join(STATE_DIR, 'daemon.out')}`);

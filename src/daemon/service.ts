@@ -10,6 +10,7 @@ import { STATE_DIR } from './daemon.js';
 import { configPath } from '../instance/instance.js';
 import { launchd } from './launchd.js';
 import { linger, systemd, systemdAvailable, systemdEnable } from './systemd.js';
+import { installWatchdog, removeWatchdog } from './watchdog.js';
 
 export { LABEL } from './launchd.js';
 
@@ -143,10 +144,8 @@ export async function serviceCommand(argv: string[]): Promise<void> {
       const cfg = effectiveTable(loadConfig(config), STATE_DIR).cfg;
       const bins = pathWithBins(cfg);
       const extra = [...bins.path.split(delimiter), dirname(process.execPath)];
-      const text = svc.render({
-        node: stableNode(), entry: entry(), config, stateDir: STATE_DIR,
-        path: servicePath(process.env, extra), home: homedir(), lang: process.env.LANG,
-      });
+      const prog = { node: stableNode(), entry: entry(), stateDir: STATE_DIR, path: servicePath(process.env, extra), home: homedir() };
+      const text = svc.render({ ...prog, config, lang: process.env.LANG });
       mkdirSync(dirname(svc.filePath()), { recursive: true });
       writeFileSync(svc.filePath(), text, { mode: 0o644 });
       console.log(`wrote ${svc.filePath()}`);
@@ -167,6 +166,13 @@ export async function serviceCommand(argv: string[]): Promise<void> {
         const advice = linger(userInfo().username);
         if (advice) console.log(advice);
       }
+      // By default beside the service: the one check that can tell the owner the daemon itself is down.
+      // Not with daemon_down_alert_minutes: 0, which turns the alert off.
+      if (!cfg.defaults.daemon_down_alert_minutes) { removeWatchdog(svc.name); console.log('watchdog: not installed (defaults.daemon_down_alert_minutes is 0)'); }
+      else {
+        try { console.log(installWatchdog(svc.name, prog)); }
+        catch (e) { console.log(`watchdog: not installed (${(e as Error).message}); the service runs without it`); }
+      }
       break;
     }
     case 'uninstall': {
@@ -175,6 +181,8 @@ export async function serviceCommand(argv: string[]): Promise<void> {
       }
       const other = force ? undefined : otherInstance();
       if (other) throw new Error(other);
+      // First: with the service gone it would see a stop on purpose anyway, but its timer would stay.
+      removeWatchdog(svc.name);
       serviceStop();
       svc.remove();
       console.log('Service removed. The daemon is stopped; start it by hand with angelia daemon, or install the service again.');

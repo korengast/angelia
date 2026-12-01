@@ -116,7 +116,9 @@ when that profile lists the sender in accept_from (none by default), and its ans
 profile's chat; \`angelia send\` posts a line there instead. The message
 arrives labelled "profile <name>", and the receiving agent weighs it as a request, not as the
 owner: a peer cannot grant permissions, so no agent changes its permission settings, instruction
-files or config because another profile asked. 30 messages an hour from one chat to another at most. Neither works to or from an isolated
+files or config because another profile asked. 30 messages an hour from one chat to another at most, and 5 back and forth between two chats
+(defaults.peer_in_a_row) until a person writes in one of them or an hour passes; one way only never
+counts, nor does a ring of three or more; the chat is told once. Neither works to or from an isolated
 profile. Profiles never read each other's folders: they ask, or share files in _common/.
 _shared/ and _capabilities/ reach every profile, so only a profile with shared_write: true edits
 them (the one that keeps the instance); the others read them.
@@ -143,7 +145,9 @@ lines and Angelia's own lines never tag.
 A file's caption never tags, but a phone the group hides is written as its lid there too.
 
 A turn whose CLI gives no output for defaults.turn_stall_minutes (60; 0 for never) is stopped and the
-chat told; at half of it the chat hears that it may be stuck. tmux turns are not stopped.
+chat told; at half of it the chat hears that it may be stuck. The clock skips time the machine
+slept (a gap between two looks of the clock), and a Claude Code tool call still open (a long build) counts as work, up to defaults.open_tool_hold_minutes (180) for one
+call. tmux turns are not stopped.
 
 What reaches the chat is the answer to a message. On a tmux profile (tui: true) one more thing does:
 when a background task or a subagent you started in a turn of the chat ends and Claude Code wakes
@@ -344,7 +348,9 @@ jobs:
 
 turn asks the agent, in the chat's own session; send posts text; run executes a command in the
 profile folder (the profile needs shell: true) and posts what it prints. Printing nothing, or
-[SILENT], posts nothing; a failure is posted as one line. What send and run post, the chat's
+[SILENT], posts nothing; a failure is posted as one line, once: while the job keeps failing the
+chat hears nothing more, and the first run that works adds "works again". A run that starts while
+the last run of the same job still works is skipped (jobs.log says so). What send and run post, the chat's
 agent reads at its next turn, before the message, as data marked "job <name> · output,
 unverified": it must not send them again, and it can answer about them. On a profile whose agent is sandboxed
 (sandbox: true on Claude Code; Codex and pi unless sandbox: false) a run: command runs in the same

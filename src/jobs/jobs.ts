@@ -1,6 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { KEPT_DIR } from '../core/session/kept-file.js';
 import { homedir, userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -14,6 +16,7 @@ import { LAUNCH_FILES, agentDenyRules, launchCheck, profilePermissions, stateOpe
 import { SANDBOX_EXEC, sandboxProblem, sandboxProfile } from '../brain/pi-gate.js';
 import { codexSandboxed } from '../brain/codex-config.js';
 import { tmuxSocketPath } from '../brain/tmux.js';
+import { pidAlive } from '../daemon/pid.js';
 
 /**
  * Scheduled jobs (design §4). A profile keeps its jobs in `angelia-jobs.yaml` in its own folder, so
@@ -377,7 +380,8 @@ const SILENT = '[SILENT]';
 /** One run of a job: what the timer calls, and `angelia jobs run` by hand. Returns a log line.
  *  `chatToken`: the job's chat token, put in the command's environment so a script can `angelia send`
  *  to its own chat (inside the sandbox the owner's token file is closed). */
-export async function runJob(cfg: Config, profile: string, name: string, deliver: Deliver, opts: { hash?: string; env?: NodeJS.ProcessEnv; secrets?: Record<string, string>; stateDir?: string; chatToken?: (key: string) => string; now?: Date } = {}): Promise<string> {
+/** `quietFailure`: a failed command is not said in the chat (its job failed before, and that was said: jobFailing). */
+export async function runJob(cfg: Config, profile: string, name: string, deliver: Deliver, opts: { hash?: string; env?: NodeJS.ProcessEnv; secrets?: Record<string, string>; stateDir?: string; chatToken?: (key: string) => string; now?: Date; quietFailure?: boolean } = {}): Promise<string> {
   const { jobs } = readJobs(cfg, profile);
   const j = jobs[name];
   if (!j) throw new Error(`profile ${profile} has no job "${name}"`);
@@ -396,7 +400,8 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   const chat = jobChat(cfg, profile, name, j);
   const source = `job ${name}`;
   if (j.send) { await deliver('send', chat, j.send, undefined, source); return `sent to ${chat}`; }
-  if (j.turn) { await deliver('turn', chat, j.turn); return `turn queued in ${chat}`; }
+  // Named as the job's: the chat's agent is told who asked.
+  if (j.turn) { await deliver('turn', chat, j.turn, undefined, source); return `turn queued in ${chat}`; }
   // What the profile's agent gets: no bot token, no billing variable, and only its own secrets.
   const env = profileEnv(opts.env ?? process.env, opts.secrets ?? {}, tableSecrets(cfg), capabilityEnv(cfg, profile)).env;
   const sandbox = jobSandboxed(cfg.profiles[profile]) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;
@@ -407,7 +412,7 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   if (r.code !== 0) {
     const why = r.timedOut ? `stopped after ${j.timeout_seconds} s` : `exit ${r.code}`;
     const last = r.err.trim().split('\n').pop()?.slice(0, 300) ?? '';
-    await deliver('send', chat, `Scheduled job ${name} failed (${why})${last ? `: ${last}` : ''}`, true, source);
+    if (!opts.quietFailure) await deliver('send', chat, `Scheduled job ${name} failed (${why})${last ? `: ${last}` : ''}`, true, source);
     return `failed ${why}`;
   }
   const text = r.out.trim();
@@ -436,6 +441,92 @@ function runCommand(cmd: string, cwd: string, ms: number, env: NodeJS.ProcessEnv
     child.on('error', (e) => { end(); done({ code: 127, out, err: String(e), timedOut }); });
     child.on('close', (code) => { end(); done({ code: code ?? 1, out, err, timedOut }); });
   });
+}
+
+// ---- one run at a time, one failure notice ----------------------------------------------------
+
+/** How long past a job's own timeout a lock still counts: a run is stopped at its timeout, and a
+ *  one-time job waits a few minutes more for a daemon that is down. Older, the lock is a leftover
+ *  (a crash, a pid used again by something else). */
+const LOCK_SLACK_MS = 5 * 60_000;
+/** Under kept/, which every profile is denied (STATE_PRIVATE): no agent can plant a link there. */
+const RUNNING_DIR = join(KEPT_DIR, 'jobs-running');
+const FAILING_DIR = join(KEPT_DIR, 'jobs-failing');
+
+/** A small file's text, never through a link; undefined when it is not there or not a plain file. */
+function readPlain(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buf = Buffer.alloc(256);
+    return buf.subarray(0, readSync(fd, buf, 0, 256, 0)).toString('utf8');
+  } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** The lock of one job's run: `<state>/kept/jobs-running/<label>.lock`, holding the pid. Taken with
+ *  O_EXCL (which never follows a link), so two runs that start together cannot both have it. Returns
+ *  release(), or the pid of the run that holds it, or `none` when no lock can be had here (the run
+ *  goes on without one: a lock that cannot be written must not stop every job). A lock whose pid is
+ *  gone, or older than the job can run, is taken over: moved aside under a name of its own first, and
+ *  checked there, so of two runs that both found it stale only one takes it. */
+export function lockJob(stateDir: string, label: string, maxMs: number, now = Date.now()): { release: () => void } | { heldBy: number } | { none: string } {
+  if (!safeLabel(label)) return { none: 'not a job name' };
+  const dir = join(stateDir, RUNNING_DIR);
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (e) { return { none: (e as Error).message }; }
+  const path = join(dir, `${label}.lock`);
+  for (let n = 0; n < 3; n++) {
+    try {
+      const fd = openSync(path, 'wx', 0o600);
+      try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
+      return { release: () => { if (readPlain(path)?.trim() === String(process.pid)) { try { unlinkSync(path); } catch { /* gone already */ } } } };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return { none: (e as Error).message };
+    }
+    const held = readPlain(path)?.trim();
+    let age = Infinity;
+    try { age = now - lstatSync(path).mtimeMs; } catch { continue; /* went meanwhile: try again */ }
+    const pid = Number(held) || 0;
+    if (pid && pidAlive(pid) && age < maxMs + LOCK_SLACK_MS) return { heldBy: pid };
+    // Stale. Moved aside first: if what was moved is not the lock judged stale (another run took it over
+    // between the look and the move), it goes back, unless a third already holds the name.
+    const aside = `${path}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try { renameSync(path, aside); } catch { continue; }
+    if (readPlain(aside)?.trim() !== held) { try { linkSync(aside, path); } catch { /* the name is taken: that run holds it */ } }
+    try { unlinkSync(aside); } catch { /* gone */ }
+  }
+  return { heldBy: 0 };
+}
+
+/** A label that is one plain file name: never a path, never `..`. A job name from the command line
+ *  reaches here unchecked (jobLabel), so every path made from a label is checked first. */
+export const safeLabel = (label: string): boolean => /^[A-Za-z0-9_.-]+$/.test(label) && label !== '.' && label !== '..';
+
+const failingPath = (stateDir: string, label: string): string | undefined => (safeLabel(label) ? join(stateDir, FAILING_DIR, label) : undefined);
+
+/** When a job's failure was last said in its chat, if it has not succeeded since. */
+export function jobFailing(stateDir: string, label: string): string | undefined {
+  const path = failingPath(stateDir, label);
+  const at = path === undefined ? undefined : readPlain(path);
+  return at === undefined ? undefined : at.trim() || 'earlier';
+}
+
+/** `failing`: a failure was said in the chat (an ISO time), or the job succeeded, or its timer was
+ *  installed or removed (undefined). Written aside and renamed into place, never through a link. */
+export function setJobFailing(stateDir: string, label: string, failing: string | undefined): void {
+  const path = failingPath(stateDir, label);
+  if (path === undefined) return;
+  try {
+    if (failing === undefined) { unlinkSync(path); return; }
+    if (readPlain(path)) return;
+    const dir = join(stateDir, FAILING_DIR);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${process.pid}.tmp`;
+    try { unlinkSync(tmp); } catch { /* not there */ }
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { writeSync(fd, failing); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+  } catch { /* none to remove, or not written: at worst one notice more */ }
 }
 
 /** One line in jobs.log. A line break in the text (an error quoting what a job printed) becomes a

@@ -38,6 +38,7 @@ const L = {
   update: '  update [--check] [--from <git URL|folder>] [--head] [--force]   install the newest signed release',
   health: '  health [--days N] [--json] [--alert]   trouble counted from the daemon log, per profile and day',
   canary: '  canary [--if-new-build] [--json]       try tmux mode on the installed Claude Code, in a throwaway pane',
+  watchdog: '  watchdog                               one look at the daemon; tells you when it is down (the service runs it)',
   guide: '  guide [topic]                          the manual agents read before changing the setup',
   version: '  version | --version                    the installed version and the commit it was built from',
 };
@@ -87,6 +88,7 @@ export const COMMANDS: Record<string, Spec> = {
     '  Exit 0: passed (or nothing ran). 1: a check failed. 2: it could not run (no tmux, no CLI, not logged in,',
     '  a state folder it cannot write) or could not judge the build (the plan\'s limit or a lost login).',
   ].join('\n'), flags: { '--if-new-build': false, '--json': false } },
+  watchdog: { line: L.watchdog },
   guide: { line: L.guide },
   version: { line: L.version },
 };

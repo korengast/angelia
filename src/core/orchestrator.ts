@@ -40,7 +40,7 @@ import { API_SOCKET } from '../instance/instance.js';
 import { guardMcpLaunch, launchSettingsFile, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
-import { takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
+import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import type { Switched } from '../instance/switch-backend.js';
 
@@ -88,12 +88,15 @@ export interface OrchestratorOptions {
   now?: () => number;
   /** Tests: how often a running turn is checked for a stall (default a minute). */
   stallTickMs?: number;
+  /** The stall clock (default performance.now: it stands still while the machine sleeps). Tests. */
+  monoNow?: () => number;
   /** Tests: the waits between attempts at a send that failed (default SEND_RETRY_MS). */
   sendRetryMs?: number[];
   /** The wait between two chats' kept answers when a platform is back (flushOwedOn; default 1 s). */
   owedGapMs?: number;
-  /** Tests: the wait before a turn whose answer was an API error runs once more (default API_RETRY_MS). */
-  apiRetryMs?: number;
+  /** Tests: the waits before a turn whose answer was an API error runs again (default
+   *  defaults.api_retry_minutes). One number: that wait before each try the table allows. */
+  apiRetryMs?: number | number[];
   /** Tests: the random gap between the chunks of one long answer (default 1.5 to 4 s). */
   chunkGapMs?: [number, number];
   /** Tests: how long a permission request must have been in the chat before a bare "yes" or "no", or
@@ -155,8 +158,8 @@ export interface OrchestratorOptions {
  *  notes, so a retry carries them again. */
 /** `midturnFollow`: the turn is the one Claude Code runs by itself for chat messages typed into the turn
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
-/** `apiRetried`: this is the one retry after an API error (API_RETRY_MS); `retried`: the one under a fresh id. */
-type TurnOptions = { bare?: boolean; preface?: string; retried?: boolean; apiRetried?: boolean; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
+/** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
+type TurnOptions = { bare?: boolean; preface?: string; retried?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
 
 /** The backends /backend offers. */
 const SWITCHABLE: BackendName[] = ['claude-code', 'grok', 'codex', 'pi', 'agy'];
@@ -181,9 +184,14 @@ export const ONBOARD_FAILED_LINE = 'Could not set up an agent for this chat. The
 const QUEUE_MAX = 10;
 /** The waits between attempts at a failed send: about two minutes in all, enough for a reconnect. */
 const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
-/** The wait before a turn the API failed runs again: long enough for a token refresh or a short outage
- *  to pass, short enough that the chat is not left wondering. */
-const API_RETRY_MS = 60_000;
+/** The line in front of a turn typed again after an API error: the first try may have done part of
+ *  the work (a message sent, a file written, a commit) before the call failed. */
+export const RETRY_PREFACE = '[Angelia: this message is typed again, because an API call failed on the try before. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
+/** Said in the chat when the first retry after an API error failed too, before the longer waits. */
+export function apiRetryLine(waits: number[]): string {
+  const words = waits.map((m) => (m < 1 ? 'under a minute' : `${Math.round(m)} minute${Math.round(m) === 1 ? '' : 's'}`));
+  return `The AI service failed again. Angelia tries your message again in ${words.length > 1 ? `${words.slice(0, -1).join(', ')}, then ${words.at(-1)}` : words[0]}. Messages you send now wait until then; /stop cancels.`;
+}
 /** The wait before a connect round tries again a chat whose kept answers failed; it doubles with
  *  each failed round, up to OWED_RETRY_MAX_MS. */
 const OWED_RETRY_MS = 60_000;
@@ -236,6 +244,14 @@ const BUSY_LINE = 'Still working through earlier messages in this chat, so this 
 const LONG_ANSWER_PARTS = 4;
 /** Messages one chat's agent may send another profile's chat in an hour. */
 const PEER_PER_HOUR = 30;
+/** Two chats as one key, either way round. */
+const peerPair = (a: string, b: string): string => [a, b].sort().join('\n');
+/** Quiet this long between two chats' agents, and their back-and-forth count starts again. */
+const PEER_ROW_QUIET_MS = 3600_000;
+/** Said once in the chat whose agent reached defaults.peer_in_a_row. */
+export function peerRowLine(max: number): string {
+  return `This chat's agent and another profile's agent sent each other ${max} messages back and forth with no person writing, so Angelia stopped their messages. Write here, or in the other chat, and they can go on.`;
+}
 /** How long a replayed grok conversation is served from memory when no turn of its chat ended. */
 const GROK_HISTORY_TTL_MS = 10 * 60_000;
 /** History readers that start a CLI, at once, in the whole daemon. */
@@ -280,6 +296,18 @@ export class Orchestrator {
   private stopping = false;
   /** When each chat last messaged each other chat (reach). */
   private peerSends = new Map<string, number[]>();
+  /** The restarts each adopted turn's message was carried through so far (cut-turns.ts, MAX_RECOVERIES). */
+  private recovered = new WeakMap<Inbound, { n: number; at: number }>();
+  /** Chats whose turn waits to be tried again after an API error: at a stop, cut, never adopted. */
+  private retryWaiting = new Set<string>();
+  /** Chats whose turn was ended at the recovery cap and not yet told so: owed the cut line at a stop. */
+  private capOwed = new Set<string>();
+  /** Turns not followed at the recovery cap (or carried waiting-only): their waiting messages go to the
+   *  next daemon if a stop comes before they run. */
+  private capWaiting = new Map<string, AdoptTurn>();
+  /** Messages in a row between two chats with no person writing in either, by the pair (peerPair); `told`:
+   *  the chat whose agent was refused at the limit heard so (defaults.peer_in_a_row). */
+  private peerRow = new Map<string, { n: number; told: boolean; last: string; at: number }>();
   /** Chats told their queue is full, until one message gets in again. */
   private busyTold = new Set<string>();
   /** Messages in for each profile and non-owner sender in the last hour (max_in_per_hour). */
@@ -426,6 +454,8 @@ export class Orchestrator {
     }
     const { route } = g;
     const profile = this.cfg.profiles[route.profile];
+    // A person wrote: the agents of this chat and any other may message each other again (peer_in_a_row).
+    if (i.sender !== '' && i.sender !== 'profile' && i.sender !== 'local') this.personWrote(key);
     // A sender who is not an owner gets max_in_per_hour messages to this profile, every kind counted:
     // a flood of /help or `yes` lines must not make the bot answer each one (a WhatsApp ban).
     const limit = profile.max_in_per_hour ?? this.cfg.defaults.max_in_per_hour;
@@ -1245,6 +1275,14 @@ export class Orchestrator {
     return failed;
   }
 
+  /** The waits before each retry of a turn the API failed, in ms. */
+  private apiRetryWaits(): number[] {
+    const t = this.opts.apiRetryMs;
+    const minutes = this.cfg.defaults.api_retry_minutes;
+    if (Array.isArray(t)) return t;
+    return t !== undefined ? minutes.map(() => t) : minutes.map((m) => Math.round(m * 60_000));
+  }
+
   private msgId(i: Inbound): string {
     let id = this.msgIds.get(i);
     if (!id) this.msgIds.set(i, id = randomUUID());
@@ -1304,15 +1342,39 @@ export class Orchestrator {
     // A CLI that stops answering would hold the chat for good, typing, with every later message
     // queued behind it. In print mode any event is a sign of life: none for half the stall time and
     // the chat hears so; none for all of it and the CLI is stopped. tmux mode watches its own pane.
+    // Time the machine slept is not quiet, so a Mac that wakes after a night does not stop the turn it
+    // slept through. No clock in Node stands still in sleep on macOS (performance.now is
+    // mach_continuous_time there), so the sleep is read from the ticks: a timer does not fire while the
+    // machine sleeps, and a gap between two ticks past twice their interval is time nobody worked or
+    // waited. That gap, less one interval, is added to the last sign of life.
     const stallMs = this.cfg.defaults.turn_stall_minutes * 60_000;
-    let lastEvent = Date.now(), told = false, stalled = false;
+    const tickMs = this.opts.stallTickMs ?? 60_000;
+    const mono = this.opts.monoNow ?? (() => performance.now());
+    let lastEvent = mono(), lastTick = lastEvent, seenOutput = b.lastOutputAt, told = false, stalled = false;
+    /** When this clock first saw a tool call open; reset by any line (a call's start or end is one). */
+    let toolSince: number | undefined;
     let autoDenied = 0, overDenied = false, autoApproved = 0;
     const watch = stallMs > 0 && !profile.tui && !follow ? setInterval(() => {
+      const now = mono();
+      const gap = now - lastTick;
+      lastTick = now;
+      if (gap > 2 * tickMs) {
+        const slept = gap - tickMs;
+        lastEvent = Math.min(now, lastEvent + slept);
+        if (toolSince !== undefined) toolSince = Math.min(now, toolSince + slept);
+        this.log(`turn clock key=${key}: ${Math.round(slept / 1000)} s between two looks (the machine slept?), not counted as quiet`);
+      }
       // A permission waiting on the owner is not a stall: the clock starts again once it is answered.
-      if (b.pendingPermissionCount > 0) { lastEvent = Date.now(); return; }
+      if (b.pendingPermissionCount > 0) { lastEvent = now; return; }
+      const open = b.openToolCount?.() ?? 0;
       // Any line from the CLI counts, not only the ones that become chat events: a long run of tool
-      // calls with no text between them is work, not silence.
-      const idle = Date.now() - Math.max(lastEvent, b.lastOutputAt ?? 0);
+      // calls with no text between them is work, not silence. Seen at the tick (lastOutputAt is wall time).
+      if (b.lastOutputAt !== seenOutput) { seenOutput = b.lastOutputAt; lastEvent = now; toolSince = open ? now : undefined; }
+      // A tool call still open (a long build, a slow fetch) is work too, up to open_tool_hold_minutes, on this clock.
+      if (!open) toolSince = undefined;
+      else if (toolSince === undefined) toolSince = now;
+      if (toolSince !== undefined && now - toolSince < this.cfg.defaults.open_tool_hold_minutes * 60_000) lastEvent = now;
+      const idle = now - lastEvent;
       if (idle >= stallMs && !stalled) {
         stalled = true;
         this.log(`turn stalled key=${key} after ${Math.round(idle / 60_000)} min without output`);
@@ -1321,11 +1383,11 @@ export class Orchestrator {
         told = true;
         void this.reply(i, `Nothing new from the agent for ${Math.round(idle / 60_000)} minutes. It may be stuck; Angelia stops it at ${this.cfg.defaults.turn_stall_minutes} minutes, or send /stop now.`).catch(() => {});
       }
-    }, this.opts.stallTickMs ?? 60_000) : undefined;
+    }, tickMs) : undefined;
     watch?.unref?.();
     try {
       for await (const e of events) {
-        lastEvent = Date.now();
+        lastEvent = mono();
         if (e.kind === 'progress' || e.kind === 'permission') reached = true;
         if (e.kind === 'progress') {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's
@@ -1457,18 +1519,36 @@ export class Orchestrator {
         await this.told(i, notDeliveredLine(result.reason));
         return result.reason ?? 'not delivered';
       }
-      if (!o.apiRetried && retryableApiError(result?.reason)) {
+      const tries = o.apiRetries ?? 0, waits = this.apiRetryWaits();
+      // A lost login gets one short try (a token refresh answers it), then the line on what to do:
+      // the longer waits only keep the chat waiting for something a person must fix.
+      const lost = isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '');
+      if (tries < (lost ? Math.min(1, waits.length) : waits.length) && retryableApiError(result?.reason)) {
         // The CLI wrote a failed API call as its answer (not logged in, a 5xx): never post it as the
         // agent's words. Only one a wait may answer is tried again (retryableApiError).
-        // Once more in the same session after a minute, which a refreshed token or a
-        // passing outage answers; the session keeps the conversation, a fresh one would lose it.
+        // Again in the same session after each wait of the ladder (1, 5, 15 minutes by default), which a
+        // refreshed token or a passing outage answers; the session keeps the conversation, a fresh one
+        // would lose it.
         if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        const wait = this.opts.apiRetryMs ?? API_RETRY_MS;
-        this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s`);
-        await new Promise((r) => setTimeout(r, wait));
+        const wait = waits[tries];
+        // Logged first: angelia health pairs this line with the `turn failed` just before it (RETRY_PAIR_MS).
+        this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s (try ${tries + 1} of ${waits.length})`);
+        // The first wait is short and quiet; before a longer one the chat hears what happens, once.
+        if (tries === 1) await this.told(i, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1))).catch(() => {});
+        // Looked at each second: /stop, /new or a shutdown in a 15-minute wait must not hold the chat's queue.
+        // A stop meanwhile puts the chat on the cut list (cutTurns), so the next daemon tells it to send again.
+        this.retryWaiting.add(key);
+        try {
+          for (const until = Date.now() + wait; Date.now() < until && (this.era.get(key) ?? 0) === era && !this.stopping;) {
+            await new Promise((r) => setTimeout(r, Math.min(1000, until - Date.now())));
+          }
+        } finally { this.retryWaiting.delete(key); }
         // /stop or /new in the wait: the chat moved on, and the turn is not typed again. Nor at a shutdown.
         if ((this.era.get(key) ?? 0) !== era || this.stopping) { this.log(`api retry dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'stopped by the user'}`); return 'stopped'; }
-        return this.runTurn(i, key, name, { ...o, follow: undefined, midturnFollow: false, apiRetried: true });
+        // A message for the model gets one fixed line in front: check what the try before did, then go on.
+        // A CLI command typed as is (bare) gets none.
+        const again = bare || preface?.includes(RETRY_PREFACE) ? preface : [RETRY_PREFACE, preface].filter(Boolean).join('\n\n');
+        return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, apiRetries: tries + 1 });
       }
       if (!retried && !row.started && freshRetry(result?.reason)) {
         // First turn of a brand-new session died: retry exactly once with a fresh id, per plan E.
@@ -1879,9 +1959,12 @@ export class Orchestrator {
    *  its own token. That one is labelled as such and never runs as a CLI command: an agent a member
    *  talked into it must not reach /model or /logout, which only an owner may send. */
   /** `media`: files already in the profile's inbox (`attach`), given to the agent as a chat's are. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false): Promise<void> {
+  /** `byOwner`: the owner's own token said `source: owner` (a person at a client, not a script or a job): a person wrote. */
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false): Promise<void> {
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
+    // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
+    if (!fromAgent && !fromKey && (app || byOwner)) this.personWrote(key);
     const senderName = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : fromAgent ? 'this chat\'s agent' : app ? 'the owner, in the desk app' : label;
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
     const route = matchRoute(this.cfg, i);
@@ -2159,6 +2242,13 @@ export class Orchestrator {
     return list.includes('*') || list.includes(m[1]);
   }
 
+  /** A person wrote in chat `key`: every pair it is in starts counting again (peer_in_a_row). */
+  private personWrote(key: string): void {
+    if (!this.peerRow.size) return;
+    const chat = this.chatKey(key) ?? key;
+    for (const pair of this.peerRow.keys()) if (pair.split('\n').includes(chat)) this.peerRow.delete(pair);
+  }
+
   private profileName(key: string): string | undefined {
     return matchRoute(this.cfg, parseSessionKey(key))?.profile;
   }
@@ -2177,6 +2267,25 @@ export class Orchestrator {
     const k = `${this.chatKey(from) ?? from}>${this.chatKey(to) ?? to}`;
     const recent = (this.peerSends.get(k) ?? []).filter((t) => t > now - 3600_000);
     if (recent.length >= PEER_PER_HOUR) { this.log(`peer message refused from=${from} to=${to} reason=hourly-limit`); return `${PEER_PER_HOUR} messages to ${b} in the last hour; wait`; }
+    // Two agents that answer each other: at most peer_in_a_row turns of the conversation between their
+    // chats (a message the other way from the last), until a person writes in one of them or it is quiet
+    // for PEER_ROW_QUIET_MS. One way only (a job reporting to another profile) is no loop and never counts.
+    // The hourly count alone lets a loop run 30 rounds an hour.
+    const max = this.cfg.defaults.peer_in_a_row, fromChat = this.chatKey(from) ?? from, pair = peerPair(fromChat, this.chatKey(to) ?? to);
+    const old = this.peerRow.get(pair);
+    const row = old && now - old.at < PEER_ROW_QUIET_MS ? old : { n: 0, told: false, last: '', at: now };
+    if (max > 0 && row.n >= max && row.last !== fromChat) {
+      this.log(`peer message refused from=${from} to=${to} reason=in-a-row (${row.n})`);
+      if (!row.told) {
+        row.told = true;
+        this.peerRow.set(pair, row);
+        // Plain words, and no name of the other profile: a group must not learn another chat's topics.
+        void this.notify(fromChat, peerRowLine(max)).catch((e) => this.log(`peer limit line failed key=${fromChat} ${(e as Error).message}`));
+      }
+      return `${max} messages back and forth between your chat and ${b} with no person writing in either; wait until someone writes in one of them`;
+    }
+    // The notice stays given while the same side goes on one way: only a new exchange may earn a new one.
+    this.peerRow.set(pair, { n: row.last === fromChat ? row.n : row.n + 1, told: row.last === fromChat ? row.told : false, last: fromChat, at: now });
     recent.push(now);
     this.peerSends.set(k, recent);
     this.log(`peer message from=${from} (${a}) to=${to} (${b})`);
@@ -2675,7 +2784,9 @@ export class Orchestrator {
    * so cutTurns sees it as typed into the turn, never as one still waiting (the next daemon would run
    * it twice). Then cutTurns.
    */
-  async beforeStop(owed: string[] = []): Promise<void> {
+  /** `counted`: false for a stop no turn can cause (the WhatsApp self-exit, a restart or an update the
+   *  owner ran): it does not count toward MAX_RECOVERIES. */
+  async beforeStop(owed: string[] = [], counted = true): Promise<void> {
     this.closingDown = true;
     if (!this.stopping) {
       const settling = [...this.brains.values()].map((b) => b.stopAbsorbing?.()).filter((p): p is Promise<void> => !!p);
@@ -2683,13 +2794,13 @@ export class Orchestrator {
       if (settling.length) await Promise.race([Promise.all(settling), new Promise<void>((r) => { timer = setTimeout(r, this.opts.stopAbsorbMs ?? STOP_ABSORB_MS); })]);
       clearTimeout(timer);
     }
-    this.cutTurns(owed);
+    this.cutTurns(owed, counted);
   }
 
   /** `owed`: chats owed the cut line that this daemon has not told yet (daemon.ts, a stop while it
    *  starts: the last shutdown's cut list it took, the turns it could not adopt). They go into the cut
    *  list beside this stop's own, so the next daemon tells them. */
-  cutTurns(owed: string[] = []): void {
+  cutTurns(owed: string[] = [], counted = true): void {
     // Once: the daemon calls it before the adapters stop, shutdown() again; by then the readers it let
     // go of are no longer alive, and a second pass would drop the turns it kept for the next daemon.
     if (this.stopping) return;
@@ -2728,6 +2839,9 @@ export class Orchestrator {
     const adopt: AdoptTurn[] = [];
     for (const [key, inbound] of told) {
       const b = this.brains.get(key), row = this.map.getActive(key);
+      // Waiting to try again after an API error: nothing runs in the pane to follow. Cut: the next daemon
+      // tells the chat to send the message again.
+      if (this.retryWaiting.has(key)) { this.log(`shutdown: a turn waiting to be tried again after an API error is cut key=${key}`); continue; }
       if (!(b?.alive && b.follow && b.adopt && b.release && b.turnSentAt !== undefined && row && this.cfg.profiles[this.profileName(key) ?? '']?.tui)) continue;
       const all = this.queue.heldTags(key).length + this.queue.waitingTags(key).length;
       const waiting = waitingOf(key);
@@ -2738,7 +2852,11 @@ export class Orchestrator {
       this.intoTurnTaken.delete(key);
       const absorbed = b.midturnState?.();
       const typedKey = b.turnKey?.(), typedKeys = b.turnKeys?.(), typedForm = b.turnForm?.();
-      adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting,
+      // Counted only when the stop before was close: restarts far apart are not a loop.
+      // A stop the turn cannot have caused keeps the count and its time as they were.
+      const prev = this.recovered.get(inbound), now = Date.now();
+      const recoveries = !counted ? prev?.n ?? 0 : prev && now - prev.at < RECOVERY_WINDOW_MS ? prev.n + 1 : 1, cutAt = counted ? now : prev?.at ?? now;
+      adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries, cutAt,
         ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
@@ -2757,11 +2875,26 @@ export class Orchestrator {
       this.intoTurnTaken.delete(key);
       const absorbed = b?.midturnState?.() ?? t.absorbed;
       const typedKey = b?.turnKey?.() ?? t.typedKey, typedKeys = b?.turnKeys?.() ?? t.typedKeys, typedForm = b?.turnForm?.() ?? t.typedForm;
-      adopt.push({ ...t, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
+      // Another stop that cut this turn: counted as any other (MAX_RECOVERIES), so a daemon that dies before
+      // its platform is up again and again still reaches the cap.
+      const now = Date.now();
+      const recoveries = !counted ? t.recoveries ?? 1 : t.cutAt === undefined || now - t.cutAt < RECOVERY_WINDOW_MS ? (t.recoveries ?? 1) + 1 : 1;
+      const cutAt = counted ? now : t.cutAt ?? now;
+      adopt.push({ ...t, recoveries, cutAt, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
       if (b?.release) void b.release({ restart: true });
       this.log(`shutdown: an adopted turn that had not started yet goes to the next daemon again key=${key}`);
+    }
+    // The messages that waited behind a turn not followed, still waiting: carried, with no turn to adopt.
+    for (const [key, t] of this.capWaiting) {
+      if (this.running.has(key) || adopt.some((a) => a.key === key)) continue;
+      const all = this.queue.heldTags(key).length + this.queue.waitingTags(key).length;
+      const waiting = waitingOf(key);
+      if (!waiting.length) continue;
+      adopt.push({ key, session: t.session, since: t.since, inbound: t.inbound, waiting, waitingOnly: true });
+      dropRest(key, all);
+      this.log(`shutdown: ${waiting.length} message(s) waiting behind a turn not followed go to the next daemon key=${key}`);
     }
     this.pendingAdopt.clear();
     this.pendingQueued.clear();
@@ -2777,7 +2910,7 @@ export class Orchestrator {
       if (typed) this.log(`shutdown: ${typed} message(s) typed into a turn that was not adopted are not carried key=${k}`);
     }
     this.cutAdopt = adopt;
-    this.cutKeys = [...new Set([...cut, ...owed])];
+    this.cutKeys = [...new Set([...cut, ...owed, ...this.capOwed])];
     try { writeCutTurns(state, this.cutKeys); } catch (e) { this.log(`shutdown: cut turns not written: ${(e as Error).message}`); }
     try { writeAdoptTurns(state, adopt); } catch (e) { this.log(`shutdown: turns to adopt not written: ${(e as Error).message}`); }
   }
@@ -2831,6 +2964,38 @@ export class Orchestrator {
       if (this.stopping) break;
       // The message must be the chat's own, and the chat still routed: the file is data, never trusted blind.
       if (!name || sessionKey(t.inbound) !== t.key) { this.pendingAdopt.delete(t.key); this.log(`restart: turn not adopted key=${t.key} (not a routed chat, or not its message)`); lost.push(t.key); continue; }
+      // Only messages that waited behind a turn not followed (the recovery cap, below): they run, nothing is adopted.
+      if (t.waitingOnly) {
+        this.pendingAdopt.delete(t.key);
+        this.capWaiting.set(t.key, t);
+        const up = new Promise<void>((r) => whenUp(t.key, r));
+        this.log(`restart: ${t.waiting?.length ?? 0} waiting message(s) carried key=${t.key}`);
+        for (const w of t.waiting ?? []) {
+          if (sessionKey(w.inbound) !== t.key) continue;
+          void this.queue.enqueue(t.key, async () => { await up; return this.turn(w.inbound, t.key, name, { bare: w.bare }); }, w);
+        }
+        continue;
+      }
+      if ((t.recoveries ?? 1) > MAX_RECOVERIES) {
+        // Cut by one restart more than a turn is taken back after: it may be what restarts the daemon. It
+        // is not followed again, and nothing is ended: its pane goes on, and its answer may still come
+        // (read between turns, as an unasked one) or never. The chat is told so once, and what waited
+        // behind it runs. Until that line is out the chat stays owed the cut line, and what still waits
+        // goes to the next daemon (cutTurns, waitingOnly).
+        this.pendingAdopt.delete(t.key);
+        this.capOwed.add(t.key);
+        this.capWaiting.set(t.key, t);
+        this.log(`restart: turn not adopted key=${t.key} (cut by ${t.recoveries} restarts close together; more than ${MAX_RECOVERIES} are not taken back), its pane left running`);
+        const up = new Promise<void>((r) => whenUp(t.key, r));
+        const typed = (t.joined ?? []).map((j) => j.i.text);
+        if (typed.length) this.log(`restart: ${typed.length} message(s) typed into the turn not followed key=${t.key}`);
+        void up.then(() => this.notify(t.key, recoveryCapLine(t.recoveries!, typed))).then(() => { this.capOwed.delete(t.key); }, (e) => this.log(`recovery line failed key=${t.key} ${(e as Error).message}`));
+        for (const w of t.waiting ?? []) {
+          if (sessionKey(w.inbound) !== t.key) continue;
+          void this.queue.enqueue(t.key, async () => { await up; return this.turn(w.inbound, t.key, name, { bare: w.bare }); }, w);
+        }
+        continue;
+      }
       const b = await this.adoptWithin(t.key, t.session, t.since);
       if (b === 'timeout' || !b?.follow) this.pendingAdopt.delete(t.key);
       if (b === 'timeout') { this.log(`restart: turn not adopted key=${t.key} (tmux did not answer within ${ADOPT_TIMEOUT_MS / 1000} s)`); lost.push(t.key); continue; }
@@ -2841,6 +3006,7 @@ export class Orchestrator {
       b.restoreMidturn?.(t.absorbed ?? []);
       b.restoreTurnKey?.(t.typedKey, t.typedKeys, t.typedForm);
       if (t.joined?.length) this.intoTurnTaken.set(t.key, t.joined);
+      this.recovered.set(t.inbound, { n: t.recoveries ?? 1, at: t.cutAt ?? Date.now() });
       // Read as a turn adopted after a restart: only what is proven the chat's goes to it.
       const follow = b.follow({ adopted: true });
       this.log(`restart: turn adopted key=${t.key} session=${t.session.slice(0, 8)}${t.waiting?.length ? ` with ${t.waiting.length} waiting` : ''}`);

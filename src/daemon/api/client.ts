@@ -97,7 +97,7 @@ export async function askCall(argv: string[]): Promise<string> {
  *  `source` (send only): who posted (`job <name>` from a job). */
 export async function apiCall(kind: 'send' | 'turn', key: string, text: string, source?: string): Promise<void> {
   const from = process.env.ANGELIA_API_TOKEN ? process.env.ANGELIA_SESSION_KEY : undefined;
-  await post(`/${kind}`, { token: token(), key, text, ...(from && from !== key ? { from } : {}), ...(source && kind === 'send' ? { source } : {}) });
+  await post(`/${kind}`, { token: token(), key, text, ...(from && from !== key ? { from } : {}), ...(source ? { source } : {}) });
 }
 
 /** `angelia send-media <platform:chat> <absolute path> [caption]`, with `--name` and `--no-voice`. */

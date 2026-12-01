@@ -237,9 +237,28 @@ export const Config = z.object({
        *  of it, and at the full time the CLI is stopped and the chat told so. 0: never. tmux turns
        *  have their own hourly line and are not stopped. */
       turn_stall_minutes: z.number().nonnegative().max(35_000).default(60),
+      /** Print mode, Claude Code: how long one tool call still open (a long build, a slow fetch) counts as
+       *  work to the stall clock. Past it, a call that hangs is quiet like any other. */
+      open_tool_hold_minutes: z.number().nonnegative().max(35_000).default(180),
       /** A platform (WhatsApp, Telegram) not connected this long: the owner is told once, in a direct
        *  chat on another platform that is connected, and again when it is back. 0: never. */
       platform_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
+      /** A turn whose CLI failed an API call that a wait may answer (a 5xx, an overload, the network)
+       *  runs again in the same session after each of these waits, in minutes; a lost login only after
+       *  the first. The chat is told before the second wait. []: never tried again. At most 60 in all. */
+      api_retry_minutes: z.array(z.number().positive().max(60)).max(5)
+        .refine((w) => w.reduce((a, b) => a + b, 0) <= 60, 'api_retry_minutes: at most 60 minutes in all')
+        .default([1, 5, 15]),
+      /** Messages two profiles' chats may send each other back and forth (each one answering the other,
+       *  through `angelia send`, `turn` or `ask`) with no person writing in either chat. Past it they are
+       *  refused, and the chat whose agent sent is told once, until a person writes there or in the other
+       *  chat, or an hour passes with none. Messages one way only (a job reporting) never count. 0: no limit. */
+      peer_in_a_row: z.number().int().nonnegative().max(1000).default(5),
+      /** The daemon not running this long (the service installed and loaded): the watchdog that
+       *  `angelia service install` sets up tells the owner once, by Telegram when the table has a direct
+       *  chat with an owner there, else on the Mac's screen, and again when it runs. 0: never, and the
+       *  watchdog is not installed. */
+      daemon_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
       /** Denied to every profile, unless it lists them under its own capabilities. */

@@ -53,7 +53,23 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  permission requests are still held to it. `typedKeys`: every key, for a turn Claude Code ran for
  *  several messages, and the key of a slash command's row (TuiBrain.turnKeys). `typedForm`: the message
  *  typed, in promptForm (TuiBrain.turnForm), for the net of keptOnMiss. */
-export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string }
+/** `recoveries`: the stops this turn was carried through close together (RECOVERY_WINDOW_MS), this
+ *  one included (MAX_RECOVERIES); `cutAt`: when this stop cut it. `waitingOnly`: no turn to adopt, only
+ *  the messages that waited behind one that is not followed (the recovery cap): they run. */
+export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; waitingOnly?: boolean }
+
+/** The restarts one turn is taken back after. A turn cut by one more is ended, and its chat told
+ *  (RECOVERY_CAP_LINE): a turn that restarts the daemon again and again may be the cause. */
+export const MAX_RECOVERIES = 3;
+/** A stop further than this from the one before starts the count again: restarts an hour apart (an
+ *  update, a /restart) are not a loop. */
+export const RECOVERY_WINDOW_MS = 30 * 60_000;
+/** `typed`: the messages typed into that work: named, as they may go unanswered with it. */
+export function recoveryCapLine(n: number, typed: string[] = []): string {
+  const cut = (t: string) => { const c = Array.from(t.replace(/\s+/g, ' ').trim()); return c.length > 40 ? `${c.slice(0, 39).join('')}…` : c.join(''); };
+  const named = typed.length ? ` The same goes for ${typed.length === 1 ? 'the message' : `${typed.length} messages`} you sent into that work: ${typed.slice(0, 3).map((t) => `"${cut(t)}"`).join(', ')}${typed.length > 3 ? ` and ${typed.length - 3} more` : ''}.` : '';
+  return `Angelia restarted ${n} times in a short time while working on one message, so it stopped following that work: the work itself may be what keeps restarting it. Its answer may still come later, or not at all.${named} Send again what you still need, or /new for a fresh session.`;
+}
 
 /** The most a turns-to-adopt file may hold: the messages of a few chats, never more. A larger one is
  *  not the daemon's: it is not read. */
@@ -112,5 +128,8 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
       typedKey: isKey(t.typedKey) ? t.typedKey : undefined,
       typedKeys: Array.isArray(t.typedKeys) ? t.typedKeys.filter(isKey).slice(0, 50) : undefined,
       typedForm: typeof t.typedForm === 'string' && t.typedForm.length <= FORM_MAX ? t.typedForm : undefined,
+      recoveries: Number.isInteger(t.recoveries) && t.recoveries! >= 0 ? Math.min(t.recoveries!, 1000) : undefined,
+      cutAt: typeof t.cutAt === 'number' && Number.isFinite(t.cutAt) ? t.cutAt : undefined,
+      waitingOnly: t.waitingOnly === true ? true : undefined,
     }));
 }

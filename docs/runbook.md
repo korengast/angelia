@@ -58,6 +58,12 @@ never reached a prompt. The chat line carries the same reason.
 
 ## Watching for trouble
 
+**The daemon itself down.** `angelia service install` sets up a watchdog beside the service that
+runs `angelia watchdog` every 5 minutes. Down 10 minutes (`defaults.daemon_down_alert_minutes`) with
+the service installed, it tells you once by Telegram (a direct chat with an owner in the table), else on
+the Mac's screen, and once when it runs again; `daemon.log` gets `watchdog:` lines. Run `angelia
+watchdog` by hand to see what it sees. WhatsApp cannot carry this line: only the daemon holds that link.
+
 Two commands tell you of trouble before a chat does. Both are plain commands with no daemon part:
 put them in jobs, and the chat of the job's profile gets a line only when there is something to say.
 
@@ -318,7 +324,15 @@ blocked): its answers wait for the chat's next message, the platform's next conn
 folder instead of the cut list, and leaves the pane's last heartbeat (`tui/<pane>/permissions/relay.json`)
 to grow old. The new daemon logs `restart: turn adopted key=...`, reads the turn again, offers the
 requests that were waiting, and delivers the answer; a pane that is gone logs `restart: turn not
-adopted` and its chat gets the "send it again" line. Chat messages that waited behind the turn go with it
+adopted` and its chat gets the "send it again" line. One turn is taken back after at most 3 restarts
+close together (the file counts them, `recoveries`; a restart more than 30 minutes after the one before
+starts the count again). Stops no turn can cause do not count: the WhatsApp self-exit (`whatsapp dead`)
+and a stop while `kept/restarting.json` is fresh (`angelia restart`, `/restart`). Cut by a fourth, the
+turn is not followed again, and nothing is ended: its pane goes on, and its answer may still come later
+(read between turns) or never. The log says `restart: turn not adopted ... (cut by 4 restarts close
+together ...), its pane left running`, and the chat gets one line saying so, naming any messages typed
+into that work. Messages that waited behind it run; if a stop comes before they do, they go to the next
+daemon as waiting-only entries of `adopt-turns.json`. Chat messages that waited behind the turn go with it
 and run after it as turns of their own (nothing more is typed into an adopted turn), a message that comes
 in while the daemon stops too; one from the desk app does not. Other turns waiting behind it (`angelia
 turn`, a job's or another profile's turn, a /resume) are dropped, with one log line (`shutdown: ... not
