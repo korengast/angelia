@@ -141,6 +141,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/backend` | Alone: the CLI in use and the ones installed. `/backend codex`: move this profile to another CLI, with a fresh session |
 | `/sh <command>` | Run a shell command in the profile folder, no agent (opt-in per profile) |
 | `/log [N]` | The last permission decisions in this chat (15, at most 50): approved or refused by the profile's rules, allowed or denied by you, timed out, asked past the daily cap |
+| `/always [code]` | In your private chat: the approve rules you have earned (30 yeses to one MCP tool, web domain or web search, with almost no no). `/always <code>` adds one to the profile's `permissions` |
 | `/resend` | After a usage limit that named its reset time: send the message again once, a minute after the reset. `/resend off` cancels |
 | `/restart` | Check the routing table, then restart Angelia; it says "back up" when it is |
 | `/help` | The list |

@@ -19,6 +19,7 @@ import { KEPT_DIR } from './session/kept-file.js';
 import { DecisionLog, logLine } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
+import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
 import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
 import { grokPage, grokReplay } from '../brain/grok-history.js';
@@ -156,6 +157,9 @@ export interface OrchestratorOptions {
   };
   /** /backend: moves a profile to another CLI in the table, compiled, and in the live config (switch-backend.ts). */
   switchBackend?: (profile: string, backend: BackendName) => Switched | Promise<Switched>;
+  /** /always: adds one approve rule to a profile's permissions in the table, accepted, and in the live
+   *  config (instance/approve-rule.ts). False when the rule was there already. */
+  addApproveRule?: (profile: string, rule: string) => boolean | Promise<boolean>;
   /** What a backend offers for /model and /effort (catalog.ts); a test passes its own. */
   catalog?: (backend: BackendName, bin: string | undefined, env: NodeJS.ProcessEnv) => Promise<Catalog>;
 }
@@ -609,6 +613,7 @@ export class Orchestrator {
       case 'backend': return this.backendCommand(i, key, profileName, cmd.value);
       case 'resend': return this.reply(i, this.resendCommand(key, cmd.value));
       case 'log': return this.reply(i, this.logCommand(key, profileName, cmd.value));
+      case 'always': return this.reply(i, await this.alwaysCommand(i, key, profileName, cmd.value));
       case 'resume': {
         if (!cmd.selector) return this.reply(i, resumeListText(this.map, key));
         await this.dropBrain(key);
@@ -1365,7 +1370,7 @@ export class Orchestrator {
     if (!open) this.asks.set(key, open = new Map());
     const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
     open.set(e.id, ask);
-    this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e) });
+    this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request) });
     this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
     const was = this.takeRestored(key, e.id);
     try {
@@ -1661,7 +1666,7 @@ export class Orchestrator {
           if (!open) this.asks.set(key, open = new Map());
           const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
           open.set(e.id, ask);
-          this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e) });
+          this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request) });
           this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
           if (app) continue;
           // Asked before a restart, and offered again by the pane: its first line still answers it.
@@ -2137,6 +2142,44 @@ export class Orchestrator {
     if (!allow) this.denied.add(key);
     this.emit(key, { type: 'permission-answered', id, allow, by });
     this.answerJoined(key, id, allow, by, reason);
+    if (allow && (by === 'chat' || by === 'app') && meta?.kind && meta.plain) this.offerAlways(key, meta.name, meta.kind);
+  }
+
+  /**
+   * After an owner's yes to a kind of request that has an approve rule of its own (always.ts): once
+   * the yeses reach defaults.always_offer_after with almost no no, the owner is offered that rule, once,
+   * and only in a private chat: never in a group, where others read and may answer /always.
+   */
+  private offerAlways(key: string, name: string, kind: string): void {
+    const k = parseSessionKey(key), profile = this.cfg.profiles[name];
+    if (!profile || isGroupChat(k.platform, k.chat)) return;
+    const c = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd).find((x) => x.kind === kind);
+    if (!c || c.offered) return;
+    this.decisions.add(name, { key, decision: 'offered', kind });
+    this.log(`always offered key=${key} rule=${kind} yes=${c.yes} no=${c.no}`);
+    void this.notify(key, offerLine(c), undefined, { source: null }).catch((e) => this.log(`always offer not sent key=${key}: ${(e as Error).message}`));
+  }
+
+  /** /always [code]: the offers this profile has earned, or the owner's yes to one. Private chats only. */
+  private async alwaysCommand(i: Inbound, key: string, name: string, value?: string): Promise<string> {
+    if (i.isGroup || isGroupChat(i.platform, i.chat)) return 'Not in a group: send /always in your private chat with the bot.';
+    const profile = this.cfg.profiles[name];
+    const list = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd);
+    if (!value) {
+      if (!list.length) return this.cfg.defaults.always_offer_after > 0 ? `No approve rule to offer yet: one is offered after ${this.cfg.defaults.always_offer_after} yeses to the same MCP tool, web domain or web search, with almost no no. Shell commands and file edits are never offered.` : 'Approve rules are not offered here (defaults.always_offer_after is 0).';
+      return ['Approve rules you can add (send /always <code>):', ...list.map((c) => `${c.code} ${c.kind}: yes ${c.yes} times${c.no ? `, no ${c.no}` : ''}`)].join('\n');
+    }
+    const c = list.find((x) => x.code === value.toLowerCase());
+    if (!c) return `No offer ${value}. /always lists them.`;
+    if (!this.opts.addApproveRule) return `This daemon cannot change the routing table. Add ${c.kind} under profiles.${name}.permissions.approve in routing.yaml, then /restart confirm.`;
+    try {
+      const added = await this.opts.addApproveRule(name, c.kind);
+      this.log(`always rule ${added ? 'added' : 'already there'} key=${key} profile=${name} rule=${c.kind} sender=${i.sender}`);
+      return added ? `Added to profile ${name}: approve ${c.kind}. Such requests run from now on without being asked; /log still lists them. To take it back, remove the rule from routing.yaml and /restart confirm.` : `Profile ${name} already approves ${c.kind}.`;
+    } catch (e) {
+      this.log(`always rule failed key=${key} profile=${name} rule=${c.kind} ${(e as Error).message}`);
+      return `Nothing changed: the rule could not be added (${(e as Error).message.split(homedir()).join('~').slice(0, 300)}).`;
+    }
   }
 
   /**

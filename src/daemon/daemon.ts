@@ -31,6 +31,7 @@ import { onboardChat } from '../instance/onboard.js';
 import { connectWiring } from '../instance/connect.js';
 import { apiDeps } from './api/deps.js';
 import { switchBackend as switchProfileBackend } from '../instance/switch-backend.js';
+import { addApproveRule as addProfileApproveRule } from '../instance/approve-rule.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend, readService } from './service.js';
 import { clearRunning, installWatchdog, markRunning, restartUnderWay, watchdogLoaded } from './watchdog.js';
@@ -205,7 +206,9 @@ export async function runDaemon(configPath: string): Promise<void> {
     const note = await grokTrust(profile);
     return note ? { ...done, notes: [...done.notes, note] } : done;
   };
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard });
+  // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
+  const addApproveRule = (profile: string, rule: string) => addProfileApproveRule({ table, cfg, profile, rule, instance: STATE_DIR });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard });
   // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
   // older build still carries the bot token and hands it to every new pane: take the secrets out.
   if (Object.values(cfg.profiles).some((p) => p.tui)) {

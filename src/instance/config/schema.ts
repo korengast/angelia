@@ -271,6 +271,10 @@ export const Config = z.object({
        *  chat's last messages as a short brief in its first turn. Angelia keeps those messages for this
        *  (kept/recent.json, capped); false keeps none and sends no brief. */
       session_brief: z.boolean().default(true),
+      /** After this many owner yeses to one kind of request (one MCP tool, one web domain, web search)
+       *  with almost no no, the owner's private chat is offered an approve rule for it (/always). Never
+       *  in a group, never for shell or file edits. 0: never offered. */
+      always_offer_after: z.number().int().nonnegative().max(10_000).default(30),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
       /** Denied to every profile, unless it lists them under its own capabilities. */

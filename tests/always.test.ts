@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Config } from '../src/instance/config/schema.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
+import { alwaysCandidates, alwaysCode, alwaysKind } from '../src/core/always.js';
+import { addApproveRule } from '../src/instance/approve-rule.js';
+import type { DecisionEntry } from '../src/core/session/decisions.js';
+import type { Inbound } from '../src/core/types.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+test('kinds: one MCP tool, one web domain, web search; never shell, files or subagents', () => {
+  assert.equal(alwaysKind({ tool: 'mcp__gmail__search_threads', input: { q: 'x' } }), 'mcp__gmail__search_threads');
+  assert.equal(alwaysKind({ tool: 'WebFetch', input: { url: 'https://Docs.Example.com/a?b=1' } }), 'WebFetch(domain:docs.example.com)');
+  assert.equal(alwaysKind({ tool: 'WebSearch', input: { query: 'x' } }), 'WebSearch');
+  for (const tool of ['Bash', 'Edit', 'Write', 'Read', 'Grep', 'Agent', 'Task', 'NotebookEdit']) assert.equal(alwaysKind({ tool, input: { command: 'ls', file_path: '/tmp/x' } }), undefined, tool);
+  assert.equal(alwaysKind({ tool: 'WebFetch', input: { url: 'not a url' } }), undefined);
+  assert.equal(alwaysKind({ tool: 'WebFetch', input: { url: 'http://localhost:3000/' } }), undefined, 'a host with no dot');
+  assert.equal(alwaysKind(undefined), undefined);
+});
+
+const ask = { default: 'ask' as const, refuse: [], ask: [], approve: [] };
+const yes = (kind: string, n: number, extra: Partial<DecisionEntry> = {}): DecisionEntry[] => Array.from({ length: n }, () => ({ at: new Date().toISOString(), key: 'k', decision: 'allowed' as const, by: 'the owner in the chat', kind, plain: true as const, ...extra }));
+
+test('candidates: enough yeses by the owner, almost no no, asked by the default, not passed already', () => {
+  const k = 'WebFetch(domain:example.com)';
+  assert.deepEqual(alwaysCandidates('a', yes(k, 30), 30, ask, '/').map((c) => [c.kind, c.yes, c.code]), [[k, 30, alwaysCode('a', k)]]);
+  assert.deepEqual(alwaysCandidates('a', yes(k, 29), 30, ask, '/'), []);
+  assert.deepEqual(alwaysCandidates('a', [...yes(k, 30), ...yes(k, 2, { decision: 'denied' })], 30, ask, '/'), [], 'more than 5% no');
+  assert.equal(alwaysCandidates('a', [...yes(k, 40), ...yes(k, 2, { decision: 'denied' })], 30, ask, '/').length, 1);
+  assert.deepEqual(alwaysCandidates('a', yes(k, 30, { by: 'the Claude app or the pane' }), 30, ask, '/'), [], 'only the owner\'s answers in the chat or the desk app count');
+  assert.deepEqual(alwaysCandidates('a', yes(k, 30, { plain: undefined }), 30, ask, '/'), [], 'asked by a rule of its own: an approve rule would not pass it');
+  assert.deepEqual(alwaysCandidates('a', yes(k, 30), 30, { ...ask, approve: [k] }, '/'), [], 'approved already');
+  assert.deepEqual(alwaysCandidates('a', yes(k, 30), 0, ask, '/'), [], '0: never');
+  assert.equal(alwaysCandidates('a', [...yes(k, 30), { at: '', key: 'k', decision: 'offered', kind: k }], 30, ask, '/')[0].offered, true);
+});
+
+/** Profile `a` (ask all) on a DM and a group; the brain asks once per turn for a fetch of example.com. */
+function rig(always: unknown = []) {
+  const cfg = Config.parse({
+    profiles: { a: { cwd: here, permissions: 'ask' } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'a' }, { platform: 'telegram', chat: -100, profile: 'a', owners: ['u1'] }],
+    defaults: { max_out_per_min: 1000, always_offer_after: 3 },
+  });
+  const sent: { chat: string; text: string }[] = [], logs: string[] = [];
+  const added: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (chat: string, text: string) => { sent.push({ chat, text }); } } },
+    { stateDir: mkdtempSync(join(tmpdir(), 'angelia-always-')), log: (l: string) => logs.push(l), bareAnswerMinMs: 0, addApproveRule: (p: string, r: string) => { if (always === 'throw') throw new Error('the table is being written'); added.push(`${p} ${r}`); return true; } });
+  let n = 0;
+  const pending = new Set<string>();
+  const brain = {
+    alive: true, lastUsedAt: 0, pendingPermissionCount: 0, version: '', on() { return this; }, start() {}, kill() {}, async release() {}, async stop() {},
+    hasPendingPermission: (id: string) => [...pending].some((p) => p.startsWith(id)),
+    answerPermission: (id: string) => { const f = [...pending].find((p) => p.startsWith(id)); if (!f) return false; pending.delete(f); return true; },
+    async *turn() {
+      const id = `abcdef${String(++n).padStart(2, '0')}-0000-4000-8000-000000000000`;
+      pending.add(id);
+      yield { kind: 'permission', id, tool: 'WebFetch', preview: 'https://example.com/x', request: { tool: 'WebFetch', input: { url: 'https://example.com/x', prompt: 'read' } } };
+      while (pending.size) await new Promise((r) => setTimeout(r, 10));
+      yield { kind: 'result', text: 'read it', isError: false };
+    },
+  };
+  const brains = (o as unknown as { brains: Map<string, unknown> }).brains;
+  brains.set('telegram:1', brain);
+  brains.set('telegram:-100', brain);
+  return { o, sent, logs, added, n: () => n };
+}
+
+const msg = (chat: string, text: string): Inbound => ({ platform: 'telegram', chat, sender: 'u1', senderName: 'Owner', text, isGroup: chat.startsWith('-'), mentioned: true, media: [], at: Date.now() });
+
+async function yesOnce(r: ReturnType<typeof rig>, chat: string): Promise<void> {
+  const p = r.o.handle(msg(chat, 'read the page'));
+  await new Promise((res) => setTimeout(res, 60));
+  await r.o.handle(msg(chat, `yes abcdef${String(r.n()).padStart(2, '0')}`));
+  await p;
+}
+
+test('after enough yeses in a private chat the rule is offered once; /always <code> adds it', async (t) => {
+  const r = rig(); t.after(() => r.o.shutdown());
+  for (let k = 0; k < 2; k++) await yesOnce(r, '1');
+  assert.ok(!r.sent.some((s) => s.text.includes('/always')), 'not yet');
+  await yesOnce(r, '1');
+  const offers = r.sent.filter((s) => s.text.includes('/always '));
+  assert.equal(offers.length, 1);
+  const code = alwaysCode('a', 'WebFetch(domain:example.com)');
+  assert.equal(offers[0].text, `You said yes to WebFetch(domain:example.com) 3 times here. Send /always ${code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml. This is offered once; /always lists the offers.`);
+  await yesOnce(r, '1');
+  assert.equal(r.sent.filter((s) => s.text.includes('/always ')).length, 1, 'once');
+  await r.o.handle(msg('1', '/always'));
+  assert.equal(r.sent.at(-1)!.text, `Approve rules you can add (send /always <code>):\n${code} WebFetch(domain:example.com): yes 4 times`);
+  await r.o.handle(msg('1', '/always zzzzzz'));
+  assert.equal(r.sent.at(-1)!.text, 'No offer zzzzzz. /always lists them.');
+  await r.o.handle(msg('1', `/always ${code}`));
+  assert.deepEqual(r.added, ['a WebFetch(domain:example.com)']);
+  assert.match(r.sent.at(-1)!.text, /^Added to profile a: approve WebFetch\(domain:example\.com\)\./);
+});
+
+test('never offered in a group, and /always there is refused', async (t) => {
+  const r = rig(); t.after(() => r.o.shutdown());
+  for (let k = 0; k < 4; k++) await yesOnce(r, '-100');
+  assert.ok(!r.sent.some((s) => s.text.includes('/always')), r.sent.map((s) => s.text).join(' | '));
+  await r.o.handle(msg('-100', '/always'));
+  assert.equal(r.sent.at(-1)!.text, 'Not in a group: send /always in your private chat with the bot.');
+});
+
+test('a table that cannot take the rule: nothing changes, the chat hears why', async (t) => {
+  const r = rig('throw'); t.after(() => r.o.shutdown());
+  for (let k = 0; k < 3; k++) await yesOnce(r, '1');
+  await r.o.handle(msg('1', `/always ${alwaysCode('a', 'WebFetch(domain:example.com)')}`));
+  assert.equal(r.sent.at(-1)!.text, 'Nothing changed: the rule could not be added (the table is being written).');
+});
+
+test('addApproveRule: the rule goes under permissions.approve, the layout stays, the change is accepted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-approve-'));
+  const cwd = join(dir, 'p'); mkdirSync(cwd);
+  const table = join(dir, 'routing.yaml');
+  writeFileSync(table, `# my table\ntelegram: { token_env: QA_TG }\nprofiles:\n  a:\n    cwd: ${cwd}   # keep me\n    permissions: ask\n  b:\n    cwd: ${cwd}\n    permissions:\n      default: ask\n      approve: [Bash(git status)]\nroutes:\n  - { platform: telegram, chat: 1, profile: a }\n  - { platform: telegram, chat: 2, profile: b }\n`);
+  const cfg = Config.parse({ profiles: { a: { cwd }, b: { cwd } }, routes: [] });
+  assert.equal(addApproveRule({ table, cfg, profile: 'a', rule: 'WebSearch', instance: dir }), true);
+  assert.equal(addApproveRule({ table, cfg, profile: 'b', rule: 'mcp__gmail__search', instance: dir }), true);
+  const now = readFileSync(table, 'utf8');
+  assert.match(now, /^# my table\n/); assert.match(now, /# keep me/);
+  assert.match(now, /^ {4}permissions:\n {6}default: ask\n {6}approve:\n {8}- WebSearch\n/m);
+  assert.match(now, /approve: \[ Bash\(git status\), mcp__gmail__search \]|approve: \[Bash\(git status\), mcp__gmail__search\]/);
+  assert.deepEqual(cfg.profiles.a.permissions, { default: 'ask', refuse: [], ask: [], approve: ['WebSearch'] });
+  assert.equal(addApproveRule({ table, cfg, profile: 'a', rule: 'WebSearch', instance: dir }), false, 'there already');
+  // An edit nobody accepted stops it, untouched.
+  writeFileSync(table, now.replace('# keep me', '# keep me\n    shell: true'));
+  assert.throws(() => addApproveRule({ table, cfg, profile: 'a', rule: 'WebFetch(domain:x.com)', instance: dir }), /not adding the rule: the routing table has 1 change/);
+  assert.throws(() => addApproveRule({ table, cfg, profile: 'a', rule: 'Bash(', instance: dir }), /not a rule/);
+});
+
+test('addApproveRule: a load that refuses the rule (a group others talk in) puts the table back', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-approve-'));
+  const cwd = join(dir, 'p'); mkdirSync(cwd);
+  const table = join(dir, 'routing.yaml');
+  const text = `telegram: { token_env: QA_TG }\nprofiles:\n  a:\n    cwd: ${cwd}\nroutes:\n  - { platform: telegram, chat: -100, profile: a, owners: [u1], allow_from: ['*'] }\n`;
+  writeFileSync(table, text);
+  const cfg = Config.parse({ profiles: { a: { cwd } }, routes: [] });
+  assert.throws(() => addApproveRule({ table, cfg, profile: 'a', rule: 'WebSearch', instance: dir }), /people other than the owners/);
+  assert.equal(readFileSync(table, 'utf8'), text);
+});
