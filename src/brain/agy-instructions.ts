@@ -237,33 +237,56 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
   // Anything else in config/ (a plugin folder with hooks, a second skills folder), or a folder of
   // programs, plugins or hooks in antigravity-cli/, is not Angelia's (red team round 2): agy may load it.
   // What agy writes there itself and the daemon removes before each start (AGY_CLEARED) is not counted.
-  let inConfig: string[] = [];
-  try { inConfig = readdirSync(join(geminiDir, 'config')); } catch { /* none */ }
-  for (const n of inConfig) {
-    if (['mcp_config.json', 'config.json', 'skills', 'GEMINI.md'].includes(n) || cleared(join('config', n))) continue;
+  // Names the agent may have planted are shown escaped and capped (review M1 of agy-carry): a name with a
+  // line break, a terminal escape or a long text would land raw in "agy not started" and check-config.
+  const unknown: string[] = [];
+  const config = join(geminiDir, 'config');
+  for (const n of list(config)) {
+    if (['mcp_config.json', 'config.json', 'skills', 'GEMINI.md'].some((k) => reaches(config, n, k)) || clearedName(geminiDir, 'config', n)) continue;
     // agy's migration marker (from 1.5.19): an empty file, so nothing can be carried in it.
-    if (n === AGY_MIGRATED && emptyFile(join(geminiDir, 'config', n))) continue;
-    out.push(`${join(geminiDir, 'config', n)}: agy may load it (plugins, hooks, skills) for every session of this profile, and Angelia put none there; remove it`);
+    if (reaches(config, n, AGY_MIGRATED) && emptyFile(join(config, n))) continue;
+    unknown.push(`${shown(config, n)}: agy may load it (plugins, hooks, skills) for every session of this profile, and Angelia put none there; remove it`);
   }
   // antigravity-cli/ by an allowlist (review L4): what agy writes there as it works, and nothing else. A
   // folder a later agy loads from is refused until it is measured and named here.
-  let inCli: string[] = [];
-  try { inCli = readdirSync(join(geminiDir, 'antigravity-cli')); } catch { /* none */ }
-  for (const n of inCli) {
-    const f = join(geminiDir, 'antigravity-cli', n);
-    if (cleared(join('antigravity-cli', n)) || agyCliData(n)) continue;
-    if (AGY_CLOSED_DIRS.includes(n)) out.push(`${f}: agy may load programs, plugins or hooks from it for every session of this profile, and Angelia put none there; remove it`);
-    else out.push(`${f}: not one of the files agy ${AGY_MEASURED} writes there as it works, so agy may load it (a plugin, hooks, settings) for every session of this profile; remove it (a newer agy that writes it itself needs a newer Angelia)`);
+  const cli = join(geminiDir, 'antigravity-cli');
+  for (const n of list(cli)) {
+    if (clearedName(geminiDir, 'antigravity-cli', n) || agyCliData(cli, n)) continue;
+    if (AGY_CLOSED_DIRS.some((k) => reaches(cli, n, k))) unknown.push(`${shown(cli, n)}: agy may load programs, plugins or hooks from it for every session of this profile, and Angelia put none there; remove it`);
+    else unknown.push(`${shown(cli, n)}: not one of the files agy ${AGY_MEASURED} writes there as it works, so agy may load it (a plugin, hooks, settings) for every session of this profile; remove it (a newer agy that writes it itself needs a newer Angelia)`);
   }
   if (skills) {
-    let names: string[] = [];
-    try { names = readdirSync(join(geminiDir, 'config', 'skills')); } catch { /* none */ }
-    for (const n of names) if (!skills.includes(n)) out.push(`${join(geminiDir, 'config', 'skills', n)}: a skill compile did not put there; remove it`);
+    const sk = join(config, 'skills');
+    for (const n of list(sk)) if (!skills.includes(n)) unknown.push(`${shown(sk, n)}: a skill compile did not put there; remove it`);
   }
+  out.push(...unknown.slice(0, AGY_SHOWN_MAX));
+  if (unknown.length > AGY_SHOWN_MAX) out.push(`${geminiDir}: ${unknown.length - AGY_SHOWN_MAX} more entries agy may load, not listed here; remove what Angelia did not put there`);
   // What would stop the start's clear: said here too, so compile and check-config say what the start says.
   out.push(...agyClearProblems(geminiDir));
   return out;
 }
+
+/** At most this many unknown entries are listed one by one (review M1 of agy-carry). */
+export const AGY_SHOWN_MAX = 10;
+
+/** A path whose last part may be a name the agent chose: plain names as they are, any other (a line break,
+ *  a terminal escape, a non-ASCII letter, quotes) JSON-quoted with only printable ASCII, cut at 80 chars. */
+export function shown(dir: string, n: string): string {
+  if (n.length <= 80 && /^[A-Za-z0-9._ -]+$/.test(n)) return join(dir, n);
+  const cut = n.length > 80 ? `${n.slice(0, 80)}...` : n;
+  return `${dir}/${JSON.stringify(cut).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}`;
+}
+
+/** Whether the entry `n` read from `dir` is the one the name `name` reaches: the same name, or, on a file
+ *  system that ignores case (APFS by default), the same entry under another case (review L7 of agy-carry).
+ *  The clear and agy go by the name, so the check must agree with them. */
+function reaches(dir: string, n: string, name: string): boolean {
+  if (n === name) return true;
+  if (n.toLowerCase() !== name.toLowerCase()) return false;
+  return same(lst(join(dir, n)), lst(join(dir, name)));
+}
+const clearedName = (geminiDir: string, sub: string, n: string): boolean =>
+  AGY_CLEARED.some((rel) => dirname(rel) === sub && reaches(join(geminiDir, sub), n, basename(rel)));
 
 /** The agy version the allowlist of antigravity-cli/ (AGY_CLI_DATA) was measured on. */
 export const AGY_MEASURED = '1.5.20';
@@ -282,7 +305,17 @@ export const AGY_MEASURED = '1.5.20';
 export const AGY_CLI_DATA = ['annotations', 'antigravity-oauth-token', 'brain', 'cache', 'cli.log', 'conversations', 'crashes', 'history.jsonl', 'implicit',
   'installation_id', 'jetbox_summaries_proto.pb', 'jetski_state.pbtxt', 'last_check.timestamp', 'log', 'plugin_data', 'presence',
   'remote-control-serve-telemetry.json', 'scratch', 'settings.json', 'updater', '.DS_Store'];
-const agyCliData = (n: string): boolean => AGY_CLI_DATA.includes(n) || /^conversation_summaries\.db(-shm|-wal|-journal)?$/.test(n);
+const SQLITE = /^conversation_summaries\.db(-shm|-wal|-journal)?$/;
+/** A temp file beside an allowed one: agy 1.5.20 writes its state by a sibling temp file and a rename
+ *  (`jetski_state.pbtxt.<uuid>.tmp`, `jetbox_summaries_proto.pb.<uuid>.tmp`; review H1 of agy-carry), and so
+ *  does the daemon's sign-in copy (`antigravity-oauth-token.<16 hex>.tmp`). A crash leaves one behind. */
+const TEMP = /^(.+)\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16})\.tmp$/i;
+function agyCliData(cli: string, n: string): boolean {
+  if (AGY_CLI_DATA.some((k) => reaches(cli, n, k)) || SQLITE.test(n)) return true;
+  const m = TEMP.exec(n);
+  // Only as a plain file: a folder or a link by that name could hold or lead to anything.
+  return !!m && (AGY_CLI_DATA.includes(m[1]) || SQLITE.test(m[1])) && !!lst(join(cli, n))?.isFile();
+}
 
 /** agy's migration marker in config/ (measured 2026-11-29, agy 1.5.20: made empty on the first start). */
 export const AGY_MIGRATED = '.migrated';

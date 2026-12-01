@@ -28,11 +28,14 @@
 //   (measured on 1.5.20, 2026-11-29): config/.migrated (empty), config/projects/default-cli-project.json, and
 //   antigravity-cli/builtin/ with .manifest, .checksum and the files the manifest lists, extracted only when
 //   .checksum is missing or another; a write that fails (the sandbox) is skipped, as agy logs and goes on.
+//   Each session/new, session/resume or session/load it also writes antigravity-cli/jetski_state.pbtxt as agy 1.5.20 does:
+//   a sibling `jetski_state.pbtxt.<uuid>.tmp`, then a rename. env FAKE_AGY_LEAVE_TMP=1 -> leaves one such temp file behind
+//   (agy killed between the write and the rename).
 //   env FAKE_AGY_BUILTIN_EXTRA=<rel> -> also writes builtin/<rel>, a file its .manifest does not list (a re-plant during start-up)
 //   env FAKE_AGY_BUILTIN_EXTRA_LISTED=1 -> and adds <rel> to .manifest (a planter that writes agy's list too)
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const reply = (id, result) => out({ jsonrpc: '2.0', id, result });
@@ -73,6 +76,15 @@ const agyOwn = () => {
     if (process.env.FAKE_AGY_BUILTIN_EXTRA_LISTED) tryWrite(join(b, '.manifest'), [...Object.keys(BUILTIN), process.env.FAKE_AGY_BUILTIN_EXTRA].join('\n') + '\n');
   }
 };
+const jetski = () => {
+  const f = join(gemini, 'antigravity-cli', 'jetski_state.pbtxt');
+  try {
+    mkdirSync(dirname(f), { recursive: true });
+    const tmp = `${f}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, 'state {}\n');
+    if (!process.env.FAKE_AGY_LEAVE_TMP) renameSync(tmp, f);
+  } catch { /* closed: agy logs it and goes on */ }
+};
 const children = new Set(), grand = new Set();
 let sid = null, model = 'gemini-4-hydrogen', mode = 'default', reqId = 1000; const waiting = new Map();
 const models = { availableModels: ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-9'].flatMap((b) => ['low', 'medium', 'high', 'xhigh'].map((l) => ({ modelId: `${b}-${l}`, name: `${b} (${l})` }))), currentModelId: 'gemini-4-neon-high' };
@@ -100,7 +112,7 @@ const handle = (m) => {
     const sessionCapabilities = process.env.FAKE_AGY_NO_RESUME_CAP ? { load: {}, close: {}, list: {} } : { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} };
     return reply(m.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities }, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.14' } });
   }
-  if (['session/new', 'session/resume', 'session/load'].includes(m.method)) agyOwn();
+  if (['session/new', 'session/resume', 'session/load'].includes(m.method)) { agyOwn(); jetski(); }
   if (m.method === 'session/new' && process.env.FAKE_AGY_NO_AUTH) return fail(m.id, 'Authentication required');
   if (m.method === 'session/new') { sid = randomUUID(); log(`new ${sid}`); reply(m.id, { sessionId: sid, models }); return noise(); }
   if (m.method === 'session/resume' && children.has(m.params.sessionId)) {

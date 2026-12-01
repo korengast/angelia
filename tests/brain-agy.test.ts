@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Config } from '../src/instance/config/schema.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
@@ -328,4 +328,16 @@ test('agy (review M1 rest): a listed builtin file changed in place is logged at 
   assert.ok(logs2.some((l) => l.startsWith('agy: builtin changed since agy extracted it')), logs2.join('\n'));
   assert.ok(!logs2.some((l) => l.includes('does not name')), 'the list check did not see it');
   await a.stop(); await b.stop(); await c.stop();
+});
+
+test('agy (review H1 of agy-carry): a temp file agy left beside its state (killed between write and rename) does not stop the next start', async () => {
+  const g = scratch();
+  const a = make({ geminiDir: g, env: { FAKE_AGY_LEAVE_TMP: '1' } });
+  await collect(a, 'one');
+  await a.stop();
+  const left = readdirSync(join(g, 'antigravity-cli')).filter((n) => n.endsWith('.tmp'));
+  assert.equal(left.length, 1, 'the fake left its temp file');
+  const b = make({ geminiDir: g, started: true, id: a.backendSessionId! });
+  assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
+  await b.stop();
 });
