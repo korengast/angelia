@@ -8,6 +8,7 @@ import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { OwedStore, OWED_AGE_MS, OWED_CHARS, OWED_MAX, OWED_TOTAL } from '../src/core/session/owed.js';
 import { KEPT_DIR } from '../src/core/session/kept-file.js';
+import { finalSendError } from '../src/core/deliver/rate.js';
 import { STATE_PRIVATE } from '../src/instance/instance.js';
 import { STATE_FLOOR } from '../src/capabilities/compile.js';
 import type { Inbound } from '../src/core/types.js';
@@ -275,4 +276,95 @@ test('the temporary file never follows a planted link, and damaged copies older 
 test('the kept folder is in the deny floor: the file, its temporary and damaged copies', () => {
   assert.ok(STATE_PRIVATE.dirs.includes(KEPT_DIR));
   assert.ok(STATE_FLOOR.includes(`${KEPT_DIR}/**`));
+});
+
+test('a 428 (the socket closed under the send) is a connection\'s failure, not a refusal; a new connection tries refused chats again', async (t) => {
+  assert.equal(finalSendError(Object.assign(new Error('Connection Closed'), { output: { statusCode: 428 } })), false);
+  assert.equal(finalSendError(Object.assign(new Error('x'), { output: { statusCode: 440 } })), false);
+  assert.equal(finalSendError(Object.assign(new Error('Forbidden'), { error_code: 403 })), true);
+  let mode: 'down' | '428' | '403' | 'ok' = 'down';
+  const sent: string[] = [];
+  const sender = { send: async (_c: string, text: string) => {
+    if (mode === 'down') throw new Error('telegram: network down');
+    if (mode === '428') throw Object.assign(new Error('Connection Closed'), { output: { statusCode: 428 } });
+    if (mode === '403') throw Object.assign(new Error('Forbidden: bot was blocked by the user'), { error_code: 403 });
+    sent.push(text);
+  } };
+  const { o, log, clock } = setup(undefined, sender); t.after(() => o.shutdown());
+  await o.handle(dm('1', 'hello'));
+  mode = '428';
+  assert.equal(await o.flushOwedOn('telegram'), 0);
+  assert.ok(!log.some((l) => l.startsWith('late answers held')), 'not marked refused');
+  clock.now += 60_000;
+  assert.equal(o.owedDue('telegram'), 1, 'tried again after the wait');
+  mode = '403';
+  assert.equal(await o.flushOwedOn('telegram'), 0);
+  clock.now += 3600_000;
+  assert.equal(o.owedDue('telegram'), 0, 'refused for good');
+  mode = 'ok';
+  assert.equal(await o.flushOwedOn('telegram', { fresh: true }), 1, 'a new connection tries it again');
+});
+
+test('a stale wait or refusal mark does not outlive the chat\'s answers or a message that went to it', async (t) => {
+  let mode: 'down' | '403' | 'ok' = 'down';
+  const sender = { send: async () => {
+    if (mode === 'down') throw new Error('telegram: network down');
+    if (mode === '403') throw Object.assign(new Error('Forbidden'), { error_code: 403 });
+  } };
+  const { o, clock } = setup(undefined, sender); t.after(() => o.shutdown());
+  await o.handle(dm('1', 'first'));
+  mode = '403';
+  await o.flushOwedOn('telegram');
+  assert.equal(o.owedDue('telegram'), 0);
+  // The answer ages out; a new outage keeps a new one: the old mark does not skip it.
+  clock.now += 25 * 3600_000;
+  assert.equal(o.owedCount(), 0);
+  mode = 'down';
+  await o.handle(dm('1', 'second'));
+  assert.equal(o.owedDue('telegram'), 1);
+  // A mark, then a message that goes out to the chat: the mark is gone.
+  mode = '403';
+  await o.flushOwedOn('telegram');
+  assert.equal(o.owedDue('telegram'), 0);
+  mode = 'down';
+  await o.handle(dm('1', 'third')); // kept too
+  mode = 'ok';
+  await o.notify('telegram:1', 'a line that goes out');
+  assert.equal(o.owedCount(), 0, 'the message carried the kept answers');
+  mode = 'down';
+  await o.handle(dm('1', 'fourth'));
+  assert.equal(o.owedDue('telegram'), 1);
+});
+
+test('a very long answer sent as text and a file: nothing out keeps the full text; the text out and the file failed keeps only the rest', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  let down = true, fileFails = true;
+  const sent: string[] = [], files: number[] = [];
+  const sender = {
+    send: async (_c: string, text: string) => { if (down) throw new Error('telegram: network down'); sent.push(text); },
+    sendMedia: async (_c: string, m: { bytes: number }) => { if (down || fileFails) throw new Error('telegram: network down'); files.push(m.bytes); },
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-owed-long-'));
+  const clock = { now: Date.now() };
+  const o = new Orchestrator(cfg, { telegram: sender }, { stateDir: dir, bins: { 'claude-code': FAKE }, sendRetryMs: [5], owedGapMs: 0, chunkGapMs: [0, 0], now: () => clock.now });
+  t.after(() => o.shutdown());
+  const words = Array.from({ length: 5000 }, (_, n) => `w${n}`).join(' ');
+  await o.handle(dm('1', words));
+  const file = () => (JSON.parse(readFileSync(join(dir, 'kept', 'answers.json'), 'utf8')) as { items: { text: string }[] }).items;
+  const original = file()[0].text;
+  assert.ok(original.length > 4 * 4096, 'more than four parts: sent as a start and a file');
+  assert.ok(original.includes('w4999'), 'the full answer is kept');
+  assert.ok(!original.includes("more messages' worth"), 'not the cut list');
+  // The text parts go, the file fails: only what the file stood for stays, and the start is not sent again.
+  down = false;
+  assert.equal(await o.flushOwedOn('telegram'), 0);
+  assert.equal(sent.length, 4);
+  const rest = file()[0].text;
+  assert.ok(rest.length < original.length && rest.includes('w4999') && !rest.includes(' w0 '));
+  assert.ok(!rest.includes(LATE) && !rest.includes("more messages' worth"));
+  fileFails = false; sent.length = 0;
+  clock.now += 60_000;
+  assert.equal(await o.flushOwedOn('telegram'), 1);
+  assert.ok(!sent.some((s) => s.includes('echo:')), 'the start of the answer did not go out twice');
+  assert.equal(o.owedCount(), 0);
 });

@@ -1537,7 +1537,7 @@ export class Orchestrator {
       // A send that failed before any part went out says nothing of what is left: then it is the whole
       // answer. Never the usage limit: of a limited turn only the agent's lines before it are kept.
       const rest = (err as { unsent?: string }).unsent ?? (limited ? tail.join('\n\n') : result.text);
-      if (rest && !own) this.owed.add(key, rest);
+      if (rest && !own) this.keepOwed(key, rest);
     }
     return undefined;
   }
@@ -1593,7 +1593,7 @@ export class Orchestrator {
       // The platform was down: kept, and sent with the next thing this chat is told, as an answer is.
       this.log(`${what} deliver failed key=${key} ${(err as Error).message}`);
       const rest = (err as { unsent?: string }).unsent ?? text;
-      if (rest) this.owed.add(key, rest);
+      if (rest) this.keepOwed(key, rest);
     }
   }
 
@@ -2244,11 +2244,21 @@ export class Orchestrator {
     if (i.surface === 'app') return made;
     const sender = this.senders[i.platform];
     if (!sender) throw new Error(`${i.platform} is not set up in the routing table`);
-    let parts = chunk(text, LIMITS[i.platform]);
+    const all = chunk(text, LIMITS[i.platform]);
+    let parts = all;
     // A very long answer as a hundred messages would hold the platform's bucket for minutes, every
     // other chat behind it: the start goes as text, the whole of it as a file.
-    const whole = parts.length > LONG_ANSWER_PARTS && sender.sendMedia ? text : undefined;
-    if (whole) parts = [...parts.slice(0, LONG_ANSWER_PARTS - 1), `… ${parts.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
+    const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia ? text : undefined;
+    if (whole) parts = [...all.slice(0, LONG_ANSWER_PARTS - 1), `… ${all.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
+    // What did not go out, so a kept answer is not sent twice: from the full text, never the cut list
+    // (whose last line names a file). Nothing out: the text as it was. `sentParts`: parts that went.
+    const failed = (e: unknown, sentParts: number): unknown => {
+      const err = e as { unsent?: string; sentParts?: number };
+      // With a file, the cut list's first parts are the full text's; the note and the file stand for the rest.
+      err.unsent = sentParts ? all.slice(whole ? Math.min(sentParts, LONG_ANSWER_PARTS - 1) : sentParts).join('\n\n') : text;
+      err.sentParts = sentParts;
+      return e;
+    };
     // Progress lines are not tried again: a later batch or the answer carries on, and a retry would
     // hold the answer, and every message behind it, for minutes.
     const send = <T>(f: () => Promise<T>) => (held ? f() : this.retrySend(f));
@@ -2257,12 +2267,7 @@ export class Orchestrator {
       // A request's controls go under the last part, where its "Reply yes or no" is.
       const o: SendOptions = ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions };
       try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
-      catch (e) {
-        // What did not go out, so a kept answer is not sent twice.
-        (e as { unsent?: string; sentParts?: number }).unsent = parts.slice(n).join('\n\n');
-        (e as { sentParts?: number }).sentParts = n;
-        throw e;
-      }
+      catch (e) { throw failed(e, n); }
     }
     if (whole) {
       const dir = mkdtempSync(join(tmpdir(), 'angelia-answer-'));
@@ -2271,8 +2276,11 @@ export class Orchestrator {
         writeFileSync(path, sender.hidePhones?.(i.chat, whole) ?? whole, { mode: 0o600 });
         await this.rateFor(i.platform).acquire(true);
         await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread));
-      } finally { rmSync(dir, { recursive: true, force: true }); }
+      } catch (e) { throw failed(e, parts.length); } // the start went as text: only the rest is left
+      finally { rmSync(dir, { recursive: true, force: true }); }
     }
+    // The chat took a message: a connect round's wait or "refused for good" for it is over.
+    this.owedRetry.delete(sessionKey(i));
     // Delivered: an answer this chat could not get earlier goes out now, once, as the agent's words
     // (a MEDIA: line attaches its file, as it would have).
     if (!held) await this.flushOwed(i);
@@ -2289,7 +2297,8 @@ export class Orchestrator {
    */
   private async flushOwed(i: Inbound): Promise<{ sent: number; ok: boolean; final?: boolean }> {
     const key = sessionKey(i);
-    if (this.flushing.has(key) || !this.owed.count(key)) return { sent: 0, ok: true };
+    if (!this.owed.count(key)) { this.owedRetry.delete(key); return { sent: 0, ok: true }; }
+    if (this.flushing.has(key)) return { sent: 0, ok: true };
     this.flushing.add(key);
     let sent = 0;
     try {
@@ -2318,12 +2327,15 @@ export class Orchestrator {
    * every chat of it with answers kept gets them now, chat by chat, `gapMs` apart (the platform's rate
    * limit paces the sends too). A chat whose send fails keeps its answers and waits OWED_RETRY_MS,
    * doubling with each failed round up to OWED_RETRY_MAX_MS, before a round tries it again; one the
-   * platform refused for good (a 4xx) is not tried by a round again (its answers go with the chat's
-   * next message, or at their age limit). `up`: the round stops when the platform is down again.
+   * platform refused for good (a 4xx) is not tried by a round again until the platform connects anew
+   * (`fresh`) or the chat takes a message. `up`: the round stops when the platform is down again.
    * Returns how many answers went out.
    */
-  async flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number } = {}): Promise<number> {
+  async flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> {
     const gapMs = o.gapMs ?? this.opts.owedGapMs ?? 1_000;
+    // A new connection (`fresh`): every chat of the platform is tried again, "refused for good" too.
+    if (o.fresh) for (const k of this.owedRetry.keys()) if (parseSessionKey(k).platform === p) this.owedRetry.delete(k);
+    for (const k of this.owedRetry.keys()) if (!this.owed.count(k)) this.owedRetry.delete(k);
     let n = 0, first = true;
     for (const key of this.owed.keys()) {
       if (parseSessionKey(key).platform !== p) continue;
@@ -2347,6 +2359,13 @@ export class Orchestrator {
   owedDue(p: Platform): number {
     const now = this.now();
     return this.owed.keys().filter((k) => parseSessionKey(k).platform === p).filter((k) => { const w = this.owedRetry.get(k); return !w || (!w.final && w.at <= now); }).length;
+  }
+
+  /** Keep an answer the chat could not be sent. The first one after the chat had none starts clean: a
+   *  connect round's wait or refusal mark left from answers that are gone (aged out) does not hold it. */
+  private keepOwed(key: string, text: string): void {
+    if (!this.owed.count(key)) this.owedRetry.delete(key);
+    this.owed.add(key, text);
   }
 
   /** Answers kept, for one platform's chats or in all. */

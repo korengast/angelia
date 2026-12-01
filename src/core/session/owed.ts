@@ -115,6 +115,7 @@ export class OwedStore {
   }
 
   count(key?: string): number {
+    this.prune();
     return key === undefined ? this.items.length : this.items.filter((i) => i.key === key).length;
   }
 
