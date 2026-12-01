@@ -14,6 +14,7 @@ import { createBrain, locateBin, profileBin, type Brain, type BackendName } from
 import { projectFolder, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
+import { OwedStore } from './session/owed.js';
 import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
 import { grokPage, grokReplay } from '../brain/grok-history.js';
@@ -88,6 +89,8 @@ export interface OrchestratorOptions {
   stallTickMs?: number;
   /** Tests: the waits between attempts at a send that failed (default SEND_RETRY_MS). */
   sendRetryMs?: number[];
+  /** The wait between two chats' kept answers when a platform is back (flushOwedOn; default 1 s). */
+  owedGapMs?: number;
   /** Tests: the wait before a turn whose answer was an API error runs once more (default API_RETRY_MS). */
   apiRetryMs?: number;
   /** Tests: the random gap between the chunks of one long answer (default 1.5 to 4 s). */
@@ -180,8 +183,6 @@ const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 /** The wait before a turn the API failed runs again: long enough for a token refresh or a short outage
  *  to pass, short enough that the chat is not left wondering. */
 const API_RETRY_MS = 60_000;
-/** Undelivered answers kept per chat. */
-const OWED_MAX = 5;
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
@@ -301,8 +302,13 @@ export class Orchestrator {
   private handoffEra = new Map<string, number>();
   /** The grants /restart last listed per chat, so /restart confirm accepts only what the owner saw. */
   private shownWider = new Map<string, string>();
-  /** Answers a chat could not be sent, to go out with the next thing it is told (at most OWED_MAX). */
-  private owed = new Map<string, string[]>();
+  /** Answers a chat could not be sent, kept on disk: they go out with the next thing the chat is told,
+   *  or when its platform is connected again (flushOwedOn). session/owed.ts has the caps. */
+  private readonly owed: OwedStore;
+  /** Chats whose kept answers are being sent right now: one sender at a time, so none goes twice. */
+  private flushing = new Set<string>();
+  /** Kept answers sent, per platform, since the daemon started (the "back" line counts from it). */
+  private lateSent = new Map<Platform, number>();
   private catalogs = new Map<string, { at: number; c: Catalog }>();
   /** Clients watching the chats live (the API's event stream), and the message each chat's running
    *  turn answers, so a permission answered from a client can tell the chat it was. */
@@ -390,6 +396,7 @@ export class Orchestrator {
     this.log = opts.log ?? (() => {});
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
+    this.owed = new OwedStore(join(dir, 'owed.json'), (line) => this.log(line), this.now);
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
   }
 
@@ -1519,11 +1526,10 @@ export class Orchestrator {
       // Only the agent's words are kept. A line of Angelia's own described the turn as it ended; sent
       // later, under "An answer that could not be delivered earlier", it reads as the agent's answer.
       this.log(`deliver failed key=${key} ${(err as Error).message}${own ? ' (a status line of Angelia: dropped, not kept for later)' : ''}`);
-      const owed = this.owed.get(key) ?? [];
       // A send that failed before any part went out says nothing of what is left: then it is the whole
       // answer. Never the usage limit: of a limited turn only the agent's lines before it are kept.
       const rest = (err as { unsent?: string }).unsent ?? (limited ? tail.join('\n\n') : result.text);
-      if (rest && !own && owed.length < OWED_MAX) this.owed.set(key, [...owed, rest]);
+      if (rest && !own) this.owed.add(key, rest);
     }
     return undefined;
   }
@@ -1579,8 +1585,7 @@ export class Orchestrator {
       // The platform was down: kept, and sent with the next thing this chat is told, as an answer is.
       this.log(`${what} deliver failed key=${key} ${(err as Error).message}`);
       const rest = (err as { unsent?: string }).unsent ?? text;
-      const owed = this.owed.get(key) ?? [];
-      if (rest && owed.length < OWED_MAX) this.owed.set(key, [...owed, rest]);
+      if (rest) this.owed.add(key, rest);
     }
   }
 
@@ -2261,16 +2266,87 @@ export class Orchestrator {
     }
     // Delivered: an answer this chat could not get earlier goes out now, once, as the agent's words
     // (a MEDIA: line attaches its file, as it would have).
-    const owed = held ? undefined : this.owed.get(sessionKey(i));
-    if (owed?.length) {
-      this.owed.delete(sessionKey(i));
-      const route = matchRoute(this.cfg, i);
-      for (const t of owed) {
-        const late = `An answer that could not be delivered earlier:\n\n${t}`;
-        await (route ? this.replyFromAgent(i, late, this.cfg.profiles[route.profile]) : this.reply(i, late)).catch((e) => this.log(`late answer failed key=${sessionKey(i)} ${(e as Error).message}`));
-      }
-    }
+    if (!held) await this.flushOwed(i);
     return made;
+  }
+
+  /**
+   * The answers kept for this chat, oldest first, each under "An answer that could not be delivered
+   * earlier". Each leaves the store only once it went out; the first that fails stops the round and
+   * stays (only its unsent rest, when part of it went). A round already running for the chat (the
+   * sends below come back through post) is left to finish: an answer is never sent twice.
+   * `ok: false`: a send failed, so the platform is likely down again.
+   */
+  private async flushOwed(i: Inbound): Promise<{ sent: number; ok: boolean }> {
+    const key = sessionKey(i);
+    if (this.flushing.has(key) || !this.owed.count(key)) return { sent: 0, ok: true };
+    this.flushing.add(key);
+    let sent = 0;
+    try {
+      const route = matchRoute(this.cfg, i);
+      for (let item = this.owed.first(key); item; item = this.owed.first(key)) {
+        const late = `An answer that could not be delivered earlier:\n\n${item.text}`;
+        try { await (route ? this.replyFromAgent(i, late, this.cfg.profiles[route.profile]) : this.reply(i, late)); }
+        catch (e) {
+          const unsent = (e as { unsent?: string }).unsent;
+          if (unsent && unsent !== late) this.owed.update(item.id, unsent);
+          this.log(`late answer failed key=${key} ${(e as Error).message}`);
+          return { sent, ok: false };
+        }
+        this.owed.remove(item.id);
+        sent++;
+        this.lateSent.set(i.platform, (this.lateSent.get(i.platform) ?? 0) + 1);
+        this.log(`late answer delivered key=${key} chars=${item.text.length}`);
+      }
+      return { sent, ok: true };
+    } finally { this.flushing.delete(key); }
+  }
+
+  /**
+   * The platform is connected again (or the daemon just started with it up): every chat of it with
+   * answers kept gets them now, chat by chat, `gapMs` apart (the platform's rate limit paces the sends
+   * too). Stops at the first send that fails: the platform went down again, and the rest wait for the
+   * next connect. Returns how many answers went out.
+   */
+  async flushOwedOn(p: Platform, gapMs = this.opts.owedGapMs ?? 1_000): Promise<number> {
+    let n = 0, first = true;
+    for (const key of this.owed.keys()) {
+      if (parseSessionKey(key).platform !== p) continue;
+      if (!first && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+      first = false;
+      const r = await this.flushOwed(this.chatOf(key));
+      n += r.sent;
+      if (!r.ok) break;
+    }
+    return n;
+  }
+
+  /** Answers kept, for one platform's chats or in all. */
+  owedCount(p?: Platform): number {
+    return p ? this.owed.keys().filter((k) => parseSessionKey(k).platform === p).reduce((n, k) => n + this.owed.count(k), 0) : this.owed.count();
+  }
+
+  /** Kept answers sent on a platform since the daemon started. */
+  lateSentCount(p: Platform): number { return this.lateSent.get(p) ?? 0; }
+
+  /**
+   * A direct chat with one of the owners on this platform, where Angelia can tell the owner about the
+   * instance itself (a platform that is down): a route of a DM whose chat is an owner (the route's own
+   * or onboard's), else a DM with a session whose route names that chat an owner. Never a group.
+   */
+  ownerChat(p: Platform): string | undefined {
+    const owners = (r: Route) => [...(this.cfg.onboard?.owners ?? []), ...r.owners].map(String);
+    const bare = (chat: string) => chat.replace(/@.*$/, '');
+    for (const r of this.cfg.routes) {
+      const chat = String(r.chat);
+      if (r.platform === p && r.thread === undefined && !isGroupChat(p, chat) && owners(r).includes(bare(chat))) return sessionKey({ platform: p, chat });
+    }
+    return this.map.keys().find((key) => {
+      const k = parseSessionKey(key);
+      if (k.platform !== p || k.thread || isGroupChat(k.platform, k.chat)) return false;
+      const route = matchRoute(this.cfg, k);
+      return !!route && owners(route).includes(bare(k.chat));
+    });
   }
 
   /**
