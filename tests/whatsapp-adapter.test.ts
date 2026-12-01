@@ -589,9 +589,8 @@ test('version: a 405 five minutes after the last ask asks again', async () => {
   await a.start();
   assert.equal(asked.n, 1);
   clock.t += 5 * 60_000;
-  sockets[0].open(); // resets the backoff, so the reopen comes in 6 s
   sockets[0].close(405, 'Connection Failure');
-  await until(() => sockets.length === 2, 'the reopen after the 405', 15000);
+  await waVersionOf(a); // what the reopen asks, without waiting for its backoff
   assert.equal(asked.n, 2);
   await a.stop();
 });
@@ -600,9 +599,8 @@ test('version: a 405 within five minutes of the last ask keeps the version', asy
   const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
   await a.start();
   clock.t += 4 * 60_000;
-  sockets[0].open();
   sockets[0].close(405, 'Connection Failure');
-  await until(() => sockets.length === 2, 'the reopen after the 405', 15000);
+  await waVersionOf(a); // what the reopen asks, without waiting for its backoff
   assert.equal(asked.n, 1);
   await a.stop();
 });
@@ -611,9 +609,8 @@ test('version: a 428 keeps the version however long ago it was asked', async () 
   const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
   await a.start();
   clock.t += 60 * 60_000;
-  sockets[0].open();
   sockets[0].close(428, 'Connection Closed');
-  await until(() => sockets.length === 2, 'the reopen after the 428', 15000);
+  await waVersionOf(a); // what the reopen asks, without waiting for its backoff
   assert.equal(asked.n, 1);
   await a.stop();
 });
