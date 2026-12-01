@@ -2737,9 +2737,9 @@ export class Orchestrator {
       // From here on they are the next daemon's: this turn's end here settles none of them.
       this.intoTurnTaken.delete(key);
       const absorbed = b.midturnState?.();
-      const typedKey = b.turnKey?.(), typedKeys = b.turnKeys?.();
+      const typedKey = b.turnKey?.(), typedKeys = b.turnKeys?.(), typedForm = b.turnForm?.();
       adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting,
-        ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}) });
+        ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
@@ -2756,8 +2756,8 @@ export class Orchestrator {
       const joined = this.intoTurnTaken.get(key) ?? t.joined;
       this.intoTurnTaken.delete(key);
       const absorbed = b?.midturnState?.() ?? t.absorbed;
-      const typedKey = b?.turnKey?.() ?? t.typedKey, typedKeys = b?.turnKeys?.() ?? t.typedKeys;
-      adopt.push({ ...t, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
+      const typedKey = b?.turnKey?.() ?? t.typedKey, typedKeys = b?.turnKeys?.() ?? t.typedKeys, typedForm = b?.turnForm?.() ?? t.typedForm;
+      adopt.push({ ...t, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
       if (b?.release) void b.release({ restart: true });
@@ -2839,9 +2839,10 @@ export class Orchestrator {
       if (typeof n === 'string') kept.add(n);
       // Before its reader starts: what was typed into the turn, and whether it may take more.
       b.restoreMidturn?.(t.absorbed ?? []);
-      b.restoreTurnKey?.(t.typedKey, t.typedKeys);
+      b.restoreTurnKey?.(t.typedKey, t.typedKeys, t.typedForm);
       if (t.joined?.length) this.intoTurnTaken.set(t.key, t.joined);
-      const follow = b.follow();
+      // Read as a turn adopted after a restart: only what is proven the chat's goes to it.
+      const follow = b.follow({ adopted: true });
       this.log(`restart: turn adopted key=${t.key} session=${t.session.slice(0, 8)}${t.waiting?.length ? ` with ${t.waiting.length} waiting` : ''}`);
       const up = new Promise<void>((r) => whenUp(t.key, r));
       void this.queue.enqueue(t.key, async () => {

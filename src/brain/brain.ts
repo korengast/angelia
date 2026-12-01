@@ -146,7 +146,7 @@ export interface Brain extends EventEmitter {
   backgroundTurn?(): AsyncGenerator<BrainEvent>;
   /** `/resume` of a session sent to the background: read its running turn in the foreground again.
    *  The brain is alive again from the call on, before the first event is read. */
-  follow?(): AsyncGenerator<BrainEvent>;
+  follow?(o?: { adopted?: boolean }): AsyncGenerator<BrainEvent>;
   /** Type a chat message into the turn that runs now, where the CLI queues it into that turn (a tui
    *  pane). True once the CLI took it; false when nothing was submitted, and the message is queued as a
    *  turn of its own. `msg`: the id turn() gets for the same message (TurnFlags.msg). */
@@ -171,7 +171,8 @@ export interface Brain extends EventEmitter {
    *  turn's permission requests are still held to it (TuiBrain.ofThisTurn). */
   turnKey?(): string | undefined;
   turnKeys?(): string[] | undefined;
-  restoreTurnKey?(key: unknown, keys?: unknown): void;
+  turnForm?(): string | undefined;
+  restoreTurnKey?(key: unknown, keys?: unknown, form?: unknown): void;
   /** The background tasks (shell commands, subagents, teammates) still running in the session. A
    *  session with one is not reaped: reaping would end it (print mode) or stop reading for its end. */
   openTaskCount?(): number;

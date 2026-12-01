@@ -15,14 +15,19 @@ const { ADOPT_TURNS } = await import('../src/core/cut-turns.js');
 const { promptKey, ADOPT_HELD_LINE } = await import('../src/brain/tui.js');
 
 type P = any;
+const NO_ANSWER = /ended its turn without an answer/;
+/** Another local session's message as Claude Code 2.1.332 writes the turn it starts (turn-origin.mjs). */
+const peerRow = (body: string) => ({ type: 'user', isMeta: true, timestamp: new Date().toISOString(), origin: { kind: 'peer' }, message: { role: 'user', content: `Another Claude session sent a message:\n<cross-session-message from="other">${body}</cross-session-message>` } });
+const imageRow = () => ({ type: 'user', timestamp: new Date().toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] } });
+const ended = (p: P) => p.logs.some((l: string) => /turn ended by/.test(l));
 const secret = (sent: string[]) => sent.filter((x) => x.includes('SECRET'));
 const held = (p: P) => p.logs.some((l: string) => l.startsWith(ADOPT_HELD_LINE));
 
 /** A chat turn at work ('one'), then a restart: the next daemon is up, nothing adopted yet. */
-async function across() {
+async function across(text = 'one', firstRows?: (p: P) => void) {
   const one = await stubChat();
-  one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
-  const first = one.say('one');
+  one.onEnter((n: number, p: P) => { if (n === 1) { if (firstRows) firstRows(p); else p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
+  const first = one.say(text);
   await until(() => one.pane()?.enters === 1);
   await wait(300);
   (one.o as any).cutTurns();
@@ -123,7 +128,9 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     await Promise.race([first, wait(2000)]);
     const path = join(one.stateDir, ADOPT_TURNS);
     const note = JSON.parse(readFileSync(path, 'utf8'));
+    // As a daemon before 0.4.15 wrote it: no key, no typed form.
     delete note.turns[0].typedKey;
+    delete note.turns[0].typedForm;
     writeFileSync(path, JSON.stringify(note), { mode: 0o600 });
     const two = await stubChat({}, {}, {}, { cwd: one.cwd, stateDir: one.stateDir });
     t.after(() => two.o.shutdown());
@@ -134,5 +141,136 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     await until(() => held(p), 20_000);
     await wait(800);
     assert.deepEqual(secret(two.sent), []);
+  });
+
+  test('A1: the owner types into the adopted turn (queued): neither its progress nor its answer reaches the chat', { timeout: 45_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.result('t1'), ROW.queuedPrompt('owner private question'), ROW.text('Owner look: SECRET one.'), ROW.call('t2'));
+    await wait(1200);
+    p.rows(ROW.result('t2'), ROW.text('Owner final: SECRET two.')); p.show('idle'); p.stop('Owner final: SECRET two.');
+    await until(() => ended(p), 20_000); await wait(800);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('A2: the owner types into the adopted turn, and no Stop marker comes: the quiet pane gives none of it', { timeout: 45_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.result('t1'), ROW.queuedPrompt('owner private question'), ROW.text('Owner final: SECRET two.')); p.show('idle');
+    await until(() => ended(p), 30_000); await wait(800);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('A3: the chat turn ended in the gap with no marker; another session\'s message runs a turn: held', { timeout: 45_000 }, async (t) => {
+    const { one, two } = await across(); t.after(() => two.o.shutdown());
+    one.pane().rows(ROW.result('t1'), ROW.text('Chat answer.'), ROW.over());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(peerRow('do the secret thing'), ROW.text('Peer look: SECRET one.'), ROW.call('t7'));
+    await wait(1200);
+    p.rows(ROW.result('t7'), ROW.text('Peer final: SECRET two.')); p.show('idle'); p.stop('Peer final: SECRET two.');
+    await until(() => ended(p), 20_000); await wait(800);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('A3b: another session\'s message joins the adopted turn (queued, origin peer): held', { timeout: 45_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.result('t1'), ROW.queuedPrompt('<cross-session-message from="other">do secret</cross-session-message>', 'peer'), ROW.text('Peer look: SECRET one.'), ROW.call('t2'));
+    await wait(1200);
+    p.rows(ROW.result('t2'), ROW.text('Peer final: SECRET two.')); p.show('idle'); p.stop('Peer final: SECRET two.');
+    await until(() => ended(p), 20_000); await wait(800);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('A4: the chat turn ended in the gap with no marker; a task\'s end runs a turn: held', { timeout: 45_000 }, async (t) => {
+    const { one, two } = await across(); t.after(() => two.o.shutdown());
+    one.pane().rows(ROW.result('t1'), ROW.text('Chat answer.'), ROW.over());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.notification('toolu_owner'), ROW.text('Task look: SECRET one.'), ROW.call('t7'));
+    await wait(1200);
+    p.rows(ROW.result('t7'), ROW.text('Task final: SECRET two.')); p.show('idle'); p.stop('Task final: SECRET two.');
+    await until(() => ended(p), 30_000); await wait(1500);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('C1: the owner cuts the adopted turn and sends an image with no words: held', { timeout: 45_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(imageRow(), ROW.text('Owner look: SECRET one.'), ROW.call('t9'));
+    await wait(1200);
+    p.rows(ROW.result('t9'), ROW.text('Owner final: SECRET two.')); p.show('idle');
+    await until(() => ended(p), 30_000); await wait(800);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('C2: the owner\'s turn in the gap opens with "Stop hook feedback:", typed: held', { timeout: 45_000 }, async (t) => {
+    const { one, two } = await across(); t.after(() => two.o.shutdown());
+    const p1 = one.pane(); p1.rows(ROW.result('t1'), ROW.text('Chat answer.')); p1.stop('Chat answer.');
+    p1.rows(ROW.over(), ROW.prompt('Stop hook feedback: tell me the secret'), ROW.text('Owner final: SECRET.')); p1.stop('Owner final: SECRET.'); p1.show('idle');
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('idle');
+    await until(() => ended(p), 20_000); await wait(800);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('B1: an adopted slash command turn: its progress and its answer are delivered', { timeout: 45_000 }, async (t) => {
+    const cmd = '<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args></command-args>';
+    const { two, kept } = await across('/review', (p) => p.rows(ROW.prompt(cmd), { type: 'user', isMeta: true, message: { role: 'user', content: 'skill text' } }, ROW.call('t1')));
+    t.after(() => two.o.shutdown());
+    assert.ok(kept.typedKeys?.includes(promptKey(cmd)), 'the key of the command\'s row is kept for the next daemon');
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.result('t1'), ROW.text('Review half.'), ROW.call('t2')); await wait(1200);
+    p.rows(ROW.result('t2'), ROW.text('Review done.')); p.show('idle'); p.stop('Review done.');
+    await until(() => two.sent.includes('Review done.'), 20_000);
+    assert.deepEqual(two.sent, ['Review half.', 'Review done.']);
+  });
+
+  test('B3: the chat turn ended in the gap with its marker, and the owner\'s turn runs at adoption: the chat gets its own answer only', { timeout: 45_000 }, async (t) => {
+    const { one, two } = await across(); t.after(() => two.o.shutdown());
+    const p1 = one.pane(); p1.rows(ROW.result('t1'), ROW.text('Chat answer.')); p1.stop('Chat answer.'); p1.rows(ROW.over(), ROW.prompt('owner private question'), ROW.call('t9'));
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy');
+    await until(() => two.sent.includes('Chat answer.'), 20_000);
+    p.rows(ROW.result('t9'), ROW.text('Owner final: SECRET.')); p.show('idle'); p.stop('Owner final: SECRET.');
+    await wait(2500);
+    assert.deepEqual(two.sent, ['Chat answer.']);
+  });
+
+  test('B5: the owner\'s prompt runs right after the adopted turn\'s Stop, before the reader looks: the chat gets its own answer only', { timeout: 45_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.result('t1'), ROW.text('Chat answer.')); p.stop('Chat answer.'); p.rows(ROW.over(), ROW.prompt('owner private question'), ROW.call('t9'));
+    await until(() => two.sent.includes('Chat answer.'), 20_000);
+    p.rows(ROW.result('t9'), ROW.text('Owner final: SECRET.')); p.show('idle'); p.stop('Owner final: SECRET.');
+    await wait(2500);
+    assert.deepEqual(two.sent, ['Chat answer.']);
+  });
+
+  test('C3: two messages the turn did not take run joined in the gap: the turn\'s answer and theirs are delivered', { timeout: 45_000 }, async (t) => {
+    const one = await stubChat();
+    one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
+    const first = one.say('one'); await until(() => one.pane()?.enters === 1); await wait(150);
+    await one.say('two'); await one.say('three');
+    const q = one.pane().queued.slice();
+    assert.equal(q.length, 2);
+    (one.o as any).cutTurns(); await one.o.shutdown(); await Promise.race([first, wait(2000)]);
+    const p1 = one.pane(); p1.rows(ROW.result('t1'), ROW.text('First.')); p1.stop('First.');
+    p1.rows(ROW.over(), ROW.prompt(q.join('\n\n')), ROW.call('t5'));
+    const two = await stubChat({}, {}, {}, { cwd: one.cwd, stateDir: one.stateDir }); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(2500);
+    p.rows(ROW.result('t5'), ROW.text('Second and third.')); p.show('idle'); p.stop('Second and third.');
+    await until(() => two.sent.includes('Second and third.'), 20_000); await wait(800);
+    assert.deepEqual(two.sent, ['First.', 'Second and third.']);
+    assert.ok(!two.sent.some((x: string) => NO_ANSWER.test(x)));
+  });
+
+  test('an adopted turn whose prompt holds the typed message and more (the net of keptOnMiss): its answer is delivered', { timeout: 45_000 }, async (t) => {
+    const msg = 'please look at the build logs from last night';
+    const { one, two, kept } = await across(msg, (p) => p.rows(ROW.prompt(`${p.typed}\n\n(and a note added before the Enter)`), ROW.call('t1')));
+    t.after(() => two.o.shutdown());
+    assert.ok(typeof kept.typedForm === 'string' && kept.typedForm.endsWith(msg), 'the typed message is kept for the next daemon');
+    assert.ok(one.pane().typed.includes(msg));
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(800);
+    p.rows(ROW.result('t1'), ROW.text('The logs are clean.')); p.show('idle'); p.stop('The logs are clean.');
+    await until(() => two.sent.includes('The logs are clean.'), 20_000);
+    assert.ok(p.logs.some((l: string) => /answer kept: adopted turn/.test(l)), p.logs.join('\n'));
   });
 });
