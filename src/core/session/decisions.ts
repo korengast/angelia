@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { redactLog } from '../../daemon/redact.js';
@@ -21,7 +21,7 @@ const REASON_MAX = 200;
  *  `denied` and `timed out`: an asked request's end, `by` the chat, the app, the pane or the clock.
  *  `capped`: asked, as the daily cap on approvals was reached. `offered`: the owner was offered an
  *  approve rule for `kind` (always.ts). */
-export type DecisionKind = 'approved' | 'refused' | 'allowed' | 'denied' | 'timed out' | 'capped' | 'offered';
+export type DecisionKind = 'approved' | 'refused' | 'allowed' | 'denied' | 'timed out' | 'capped' | 'offered' | 'carried';
 
 export interface DecisionEntry {
   at: string;
@@ -37,7 +37,28 @@ export interface DecisionEntry {
   /** The request was asked by the profile's default level, no rule of its own: an approve rule for
    *  its kind would pass it. */
   plain?: true;
+  /** Answered by the instance's owner (onboard.owners or a route's owners, or the desk app): only these
+   *  count towards an "always allow" offer. */
+  owner?: true;
+  /** `carried`: the approvals by the levels counted today when the file was cut, so the count survives
+   *  the cut (it is the first line of the new file). */
+  n?: number;
 }
+
+/**
+ * Masks on top of the daemon log's (redactLog), for what a command line carries: a URL's
+ * `user:password@`, curl's `-u user:password` and `--user`, and a password glued to a short flag
+ * (`mysql -psecret`). Run on the whole text before it is cut, so a secret cut in half is masked too.
+ */
+export function maskRequest(text: string): string {
+  return redactLog(text)
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1<redacted>@')
+    .replace(/(^|\s)(-u|--user)(\s+|=)(["']?)[^\s"':]+:[^\s"']+\4/g, '$1$2$3<redacted>')
+    .replace(/(^|\s)(--password=)(["']?)[^\s"']+\3/g, '$1$2<redacted>')
+    // `-p<secret>` only where a password tool reads it so: elsewhere -p is a port, a path flag, -print.
+    .replace(PASSWORD_TOOLS, (m) => m.replace(/(^|\s)-p(?=[^\s-])(["']?)[^\s"']+\2/g, '$1-p<redacted>'));
+}
+const PASSWORD_TOOLS = /\b(?:mysql\w*|mariadb\w*|sshpass)\b[^;&|\n]*/gi;
 
 function cut(s: string, max: number): string { const t = s.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max)}…` : t; }
 
@@ -67,12 +88,14 @@ export class DecisionLog {
     const entry: DecisionEntry = {
       at: new Date(at).toISOString(), key: e.key, decision: e.decision,
       ...(e.tool !== undefined ? { tool: cut(e.tool, 80) } : {}),
-      ...(e.what !== undefined ? { what: redactLog(cut(e.what, WHAT_MAX)) } : {}),
+      ...(e.what !== undefined ? { what: cut(maskRequest(e.what), WHAT_MAX) } : {}),
       ...(e.by !== undefined ? { by: e.by } : {}),
       ...(e.rule !== undefined ? { rule: cut(e.rule, 200) } : {}),
-      ...(e.reason !== undefined ? { reason: redactLog(cut(e.reason, REASON_MAX)) } : {}),
+      ...(e.reason !== undefined ? { reason: cut(maskRequest(e.reason), REASON_MAX) } : {}),
       ...(e.kind !== undefined ? { kind: e.kind } : {}),
       ...(e.plain ? { plain: true as const } : {}),
+      ...(e.owner ? { owner: true as const } : {}),
+      ...(e.n !== undefined ? { n: e.n } : {}),
     };
     if (e.decision === 'approved') {
       const c = this.counted(profile, at);
@@ -80,24 +103,47 @@ export class DecisionLog {
     }
     const path = this.path(profile);
     try {
-      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-      let size: number;
-      try { writeSync(fd, `${JSON.stringify(entry)}\n`); size = fstatSync(fd).size; } finally { closeSync(fd); }
-      if (size > (this.o.maxBytes ?? MAX_BYTES)) { renameSync(path, this.path(profile, true)); this.o.log?.(`decision log of ${profile} reached ${size} bytes: the older half kept as .1`); }
+      const size = this.append(path, entry);
+      if (size > (this.o.maxBytes ?? MAX_BYTES)) {
+        renameSync(path, this.path(profile, true));
+        this.o.log?.(`decision log of ${profile} reached ${size} bytes: the older half kept as .1`);
+        // Today's count goes on in the new file: the .1 it was read from is replaced at the next cut.
+        this.append(path, { at: entry.at, key: '', decision: 'carried', n: this.counted(profile, at).n });
+      }
     } catch (err) { this.o.log?.(`decision log not written profile=${profile}: ${(err as Error).message}`); }
+  }
+
+  /** One line at the end of the file, never through a link, 0600; the file's size after it. Throws. */
+  private append(path: string, entry: DecisionEntry): number {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    try { writeSync(fd, `${JSON.stringify(entry)}\n`); return fstatSync(fd).size; } finally { closeSync(fd); }
+  }
+
+  /** A file's text, as kept-file.ts reads: a plain file only, opened without following a link, its size
+   *  checked on the open file; undefined for anything else. */
+  private readFile(p: string): string | undefined {
+    const max = 4 * (this.o.maxBytes ?? MAX_BYTES);
+    let fd: number | undefined;
+    try {
+      const st = lstatSync(p);
+      if (!st.isFile() || st.size > max) return undefined;
+      fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const size = fstatSync(fd).size;
+      if (size > max) return undefined;
+      const buf = Buffer.alloc(size);
+      let got = 0;
+      while (got < size) { const n = readSync(fd, buf, got, size - got, got); if (!n) break; got += n; }
+      return buf.subarray(0, got).toString('utf8');
+    } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
   }
 
   /** Every entry kept for a profile, oldest first. A line that is not an entry is skipped. */
   read(profile: string): DecisionEntry[] {
     const out: DecisionEntry[] = [];
     for (const p of [this.path(profile, true), this.path(profile)]) {
-      let text: string;
-      try {
-        const st = lstatSync(p);
-        if (!st.isFile() || st.size > 4 * (this.o.maxBytes ?? MAX_BYTES)) continue;
-        text = readFileSync(p, 'utf8');
-      } catch { continue; }
+      const text = this.readFile(p);
+      if (text === undefined) continue;
       for (const line of text.split('\n')) {
         if (!line) continue;
         try {
@@ -111,7 +157,7 @@ export class DecisionLog {
 
   /** The last `n` entries of one chat, oldest first. */
   recent(profile: string, key: string, n: number): DecisionEntry[] {
-    return this.read(profile).filter((e) => e.key === key && e.decision !== 'offered').slice(-n);
+    return this.read(profile).filter((e) => e.key === key && e.decision !== 'offered' && e.decision !== 'carried').slice(-n);
   }
 
   /** How many requests the profile's levels approved today (this host's day). */
@@ -122,7 +168,13 @@ export class DecisionLog {
     let c = this.today.get(profile);
     if (!c || c.day !== day) {
       const from = new Date(at); from.setHours(0, 0, 0, 0);
-      const n = this.read(profile).filter((e) => e.decision === 'approved' && Date.parse(e.at) >= from.getTime()).length;
+      // A `carried` line of today holds the count up to the cut: it replaces what was counted before it.
+      let n = 0;
+      for (const e of this.read(profile)) {
+        if (Date.parse(e.at) < from.getTime()) continue;
+        if (e.decision === 'carried' && typeof e.n === 'number') n = e.n;
+        else if (e.decision === 'approved') n++;
+      }
       this.today.set(profile, c = { day, n });
     }
     return c;

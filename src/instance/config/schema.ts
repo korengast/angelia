@@ -262,8 +262,9 @@ export const Config = z.object({
        *  watchdog is not installed. */
       daemon_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
       /** Requests a profile's `permissions` approve by themselves, per profile and local day; past it each
-       *  one is asked in the chat (the decision log keeps the count through a restart). 0: no cap. */
-      max_auto_approvals_per_day: z.number().int().nonnegative().max(1_000_000).default(200),
+       *  one is asked in the chat (the decision log keeps the count through a restart). 0: no cap. The
+       *  default catches an agent in a loop, never a normal day's use. */
+      max_auto_approvals_per_day: z.number().int().nonnegative().max(1_000_000).default(1000),
       /** A usage limit whose reset time the CLI gave: offer the owner /resend, which sends the message
        *  again once at that time. false: only the reset time is said. */
       limit_resend: z.boolean().default(true),

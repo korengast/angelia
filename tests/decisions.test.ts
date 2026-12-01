@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { DecisionLog, logLine } from '../src/core/session/decisions.js';
+import { DecisionLog, logLine, maskRequest } from '../src/core/session/decisions.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -98,6 +98,10 @@ function rig(profile: Record<string, unknown>, stateDir = mkdtempSync(join(tmpdi
   return { o, sent, logs, given, stateDir };
 }
 
+test('the default daily cap is 1000', () => {
+  assert.equal(Config.parse({ profiles: {}, routes: [] }).defaults.max_auto_approvals_per_day, 1000);
+});
+
 test('daily cap: past max_auto_approvals_per_day the levels ask instead, the chat hears why once, and /log shows it all', async (t) => {
   const r = rig({ permissions: { default: 'ask', approve: ['Bash(git *)'] }, max_auto_approvals_per_day: 1 }); t.after(() => r.o.shutdown());
   await r.o.handle(dm('go'));
@@ -114,9 +118,9 @@ test('daily cap: past max_auto_approvals_per_day the levels ask instead, the cha
   const before = r.sent.length;
   await r.o.handle(dm('again'));
   const more = r.sent.slice(before).filter((s) => s.includes('🔐'));
-  // git status is asked; git log is still open from the first turn, so the new one joins it (no line).
-  assert.equal(more.length, 1);
-  assert.ok(r.logs.some((l) => l.startsWith('permission joined key=telegram:1 id=abcdef04 to=abcdef02')), r.logs.join('\n'));
+  // Both asked: git log is still open from the first turn, but a request joins only one of its own turn.
+  assert.equal(more.length, 2);
+  assert.ok(!r.logs.some((l) => l.startsWith('permission joined')), r.logs.join('\n'));
   assert.ok(more.every((s) => !s.startsWith('Profile a has had')), more.join(' | '));
 });
 
@@ -140,4 +144,43 @@ test('an answered request is logged with who answered', async (t) => {
   await p;
   await r.o.handle(dm('/log'));
   assert.match(r.sent.at(-1)!, /denied \(by the owner in the chat\) · Bash: git status/);
+});
+
+test('credentials are masked before the cut: URL userinfo, curl -u, --password=, mysql -p; -p elsewhere stays', () => {
+  assert.equal(maskRequest('git clone https://koren:s3cretpw@github.com/x/y'), 'git clone https://<redacted>@github.com/x/y');
+  assert.equal(maskRequest('curl -u admin:hunter22 https://x'), 'curl -u <redacted> https://x');
+  assert.equal(maskRequest('curl --user=admin:hunter22 https://x'), 'curl --user=<redacted> https://x');
+  assert.equal(maskRequest('tool --password=hunter22 run'), 'tool --password=<redacted> run');
+  assert.equal(maskRequest('mysql -uroot -phunter22 db'), 'mysql -uroot -p<redacted> db');
+  assert.equal(maskRequest('find . -print && mkdir -p a'), 'find . -print && mkdir -p a');
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-dec-'));
+  const log = new DecisionLog(dir);
+  // The secret straddles the 160-character cut: masked first, so no half of it is kept.
+  log.add('a', { key: 'k', decision: 'approved', tool: 'Bash', what: `${'x'.repeat(140)} curl -u admin:hunter2hunter2hunter2 https://example.com` });
+  const what = log.read('a')[0].what!;
+  assert.doesNotMatch(what, /hunter/);
+  assert.ok(what.length <= 161, String(what.length));
+});
+
+test('a cut file carries the day\'s count: approvals counted through two cuts and a restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-dec-'));
+  const log = new DecisionLog(dir, { maxBytes: 1500 });
+  for (let n = 0; n < 60; n++) log.add('a', { key: 'k', decision: 'approved', tool: 'Bash', what: `command ${n} ${'y'.repeat(40)}` });
+  assert.equal(log.approvedToday('a'), 60);
+  assert.ok(log.read('a').some((e) => e.decision === 'carried'));
+  assert.equal(new DecisionLog(dir, { maxBytes: 1500 }).approvedToday('a'), 60, 'the older entries are gone; the carried count is not');
+  assert.ok(!log.recent('a', 'k', 100).some((e) => e.decision === 'carried'), '/log does not show it');
+});
+
+test('the decision log is not read through a link', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-dec-'));
+  const log = new DecisionLog(dir);
+  log.add('a', { key: 'k', decision: 'approved' });
+  const [file] = readdirSync(join(dir, 'kept', 'decisions'));
+  const path = join(dir, 'kept', 'decisions', file);
+  const other = join(dir, 'other.jsonl');
+  writeFileSync(other, `${JSON.stringify({ at: new Date().toISOString(), key: 'k', decision: 'approved' })}\n`.repeat(5));
+  unlinkSync(path);
+  symlinkSync(other, path);
+  assert.deepEqual(new DecisionLog(dir).read('a'), []);
 });
