@@ -88,7 +88,7 @@ test('the line goes by Telegram to a direct chat with an owner; else to the Mac\
   const cfg = Config.parse({
     telegram: { token_env: 'TG_TOKEN' },
     profiles: { a: { cwd: tmp() } },
-    routes: [{ platform: 'telegram', chat: '-100', profile: 'a', owners: ['42'] }, { platform: 'whatsapp', chat: '972500000000@s.whatsapp.net', profile: 'a', owners: ['972500000000'] }, { platform: 'telegram', chat: '42', profile: 'a', owners: ['42'] }],
+    routes: [{ platform: 'telegram', chat: '-100', profile: 'a', owners: ['42'] }, { platform: 'whatsapp', chat: '15550000000@s.whatsapp.net', profile: 'a', owners: ['15550000000'] }, { platform: 'telegram', chat: '42', profile: 'a', owners: ['42'] }],
   });
   assert.equal(telegramOwnerChat(cfg), '42', 'the DM, not the group');
   const posts: [string, unknown][] = [];
@@ -101,7 +101,7 @@ test('the line goes by Telegram to a direct chat with an owner; else to the Mac\
   const r = await alertOwner('down', cfg, { TG_TOKEN: 'tok' }, 'darwin', failing, notify);
   assert.deepEqual(r, { channel: 'notification', why: 'telegram send failed (TimeoutError)' });
   assert.ok(!JSON.stringify(r).includes('tok'), 'no token in what is logged');
-  const waOnly = Config.parse({ profiles: { a: { cwd: tmp() } }, routes: [{ platform: 'whatsapp', chat: '972500000000@s.whatsapp.net', profile: 'a', owners: ['972500000000'] }] });
+  const waOnly = Config.parse({ profiles: { a: { cwd: tmp() } }, routes: [{ platform: 'whatsapp', chat: '15550000000@s.whatsapp.net', profile: 'a', owners: ['15550000000'] }] });
   assert.deepEqual(await alertOwner('down', waOnly, {}, 'darwin', post, notify), { channel: 'notification', why: 'no telegram in the table' });
   assert.deepEqual(await alertOwner('down', waOnly, {}, 'linux', post, notify), { channel: 'none', why: 'no telegram in the table' });
   assert.equal(posts.length, 1);
