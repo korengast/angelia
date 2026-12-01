@@ -154,8 +154,10 @@ profile (tui: true) a turn that starts by itself is never delivered: when a back
 or a teammate you started ends or reports and Claude Code wakes you, or a prompt you scheduled fires,
 your answer stays in the session. Post the result yourself, once, with
   angelia send "$ANGELIA_SESSION_KEY" "<result>"
-(the pane's own chat, the one whose turn started the work), or answer [SILENT] when there is nothing to
-tell. If you post nothing to the chat during a woken turn that was the chat's own work, the chat hears one
+(the pane's own chat, the one whose turn started the work), then answer [SILENT]. Answer [SILENT] alone
+when there is nothing to tell. Never post the answer to a chat message: it reaches the chat by itself,
+and a post would send it twice. Post without --source: a post with a source label counts as a
+script's, not as your answer, and the chat still hears the line below. If you post nothing to the chat during a woken turn that was the chat's own work, the chat hears one
 line with no content, that an answer waits in the session (at most once in 30 minutes; woken_line: false
 on the profile turns it off). A turn typed in the Claude app is never sent to the chat, and neither is a
 turn someone else typed into, or that another session's message or a scheduled prompt joined. For work

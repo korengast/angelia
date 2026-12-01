@@ -245,6 +245,14 @@ test('a turn with no row that starts it says nothing by the turn before it, with
   // of a kind not known here, so never delivered, and named in the why.
   assert.deepEqual(origin(R.typed('x', 1), said('m1', 'X.'), { type: 'user', isMeta: true, origin: { kind: 'some-new-kind' }, message: { content: [{ type: 'text', text: 'Check the mail.' }] } }, said('m2', 'No mail.')),
     { origin: 'unknown', origin_why: 'a row nobody typed (origin some-new-kind)' });
+  // 0.4.16 (review M2): inside a turn a typed prompt opened, the model goes on in a new message after
+  // a note Claude Code wrote for it (the output limit's continuation), or on a CLI that writes the row
+  // that ends a turn and wrote none since: the same turn.
+  const goOn = { type: 'user', isMeta: true, message: { role: 'user', content: 'Output token limit hit. Resume directly.' } };
+  assert.equal(origin(R.typed('x', 1), said('m1', 'Part one.'), goOn, said('m2', 'Part two.')).origin, 'prompt');
+  assert.equal(origin(R.typed('a', 0), R.text('A.'), R.over(), R.typed('x', 1), said('m1', 'Part one.'), said('m2', 'Part two.')).origin, 'prompt');
+  // But not a turn nobody typed, nor after the row that ends a turn.
+  assert.equal(origin(R.typed('a', 0), said('m0', 'A.'), R.over(), said('m2', 'By itself.')).origin, 'unknown');
 });
 
 function session(rows: object[]) {
@@ -261,7 +269,7 @@ const stop = (s: { transcript: string; marker: string }, last: string) => {
 test('the Stop hook writes what started the turn into its marker, whole', () => {
   const typed = session([R.typed('hello', 5), R.text('Hi.')]);
   const a = stop(typed, 'Hi.');
-  assert.deepEqual({ ...a, at: 0 }, { text: 'Hi.', transcript_path: typed.transcript, session_id: 's1', at: 0, origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 5000, ...typedOne('hello'), prompt_keys: [promptKey('hello')], joins: 0 });
+  assert.deepEqual({ ...a, at: 0 }, { text: 'Hi.', transcript_path: typed.transcript, session_id: 's1', at: 0, origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 5000, ...typedOne('hello'), prompt_keys: [promptKey('hello')], joins: 0, complete: true });
   assert.ok(Math.abs(a.at - Date.now()) < 10_000);
   assert.equal(existsSync(`${typed.marker}.tmp`), false, 'written beside the marker and moved into place');
 
@@ -328,7 +336,7 @@ test('a slash command typed while a turn runs counts as a typed prompt of it whe
   const o = origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.'));
   assert.equal(o.prompt_key, promptKey('the chat message'));
   assert.equal(o.prompts, 1);
-  assert.deepEqual(turnJoins(jsonl([R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.')])), { prompt_keys: [promptKey('the chat message')], joins: 0 });
+  assert.deepEqual(turnJoins(jsonl([R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.')])), { prompt_keys: [promptKey('the chat message')], joins: 0, complete: true });
   const review = promptKey('<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args></command-args>');
   // A skill: a prompt for the model came of it (a meta row), before or after its own output row.
   for (const rows of [[R.command('/review', 5), R.meta('The skill text.')], [R.command('/review', 5), R.stdout('ok'), R.meta('The skill text.')]]) {
@@ -345,9 +353,15 @@ test('a slash command typed while a turn runs counts as a typed prompt of it whe
 test('turnJoins: what joined a typed turn that nobody typed, as the Stop marker writes it', () => {
   const peer = { type: 'attachment', timestamp: iso(5), attachment: { type: 'queued_command', prompt: '<cross-session-message from="o">x</cross-session-message>', origin: { kind: 'peer' } } };
   const k = [promptKey('x')];
-  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.text('X.')])), { prompt_keys: k, joins: 0 });
-  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), peer, R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'other' }] });
-  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.note(9), R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'notification', ids: ['toolu_1'] }] });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.text('X.')])), { prompt_keys: k, joins: 0, complete: true });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), peer, R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'other' }], complete: true });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.note(9), R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'notification', ids: ['toolu_1'] }], complete: true });
+  // Every distinct one, past the old cap of 20: the same row twice is listed once, and counted twice.
+  const many = Array.from({ length: 25 }, (_, i) => ({ ...R.note(10 + i), message: { role: 'user', content: NOTE.replace('toolu_1', `toolu_${i}`) } }));
+  const j = turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), ...many, R.note(50), R.note(51), R.text('X.')]));
+  assert.equal(j.joins, 27);
+  assert.equal(j.joined.length, 25);
+  assert.equal(j.complete, true);
   // Every prompt typed into the turn, a queued one too.
   const queued = { type: 'attachment', timestamp: iso(5), attachment: { type: 'queued_command', prompt: 'y', origin: { kind: 'human' } } };
   assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), queued, R.text('X.')])).prompt_keys, [promptKey('x'), promptKey('y')]);

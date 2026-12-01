@@ -252,7 +252,7 @@ export const FAST = { quietMs: 300, quietTextMs: 700, quietOpenMs: 900, idlePoll
  * what the chat got, in order. Each brain the orchestrator makes gets a new stub pane on the same session folder.
  * `onEnter` / `onPaste` count across panes, from 1. `defaults`: the table's (a short idle time).
  */
-export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Record<string, unknown> = {}, profile: Record<string, unknown> = {}, place: { cwd?: string; stateDir?: string } = {}) {
+export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Record<string, unknown> = {}, profile: Record<string, unknown> = {}, place: { cwd?: string; stateDir?: string; orch?: Record<string, unknown> } = {}) {
   const { mkdtempSync, realpathSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { Orchestrator } = await import('../src/core/orchestrator.js');
@@ -267,7 +267,7 @@ export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Recor
   const bin = join(stateDir, 'claude-stand-in');
   writeFileSync(bin, '#!/bin/sh\necho "2.1.332 (Claude Code)"\nexit 1\n', { mode: 0o755 });
   const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } },
-    { stateDir, bins: { 'claude-code': bin }, log: (l) => log.push(l) });
+    { stateDir, bins: { 'claude-code': bin }, log: (l) => log.push(l), ...place.orch });
   const panes: PaneStub[] = [], brains: any[] = [];
   const enters: ((n: number, p: PaneStub) => void)[] = [], pastes: ((n: number, p: PaneStub) => void)[] = [];
   let entered = 0;

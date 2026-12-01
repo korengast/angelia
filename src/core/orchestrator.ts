@@ -421,6 +421,9 @@ export class Orchestrator {
   private agentPostedAt = new Map<string, number>();
   /** Per chat, when it last heard WOKEN_LINE (WOKEN_LINE_MS). */
   private wokenToldAt = new Map<string, number>();
+  /** Per chat, a woken turn that ended while a turn of the chat's ran (when it began): its line waits
+   *  for that turn's end (turnOnce). */
+  private wokenPending = new Map<string, number>();
   /** Per chat, the answers those caps held back, oldest first, and how many were dropped for room. In
    *  memory only: a restart loses them. */
   private held = new Map<string, { list: { teammate: boolean; text: string }[]; dropped: number }>();
@@ -1567,6 +1570,10 @@ export class Orchestrator {
         if (!open?.size) this.asks.delete(key);
       }
       this.lastTurn.set(key, i);
+      // A woken turn that ended while this one ran (or as it was typed) gets its line now, unless the
+      // agent posted to the chat since that woken turn began (wokenLine).
+      const woken = this.wokenPending.get(key);
+      if (woken !== undefined && !this.running.has(key)) { this.wokenPending.delete(key); void this.wokenLine(key, woken); }
       this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key) });
     }
     return failed;
@@ -2014,12 +2021,20 @@ export class Orchestrator {
       const profile = this.profileFor(key);
       if (!profile) return no('not-routed');
       if (profile.woken_line === false) return no('off');
+      // A turn of the chat's runs: the line waits for its end, and is said then only if the agent did not
+      // post meanwhile (the earliest such woken turn counts).
+      if (this.running.has(key)) {
+        const was = this.wokenPending.get(key);
+        this.wokenPending.set(key, was === undefined ? since : Math.min(was, since));
+        return no('a turn of the chat runs: kept for its end');
+      }
       const chat = this.chatKey(key) ?? key;
       if ((this.agentPostedAt.get(chat) ?? 0) >= since - WOKEN_SLACK_MS) return no('the agent posted to the chat');
       const now = Date.now();
       if (now - (this.wokenToldAt.get(chat) ?? 0) < WOKEN_LINE_MS) return no('said in the last 30 minutes');
-      this.wokenToldAt.set(chat, now);
       await this.told(this.chatOf(key), WOKEN_LINE);
+      // Only once it went out: a platform that was down leaves the next one free to say it (L3).
+      this.wokenToldAt.set(chat, now);
       this.log(`woken turn: waiting line sent key=${key}`);
     } catch (err) { this.log(`woken turn: waiting line failed key=${key} ${(err as Error).message}`); }
   }
@@ -2751,7 +2766,8 @@ export class Orchestrator {
    *  agent's or a script's (`angelia send`), not one of Angelia's own lines, so it may tag (SendOptions). */
   async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<void> {
     const k = parseSessionKey(key);
-    if (o.byChat && !fromKey) this.agentPosted(key);
+    // The agent's own post: its chat's token, no label of a job or script (`source` null).
+    if (o.byChat && !fromKey && o.source === null) this.agentPosted(key);
     const said = fromKey ? `[from ${this.profileName(fromKey) ?? fromKey}] ${text}` : text;
     await this.reply({ ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] }, said, false, !!o.mentions);
     this.keepSent(key, said, fromKey, o.source);
@@ -2837,7 +2853,7 @@ export class Orchestrator {
    * `source`: as notify's; `null`, the default, for the agent's own file, which it knows it sent.
    */
   async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, byChat = false): Promise<void> {
-    if (byChat && !byOwner) this.agentPosted(key);
+    if (byChat && !byOwner && source === null) this.agentPosted(key);
     const { platform: p, chat, thread } = parseSessionKey(key);
     const sender = this.senders[p];
     if (!sender?.sendMedia) throw new MediaError(`${p}: this adapter cannot send files`);

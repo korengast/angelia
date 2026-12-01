@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NO_ANSWER_LINE } from '../src/core/deliver/text.js';
+import { NO_ANSWER_LINE, WOKEN_LINE } from '../src/core/deliver/text.js';
 import { promptKey } from '../src/brain/tui.js';
 import { ROW, stubChat, until, wait } from './tui-stub.js';
 
@@ -115,8 +115,10 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     await c.say('first');
     await c.say('second');
     // ADR 0018: the woken turn's words are not sent, and no waiting line while the chat's own turn runs.
-    assert.deepEqual(c.sent, ['Started.', 'Second.'], 'the turn\'s own answer only');
-    assert.equal(c.lines().length, 1);
+    // Its waiting line comes after the turn (review L1): the agent posted nothing.
+    await until(() => c.sent.length === 3);
+    assert.deepEqual(c.sent, ['Started.', 'Second.', WOKEN_LINE], 'the turn\'s own answer, then the line, never the woken words');
+    assert.equal(c.lines().filter((l) => l.startsWith('tmux:')).length, 1);
     assert.ok(c.lines()[0].startsWith('tmux: a turn ended between turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result with angelia send; 17 chars'), c.lines()[0]);
   });
 
@@ -225,8 +227,9 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     await c.say('first');
     await c.say('second');
     // ADR 0018: the woken turn's words are not sent, and no waiting line as the chat's own turn starts.
-    assert.deepEqual(c.sent, ['First.', 'Second.']);
-    assert.equal(c.lines().length, 1);
+    await until(() => c.sent.length === 3);
+    assert.deepEqual(c.sent, ['First.', 'Second.', WOKEN_LINE]);
+    assert.equal(c.lines().filter((l) => l.startsWith('tmux:')).length, 1);
     assert.ok(c.lines()[0].startsWith('tmux: a turn ended between turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result with angelia send; 17 chars'), c.lines()[0]);
   });
 });

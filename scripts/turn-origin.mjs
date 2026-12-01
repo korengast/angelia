@@ -78,8 +78,10 @@ const IDLE = /^\s*\{\s*"type"\s*:\s*"idle_notification"/;
 const NOTIFICATION_KINDS = new Set(['task-notification']);
 /** A tool-use id in a task's end, as background.ts reads it; the daemon ties the turn to its own work by it. */
 const TOOL_USE_ID = /<tool-use-id>\s*([A-Za-z0-9_-]{1,100})\s*<\/tool-use-id>/g;
-/** Kept per turn: a turn that names more is not tied to anything. */
-const IDS_MAX = 20;
+/** Kept per turn: a turn that names more is not tied to anything. The lists of a turn (`prompt_keys`,
+ *  `joined`) hold every distinct entry up to this many (one long turn of a busy chat can end dozens of
+ *  its own tasks); past it they say they are not whole (`complete` is left out), which holds the turn. */
+const IDS_MAX = 500;
 /** A row any newer CLI stamps with where it came from. JSON escapes quotes inside a string, so this
  *  never matches words of the conversation. */
 const STAMPED = /"origin":\s*\{\s*"kind"/;
@@ -176,6 +178,10 @@ export function turnStarters(raw) {
    *  output row for it came, `made` once a prompt for the model came (a skill's text). One the CLI ran by
    *  itself (`/cost`: local, nothing made) gave the model no prompt, and is left out at the end. */
   let pendingCmd;
+  /** This CLI writes the row that ends a turn (`turn_duration`, 2.1.329 on): its absence between two
+   *  messages of the model means they are of one turn. And a note Claude Code wrote for the model since
+   *  the last message (a continuation after the output limit is one). */
+  let sawOver = false, noteSince = false;
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
@@ -197,7 +203,7 @@ export function turnStarters(raw) {
     if (row.type === 'system') {
       // The turn is over. What comes next starts a new one; with no row that starts one, nothing
       // here says what did (the rows of the turn that ended must not speak for it).
-      if (row.subtype === TURN_OVER) { closedTurn = starters; starters = []; state = 'none'; }
+      if (row.subtype === TURN_OVER) { closedTurn = starters; starters = []; state = 'none'; sawOver = true; }
       else if (row.subtype === SCHEDULED) {
         const at = Date.parse(String(row.timestamp ?? ''));
         if (state === 'none' || state === 'said' || state === 'error') starters = [];
@@ -230,8 +236,13 @@ export function turnStarters(raw) {
       // file does not see started it. Then the rows of the turn before say nothing about this one.
       // (A second net under `turn_duration`, for a transcript that has no such row.)
       const id = typeof row.message?.id === 'string' && row.message.id ? row.message.id : undefined;
-      if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error')) starters = [{ kind: 'other', unseen: true }];
+      // But not inside a turn a typed prompt opened, when nothing says it ended: on a CLI that writes the
+      // row that ends a turn, or after a note Claude Code wrote for the model (the output limit's
+      // continuation, measured as a new message with no row that starts a turn), the model goes on.
+      const goesOn = starters[0]?.kind === 'prompt' && (sawOver || noteSince);
+      if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error') && !goesOn) starters = [{ kind: 'other', unseen: true }];
       if (id) lastMessage = id;
+      noteSince = false;
       pendingCmd = undefined;
       for (const b of Array.isArray(content) ? content : []) {
         if (b?.type === 'text') { if (String(b.text ?? '').trim()) state = 'said'; }
@@ -248,7 +259,7 @@ export function turnStarters(raw) {
     // made (a skill's text): the command's row already counts as what started the turn. A note that
     // says of itself that something other than a person sent it is read on, as a row that may start a turn.
     if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
-      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; }
+      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; noteSince = true; }
       continue;
     }
     const results = blocks.filter((b) => b?.type === 'tool_result');
@@ -329,16 +340,27 @@ export function turnOrigin(raw) {
  *  names. The Stop hook writes them too: the daemon delivers a turn it adopted after a restart only
  *  when every prompt typed into it is the chat's and nothing but its own work joined it. */
 export function turnJoins(raw) {
-  const starters = turnStarters(raw);
-  const joined = starters.filter((s) => s.kind !== 'prompt');
+  return listsOf(turnStarters(raw));
+}
+
+/** `prompt_keys` and `joined` of a turn's starters: each distinct key and each distinct row nobody typed
+ *  (its kind, ids and teammates), in order, at most IDS_MAX of each; `joins`: how many such rows; and
+ *  `complete` when both lists are whole (the daemon then checks every entry, whatever the counts). */
+function listsOf(starters) {
+  const keys = [...new Set(starters.filter((s) => s.kind === 'prompt').map((s) => s.key))];
+  const joinedRows = starters.filter((s) => s.kind !== 'prompt');
+  const seen = new Map();
+  for (const s of joinedRows) {
+    const j = { kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind, ...(s.ids?.length ? { ids: s.ids } : {}), ...(s.teammates?.length ? { teammates: s.teammates } : {}) };
+    seen.set(JSON.stringify(j), j);
+  }
+  const joined = [...seen.values()];
+  const complete = keys.length <= IDS_MAX && joined.length <= IDS_MAX;
   return {
-    prompt_keys: starters.filter((s) => s.kind === 'prompt').slice(-IDS_MAX).map((s) => s.key),
-    joins: joined.length,
-    ...(joined.length ? { joined: joined.slice(-IDS_MAX).map((s) => ({
-      kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind,
-      ...(s.ids?.length ? { ids: s.ids } : {}),
-      ...(s.teammates?.length ? { teammates: s.teammates } : {}),
-    })) } : {}),
+    prompt_keys: keys.slice(-IDS_MAX),
+    joins: joinedRows.length,
+    ...(joined.length ? { joined: joined.slice(-IDS_MAX) } : {}),
+    ...(complete ? { complete: true } : {}),
   };
 }
 
@@ -351,15 +373,10 @@ export function requestOrigin(raw) {
   // a task's end, a teammate's message), each its kind (`notification`, `scheduled`, `other`) and the
   // task ids or teammates it names: such a row keeps the chat turn's levels only when it is the chat's own work.
   const starters = o.prompt_key ? turnStarters(raw) : [];
-  const joined = starters.filter((s) => s.kind !== 'prompt');
+  const lists = o.prompt_key ? listsOf(starters) : undefined;
   return {
     origin: o.origin, origin_why: o.origin_why,
-    ...(o.prompt_key ? { prompt_key: o.prompt_key, prompts: o.prompts, prompt_keys: starters.filter((s) => s.kind === 'prompt').slice(-IDS_MAX).map((s) => s.key), opened_by: starters[0]?.kind, joins: joined.length } : {}),
-    ...(joined.length ? { joined: joined.slice(-IDS_MAX).map((s) => ({
-      kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind,
-      ...(s.ids?.length ? { ids: s.ids } : {}),
-      ...(s.teammates?.length ? { teammates: s.teammates } : {}),
-    })) } : {}),
+    ...(lists ? { prompt_key: o.prompt_key, prompts: o.prompts, opened_by: starters[0]?.kind, ...lists } : {}),
     ...(typeof o.prompt_at === 'number' ? { prompt_at: o.prompt_at } : {}),
     ...(o.origin_ids ? { origin_ids: o.origin_ids } : {}),
     ...(o.origin_teammates ? { origin_teammates: o.origin_teammates } : {}),
