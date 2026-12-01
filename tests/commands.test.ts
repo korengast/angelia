@@ -14,6 +14,14 @@ test('parseCommand', () => {
   assert.equal(parseCommand('hello /new'), null);
 });
 
+test('parseCommand: /thinking and /reasoning are /effort', () => {
+  for (const w of ['effort', 'thinking', 'reasoning', 'Thinking', 'REASONING', 'thinking@mybot']) {
+    assert.deepEqual(parseCommand(`/${w}`), { name: 'effort', value: undefined }, w);
+    assert.deepEqual(parseCommand(`/${w} high`), { name: 'effort', value: 'high' }, w);
+  }
+  assert.equal(parseCommand('/thinkingx'), null);
+});
+
 test('status and resume text', () => {
   const m = new SessionMap(join(mkdtempSync(join(tmpdir(), 'angelia-cmd-')), 's.json'));
   assert.match(statusText(m, 'k', 'coding', false, 0), /no active session/);

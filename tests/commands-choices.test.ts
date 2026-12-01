@@ -78,6 +78,26 @@ test('/model and /effort show the value now and the choices of the CLI, and refu
   assert.equal(asked.length, 1);
 });
 
+test('/thinking and /reasoning answer and set exactly as /effort does', async (t) => {
+  const { o, sent, dm } = setup({ backend: 'codex' });
+  t.after(() => o.shutdown());
+  await o.handle(dm('/effort'));
+  const shown = sent.at(-1)!;
+  for (const w of ['thinking', 'reasoning']) {
+    await o.handle(dm(`/${w}`));
+    assert.equal(sent.at(-1), shown, w);
+    await o.handle(dm(`/${w} max`));
+    assert.equal(sent.at(-1), 'effort set to max for this session.', w);
+    await o.handle(dm('/effort'));
+    assert.match(sent.at(-1)!, /^Effort: max \(this session\)/, w);
+    await o.handle(dm(`/${w} turbo`));
+    assert.match(sent.at(-1)!, /^effort for gpt-6-luna is one of/, w);
+    await o.handle(dm(`/${w} default`));
+    await o.handle(dm('/effort'));
+    assert.equal(sent.at(-1), shown, w);
+  }
+});
+
 test('/backend shows the CLIs, switches the profile for every chat on it, and is for owners', async (t) => {
   const calls: string[] = [];
   const { o, cfg, sent, dm } = setup({ backend: 'claude-code', model: 'opus' }, {
