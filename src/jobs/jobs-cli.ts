@@ -83,6 +83,7 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
     for (const label of have.keys()) {
       if (want.has(label)) continue;
       t.unload(label);
+      setJobFailing(at.stateDir, label, undefined);
       const p = past.get(label);
       out.push(p ? `removed ${label}: at ${p.j.at} has passed${p.state === 'done' ? '' : ', and it did not run (missed)'}` : `removed ${label}`);
     }
@@ -91,6 +92,8 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
       mkdirSync(dirname(jobPlistPath(label, at.home)), { recursive: true });
       writeFileSync(jobPlistPath(label, at.home), w.plist, { mode: 0o644 });
       t.load(label);
+      // A timer written anew starts with a clean slate: its next failure is said again.
+      setJobFailing(at.stateDir, label, undefined);
       out.push(`installed ${label}: ${when(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${what(w.j, cfg.profiles[profile])}`);
     }
   }
@@ -140,6 +143,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   // run by hand) skips, and says so in the log only.
   const label = jobLabel(profile, job);
   const lock = lockJob(d.stateDir, label, (def?.timeout_seconds ?? 600) * 1000 + DOWN_WAIT_MS);
+  if ('none' in lock) log(`no lock (${lock.none}); runs without one`);
   if ('heldBy' in lock) {
     const said = `skipped: the last run still runs${lock.heldBy ? ` (pid ${lock.heldBy})` : ''}`;
     log(said);
@@ -158,7 +162,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
     if (late > AT_GRACE_MS) throw new JobMissed(`job ${profile}/${job} was due at ${once}; its timer fired more than ${AT_GRACE_MS / 3600_000} h after that, so it does not run`);
     line = await runJob(cfg, profile, job, deliver, { hash, secrets: d.secrets, stateDir: d.stateDir, chatToken: d.chatToken, now: d.now, quietFailure: !!failing });
   } catch (e) {
-    lock.release();
+    if ('release' in lock) lock.release();
     const msg = (e as Error).message;
     // A year-early fire is launchd's, not news: logged, and the timer kept for the real date.
     if (hash && e instanceof JobEarly) { log(`early: ${msg}`); d.print?.(`early: ${msg}`); return `early: ${msg}`; }
@@ -178,7 +182,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
     done();
     throw e;
   }
-  lock.release();
+  if ('release' in lock) lock.release();
   if (line.startsWith('failed ')) {
     // runJob said it in the chat, unless it was failing already.
     if (failing) line = `${line} (not said in the chat: failing since ${failing})`;
@@ -247,7 +251,7 @@ export async function jobsCommand(argv: string[]): Promise<void> {
       names([profile]);
       const prefix = jobLabel(profile, job ?? '');
       const labels = [...installedJobs(STATE_DIR).keys()].filter((l) => (job ? l === prefix : l.startsWith(prefix)));
-      for (const l of labels) { unloadJob(l); console.log(`removed ${l}`); }
+      for (const l of labels) { unloadJob(l); setJobFailing(STATE_DIR, l, undefined); console.log(`removed ${l}`); }
       if (!labels.length) console.log('no timers to remove');
       return;
     }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
@@ -246,20 +246,36 @@ test('one run of a job at a time: a timer that fires while the last run still wo
   const r = rig(`jobs:\n  tick: {every: 1h, send: tock}\n`);
   const x = run(r);
   const label = jobLabel('p', 'tick');
-  // A live run holds the lock (this test's parent stands in for it: a pid that is alive and not ours).
-  mkdirSync(join(r.state, 'jobs-running'), { recursive: true });
-  writeFileSync(join(r.state, 'jobs-running', `${label}.lock`), String(process.ppid));
+  const locks = join(r.state, 'kept', 'jobs-running');
+  // A live run holds the lock (this test's parent stands in for it: a pid that is alive).
+  mkdirSync(locks, { recursive: true });
+  writeFileSync(join(locks, `${label}.lock`), String(process.ppid));
   assert.equal(await x.go('tick', hashOf(r, 'tick'), plus(0)), `skipped: the last run still runs (pid ${process.ppid})`);
   assert.deepEqual(x.events, [], 'nothing sent');
   assert.match(x.log(), /p\/tick skipped: the last run still runs/);
   // A lock whose run is gone is a leftover: taken over, and released after the run.
-  writeFileSync(join(r.state, 'jobs-running', `${label}.lock`), '999999');
+  writeFileSync(join(locks, `${label}.lock`), '999999');
   assert.equal(await x.go('tick', hashOf(r, 'tick'), plus(0)), 'sent to whatsapp:g@g.us');
-  assert.equal(existsSync(join(r.state, 'jobs-running', `${label}.lock`)), false, 'released');
-  // Two takes at once: the second sees the first.
+  assert.equal(existsSync(join(locks, `${label}.lock`)), false, 'released');
+  // Two takes: the second sees the first, by its pid.
   const a = lockJob(r.state, label, 60_000);
   assert.ok('release' in a);
+  assert.deepEqual(lockJob(r.state, label, 60_000), { heldBy: process.pid });
   if ('release' in a) a.release();
+  assert.ok('release' in lockJob(r.state, label, 60_000), 'free again once released');
+  // A stale lock taken over leaves nothing aside.
+  writeFileSync(join(locks, 'old.lock'), '999999');
+  assert.ok('release' in lockJob(r.state, 'old', 60_000));
+  assert.deepEqual(readdirSync(locks).filter((f) => f.includes('.stale.')), []);
+});
+
+test('no lock can be had (the state folder will not take one): the job runs, and the log says so', async () => {
+  const r = rig(`jobs:\n  tick: {every: 1h, send: tock}\n`);
+  // kept/ is a file here, so no folder can be made in it.
+  writeFileSync(join(r.state, 'kept'), '');
+  const x = run(r);
+  assert.equal(await x.go('tick', hashOf(r, 'tick'), plus(0)), 'sent to whatsapp:g@g.us');
+  assert.match(x.log(), /p\/tick no lock \(.*\); runs without one/);
 });
 
 test('a failing job is said in the chat once, then not again until a run works, which is said in one line', async () => {
@@ -281,4 +297,15 @@ test('a failing job is said in the chat once, then not again until a run works, 
   x.events.length = 0;
   await go();
   assert.deepEqual(x.events, ['send whatsapp:g@g.us tock'], 'no second "works again"');
+});
+
+test('installing or removing a timer clears its failing mark, so its next failure is said again', async () => {
+  const { jobFailing, setJobFailing } = await import('../src/jobs/jobs.js');
+  const r = rig(`jobs:\n  tick: {every: 1h, send: tock}\n`);
+  const label = jobLabel('p', 'tick');
+  setJobFailing(r.state, label, '2030-06-01T09:00:00.000Z');
+  assert.equal(jobFailing(r.state, label), '2030-06-01T09:00:00.000Z');
+  const home = tmp();
+  installTimers(r.cfg, 'routing.yaml', ['p'], { stateDir: r.state, home }, { load: () => {}, unload: () => {}, loaded: () => false });
+  assert.equal(jobFailing(r.state, label), undefined);
 });

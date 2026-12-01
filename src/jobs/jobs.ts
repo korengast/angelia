@@ -1,6 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { KEPT_DIR } from '../core/session/kept-file.js';
 import { homedir, userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -447,44 +449,76 @@ function runCommand(cmd: string, cwd: string, ms: number, env: NodeJS.ProcessEnv
  *  one-time job waits a few minutes more for a daemon that is down. Older, the lock is a leftover
  *  (a crash, a pid used again by something else). */
 const LOCK_SLACK_MS = 5 * 60_000;
+/** Under kept/, which every profile is denied (STATE_PRIVATE): no agent can plant a link there. */
+const RUNNING_DIR = join(KEPT_DIR, 'jobs-running');
+const FAILING_DIR = join(KEPT_DIR, 'jobs-failing');
 
-/** The lock of one job's run: `<state>/jobs-running/<label>.lock`, holding the pid. Taken with
- *  O_EXCL, so two runs that start together cannot both have it. Returns release(), or the pid of the
- *  run that holds it. A lock whose pid is gone, or older than the job can run, is taken over. */
-export function lockJob(stateDir: string, label: string, maxMs: number, now = Date.now()): { release: () => void } | { heldBy: number } {
-  const dir = join(stateDir, 'jobs-running');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+/** A small file's text, never through a link; undefined when it is not there or not a plain file. */
+function readPlain(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buf = Buffer.alloc(256);
+    return buf.subarray(0, readSync(fd, buf, 0, 256, 0)).toString('utf8');
+  } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** The lock of one job's run: `<state>/kept/jobs-running/<label>.lock`, holding the pid. Taken with
+ *  O_EXCL (which never follows a link), so two runs that start together cannot both have it. Returns
+ *  release(), or the pid of the run that holds it, or `none` when no lock can be had here (the run
+ *  goes on without one: a lock that cannot be written must not stop every job). A lock whose pid is
+ *  gone, or older than the job can run, is taken over: moved aside under a name of its own first, and
+ *  checked there, so of two runs that both found it stale only one takes it. */
+export function lockJob(stateDir: string, label: string, maxMs: number, now = Date.now()): { release: () => void } | { heldBy: number } | { none: string } {
+  const dir = join(stateDir, RUNNING_DIR);
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (e) { return { none: (e as Error).message }; }
   const path = join(dir, `${label}.lock`);
-  for (let n = 0; n < 2; n++) {
+  for (let n = 0; n < 3; n++) {
     try {
       const fd = openSync(path, 'wx', 0o600);
       try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      return { release: () => { try { if (readFileSync(path, 'utf8').trim() === String(process.pid)) unlinkSync(path); } catch { /* gone already */ } } };
+      return { release: () => { if (readPlain(path)?.trim() === String(process.pid)) { try { unlinkSync(path); } catch { /* gone already */ } } } };
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return { none: (e as Error).message };
     }
-    let pid = 0, age = Infinity;
-    try { pid = Number(readFileSync(path, 'utf8').trim()) || 0; age = now - statSync(path).mtimeMs; } catch { /* went meanwhile: try again */ }
-    if (pid && pid !== process.pid && pidAlive(pid) && age < maxMs + LOCK_SLACK_MS) return { heldBy: pid };
-    try { unlinkSync(path); } catch { /* another run took it over first: the next try sees its lock */ }
+    const held = readPlain(path)?.trim();
+    let age = Infinity;
+    try { age = now - lstatSync(path).mtimeMs; } catch { continue; /* went meanwhile: try again */ }
+    const pid = Number(held) || 0;
+    if (pid && pidAlive(pid) && age < maxMs + LOCK_SLACK_MS) return { heldBy: pid };
+    // Stale. Moved aside first: if what was moved is not the lock judged stale (another run took it over
+    // between the look and the move), it goes back, unless a third already holds the name.
+    const aside = `${path}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try { renameSync(path, aside); } catch { continue; }
+    if (readPlain(aside)?.trim() !== held) { try { linkSync(aside, path); } catch { /* the name is taken: that run holds it */ } }
+    try { unlinkSync(aside); } catch { /* gone */ }
   }
   return { heldBy: 0 };
 }
 
-const failingPath = (stateDir: string, label: string): string => join(stateDir, 'jobs-failing', label);
+const failingPath = (stateDir: string, label: string): string => join(stateDir, FAILING_DIR, label);
 
 /** When a job's failure was last said in its chat, if it has not succeeded since. */
 export function jobFailing(stateDir: string, label: string): string | undefined {
-  try { return readFileSync(failingPath(stateDir, label), 'utf8').trim() || 'earlier'; } catch { return undefined; }
+  const at = readPlain(failingPath(stateDir, label));
+  return at === undefined ? undefined : at.trim() || 'earlier';
 }
 
-/** `failing`: a failure was said in the chat (an ISO time), or the job succeeded (undefined). */
+/** `failing`: a failure was said in the chat (an ISO time), or the job succeeded, or its timer was
+ *  installed or removed (undefined). Written aside and renamed into place, never through a link. */
 export function setJobFailing(stateDir: string, label: string, failing: string | undefined): void {
+  const path = failingPath(stateDir, label);
   try {
-    if (failing === undefined) { unlinkSync(failingPath(stateDir, label)); return; }
-    mkdirSync(join(stateDir, 'jobs-failing'), { recursive: true, mode: 0o700 });
-    appendFileSync(failingPath(stateDir, label), '', { mode: 0o600 });
-    if (!readFileSync(failingPath(stateDir, label), 'utf8')) appendFileSync(failingPath(stateDir, label), failing);
+    if (failing === undefined) { unlinkSync(path); return; }
+    if (readPlain(path)) return;
+    const dir = join(stateDir, FAILING_DIR);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${process.pid}.tmp`;
+    try { unlinkSync(tmp); } catch { /* not there */ }
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { writeSync(fd, failing); } finally { closeSync(fd); }
+    renameSync(tmp, path);
   } catch { /* none to remove, or not written: at worst one notice more */ }
 }
 
