@@ -14,7 +14,7 @@ import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js'
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CONFIG_DEFAULT, AGY_MIGRATED, agyBuiltinExtras, agyGeminiInputs, agyHold } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, AGY_MIGRATED, agyBuiltinCheck, agyBuiltinExtras, agyBuiltinForget, agyLive, agyGeminiInputs, agyHold } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -330,8 +330,14 @@ export class AgyBrain extends AcpBrain {
         if (!agySeedLogin(this.geminiDir, AgyBrain.readLogin)) this.emit('log', 'agy: no sign-in copied into its folder; inside the sandbox agy cannot reach the keychain, so it will say it is not signed in');
       }
     }
+    // The start clears agy's own copies only when no other agy of this daemon runs on the folder.
+    this.clearedAtStart = agyLive(this.geminiDir) === 0;
+    if (this.clearedAtStart) agyBuiltinForget(this.geminiDir);
     this.writeInstructions();
   }
+
+  /** Whether this start cleared builtin/ (no other agy ran on the folder): agyBuiltinCheck. */
+  private clearedAtStart = false;
 
   /** agy's group, then every process that was below it (descendants), its commands' sessions too. */
   override kill(): void {
@@ -509,6 +515,8 @@ export class AgyBrain extends AcpBrain {
     // agy of the profile may be extracting right now, so nothing here refuses the start.
     const extra = agyBuiltinExtras(this.geminiDir);
     if (extra.length) this.emit('log', `agy: builtin has files agy's own list does not name: ${extra.slice(0, 20).join(', ')}${extra.length > 20 ? ` and ${extra.length - 20} more` : ''}`);
+    const changed = agyBuiltinCheck(this.geminiDir, this.clearedAtStart);
+    if (changed) this.emit('log', `agy: ${changed}`);
     // Every conversation here now is another session's or an earlier one: none is a subagent of this turn.
     for (const id of this.conversations()) if (id !== sessionId) this.notChildren.add(id);
     // Checked before agy is asked: an unknown id is the owner's typo, and the list says what exists.

@@ -311,3 +311,23 @@ test('agy: stop and kill end the commands agy ran in sessions of their own (red 
     assert.equal(alive(pid), false, `${how}: the command's own session ended with agy`);
   }
 });
+
+test('agy (review M1 rest): a listed builtin file changed in place is logged at a start beside a running agy, which clears nothing; unchanged, nothing is said', async () => {
+  const g = scratch();
+  const a = make({ geminiDir: g });
+  await collect(a, 'one');
+  const logs: string[] = [];
+  const b = make({ geminiDir: g, id: 'sess-2' });
+  b.on('log', (l: string) => logs.push(l));
+  await collect(b, 'two');
+  assert.ok(!logs.some((l) => l.includes('builtin changed')), logs.join('\n'));
+  // keep.txt is in agy's own .manifest: the list check cannot see this change.
+  writeFileSync(join(g, 'antigravity-cli', 'builtin', 'keep.txt'), 'changed in place');
+  const c = make({ geminiDir: g, id: 'sess-3' });
+  const logs2: string[] = [];
+  c.on('log', (l: string) => logs2.push(l));
+  await collect(c, 'three');
+  assert.ok(logs2.some((l) => l.startsWith('agy: builtin changed since agy extracted it')), logs2.join('\n'));
+  assert.ok(!logs2.some((l) => l.includes('does not name')), 'the list check did not see it');
+  await a.stop(); await b.stop(); await c.stop();
+});

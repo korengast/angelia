@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { accessSync, closeSync, constants, fchmodSync, fstatSync, lchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { accessSync, closeSync, constants, fchmodSync, fstatSync, lchmodSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { readPlainText } from '../core/paths.js';
@@ -708,6 +708,54 @@ export function agyBuiltinExtras(geminiDir: string): string[] {
   };
   walk(b, '');
   return out;
+}
+
+/** What builtin/ held right after the fresh extraction of the last start that cleared it, per gemini dir
+ *  (review M1 rest): a start beside a running agy clears nothing and so reuses that copy. */
+const extracted = new Map<string, string>();
+
+/** A digest of every entry in antigravity-cli/builtin, by path, kind and content, read without following a
+ *  link or blocking on a pipe. Undefined when there is no plain builtin/ (the sandbox kept agy from making it). */
+export function agyBuiltinDigest(geminiDir: string): string | undefined {
+  const b = join(geminiDir, 'antigravity-cli', 'builtin');
+  if (!plainDir(b)) return undefined;
+  const h = createHash('sha256');
+  const walk = (dir: string, rel: string) => {
+    for (const n of list(dir).sort()) {
+      const f = join(dir, n), r = rel ? `${rel}/${n}` : n, e = lst(f);
+      if (e?.isDirectory()) { h.update(`d ${r}\n`); walk(f, r); continue; }
+      if (!e?.isFile()) { h.update(`l ${r} ${(() => { try { return readlinkSync(f); } catch { return '?'; } })()}\n`); continue; }
+      h.update(`f ${r} ${e.size}\n`);
+      let fd: number | undefined;
+      try {
+        fd = openSync(f, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+        const buf = Buffer.alloc(1 << 16);
+        for (let at = 0, got; (got = readSync(fd, buf, 0, buf.length, at)) > 0; at += got) h.update(buf.subarray(0, got));
+      } catch { h.update('unreadable\n'); } finally { if (fd !== undefined) closeSync(fd); }
+    }
+  };
+  walk(b, '');
+  return h.digest('hex');
+}
+
+/** Forgets the kept digest when a start clears builtin/: a start beside it before its extraction is
+ *  done has nothing to compare with, rather than an older copy's digest. */
+export const agyBuiltinForget = (geminiDir: string): void => { extracted.delete(resolve(geminiDir)); };
+
+/**
+ * The tripwire for a builtin file changed in place (review M1 rest), after agy's session/new or
+ * session/resume. A start that cleared builtin/ (no other agy of this daemon ran on the folder) gets a
+ * fresh extraction: its digest is kept. A start beside a running agy cleared nothing and reuses that
+ * copy: when it no longer matches, the line says so. In the sandbox builtin/ is closed (none is made),
+ * so this only ever speaks with `sandbox: false`, where the agent can write the folder as the owner: a
+ * log line, never a refusal, and blind to a change made between the extraction and the digest.
+ */
+export function agyBuiltinCheck(geminiDir: string, cleared: boolean): string | undefined {
+  const k = resolve(geminiDir), now = agyBuiltinDigest(geminiDir);
+  if (cleared) { if (now) extracted.set(k, now); else extracted.delete(k); return undefined; }
+  const was = extracted.get(k);
+  if (!was || !now || was === now) return undefined;
+  return `builtin changed since agy extracted it at the start that last cleared it; another agy of this profile still runs, so it was not cleared and this agy loads it as it is now`;
 }
 
 /** The start's own check of a chat's agy: clear what agy remakes itself, when no other agy of this
