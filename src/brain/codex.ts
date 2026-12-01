@@ -11,6 +11,7 @@ import { CODEX_PROFILE, codexApproval, codexConfigConflict, codexOverrides, code
 import { placedPermissions, readRecord } from '../capabilities/compile.js';
 import { LOST_SESSION_LINE } from './transcripts.js';
 import { codexRequest } from './tool-request.js';
+import { codexUsage, type PlanUsage } from '../core/limits.js';
 
 type Msg = Record<string, any>;
 
@@ -70,6 +71,8 @@ export class CodexBrain extends EventEmitter implements Brain {
   private turnId?: string;
   lastUsedAt = Date.now();
   lastOutputAt?: number;
+  /** The plan's usage, from Codex's account/rateLimits/updated (limits.ts, codexUsage). */
+  usage?: PlanUsage;
   version = '';
   backendSessionId?: string;
 
@@ -131,6 +134,8 @@ export class CodexBrain extends EventEmitter implements Brain {
       return;
     }
     if (m.id !== undefined && m.method) { this.request(m); return; }
+    // The plan's usage, sent after a turn's model calls (limits.ts, codexUsage): kept for /status.
+    if (m.method === 'account/rateLimits/updated') { const u = codexUsage(m.params); if (u) this.usage = u; }
     if (m.method) this.lines.emit('note', m);
   }
 

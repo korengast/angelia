@@ -11,6 +11,7 @@
 //   text contains "BGSTART"  -> a shell command sent to the background; "BGDONE" is its end
 //   text contains "APIERR"   -> the same for a server error ("API Error: 500 …")
 //   text contains "EMPTY"    -> empty result
+//   text contains "LIMITRESET" -> two rate_limit_events, then a usage limit that names its reset
 //   text contains "LIMITOK"  -> a usage-limit line as an ordinary answer (no error)
 //   text contains "SLOW"     -> the answer takes 3s, so a turn can be interrupted mid-flight
 //   text contains "HANG"     -> no output at all, ever (a stuck CLI)
@@ -172,6 +173,13 @@ rl.on('line', (line) => {
   }
   if (text.includes('SLOW')) {
     setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false, result: 'slow answer', session_id: sid }), 3000);
+    return;
+  }
+  if (text.includes('LIMITRESET')) {
+    // A limit with its reset time, after the stream's rate_limit_event for the window (limits.ts).
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 7200 } });
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'seven_day', utilization: 0.31, resetsAt: Math.floor(Date.now() / 1000) + 3 * 86400 } });
+    out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit · resets in 2 hours", session_id: sid });
     return;
   }
   if (text.includes('LIMITOK')) {

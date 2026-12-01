@@ -8,6 +8,7 @@ import { LOST_SESSION_LINE, placeTranscript } from './transcripts.js';
 import { apiErrorReason, apiErrorText } from './api-error.js';
 import { backgroundOfRows, TEAMMATE_MAX_MS } from './tui.js';
 import { isLimitText } from '../core/deliver/text.js';
+import { claudeUsageWindow, withWindow, type PlanUsage } from '../core/limits.js';
 import { mcpLaunch } from '../capabilities/compile.js';
 
 export { BrainExited, exitReason, type BrainOptions } from './brain.js';
@@ -92,7 +93,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     wireChild(child, {
       exit: done,
       failure: (t) => { this.failure = t; },
-      line: (obj: Line) => { this.lastOutputAt = Date.now(); this.noteTasks(obj); this.lines.emit('line', obj); },
+      line: (obj: Line) => { this.lastOutputAt = Date.now(); this.noteTasks(obj); this.noteUsage(obj); this.lines.emit('line', obj); },
       benign: (line) => { this.blocked.push(...blockedConnectorNames(line)); },
     });
     // Claude Code does not wait for the account's connector list before the first turn (docs/reference.md,
@@ -102,6 +103,13 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     // Without this handshake the CLI never sends can_use_tool over stdio: it silently denies the tool
     // and the model tends to invent a result. Verified against claude 2.1.272.
     this.send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize', hooks: {} } });
+  }
+
+  /** The plan's usage, from Claude Code's rate_limit_event lines (limits.ts, claudeUsageWindow). */
+  usage?: PlanUsage;
+  private noteUsage(l: Line): void {
+    const w = claudeUsageWindow(l);
+    if (w) this.usage = withWindow(this.usage, w);
   }
 
   /** What a line of the stream says of background work: a start in a call's result (the transcript's

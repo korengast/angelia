@@ -114,10 +114,13 @@ test('/backend shows the CLIs, switches the profile for every chat on it, and is
   const before = o.map.getActive('telegram:1')!.id;
   await o.handle(dm('/backend Codex'));
   assert.deepEqual(calls, ['a->codex']);
-  assert.match(sent.at(-1)!, /^Profile a now runs on Codex\. New session [0-9a-f]{8} started\.\nTaken off the profile, they belonged to Claude Code: model: opus\.\n1 other chat on this profile switches? at their next message\./);
+  assert.match(sent.at(-1)!, /^Profile a now runs on Codex\. New session [0-9a-f]{8} started\. Its first turn gets the last messages of this chat as a brief\.\nTaken off the profile, they belonged to Claude Code: model: opus\.\n1 other chat on this profile switches? at their next message\./);
   assert.notEqual(o.map.getActive('telegram:1')!.id, before);
   await o.handle(dm('hi'));
   assert.match(sent.at(-1)!, /echo: /, 'the next message runs on the new CLI');
+  assert.match(sent.at(-1)!, /\[Angelia: this is a new session of this chat, because the profile moved from Claude Code to Codex \(\/backend\)\.[^\n]*\]\n> u1, \d\d:\d\d:\n> hi\n> You \(the agent\), \d\d:\d\d:\n> echo: /, 'its first turn starts with the brief');
+  await o.handle(dm('hi again'));
+  assert.doesNotMatch(sent.at(-1)!, /\[Angelia: this is a new session/, 'once');
   assert.equal(o.map.getActive('telegram:1')!.backend, 'codex');
   // The other chat chose a model for a session it has not used yet: that choice was for Codex.
   o.map.ensureActive('telegram:2');
@@ -126,7 +129,7 @@ test('/backend shows the CLIs, switches the profile for every chat on it, and is
   assert.deepEqual(calls, ['a->codex', 'a->pi']);
   assert.equal(o.map.getActive('telegram:2')?.model, undefined);
   assert.equal(o.map.getActive('telegram:2')?.effort, undefined);
-  assert.match(sent.at(-1)!, /^Profile a now runs on pi\. New session [0-9a-f]{8} started\.\n.*Pick a model with \/model: pi's own default/s);
+  assert.match(sent.at(-1)!, /^Profile a now runs on pi\. New session [0-9a-f]{8} started\.[^\n]*\n.*Pick a model with \/model: pi's own default/s);
 });
 
 test('/backend: a daemon that cannot write the table says so and changes nothing; a non-owner is refused', async (t) => {

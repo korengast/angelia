@@ -61,6 +61,11 @@ export const AUTO_DENY_MESSAGE = 'Not permitted. Do not retry it; tell the user 
 export function autoDenyCapLine(max: number): string {
   return `The agent asked for ${max} things this profile does not permit, so Angelia stopped it.`;
 }
+/** The first request a chat is asked on a day the profile's levels have used their approvals
+ *  (max_auto_approvals_per_day): why it is asked though a rule would pass it. */
+export function dailyCapLine(max: number, profile: string): string {
+  return `Profile ${profile} has had ${max} requests approved by its rules today, its daily limit, so the rest of today's are asked here. /log shows them.`;
+}
 /** permission_prompts: deny, but no hook waited for the refusal (tmux mode): Claude asks in its own dialog. */
 export const AUTO_DENY_FAILED_LINE = 'Claude asked for a permission this profile refuses, but the refusal could not reach it. Answer it in the Claude app or in its pane.';
 
@@ -96,6 +101,28 @@ export function parsePermissionReply(text: string): { id: string; allow: boolean
   if (!m) return null;
   return { id: m[2], allow: /^y/i.test(m[1]) };
 }
+
+/** "no <id> <reason>": a refusal with words for the agent. `id` is absent for a bare "no, <reason>",
+ *  which answers only as a reply to a request's own message (orchestrator.ts). */
+const DENY_WITH_ID_RE = /^\s*(?:n|no)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,:;!-]*\s+(\S[\s\S]*)$/i;
+// A comma or a colon after the bare word: "no, run the tests first". "No problem, go ahead" is no refusal.
+const DENY_BARE_RE = /^\s*(?:no|לא)\s*[,:]\s*(\S[\s\S]*)$/i;
+export const REASON_MAX = 400;
+export function parseDenyReason(text: string): { id?: string; reason: string } | null {
+  const t = text.replace(/(^|\s)@\S+/g, ' ');
+  if (PERMISSION_REPLY_RE.test(t)) return null;
+  const m = DENY_WITH_ID_RE.exec(t);
+  if (m) return { id: m[1], reason: m[2].trim().slice(0, REASON_MAX) };
+  const b = DENY_BARE_RE.exec(t);
+  return b ? { reason: b[1].trim().slice(0, REASON_MAX) } : null;
+}
+/** What the agent hears with a refusal the owner gave a reason for. */
+export function denyMessage(reason: string): string {
+  return `Denied by the owner, who said: "${reason.replace(/\s+/g, ' ').trim()}"`;
+}
+/** Above a request that was open when Angelia restarted, offered again by the session: a reply to its
+ *  first message still answers it. */
+export const STILL_WAITING_LINE = 'Angelia restarted while this request waited. It still waits; a reply to its first message works too:';
 
 /**
  * yes / no / y / n / כן / לא and nothing else: true to allow, false to deny, null for any other text.

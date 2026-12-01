@@ -177,9 +177,17 @@ export function connectorUrlProblem(url: string): string | undefined {
 }
 
 export function loadConfig(path: string): Config {
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch (e) { throw new ConfigError(`cannot read ${path}: ${(e as Error).message}`); }
+  return loadConfigText(text, path);
+}
+
+/** loadConfig on text already read (`path`: where it came from, the base of relative paths): a writer
+ *  that checks and edits the table reads its bytes once (instance/approve-rule.ts). */
+export function loadConfigText(text: string, path: string): Config {
   let raw: unknown;
   try {
-    raw = parse(readFileSync(path, 'utf8'));
+    raw = parse(text);
   } catch (e) {
     throw new ConfigError(`cannot read ${path}: ${(e as Error).message}`);
   }
