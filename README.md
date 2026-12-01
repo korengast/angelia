@@ -66,7 +66,7 @@ You need:
 - **A supported coding agent CLI**, installed and signed in to your own account. See [Backends](#backends).
 - **A Telegram bot.** Open [@BotFather](https://t.me/BotFather), send `/newbot` and keep the token ready. It is stored on your disk, never in a chat.
 - **On Linux:** Node 22.23.4+ from nodejs.org or nvm (distro Node is usually older), and `git`. `tmux` from apt is fine, but below 3.7 Angelia prints a warning; the `brew` advice above and below is for macOS.
-- Optional: `brew install openai-whisper ffmpeg` for voice notes, and `brew install tmux` (3.7+) to run a Claude Code profile in its full screen, so the chat also shows up in the Claude app.
+- Optional: `brew install openai-whisper ffmpeg` for voice notes, and `brew install tmux` (3.7+) to run a Claude Code profile in its full screen, so the chat also shows up in the Claude app. In that mode the chat gets only the answers to its own messages; when background work ends, the agent posts the result itself with `angelia send` ([ADR 0018](docs/decisions/0018-woken-turns-agent-posts.md)).
 
 After installation:
 

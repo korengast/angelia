@@ -45,7 +45,7 @@ first and refuses a broken one.
 | the screen of a tmux pane that never reached a prompt | `~/.angelia/tui/<pane>/screen.txt` |
 | how a tmux turn ended, and the screen of one that ended with no answer | `tmux: turn ended by …` in `daemon.log`; `~/.angelia/tui/<pane>/quiet-empty.txt`, `idle-open.txt` |
 | the screens of a canary that failed, and the last build that passed | `~/.angelia/tui/canary/<time>/`; `~/.angelia/canary.json` |
-| an answer sent with no message waiting for it (tmux), or held back | `late answer delivered`, `self-started answer delivered`, `... not delivered ... reason=`, `tmux: a turn ended between turns and its answer is not delivered: <why>` in `daemon.log` |
+| an answer sent with no message waiting for it (tmux), or held back | `late answer delivered`, `woken turn: waiting line sent`, `woken turn: no waiting line ... reason=`, `... not delivered ... reason=`, `tmux: a turn ended between turns and its answer is not delivered: <why>`, `tmux: turn held, not proven the chat's:` in `daemon.log` |
 | the daemon's own stdout and stderr | `~/.angelia/daemon.out` |
 | what the service does | `angelia service status`; `launchctl print gui/$(id -u)/angelia.daemon` (macOS), `systemctl --user status angelia` (Linux) |
 | a job timer's output | `~/.angelia/jobs.log`, `~/.angelia/jobs.out` |
@@ -246,21 +246,33 @@ typed another turn in the Claude app in between, and not when the turn's typed p
 one Angelia typed (someone typed into it): `late, but the prompt the hook read is not the one
 Angelia typed`.
 
-**A message from the agent that nobody asked for (tui profiles).** A background task or a subagent
-that a turn of the chat started ended, or a teammate such a turn spawned (the Agent tool with a
-name) sent the agent a message; Claude Code woke the agent, and Angelia sent what the agent said: `self-started answer delivered key=<chat> chars=<n>`. At most 6 an hour per chat for tasks' ends (`self_per_hour` on the profile, 1 to 60), and
-30 an hour for teammates' messages (counted apart; a teammate's idle note is among them); then the
-chat hears once that more are held back (`self-started answer held ... reason=hourly-limit`). They are kept, at most 20 answers or
-20,000 characters per chat, and sent as one message when the hour has room (`held self-started answers delivered`). `/new` drops them (`held answers dropped ... reason=new-session`); `/stop` keeps them. To stop a
-loop, `/stop` or `/new` in the chat ends the session and its tasks. The count is kept in the
-daemon's memory, as are the held answers: a restart starts the count again and loses them; a Stop marker on disk when the daemon restarts is
-not read by the new one (its reader starts at the chat's next turn), so that answer stays in the
-Claude app: lost to the chat, never sent twice. A restarted daemon also does not know which tasks
-the chat's turns started before it: the end of such a task is not sent (`the work it reports was
-not started by a turn of this chat`).
+**A message from the agent that nobody asked for (tui profiles).** Since 0.4.16 ([ADR
+0018](decisions/0018-woken-turns-agent-posts.md)) Angelia never sends what the agent says in a turn
+it started by itself (a background task, a subagent or a teammate that ended or reported, a prompt
+the session scheduled). The agent posts its result with `angelia send`, and that post is what the
+chat sees. When the turn was the chat's own work, ended with an answer, and the agent posted nothing
+to the chat during it, the chat hears one line with no content ("Background work ended; the agent's
+answer is in the session ..."): `woken turn: waiting line sent key=<chat>`. No line: `woken turn: no
+waiting line key=<chat> reason=<why>` (`the agent posted to the chat`, `said in the last 30 minutes`,
+`off` for `woken_line: false`). The brain's own line for such a turn is `tmux: a turn ended between
+turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result
+with angelia send`. An agent that keeps answering in plain text instead of posting: check that its
+pane was started on 0.4.16 or later (the launch tells it the rule) and that its instructions do not
+say otherwise. To stop a loop, `/stop` or `/new` in the chat ends the session and its tasks.
 
-**The agent finished background work and the chat heard nothing (tui profiles).** Look for
-`tmux: a turn ended between turns and its answer is not delivered: <why>` with the chat's `key=`:
+**A chat turn ended with no answer, and the log says `turn held, not proven the chat's` (tui
+profiles).** Someone typed into the chat's turn from the Claude app or the pane, or another session's
+message, a scheduled prompt or the end of a task the chat did not start joined it: what the model
+said after that may answer them, so none of it goes to the chat. After a restart the line reads
+`adopted turn held`. A `/cost` or another command the CLI runs by itself does not do this.
+
+**The agent finished background work and the chat heard nothing (tui profiles).** The agent did not
+post its result with `angelia send` (the session has it: ask the agent), and the waiting line did not
+come either. Look for `tmux: a turn ended between turns and its answer is not delivered: <why>` with
+the chat's `key=`:
+
+- `a turn the agent started by itself: the agent posts its result with angelia send`: the turn was
+  the chat's own work. `woken turn: no waiting line ... reason=` says why the line did not come.
 
 - `a person typed it in the Claude app or the pane`: the turn was typed there, or someone typed into
   it; it stays in the app.
@@ -271,7 +283,7 @@ not started by a turn of this chat`).
 - `the teammate that sent it was not started by a turn of this chat`: a named teammate's message
   woke the session, and the teammate was spawned in the app (or a teammate of the same name was
   spawned there later), or while nobody read the session. A teammate a turn of the chat spawned is
-  the chat's: the answer to its message is sent, as a task's end is.
+  the chat's: the answer to its message gets the waiting line, as a task's end does.
 - `a teammate's idle note, and [SILENT]`: a teammate of the chat's stopped, and the agent had
   nothing to add.
 - `what started it is not known (...)`: the Stop hook could not tell what started the turn

@@ -70,7 +70,9 @@ warm between turns, background tasks outlive a turn, and slash commands behave a
   The daemon log names each one and why.
 - **tmux becomes a dependency** for profiles that opt in. Print mode still needs nothing.
 
-- **Answers nobody is waiting for.** Text reached the chat only while Angelia read a turn it had
+- **Answers nobody is waiting for.** (Amended by [ADR 0018](0018-woken-turns-agent-posts.md), 0.4.16: the
+  answer of a turn Claude Code started by itself is no longer sent; the agent posts it with `angelia
+  send`, and every turn read for the chat is held to its keys. What follows is the history.) Text reached the chat only while Angelia read a turn it had
   typed. A turn it closed without the Stop marker could answer later, and a background task's end
   wakes the agent with nobody reading: both answers stayed in the Claude app (2026-11-20).
   Mitigation: the Stop hook writes into its marker what started the turn, read from the transcript

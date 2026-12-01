@@ -1,0 +1,77 @@
+# ADR 0018 — tmux mode: a woken turn's answer is posted by the agent, never read off the transcript
+
+Status: accepted 2026-12-01 (0.4.16). Amends ADR 0008, "Answers nobody is waiting for": the `self`
+answer of a turn Claude Code started by itself is no longer sent to the chat.
+
+## Context
+
+In tmux mode (`tui: true`) one Claude Code session, one transcript and one Stop marker serve every
+turn the pane runs: the chat's turns Angelia types, and turns nobody typed for the chat. Those are
+the end of a background task or a teammate's message (Claude Code wakes the agent), a prompt the
+session scheduled, another session's message, and the owner's own turns in the Claude app or the
+pane. Since 2026-11-20 the Stop hook wrote what started each turn (`scripts/turn-origin.mjs`) and the
+daemon sent the answer of a woken turn when it could tie the task or teammate to a turn of the chat.
+
+Every build from 98ac4c7 to 0.4.15 (and the frozen branch delivery-0414) that tried to attribute
+such a turn to a chat from the transcript leaked an answer to the wrong place or dropped one: rows of
+two turns interleave, a turn can be cut with no row that says so, a restart loses what the daemon
+knew, and each new Claude Code build writes rows a little differently. 0.4.15 already failed closed
+for a turn adopted after a restart. The owner decided on 2026-12-01: never deliver by guessing from the
+shared transcript.
+
+## Decision
+
+1. **Only a turn Angelia typed, proven by its own key, is delivered.** The 0.4.15 rule for an adopted
+   turn now holds for every turn read for the chat: its progress lines, its quiet-path answer and
+   its Stop marker reach the chat only while the last typed prompt row is one Angelia typed for this
+   chat (`ownKeys`, or a message of the chat's that Claude Code runs by itself: `chatTyped`), every
+   prompt typed into it is the chat's, and every row nobody typed that joined it is the chat's own
+   work (the end of a task, or a message of a teammate, that a turn of the chat started). Anything
+   else holds the turn (`tmux: turn held, not proven the chat's:`, or `tmux: adopted turn held` after
+   a restart), and the chat hears the turn ended with no answer. The late answer of a turn closed on
+   the quiet path, and the answer of a turn Claude Code ran for the chat's untaken messages, stay:
+   both are proven by the key of what Angelia typed.
+2. **A woken turn's words are never sent.** A turn Claude Code started by itself returns `waiting`
+   (no text) from the reader between turns, whatever ties it. The agent posts its own result with
+   `angelia send "$ANGELIA_SESSION_KEY" "<result>"`. Every tmux pane launches with that rule after
+   the self prompt (`TUI_WOKEN_NOTE`, src/brain/tui.ts), and `angelia guide routing` says it too.
+3. **One line with no content when the agent posted nothing.** When a woken turn that is tied to the
+   chat's own work ends with an answer (not empty, not `[SILENT]`, not an error or a usage limit, not
+   only a teammate's idle note), and the chat's own agent did not post to the chat since that turn
+   began (`/send` or `/send-media` with the chat's token: `byChat`), the chat hears `WOKEN_LINE`:
+   "Background work ended; the agent's answer is in the session (the Claude app), not posted here."
+   At most once in 30 minutes per chat; `woken_line: false` on the profile turns it off. Not while a
+   turn of the chat's starts or runs: its answer is coming. The pane belongs to one chat (its
+   `ANGELIA_SESSION_KEY` is pinned at launch), so the line goes to that chat; a turn not tied to the
+   chat's work (the owner's task, a scheduled prompt, a turn the hook cannot place) gives no line.
+4. **A local command proves nothing either way.** A slash command typed into a running turn that the
+   CLI runs by itself (`/cost`: its own output row, no prompt made of it for the model) neither
+   starts nor joins the turn, in the hook and in the reader. A skill (a prompt made of it) still
+   holds the turn.
+5. **The chat's own work goes through a restart.** `adopt-turns.json` carries the chat's task ids and
+   teammates (`work`), so the end of the chat's own task that joins an adopted turn is proven the
+   chat's after a restart.
+
+## Why
+
+The transcript cannot tell whose a woken turn is in every case, and each guess that was wrong sent a
+private answer to a group or lost the chat's. The agent knows which chat started its work, and
+`angelia send` with the pane's own token can reach only that chat. Moving the choice to the agent
+makes the daemon's rule simple: it forwards only what it typed and can prove, and says nothing else
+of the session but one contentless line. The tie to the chat's work is still read, but only to
+decide that line, the idle time of the pane and the permission levels between turns; a wrong tie
+there costs a line or a question, never words.
+
+## Costs
+
+- The agent must follow the rule. One that answers a woken turn in plain text leaves the chat with
+  the waiting line only; the answer is in the Claude app.
+- The waiting line can be noise in a chat whose agent wakes often and answers [SILENT] rarely: it is
+  rate-limited and can be turned off.
+- A live turn the owner types into from the app, or that another session's message or the owner's
+  task's end joins, now ends with no answer in the chat (it was delivered before).
+- `TUI_WOKEN_NOTE` is part of the launch argv, so an idle pane launched before 0.4.16 is started again
+  (with `--resume`) at its next message, as any change to the self prompt does.
+- A background turn restored after a restart and taken back with `/resume` has no key here, so its
+  answer is held.
+- The hourly caps (`self_per_hour`, 30 for teammates) now apply to agy only (ADR 0017 H).
