@@ -1,5 +1,7 @@
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readPlainText } from './paths.js';
+import { writeKept } from './session/kept-file.js';
 import { sessionKey, type Inbound } from './types.js';
 
 /**
@@ -52,12 +54,18 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  several messages (TuiBrain.turnKeys). */
 export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[] }
 
+/** The most a turns-to-adopt file may hold: the messages of a few chats, never more. A larger one is
+ *  not the daemon's: it is not read. */
+const ADOPT_MAX_BYTES = 8 * 1024 * 1024;
+/** A key as promptKey makes it: what the next daemon holds an adopted turn's answer to. */
+const isKey = (k: unknown): k is string => typeof k === 'string' && /^[0-9a-f]{32}$/.test(k);
+
 export function writeAdoptTurns(stateDir: string, turns: AdoptTurn[]): void {
   const path = join(stateDir, ADOPT_TURNS);
   if (!turns.length) { try { unlinkSync(path); } catch { /* none */ } return; }
-  // Written aside and renamed into place: the next daemon never reads half a file.
-  writeFileSync(`${path}.tmp`, JSON.stringify({ turns, at: new Date().toISOString() }), { mode: 0o600 });
-  renameSync(`${path}.tmp`, path);
+  // Written aside (a link planted at the temporary name is never followed), flushed, renamed into
+  // place, mode 0600: the next daemon never reads half a file.
+  writeKept(path, { turns, at: new Date().toISOString() });
 }
 
 const isInbound = (v: unknown): v is Inbound => !!v && typeof v === 'object' && typeof (v as Inbound).chat === 'string' && typeof (v as Inbound).platform === 'string';
@@ -66,9 +74,14 @@ const isInbound = (v: unknown): v is Inbound => !!v && typeof v === 'object' && 
  *  file or it is stale. */
 export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] {
   const path = join(stateDir, ADOPT_TURNS);
+  // Only a plain file of a sane size, never through a link: what it says decides where an answer goes.
+  let st;
+  try { st = lstatSync(path); } catch { return []; }
+  if (!st.isFile() || st.size > ADOPT_MAX_BYTES) { try { unlinkSync(path); } catch {} return []; }
   let raw: string;
-  try { raw = readFileSync(path, 'utf8'); } catch { return []; }
+  try { raw = readPlainText(path, { follow: false, max: ADOPT_MAX_BYTES + 1 }); } catch { try { unlinkSync(path); } catch {} return []; }
   try { unlinkSync(path); } catch {}
+  if (raw.length > ADOPT_MAX_BYTES) return [];
   let note: { turns?: unknown; at?: string };
   try { note = JSON.parse(raw); } catch { return []; }
   if (!note || !Array.isArray(note.turns) || !note.at || now - Date.parse(note.at) > CUT_TTL_MS) return [];
@@ -80,5 +93,8 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
       // Each one the turn's own chat's, under the id of its `turn` event: the file is data, never trusted blind.
       joined: Array.isArray(t.joined) ? t.joined.filter((j) => !!j && isInbound(j.i) && typeof j.turn === 'string' && sessionKey(j.i) === t.key).map((j) => ({ i: { ...j.i, turnId: j.turn }, turn: j.turn })) : [],
       absorbed: Array.isArray(t.absorbed) ? t.absorbed : [],
+      // The keys the adopted turn's answer is held to (TuiBrain.restoreTurnKey): a key, or none.
+      typedKey: isKey(t.typedKey) ? t.typedKey : undefined,
+      typedKeys: Array.isArray(t.typedKeys) ? t.typedKeys.filter(isKey).slice(0, 50) : undefined,
     }));
 }
