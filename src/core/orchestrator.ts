@@ -15,6 +15,7 @@ import { projectFolder, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { OwedStore } from './session/owed.js';
+import { KEPT_DIR } from './session/kept-file.js';
 import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
 import { grokPage, grokReplay } from '../brain/grok-history.js';
@@ -26,7 +27,7 @@ import { gatePath, piPolicy, piSandboxed } from '../brain/pi.js';
 import { profileCacheDir } from '../brain/cache.js';
 import { chunk, LIMITS } from './deliver/chunk.js';
 import { assertOrigin, extractMediaTags, resolveMedia, snapshotMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
-import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
+import { finalSendError, ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -183,6 +184,10 @@ const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 /** The wait before a turn the API failed runs again: long enough for a token refresh or a short outage
  *  to pass, short enough that the chat is not left wondering. */
 const API_RETRY_MS = 60_000;
+/** The wait before a connect round tries again a chat whose kept answers failed; it doubles with
+ *  each failed round, up to OWED_RETRY_MAX_MS. */
+const OWED_RETRY_MS = 60_000;
+const OWED_RETRY_MAX_MS = 30 * 60_000;
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
@@ -307,6 +312,9 @@ export class Orchestrator {
   private readonly owed: OwedStore;
   /** Chats whose kept answers are being sent right now: one sender at a time, so none goes twice. */
   private flushing = new Set<string>();
+  /** Per chat, after its kept answers failed in a connect round: how many rounds failed in a row, when
+   *  the next round may try it, and whether the platform refused it for good (flushOwedOn). */
+  private owedRetry = new Map<string, { n: number; at: number; final: boolean }>();
   /** Kept answers sent, per platform, since the daemon started (the "back" line counts from it). */
   private lateSent = new Map<Platform, number>();
   private catalogs = new Map<string, { at: number; c: Catalog }>();
@@ -396,7 +404,7 @@ export class Orchestrator {
     this.log = opts.log ?? (() => {});
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
-    this.owed = new OwedStore(join(dir, 'owed.json'), (line) => this.log(line), this.now);
+    this.owed = new OwedStore(join(dir, KEPT_DIR, 'answers.json'), { log: (line) => this.log(line), now: this.now, routed: (key) => !!this.profileFor(key) });
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
   }
 
@@ -2251,7 +2259,8 @@ export class Orchestrator {
       try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
       catch (e) {
         // What did not go out, so a kept answer is not sent twice.
-        (e as { unsent?: string }).unsent = parts.slice(n).join('\n\n');
+        (e as { unsent?: string; sentParts?: number }).unsent = parts.slice(n).join('\n\n');
+        (e as { sentParts?: number }).sentParts = n;
         throw e;
       }
     }
@@ -2273,11 +2282,12 @@ export class Orchestrator {
   /**
    * The answers kept for this chat, oldest first, each under "An answer that could not be delivered
    * earlier". Each leaves the store only once it went out; the first that fails stops the round and
-   * stays (only its unsent rest, when part of it went). A round already running for the chat (the
-   * sends below come back through post) is left to finish: an answer is never sent twice.
-   * `ok: false`: a send failed, so the platform is likely down again.
+   * stays. When some of its parts went out, only the rest stays (without the heading, which went);
+   * when none did, it stays as it was. A round already running for the chat (the sends below come
+   * back through post) is left to finish, so two rounds never send the same answer.
+   * `ok: false`: a send failed; `final`: refused for good (a 4xx: the chat is gone, the bot blocked).
    */
-  private async flushOwed(i: Inbound): Promise<{ sent: number; ok: boolean }> {
+  private async flushOwed(i: Inbound): Promise<{ sent: number; ok: boolean; final?: boolean }> {
     const key = sessionKey(i);
     if (this.flushing.has(key) || !this.owed.count(key)) return { sent: 0, ok: true };
     this.flushing.add(key);
@@ -2288,39 +2298,55 @@ export class Orchestrator {
         const late = `An answer that could not be delivered earlier:\n\n${item.text}`;
         try { await (route ? this.replyFromAgent(i, late, this.cfg.profiles[route.profile]) : this.reply(i, late)); }
         catch (e) {
-          const unsent = (e as { unsent?: string }).unsent;
-          if (unsent && unsent !== late) this.owed.update(item.id, unsent);
+          const { unsent, sentParts } = e as { unsent?: string; sentParts?: number };
+          if (unsent && sentParts) this.owed.update(item.id, unsent);
           this.log(`late answer failed key=${key} ${(e as Error).message}`);
-          return { sent, ok: false };
+          return { sent, ok: false, final: finalSendError(e) };
         }
         this.owed.remove(item.id);
         sent++;
         this.lateSent.set(i.platform, (this.lateSent.get(i.platform) ?? 0) + 1);
         this.log(`late answer delivered key=${key} chars=${item.text.length}`);
       }
+      this.owedRetry.delete(key);
       return { sent, ok: true };
     } finally { this.flushing.delete(key); }
   }
 
   /**
-   * The platform is connected again (or the daemon just started with it up): every chat of it with
-   * answers kept gets them now, chat by chat, `gapMs` apart (the platform's rate limit paces the sends
-   * too). A chat whose send fails keeps its answers, and the next chat is tried (one chat may be gone);
-   * two chats failing in a row stop the round: the platform went down again, and the rest wait for the
-   * next connect. Returns how many answers went out.
+   * The platform is connected (again, or at the daemon's start, or a later tick while answers wait):
+   * every chat of it with answers kept gets them now, chat by chat, `gapMs` apart (the platform's rate
+   * limit paces the sends too). A chat whose send fails keeps its answers and waits OWED_RETRY_MS,
+   * doubling with each failed round up to OWED_RETRY_MAX_MS, before a round tries it again; one the
+   * platform refused for good (a 4xx) is not tried by a round again (its answers go with the chat's
+   * next message, or at their age limit). `up`: the round stops when the platform is down again.
+   * Returns how many answers went out.
    */
-  async flushOwedOn(p: Platform, gapMs = this.opts.owedGapMs ?? 1_000): Promise<number> {
-    let n = 0, first = true, failed = 0;
+  async flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number } = {}): Promise<number> {
+    const gapMs = o.gapMs ?? this.opts.owedGapMs ?? 1_000;
+    let n = 0, first = true;
     for (const key of this.owed.keys()) {
       if (parseSessionKey(key).platform !== p) continue;
+      const wait = this.owedRetry.get(key);
+      if (wait && (wait.final || wait.at > this.now())) continue;
+      if (o.up && !o.up()) break;
       if (!first && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
       first = false;
       const r = await this.flushOwed(this.chatOf(key));
       n += r.sent;
-      failed = r.ok ? 0 : failed + 1;
-      if (failed >= 2) break;
+      if (!r.ok) {
+        const k = (wait?.n ?? 0) + 1;
+        this.owedRetry.set(key, { n: k, at: this.now() + Math.min(OWED_RETRY_MS * 2 ** (k - 1), OWED_RETRY_MAX_MS), final: !!r.final });
+        if (r.final) this.log(`late answers held key=${key}: the platform refused the chat; tried again only with its next message`);
+      }
     }
     return n;
+  }
+
+  /** Answers a connect round may try now (flushOwedOn), for one platform's chats. */
+  owedDue(p: Platform): number {
+    const now = this.now();
+    return this.owed.keys().filter((k) => parseSessionKey(k).platform === p).filter((k) => { const w = this.owedRetry.get(k); return !w || (!w.final && w.at <= now); }).length;
   }
 
   /** Answers kept, for one platform's chats or in all. */
@@ -2362,10 +2388,8 @@ export class Orchestrator {
       try { return await send(); }
       catch (e) {
         // Telegram (grammY) gives error_code, WhatsApp (Baileys, a Boom error) output.statusCode.
-        const err = e as { error_code?: number; parameters?: { retry_after?: number }; output?: { statusCode?: number } };
-        const code = err.error_code ?? err.output?.statusCode;
-        const final = typeof code === 'number' && code >= 400 && code < 500 && code !== 429 && code !== 408;
-        if (final || n >= waits.length) throw e;
+        const err = e as { parameters?: { retry_after?: number } };
+        if (finalSendError(e) || n >= waits.length) throw e;
         const wait = err.parameters?.retry_after ? Math.min(err.parameters.retry_after * 1000, 300_000) : waits[n];
         this.log(`send failed, again in ${Math.round(wait / 1000)} s: ${(e as Error).message}`);
         await new Promise((r) => setTimeout(r, wait));

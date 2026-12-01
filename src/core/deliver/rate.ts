@@ -93,3 +93,12 @@ export class ProgressOutbox {
     return this.pending.splice(0);
   }
 }
+
+/** A send refused for good: a 4xx other than 429 and 408 (a chat that is gone, a bot that was
+ *  blocked). Telegram (grammY) gives error_code, WhatsApp (Baileys, a Boom error) output.statusCode.
+ *  Trying it again changes nothing. */
+export function finalSendError(e: unknown): boolean {
+  const err = e as { error_code?: number; output?: { statusCode?: number } } | undefined;
+  const code = err?.error_code ?? err?.output?.statusCode;
+  return typeof code === 'number' && code >= 400 && code < 500 && code !== 429 && code !== 408;
+}

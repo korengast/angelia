@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { OwedStore, OWED_AGE_MS, OWED_CHARS, OWED_MAX, OWED_TOTAL } from '../src/core/session/owed.js';
+import { KEPT_DIR } from '../src/core/session/kept-file.js';
+import { STATE_PRIVATE } from '../src/instance/instance.js';
+import { STATE_FLOOR } from '../src/capabilities/compile.js';
 import type { Inbound } from '../src/core/types.js';
 
 // Answers a chat could not be sent while its platform was down (2026-12-01: WhatsApp 405 for 4.5 h):
@@ -37,7 +40,7 @@ test('owed answers are capped per chat and in all, cut when very long, and dropp
   const dir = mkdtempSync(join(tmpdir(), 'angelia-owed-'));
   const log: string[] = [];
   let now = 1_000_000;
-  const s = new OwedStore(join(dir, 'owed.json'), (l) => log.push(l), () => now);
+  const s = new OwedStore(join(dir, 'owed.json'), { log: (l) => log.push(l), now: () => now });
   for (let n = 0; n < OWED_MAX; n++) assert.ok(s.add('telegram:1', `a${n}`));
   assert.equal(s.add('telegram:1', 'one too many'), false);
   assert.match(log.at(-1)!, /^owed answer dropped key=telegram:1 reason=5 kept for this chat already chars=12$/);
@@ -63,7 +66,7 @@ test('a damaged owed file is moved aside and the store starts empty', () => {
   const path = join(dir, 'owed.json');
   writeFileSync(path, '{"items": [');
   const log: string[] = [];
-  const s = new OwedStore(path, (l) => log.push(l));
+  const s = new OwedStore(path, { log: (l) => log.push(l) });
   assert.equal(s.count(), 0);
   assert.ok(!existsSync(path));
   assert.ok(readdirSync(dir).some((f) => f.startsWith('owed.json.damaged-')));
@@ -76,8 +79,9 @@ function setup(dir = mkdtempSync(join(tmpdir(), 'angelia-owed-orch-')), sender?:
   const sent: { chat: string; text: string }[] = [], log: string[] = [];
   const net = { down: false };
   const s = sender ?? { send: async (chat: string, text: string) => { if (net.down) throw new Error('telegram: network down'); sent.push({ chat, text }); } };
-  const o = new Orchestrator(cfg, { telegram: s }, { stateDir: dir, bins: { 'claude-code': FAKE }, sendRetryMs: [5], owedGapMs: 0, log: (l) => log.push(l) });
-  return { o, sent, log, net, dir };
+  const clock = { now: Date.now() };
+  const o = new Orchestrator(cfg, { telegram: s }, { stateDir: dir, bins: { 'claude-code': FAKE }, sendRetryMs: [5], owedGapMs: 0, now: () => clock.now, log: (l) => log.push(l) });
+  return { o, sent, log, net, dir, clock };
 }
 
 test('an answer that failed is on disk; after a restart it goes out when the platform is connected, oldest first, once', async (t) => {
@@ -87,9 +91,9 @@ test('an answer that failed is on disk; after a restart it goes out when the pla
   await first.o.handle(dm('2', 'other chat'));
   await first.o.handle(dm('1', 'again'));
   await first.o.shutdown();
-  const file = JSON.parse(readFileSync(join(first.dir, 'owed.json'), 'utf8')) as { items: { key: string }[] };
+  const file = JSON.parse(readFileSync(join(first.dir, 'kept', 'answers.json'), 'utf8')) as { items: { key: string }[] };
   assert.deepEqual(file.items.map((i) => i.key), ['telegram:1', 'telegram:2', 'telegram:1']);
-  assert.equal(statSync(join(first.dir, 'owed.json')).mode & 0o777, 0o600);
+  assert.equal(statSync(join(first.dir, 'kept', 'answers.json')).mode & 0o777, 0o600);
 
   // The next daemon, same state folder.
   const { o, sent, log } = setup(first.dir); t.after(() => o.shutdown());
@@ -129,7 +133,7 @@ test('a flush stops at the first send that fails and keeps that answer and the r
   let fails = 0, down = true;
   const sent: string[] = [];
   const sender = { send: async (_c: string, text: string) => { if (down || (text.startsWith(LATE) && text.includes('two') && fails-- > 0)) throw new Error('telegram: network down'); sent.push(text); } };
-  const { o, log } = setup(undefined, sender); t.after(() => o.shutdown());
+  const { o, log, clock } = setup(undefined, sender); t.after(() => o.shutdown());
   await o.handle(dm('1', 'one'));
   await o.handle(dm('1', 'two'));
   await o.handle(dm('1', 'three'));
@@ -138,32 +142,137 @@ test('a flush stops at the first send that fails and keeps that answer and the r
   assert.equal(o.owedCount(), 2);
   assert.ok(log.some((l) => l.startsWith('late answer failed key=telegram:1')));
   fails = 0;
+  assert.equal(await o.flushOwedOn('telegram'), 0, 'the chat waits a minute before a round tries it again');
+  clock.now += 60_000;
   assert.equal(await o.flushOwedOn('telegram'), 2);
   const late = sent.filter((s) => s.startsWith(LATE));
   assert.deepEqual(late.map((s) => /echo: .*?(one|two|three)/s.exec(s)?.[1]), ['one', 'two', 'three']);
 });
 
-test('a chat that refuses its kept answer does not hold back the next chat\'s; two failing in a row stop the round', async (t) => {
+test('a chat the platform refused for good is skipped by later rounds, the others still go; a chat that failed backs off, doubling', async (t) => {
   let down = true;
   const gone = new Set(['1']);
+  const fail = new Set<string>();
   const sent: { chat: string; text: string }[] = [];
   const sender = { send: async (chat: string, text: string) => {
-    if (down) throw new Error('telegram: network down');
+    if (down || fail.has(chat)) throw new Error('telegram: network down');
     if (gone.has(chat)) throw Object.assign(new Error('Forbidden: bot was blocked by the user'), { error_code: 403 });
     sent.push({ chat, text });
   } };
-  const { o } = setup(undefined, sender); t.after(() => o.shutdown());
+  const { o, log, clock } = setup(undefined, sender); t.after(() => o.shutdown());
   await o.handle(dm('1', 'to the gone chat'));
   await o.handle(dm('2', 'to the live chat'));
-  down = false;
+  down = false; fail.add('2');
+  assert.equal(await o.flushOwedOn('telegram'), 0, 'neither went');
+  assert.ok(log.some((l) => l.startsWith('late answers held key=telegram:1')));
+  assert.equal(o.owedDue('telegram'), 0, 'chat 1 for good, chat 2 for a minute');
+  clock.now += 60_000;
+  assert.equal(o.owedDue('telegram'), 1);
+  assert.equal(await o.flushOwedOn('telegram'), 0, 'chat 2 failed a second time');
+  clock.now += 60_000;
+  assert.equal(o.owedDue('telegram'), 0, 'now it waits two minutes');
+  clock.now += 60_000;
+  fail.clear();
   assert.equal(await o.flushOwedOn('telegram'), 1);
   assert.deepEqual(sent.map((s) => s.chat), ['2']);
   assert.equal(o.owedCount(), 1, 'the refused one stays, for its age limit');
-  // Both chats failing: the round stops after two.
-  gone.add('2');
-  down = true;
-  await o.handle(dm('2', 'again'));
-  down = false;
+  // A round stops when the platform is down again.
+  await o.handle(dm('2', 'again')); // goes out: chat 2 works
+  down = true; await o.handle(dm('2', 'kept')); down = false;
+  assert.equal(await o.flushOwedOn('telegram', { up: () => false }), 0);
+  assert.equal(o.owedCount('telegram'), 2);
+});
+
+test('a long kept answer: when part of it went, only the rest stays, without a second heading; when none went it stays as it was', async (t) => {
+  let down = true, failPart2 = false;
+  const sent: string[] = [];
+  const sender = { send: async (_c: string, text: string) => {
+    if (down) throw new Error('telegram: network down');
+    if (failPart2 && !text.startsWith(LATE)) throw new Error('telegram: network down');
+    sent.push(text);
+  } };
+  const { o, dir, clock } = setup(undefined, sender); t.after(() => o.shutdown());
+  const words = Array.from({ length: 1200 }, (_, n) => `w${n}`).join(' ');
+  await o.handle(dm('1', words));
+  const file = () => (JSON.parse(readFileSync(join(dir, 'kept', 'answers.json'), 'utf8')) as { items: { text: string }[] }).items;
+  const original = file()[0].text;
+  assert.ok(original.length > 4096, 'two parts on Telegram');
+  // The whole of it fails, twice: the stored text does not change.
   assert.equal(await o.flushOwedOn('telegram'), 0);
-  assert.equal(o.owedCount(), 2);
+  clock.now += 60_000;
+  assert.equal(await o.flushOwedOn('telegram'), 0);
+  assert.equal(file()[0].text, original);
+  assert.ok(!file()[0].text.includes(LATE));
+  // The first part goes, the second fails: only the rest stays, no heading in it.
+  down = false; failPart2 = true;
+  clock.now += 10 * 60_000;
+  assert.equal(await o.flushOwedOn('telegram'), 0);
+  assert.equal(sent.length, 1);
+  const rest = file()[0].text;
+  assert.ok(rest.length < original.length && original.endsWith(rest.trim().slice(-50)));
+  assert.ok(!rest.includes(LATE));
+  failPart2 = false;
+  clock.now += 10 * 60_000;
+  assert.equal(await o.flushOwedOn('telegram'), 1);
+  assert.equal(sent.filter((s) => s.startsWith(LATE)).length, 2, 'one heading per round that sent');
+  assert.equal(o.owedCount(), 0);
+});
+
+test('a kept file read back is held to the limits: no route, too many, too long, a future time; null or a folder does not stop the start', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-owed-'));
+  const path = join(dir, 'owed.json');
+  const now = 5_000_000;
+  const items = [
+    { id: 'a', key: 'telegram:gone', text: 'x', at: now - 1 },
+    ...Array.from({ length: OWED_MAX + 2 }, (_, n) => ({ id: `b${n}`, key: 'telegram:1', text: `t${n}`, at: now - 100 + n })),
+    { id: 'c', key: 'telegram:2', text: 'y'.repeat(OWED_CHARS + 5), at: now + 3600_000 },
+    { id: 'd', key: 'telegram:2', text: 5, at: now },
+  ];
+  writeFileSync(path, JSON.stringify({ version: 1, items }));
+  const log: string[] = [];
+  const s = new OwedStore(path, { log: (l) => log.push(l), now: () => now, routed: (k) => k !== 'telegram:gone' });
+  assert.equal(s.count('telegram:gone'), 0);
+  assert.ok(log.some((l) => l === 'owed answer dropped key=telegram:gone reason=no route reaches this chat'));
+  assert.equal(s.count('telegram:1'), OWED_MAX);
+  assert.equal(s.first('telegram:1')!.text, 't0', 'the oldest are kept');
+  const c = s.first('telegram:2')!;
+  assert.equal(c.text.length, OWED_CHARS);
+  assert.equal(c.at, now, 'a time in the future is taken as now');
+  assert.equal(s.count('telegram:2'), 1, 'an item of the wrong shape is left out');
+  assert.equal(new OwedStore(path, { now: () => now }).count(), OWED_MAX + 1, 'the cleaned list is what is on disk');
+  // null, a folder, an unreadable file: logged, and the store starts empty.
+  writeFileSync(path, 'null');
+  assert.equal(new OwedStore(path, { log: (l) => log.push(l) }).count(), 0);
+  assert.match(log.at(-1)!, /^owed\.json could not be read \(not the expected content\)/);
+  const d2 = mkdtempSync(join(tmpdir(), 'angelia-owed-'));
+  mkdirSync(join(d2, 'owed.json'));
+  assert.equal(new OwedStore(join(d2, 'owed.json'), { log: (l) => log.push(l) }).count(), 0);
+  assert.match(log.at(-1)!, /not a plain file/);
+  const d3 = mkdtempSync(join(tmpdir(), 'angelia-owed-'));
+  writeFileSync(join(d3, 'owed.json'), '{"items":[]}');
+  chmodSync(join(d3, 'owed.json'), 0o000);
+  assert.equal(new OwedStore(join(d3, 'owed.json'), { log: (l) => log.push(l) }).count(), 0);
+  chmodSync(d3, 0o500); // nor can it be moved aside
+  try { assert.equal(new OwedStore(join(d3, 'owed.json'), { log: (l) => log.push(l) }).count(), 0); } finally { chmodSync(d3, 0o700); }
+});
+
+test('the temporary file never follows a planted link, and damaged copies older than 7 days are deleted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-owed-'));
+  const target = join(dir, 'target.txt');
+  writeFileSync(target, 'keep me');
+  symlinkSync(target, join(dir, 'owed.json.tmp'));
+  const s = new OwedStore(join(dir, 'owed.json'));
+  s.add('telegram:1', 'x');
+  assert.equal(readFileSync(target, 'utf8'), 'keep me');
+  assert.ok(!lstatSync(join(dir, 'owed.json')).isSymbolicLink());
+  const now = Date.now();
+  writeFileSync(join(dir, `owed.json.damaged-${now - 8 * 24 * 3600_000}`), 'old');
+  writeFileSync(join(dir, `owed.json.damaged-${now - 3600_000}`), 'recent');
+  new OwedStore(join(dir, 'owed.json'), { now: () => now });
+  assert.deepEqual(readdirSync(dir).filter((f) => f.includes('damaged')), [`owed.json.damaged-${now - 3600_000}`]);
+});
+
+test('the kept folder is in the deny floor: the file, its temporary and damaged copies', () => {
+  assert.ok(STATE_PRIVATE.dirs.includes(KEPT_DIR));
+  assert.ok(STATE_FLOOR.includes(`${KEPT_DIR}/**`));
 });
