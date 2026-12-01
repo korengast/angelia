@@ -13,7 +13,7 @@ process.env.ANGELIA_TMUX_SOCKET = `angelia-test-recoveries-${process.pid}`;
 
 const { Config } = await import('../src/instance/config/schema.js');
 const { Orchestrator } = await import('../src/core/orchestrator.js');
-const { ADOPT_TURNS, MAX_RECOVERIES, recoveryCapLine, takeAdoptTurns, writeAdoptTurns } = await import('../src/core/cut-turns.js');
+const { ADOPT_TURNS, MAX_RECOVERIES, recoveryCapLine, takeAdoptTurns, takeCutTurns, writeAdoptTurns } = await import('../src/core/cut-turns.js');
 
 const KEY = 'whatsapp:g@g.us';
 const msg = (text: string): Inbound => ({ platform: 'whatsapp', chat: 'g@g.us', sender: 'boss', senderName: 'boss', text, isGroup: true, mentioned: true, media: [] });
@@ -86,6 +86,36 @@ test('restarts far apart are not a loop: the count starts again', async () => {
   o.cutTurns();
   assert.equal(JSON.parse(readFileSync(join(state, ADOPT_TURNS), 'utf8')).turns[0].recoveries, 1);
   await o.shutdown();
+});
+
+test('a stop before the platform is up counts as a restart too', async () => {
+  const { o } = rig();
+  const b = paneBrain();
+  o.makeBrain = () => b;
+  writeAdoptTurns(state, [{ key: KEY, session: o.map.getActive(KEY).id, since: 1, inbound: msg('a long one'), recoveries: 2, cutAt: Date.now() - 1000 }]);
+  // The platform never comes up: the adopted turn waits, and the stop writes it back.
+  await o.restoreTurns(() => {});
+  o.cutTurns();
+  const t = JSON.parse(readFileSync(join(state, ADOPT_TURNS), 'utf8')).turns[0];
+  assert.equal(t.recoveries, 3);
+  assert.ok(Date.now() - t.cutAt < 5000);
+  await o.shutdown();
+});
+
+test('at the cap: a stop before the line went keeps the chat owed the cut line; a tmux that does not answer goes the lost way', async () => {
+  const first = rig();
+  first.o.makeBrain = () => paneBrain();
+  writeAdoptTurns(state, [{ key: KEY, session: first.o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1 }]);
+  await first.o.restoreTurns(() => {});
+  first.o.cutTurns();
+  assert.deepEqual(takeCutTurns(state), [KEY], 'owed the cut line, the cap line never went');
+  await first.o.shutdown();
+  const second = rig();
+  second.o.makeBrain = () => ({ ...paneBrain(), alive: false, adopt: () => new Promise<boolean>(() => {}) });
+  writeAdoptTurns(state, [{ key: KEY, session: second.o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1 }]);
+  assert.deepEqual(await second.o.restoreTurns(() => {}), [KEY], 'lost: the daemon owes it the cut line');
+  assert.deepEqual(second.sent, []);
+  await second.o.shutdown();
 });
 
 test('a turns-to-adopt file with a bad count reads as none', () => {

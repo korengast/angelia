@@ -302,6 +302,8 @@ export class Orchestrator {
   private recovered = new WeakMap<Inbound, { n: number; at: number }>();
   /** Chats whose turn waits to be tried again after an API error: at a stop, cut, never adopted. */
   private retryWaiting = new Set<string>();
+  /** Chats whose turn was ended at the recovery cap and not yet told so: owed the cut line at a stop. */
+  private capOwed = new Set<string>();
   /** Messages in a row between two chats with no person writing in either, by the pair (peerPair); `told`:
    *  the chat whose agent was refused at the limit heard so (defaults.peer_in_a_row). */
   private peerRow = new Map<string, { n: number; told: boolean; last: string; at: number }>();
@@ -2868,7 +2870,10 @@ export class Orchestrator {
       this.intoTurnTaken.delete(key);
       const absorbed = b?.midturnState?.() ?? t.absorbed;
       const typedKey = b?.turnKey?.() ?? t.typedKey, typedKeys = b?.turnKeys?.() ?? t.typedKeys, typedForm = b?.turnForm?.() ?? t.typedForm;
-      adopt.push({ ...t, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
+      // Another stop that cut this turn: counted as any other (MAX_RECOVERIES), so a daemon that dies before
+      // its platform is up again and again still reaches the cap.
+      const cutAt = Date.now(), recoveries = t.cutAt === undefined || cutAt - t.cutAt < RECOVERY_WINDOW_MS ? (t.recoveries ?? 1) + 1 : 1;
+      adopt.push({ ...t, recoveries, cutAt, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
       if (b?.release) void b.release({ restart: true });
@@ -2888,7 +2893,7 @@ export class Orchestrator {
       if (typed) this.log(`shutdown: ${typed} message(s) typed into a turn that was not adopted are not carried key=${k}`);
     }
     this.cutAdopt = adopt;
-    this.cutKeys = [...new Set([...cut, ...owed])];
+    this.cutKeys = [...new Set([...cut, ...owed, ...this.capOwed])];
     try { writeCutTurns(state, this.cutKeys); } catch (e) { this.log(`shutdown: cut turns not written: ${(e as Error).message}`); }
     try { writeAdoptTurns(state, adopt); } catch (e) { this.log(`shutdown: turns to adopt not written: ${(e as Error).message}`); }
   }
@@ -2943,16 +2948,19 @@ export class Orchestrator {
       // The message must be the chat's own, and the chat still routed: the file is data, never trusted blind.
       if (!name || sessionKey(t.inbound) !== t.key) { this.pendingAdopt.delete(t.key); this.log(`restart: turn not adopted key=${t.key} (not a routed chat, or not its message)`); lost.push(t.key); continue; }
       const b = await this.adoptWithin(t.key, t.session, t.since);
-      if ((t.recoveries ?? 1) > MAX_RECOVERIES) {
+      // A tmux that did not answer goes the lost way below (the cut line, owed through a stop).
+      if ((t.recoveries ?? 1) > MAX_RECOVERIES && b !== 'timeout') {
         // Cut by one restart more than a turn is taken back after: it may be what restarts the daemon.
         // Its pane's turn is ended (as /stop does), the chat told once, and what waited behind it runs.
+        // Until that line is out the chat stays owed the cut line: a stop meanwhile writes it (cutTurns).
         this.pendingAdopt.delete(t.key);
-        if (b !== 'timeout' && b) { this.brains.set(t.key, b); await this.dropBrain(t.key); }
+        this.capOwed.add(t.key);
+        if (b) { this.brains.set(t.key, b); await this.dropBrain(t.key); }
         this.log(`restart: turn not adopted key=${t.key} (cut by ${t.recoveries} restarts; more than ${MAX_RECOVERIES} are not taken back), its turn ended`);
         const up = new Promise<void>((r) => whenUp(t.key, r));
         const dropped = (t.joined ?? []).map((j) => j.i.text);
         if (dropped.length) this.log(`restart: ${dropped.length} message(s) typed into the ended turn are not carried key=${t.key}`);
-        void up.then(() => this.notify(t.key, recoveryCapLine(t.recoveries!, dropped))).catch((e) => this.log(`recovery line failed key=${t.key} ${(e as Error).message}`));
+        void up.then(() => this.notify(t.key, recoveryCapLine(t.recoveries!, dropped))).then(() => { this.capOwed.delete(t.key); }, (e) => this.log(`recovery line failed key=${t.key} ${(e as Error).message}`));
         for (const w of t.waiting ?? []) {
           if (sessionKey(w.inbound) !== t.key) continue;
           void this.queue.enqueue(t.key, async () => { await up; return this.turn(w.inbound, t.key, name, { bare: w.bare }); }, w);
