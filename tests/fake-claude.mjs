@@ -17,6 +17,8 @@
 //   text contains "GRANDCHILD" -> starts `sleep 300` (a long tool), answers with its pid, then ignores EOF
 //   text contains "QUIETWORK" -> system lines (work with no text) every 50 ms until the file
 //                               FAKE_CLAUDE_QUIET_GO names exists, then the answer
+//   text contains "TOOLOPEN" -> a tool_use row, then nothing until the file FAKE_CLAUDE_QUIET_GO names
+//                               exists, then its tool_result and the answer (a long tool call)
 //   text contains "SEPARATOR" -> the answer holds a raw U+2028 (JSON.stringify leaves it unescaped)
 //   text contains "BUSYTURN" -> forty progress lines, then the answer
 //   text contains "ENVDUMP"  -> the answer lists the canary variables it can see (CANARY_*, the bot token, API keys)
@@ -145,6 +147,17 @@ rl.on('line', (line) => {
     const tool = spawn('sleep', ['300'], { stdio: 'ignore' });
     stubborn = true;
     out({ type: 'result', subtype: 'success', is_error: false, result: String(tool.pid), session_id: sid });
+    return;
+  }
+  if (text.includes('TOOLOPEN')) {
+    const go = process.env.FAKE_CLAUDE_QUIET_GO ?? '';
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_open1', name: 'Bash', input: { command: 'make' } }] } });
+    const t = setInterval(() => {
+      if (!existsSync(go)) return;
+      clearInterval(t);
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_open1', content: 'built' }] } });
+      out({ type: 'result', subtype: 'success', is_error: false, result: 'tool done', session_id: sid });
+    }, 20);
     return;
   }
   if (text.includes('QUIETWORK')) {

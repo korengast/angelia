@@ -88,6 +88,8 @@ export interface OrchestratorOptions {
   now?: () => number;
   /** Tests: how often a running turn is checked for a stall (default a minute). */
   stallTickMs?: number;
+  /** The stall clock (default performance.now: it stands still while the machine sleeps). Tests. */
+  monoNow?: () => number;
   /** Tests: the waits between attempts at a send that failed (default SEND_RETRY_MS). */
   sendRetryMs?: number[];
   /** The wait between two chats' kept answers when a platform is back (flushOwedOn; default 1 s). */
@@ -194,6 +196,8 @@ export function apiRetryLine(waits: number[]): string {
  *  each failed round, up to OWED_RETRY_MAX_MS. */
 const OWED_RETRY_MS = 60_000;
 const OWED_RETRY_MAX_MS = 30 * 60_000;
+/** How long one open tool call holds the stall clock: a call that hangs past this is quiet again. */
+const TOOL_OPEN_MAX_MS = 3 * 3600_000;
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
@@ -1329,15 +1333,23 @@ export class Orchestrator {
     // A CLI that stops answering would hold the chat for good, typing, with every later message
     // queued behind it. In print mode any event is a sign of life: none for half the stall time and
     // the chat hears so; none for all of it and the CLI is stopped. tmux mode watches its own pane.
+    // The clock is monotonic (performance.now): time the machine slept is not quiet, so a Mac that wakes
+    // after a night does not stop the turn it slept through.
     const stallMs = this.cfg.defaults.turn_stall_minutes * 60_000;
-    let lastEvent = Date.now(), told = false, stalled = false;
+    const mono = this.opts.monoNow ?? (() => performance.now());
+    let lastEvent = mono(), seenOutput = b.lastOutputAt, told = false, stalled = false;
     let autoDenied = 0, overDenied = false, autoApproved = 0;
     const watch = stallMs > 0 && !profile.tui && !follow ? setInterval(() => {
+      const now = mono();
       // A permission waiting on the owner is not a stall: the clock starts again once it is answered.
-      if (b.pendingPermissionCount > 0) { lastEvent = Date.now(); return; }
+      if (b.pendingPermissionCount > 0) { lastEvent = now; return; }
       // Any line from the CLI counts, not only the ones that become chat events: a long run of tool
-      // calls with no text between them is work, not silence.
-      const idle = Date.now() - Math.max(lastEvent, b.lastOutputAt ?? 0);
+      // calls with no text between them is work, not silence. Seen at the tick (lastOutputAt is wall time).
+      if (b.lastOutputAt !== seenOutput) { seenOutput = b.lastOutputAt; lastEvent = now; }
+      // A tool call still open (a long build, a slow fetch) is work too, up to TOOL_OPEN_MAX_MS for one call.
+      const open = b.toolOpenSince?.();
+      if (open !== undefined && now - open < TOOL_OPEN_MAX_MS) lastEvent = now;
+      const idle = now - lastEvent;
       if (idle >= stallMs && !stalled) {
         stalled = true;
         this.log(`turn stalled key=${key} after ${Math.round(idle / 60_000)} min without output`);
@@ -1350,7 +1362,7 @@ export class Orchestrator {
     watch?.unref?.();
     try {
       for await (const e of events) {
-        lastEvent = Date.now();
+        lastEvent = mono();
         if (e.kind === 'progress' || e.kind === 'permission') reached = true;
         if (e.kind === 'progress') {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's

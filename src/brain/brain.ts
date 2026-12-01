@@ -118,6 +118,9 @@ export interface Brain extends EventEmitter {
   /** When the CLI last wrote anything on stdout (print mode): a sign of life, whatever the line was.
    *  The stall watchdog reads it; undefined where the brain has no such stream (tmux). */
   lastOutputAt?: number;
+  /** Print mode: when the oldest tool call still open began, on performance.now's clock (it stands
+   *  still while the machine sleeps); undefined when none is open. The stall clock counts that time as work. */
+  toolOpenSince?(): number | undefined;
   /** Backend version when it reports one; empty otherwise. */
   version: string;
   /** The backend's own id for this conversation once known. Backends that mint their own ids

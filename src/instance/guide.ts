@@ -144,7 +144,9 @@ lines and Angelia's own lines never tag.
 A file's caption never tags, but a phone the group hides is written as its lid there too.
 
 A turn whose CLI gives no output for defaults.turn_stall_minutes (60; 0 for never) is stopped and the
-chat told; at half of it the chat hears that it may be stuck. tmux turns are not stopped.
+chat told; at half of it the chat hears that it may be stuck. The clock skips time the machine
+slept, and a Claude Code tool call still open (a long build) counts as work, up to 3 hours for one
+call. tmux turns are not stopped.
 
 What reaches the chat is the answer to a message. On a tmux profile (tui: true) one more thing does:
 when a background task or a subagent you started in a turn of the chat ends and Claude Code wakes

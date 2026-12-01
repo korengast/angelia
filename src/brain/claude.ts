@@ -22,6 +22,9 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   /** Background tasks open in the child (a shell command, a subagent), by tool_use id, and when. */
   private tasks = new Map<string, number>();
   private calls = new Map<string, 'bash' | 'agent'>();
+  /** Tool calls the model made that have no result yet, by tool_use id, and when (performance.now):
+   *  the stall clock does not count that time as quiet (toolOpenSince). */
+  private openTools = new Map<string, number>();
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;
@@ -82,6 +85,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       clearTimeout(this.blockedTimer); // a child gone before the check says nothing about its connectors
       this.permissions.clear();
       this.tasks.clear(); // the child's tasks go with it
+      this.openTools.clear();
       this.lines.emit('exit', { code, signal });
       this.emit('exit', { code, signal });
     };
@@ -104,6 +108,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
    *  shape, backgroundOfRows, with `tool_use_result` for `toolUseResult`) or in `task_started`, an end
    *  in `task_notification`. */
   private noteTasks(l: Line): void {
+    this.noteTools(l);
     if (l.type === 'system' && typeof l.tool_use_id === 'string') {
       if (l.subtype === 'task_started' && l.is_backgrounded === true) this.tasks.set(l.tool_use_id, Date.now());
       else if (l.subtype === 'task_notification') this.tasks.delete(l.tool_use_id);
@@ -112,6 +117,25 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       for (const s of starts) this.tasks.set(s.id, Date.now());
       for (const id of ends) this.tasks.delete(id);
     }
+  }
+
+  /** A tool call starts with a tool_use block of an assistant row and ends with its tool_result in a
+   *  user row; a turn's result ends any still open (a cut call has no result). */
+  private noteTools(l: Line): void {
+    if (l.type === 'result') { this.openTools.clear(); return; }
+    if (l.type !== 'assistant' && l.type !== 'user') return;
+    const blocks: unknown = l.message?.content;
+    if (!Array.isArray(blocks)) return;
+    for (const b of blocks as Line[]) {
+      if (l.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string') this.openTools.set(b.id, performance.now());
+      else if (l.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') this.openTools.delete(b.tool_use_id);
+    }
+  }
+
+  toolOpenSince(): number | undefined {
+    let first: number | undefined;
+    for (const at of this.openTools.values()) if (first === undefined || at < first) first = at;
+    return first;
   }
 
   openTaskCount(): number {
