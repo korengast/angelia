@@ -584,24 +584,36 @@ test('version: nothing found is logged and the socket announces none', async () 
   await a.stop();
 });
 
-test('version: a 405 asks again, at most every 5 minutes; a 428 never does', async () => {
+test('version: a 405 five minutes after the last ask asks again', async () => {
   const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
   await a.start();
   assert.equal(asked.n, 1);
   clock.t += 5 * 60_000;
-  sockets[0].open(); // resets the backoff, so each reopen comes in 6 s
+  sockets[0].open(); // resets the backoff, so the reopen comes in 6 s
   sockets[0].close(405, 'Connection Failure');
-  await until(() => sockets.length === 2, 'the reopen after the first 405', 15000);
-  assert.equal(asked.n, 2, 'a 405 five minutes after the last ask asks again');
-  clock.t += 60_000;
-  sockets[1].open(); // resets the backoff, so each reopen comes in 6 s
-  sockets[1].close(405, 'Connection Failure');
-  await until(() => sockets.length === 3, 'the reopen after the second 405', 15000);
-  assert.equal(asked.n, 2, 'a 405 one minute after the last ask keeps the version');
-  clock.t += 10 * 60_000;
-  sockets[2].open(); // resets the backoff, so each reopen comes in 6 s
-  sockets[2].close(428, 'Connection Closed');
-  await until(() => sockets.length === 4, 'the reopen after 428', 15000);
-  assert.equal(asked.n, 2, 'a 428 keeps the version');
+  await until(() => sockets.length === 2, 'the reopen after the 405', 15000);
+  assert.equal(asked.n, 2);
+  await a.stop();
+});
+
+test('version: a 405 within five minutes of the last ask keeps the version', async () => {
+  const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  await a.start();
+  clock.t += 4 * 60_000;
+  sockets[0].open();
+  sockets[0].close(405, 'Connection Failure');
+  await until(() => sockets.length === 2, 'the reopen after the 405', 15000);
+  assert.equal(asked.n, 1);
+  await a.stop();
+});
+
+test('version: a 428 keeps the version however long ago it was asked', async () => {
+  const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  await a.start();
+  clock.t += 60 * 60_000;
+  sockets[0].open();
+  sockets[0].close(428, 'Connection Closed');
+  await until(() => sockets.length === 2, 'the reopen after the 428', 15000);
+  assert.equal(asked.n, 1);
   await a.stop();
 });
