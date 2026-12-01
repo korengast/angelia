@@ -309,3 +309,32 @@ test('installing or removing a timer clears its failing mark, so its next failur
   installTimers(r.cfg, 'routing.yaml', ['p'], { stateDir: r.state, home }, { load: () => {}, unload: () => {}, loaded: () => false });
   assert.equal(jobFailing(r.state, label), undefined);
 });
+
+test('a job name with ../ from the command line reaches no file: nothing read into the log, no lock removed', async () => {
+  const { jobFailing, lockJob, setJobFailing } = await import('../src/jobs/jobs.js');
+  const r = rig(`jobs:\n  tick: {every: 1h, send: tock}\n`);
+  writeFileSync(join(r.state, 'env'), 'TOKEN=not-for-the-log');
+  writeFileSync(join(r.state, 'victim.lock'), '999999');
+  const x = run(r);
+  for (const name of ['x/../../../env', 'x/../../../victim']) {
+    await assert.rejects(x.go(name, 'h', plus(0)), /no job/);
+  }
+  assert.ok(!x.log().includes('not-for-the-log'), 'the env file was not read through the failing mark');
+  assert.equal(readFileSync(join(r.state, 'victim.lock'), 'utf8'), '999999', 'the lock outside was not taken over');
+  // The helpers refuse such a label whoever calls them.
+  assert.deepEqual(lockJob(r.state, 'a/../../victim', 1000), { none: 'not a job name' });
+  assert.equal(jobFailing(r.state, '../../env'), undefined);
+  assert.equal(jobFailing(r.state, '..'), undefined);
+  setJobFailing(r.state, '../../victim.lock', undefined);
+  assert.ok(existsSync(join(r.state, 'victim.lock')), 'not deleted through the mark either');
+});
+
+test('a one-time job skipped for the lock still has its timer removed', async () => {
+  const r = rig(`jobs:\n  once: {at: "${AT}", send: hi}\n`);
+  const locks = join(r.state, 'kept', 'jobs-running');
+  mkdirSync(locks, { recursive: true });
+  writeFileSync(join(locks, `${jobLabel('p', 'once')}.lock`), String(process.ppid));
+  const x = run(r);
+  assert.match(await x.go('once', hashOf(r, 'once'), plus(5_000), AT), /^skipped: /);
+  assert.ok(x.events.some((e) => e.startsWith(`unload ${jobLabel('p', 'once')}`)));
+});

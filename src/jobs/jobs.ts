@@ -471,6 +471,7 @@ function readPlain(path: string): string | undefined {
  *  gone, or older than the job can run, is taken over: moved aside under a name of its own first, and
  *  checked there, so of two runs that both found it stale only one takes it. */
 export function lockJob(stateDir: string, label: string, maxMs: number, now = Date.now()): { release: () => void } | { heldBy: number } | { none: string } {
+  if (!safeLabel(label)) return { none: 'not a job name' };
   const dir = join(stateDir, RUNNING_DIR);
   try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (e) { return { none: (e as Error).message }; }
   const path = join(dir, `${label}.lock`);
@@ -497,11 +498,16 @@ export function lockJob(stateDir: string, label: string, maxMs: number, now = Da
   return { heldBy: 0 };
 }
 
-const failingPath = (stateDir: string, label: string): string => join(stateDir, FAILING_DIR, label);
+/** A label that is one plain file name: never a path, never `..`. A job name from the command line
+ *  reaches here unchecked (jobLabel), so every path made from a label is checked first. */
+export const safeLabel = (label: string): boolean => /^[A-Za-z0-9_.-]+$/.test(label) && label !== '.' && label !== '..';
+
+const failingPath = (stateDir: string, label: string): string | undefined => (safeLabel(label) ? join(stateDir, FAILING_DIR, label) : undefined);
 
 /** When a job's failure was last said in its chat, if it has not succeeded since. */
 export function jobFailing(stateDir: string, label: string): string | undefined {
-  const at = readPlain(failingPath(stateDir, label));
+  const path = failingPath(stateDir, label);
+  const at = path === undefined ? undefined : readPlain(path);
   return at === undefined ? undefined : at.trim() || 'earlier';
 }
 
@@ -509,6 +515,7 @@ export function jobFailing(stateDir: string, label: string): string | undefined 
  *  installed or removed (undefined). Written aside and renamed into place, never through a link. */
 export function setJobFailing(stateDir: string, label: string, failing: string | undefined): void {
   const path = failingPath(stateDir, label);
+  if (path === undefined) return;
   try {
     if (failing === undefined) { unlinkSync(path); return; }
     if (readPlain(path)) return;

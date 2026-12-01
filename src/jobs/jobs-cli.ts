@@ -13,7 +13,7 @@ import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
 import {
   buildJobPlist, installedJobs, jobChat, jobLabel, jobPin, jobLoaded, jobPlistPath, loadJob, logJob,
-  atDate, jobFailing, jobSandboxed, lockJob, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, setJobFailing, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  atDate, jobFailing, jobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, setJobFailing, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
 import { lastRuns } from './jobs-view.js';
@@ -118,7 +118,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   // A timer installed before --once existed still names an at: job through the file.
   const once = hash ? (d.once ?? def?.at) : undefined;
   // Last, after the log and the chat line: a timer's bootout of its own label stops this process.
-  const done = () => { if (once) d.unload(jobLabel(profile, job)); };
+  const done = () => { if (once && safeLabel(jobLabel(profile, job))) d.unload(jobLabel(profile, job)); };
   const log = (line: string) => logJob(d.stateDir, `${profile}/${job} ${line}`);
   // Where a timer's refusal is said: the job's chat, or with no job to read, the profile's one chat.
   const chat = (): string | undefined => {
@@ -141,18 +141,22 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   try { if (once) late = (d.now ?? new Date()).getTime() - atDate(once).getTime(); } catch { /* not a date: the run below says what is wrong */ }
   // One run of a job at a time: a timer that fires while the last run still works (a slow command, a
   // run by hand) skips, and says so in the log only.
+  // No job by that name (or a file that does not load): no lock and no mark, since the name came from
+  // the command line, not from a job file; runJob says what is wrong.
   const label = jobLabel(profile, job);
-  const lock = lockJob(d.stateDir, label, (def?.timeout_seconds ?? 600) * 1000 + DOWN_WAIT_MS);
-  if ('none' in lock) log(`no lock (${lock.none}); runs without one`);
+  const lock: ReturnType<typeof lockJob> = def ? lockJob(d.stateDir, label, def.timeout_seconds * 1000 + DOWN_WAIT_MS) : { none: 'no such job' };
+  if ('none' in lock && def) log(`no lock (${lock.none}); runs without one`);
   if ('heldBy' in lock) {
     const said = `skipped: the last run still runs${lock.heldBy ? ` (pid ${lock.heldBy})` : ''}`;
     log(said);
     d.print?.(said);
+    // A one-time job's timer still goes: the run that holds the lock is that job's run.
+    done();
     return said;
   }
   // A failure is said once: while the job fails again and again, the chat hears nothing more until a
   // run works, which is said in one line. A one-time job has no next run, so it keeps no such mark.
-  const failing = once ? undefined : jobFailing(d.stateDir, label);
+  const failing = once || !def ? undefined : jobFailing(d.stateDir, label);
   const source = `job ${job}`;
   let line: string;
   try {
@@ -176,7 +180,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
         : `Scheduled job ${job} did not run: ${msg}`;
       try {
         const to = chat();
-        if (to) { await deliver('send', to, text, true, source); if (!once) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString()); }
+        if (to) { await deliver('send', to, text, true, source); if (!once && def) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString()); }
       } catch { /* the log line is all we can do; the next failure tries to say it again */ }
     }
     done();
@@ -186,7 +190,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   if (line.startsWith('failed ')) {
     // runJob said it in the chat, unless it was failing already.
     if (failing) line = `${line} (not said in the chat: failing since ${failing})`;
-    else if (!once) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString());
+    else if (!once && def) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString());
   } else if (failing) {
     setJobFailing(d.stateDir, label, undefined);
     try { const to = chat(); if (to) await deliver('send', to, `Scheduled job ${job} works again (it had failed since ${localTime(failing)}).`, true, source); }
