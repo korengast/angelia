@@ -259,8 +259,10 @@ because they run in the same process tree), but the work is lost and a wake-up m
   agy makes none. With `sandbox: false` a start that clears gets a fresh extraction, so the change lives only in the
   copy a start beside a running agy reuses. The daemon keeps a digest of `builtin/` (every path, its kind and
   content) after the fresh extraction of a start that cleared, and a start that cleared nothing logs a line when
-  the copy no longer matches. A tripwire like the list check: never a refusal, and blind to a change made between
-  agy's extraction and the digest, which an agent that runs commands as the owner can time.
+  the copy no longer matches, once per change. A tripwire like the list check: never a refusal, and blind to a change
+  made between agy's extraction and the digest, which an agent that runs commands as the owner can time. The digest
+  is bounded (5000 entries, 64 MB; past that it reads "too big", and a change goes unseen), leaves `.DS_Store` out,
+  and is not taken at all at a start with nothing to compare with.
 - **antigravity-cli/ by an allowlist (agy-carry after 0.4.12, L4):** the launch check named only the folders agy loads
   from, so a folder a later agy loads from would have passed. Now only what agy writes there as it works passes
   (AGY_CLI_DATA in `src/brain/agy-instructions.ts`). Measured 2026-12-01 on agy 1.5.20: a fresh gemini dir after
@@ -269,14 +271,23 @@ because they run in the same process tree), but the work is lost and a wake-up m
   of signed-in use adds `annotations/`, `cache/`, `cli.log` (a link into `log/`), `history.jsonl`,
   `jetbox_summaries_proto.pb`, `last_check.timestamp`, `plugin_data/`, `presence/`,
   `remote-control-serve-telemetry.json`, `scratch/`, `updater/` and SQLite's `-shm`, `-wal` and `-journal` files.
-  Also on the list: the sign-in copy, `settings.json` (checked on its own) and `.DS_Store`. Any other name refuses the
-  start; a newer agy that writes a new name there needs a newer Angelia. A cost: an agent that writes a new name
-  there stops its own profile until the owner removes it.
+  Also on the list: the sign-in copy, `settings.json` (checked on its own) and `.DS_Store`, and a sibling temp file
+  of any of these as a plain file: agy writes its state by temp file and rename (`jetski_state.pbtxt.<uuid>.tmp`,
+  `jetbox_summaries_proto.pb.<uuid>.tmp`), the daemon its sign-in copy (`.<16 hex>.tmp`), and a crash leaves one. A
+  name the clear or agy reaches under another case (APFS) counts as theirs. Any other name refuses the start; a
+  newer agy that writes a new name there needs a newer Angelia. A cost: an agent that writes a new name there stops
+  its own profile until the owner removes it. Names the agent may have chosen are shown JSON-quoted in printable
+  ASCII, cut at 80 characters, at most ten, then a count, so a planted name cannot put lines into the refusal.
 - **Writes before the check (agy-carry after 0.4.12, L3):** before a sandboxed start the daemon makes
   `config/mcp_config.json`, `config/config.json`, `config/.migrated` and the sign-in copy. Each folder is looked at
-  first (lstat: a plain folder, not a link, the gemini dir too), and each file is created only while its folder is
-  still the one checked, never through a link and never over a name that is there (O_EXCL, O_NOFOLLOW). With a link
-  at any of them the daemon writes nothing and the launch check refuses the start.
+  first (lstat: a plain folder, not a link, the gemini dir too); a folder it cannot make (EACCES, ENOSPC) refuses
+  the start with its cause. Each file is created never over a name that is there and never through a link at the
+  file (O_EXCL, O_NOFOLLOW), and its folder is compared by device and inode just before and just after the open.
+  This narrows, and does not close, a race on the folder: node has no openat, so the open goes by the path, and a
+  link swapped in at `config/` between the compare and the open gets the file. The compare after the open then logs
+  it, and the launch check refuses the start, since `config/` is a link. With a link at any of them before the start
+  the daemon writes nothing and the start is refused. The sign-in copy goes the same way into `antigravity-cli/`:
+  its temp file by createIn, the rename only while the folder is the one checked (review of agy-carry, L1, L2, L3).
 - **The migration marker (agy-carry after 0.4.12, L5):** `config/.migrated` stops agy's one-time migration from
   `antigravity-cli/` into `config/` (migrate.go). Measured 2026-12-01 on agy 1.5.20 with `config/` read-only, as in the
   sandbox: without the marker it runs on every start and logs "failed to create .migrated file"; with an empty marker
