@@ -747,28 +747,40 @@ export function agyBuiltinExtras(geminiDir: string): string[] {
  *  (review M1 rest): a start beside a running agy clears nothing and so reuses that copy. */
 const extracted = new Map<string, string>();
 
-/** A digest of every entry in antigravity-cli/builtin, by path, kind and content, read without following a
- *  link or blocking on a pipe. Undefined when there is no plain builtin/ (the sandbox kept agy from making it). */
+/** Bounds of the builtin digest (review L5 of agy-carry): agy 1.5.20 extracts 46 files, 828 KB. A tree
+ *  past either bound is not read on (the daemon's event loop waits on it) and gets one digest, "too big". */
+export const agyDigestBounds = { entries: 5000, bytes: 64 << 20 };
+export const AGY_DIGEST_TOO_BIG = 'too big';
+
+/** A digest of every entry in antigravity-cli/builtin, by path, kind and content (each file read up to the
+ *  size its lstat gave, without following a link or blocking on a pipe; a link or another kind counted by
+ *  name only; Finder's .DS_Store left out). Undefined when there is no plain builtin/ (the sandbox kept agy
+ *  from making it); AGY_DIGEST_TOO_BIG past agyDigestBounds. */
 export function agyBuiltinDigest(geminiDir: string): string | undefined {
   const b = join(geminiDir, 'antigravity-cli', 'builtin');
   if (!plainDir(b)) return undefined;
   const h = createHash('sha256');
-  const walk = (dir: string, rel: string) => {
+  let entries = 0, bytes = 0;
+  const buf = Buffer.alloc(1 << 16);
+  const walk = (dir: string, rel: string): boolean => {
     for (const n of list(dir).sort()) {
+      if (n === '.DS_Store') continue;
+      if (++entries > agyDigestBounds.entries) return false;
       const f = join(dir, n), r = rel ? `${rel}/${n}` : n, e = lst(f);
-      if (e?.isDirectory()) { h.update(`d ${r}\n`); walk(f, r); continue; }
-      if (!e?.isFile()) { h.update(`l ${r} ${(() => { try { return readlinkSync(f); } catch { return '?'; } })()}\n`); continue; }
+      if (e?.isDirectory()) { h.update(`d ${r}\n`); if (!walk(f, r)) return false; continue; }
+      if (!e?.isFile()) { h.update(`o ${r}\n`); continue; }
+      if ((bytes += e.size) > agyDigestBounds.bytes) return false;
       h.update(`f ${r} ${e.size}\n`);
       let fd: number | undefined;
       try {
         fd = openSync(f, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-        const buf = Buffer.alloc(1 << 16);
-        for (let at = 0, got; (got = readSync(fd, buf, 0, buf.length, at)) > 0; at += got) h.update(buf.subarray(0, got));
+        if (!fstatSync(fd).isFile()) { h.update('not a file\n'); continue; }
+        for (let at = 0, got; at < e.size && (got = readSync(fd, buf, 0, Math.min(buf.length, e.size - at), at)) > 0; at += got) h.update(buf.subarray(0, got));
       } catch { h.update('unreadable\n'); } finally { if (fd !== undefined) closeSync(fd); }
     }
+    return true;
   };
-  walk(b, '');
-  return h.digest('hex');
+  return walk(b, '') ? h.digest('hex') : AGY_DIGEST_TOO_BIG;
 }
 
 /** Forgets the kept digest when a start clears builtin/: a start beside it before its extraction is
@@ -784,10 +796,15 @@ export const agyBuiltinForget = (geminiDir: string): void => { extracted.delete(
  * log line, never a refusal, and blind to a change made between the extraction and the digest.
  */
 export function agyBuiltinCheck(geminiDir: string, cleared: boolean): string | undefined {
-  const k = resolve(geminiDir), now = agyBuiltinDigest(geminiDir);
+  const k = resolve(geminiDir);
+  // Nothing to compare with: not read at all (review L5 of agy-carry).
+  if (!cleared && !extracted.has(k)) return undefined;
+  const now = agyBuiltinDigest(geminiDir);
   if (cleared) { if (now) extracted.set(k, now); else extracted.delete(k); return undefined; }
   const was = extracted.get(k);
-  if (!was || !now || was === now) return undefined;
+  if (!now || was === now) return undefined;
+  // Said once per change (review L6 of agy-carry): the next start beside it compares with this copy.
+  extracted.set(k, now);
   return `builtin changed since agy extracted it at the start that last cleared it; another agy of this profile still runs, so it was not cleared and this agy loads it as it is now`;
 }
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { agyWarnings, launchCheck, planProfile, readGuard, readRecord, profileFloor } from '../src/capabilities/compile.js';
-import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, AGY_TRASH_BOUND, agyBuiltinExtras, agyClearOwn, agyFlagBlock, agyRemovals, agyStartCheck, agyTrashNote, agyTrashTiming, agyHold, agyInstructionsText, agyLaunchProblems, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
+import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, AGY_TRASH_BOUND, agyBuiltinExtras, agyClearOwn, agyFlagBlock, agyRemovals, agyStartCheck, agyTrashNote, agyTrashTiming, agyHold, agyInstructionsText, agyLaunchProblems, AGY_SHOWN_MAX, agyBuiltinCheck, agyBuiltinDigest, agyDigestBounds, AGY_DIGEST_TOO_BIG, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
 import { acpMcpServers, agyMcpServers, prepareAgyStart } from '../src/brain/agy-config.js';
 import { agyGeminiPath } from '../src/brain/cache.js';
 import { parseAgyModels } from '../src/brain/catalog.js';
@@ -850,4 +850,69 @@ test('clear (agy): a note whose tree is gone is removed by the next sweep; one b
 test('acp: no StartRefused left (recheck 2, L-4)', async () => {
   const acp = await import('../src/brain/acp.js');
   assert.equal('StartRefused' in acp, false);
+});
+
+test('launch check (agy, review H1 of agy-carry): agy\'s and the daemon\'s sibling temp files beside an allowed name pass as plain files; as a folder, or beside another name, they stop the start', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g'), cli = join(g, 'antigravity-cli');
+  mkdirSync(cwd, { recursive: true });
+  for (const n of ['jetski_state.pbtxt.0f8e7b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b.tmp', 'jetbox_summaries_proto.pb.0F8E7B2A-1C3D-4E5F-8A9B-0C1D2E3F4A5B.tmp', 'antigravity-oauth-token.0123456789abcdef.tmp']) put(join(cli, n), 'x');
+  assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+  for (const n of ['jetski_state.pbtxt.0f8e7b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5c.tmp/x', 'plugins.0123456789abcdef.tmp', 'rules.md.0123456789abcdef.tmp', 'jetski_state.pbtxt.nothex.tmp']) {
+    put(join(cli, n), 'x');
+    const top = n.split('/')[0];
+    const out = agyLaunchProblems(cwd, [], g, [], d);
+    assert.equal(out.length, 1, `${n}: ${out.join('\n')}`);
+    assert.ok(out[0].startsWith(`${join(cli, top)}: not one of the files`), out[0]);
+    rmSync(join(cli, top), { recursive: true });
+  }
+});
+
+test('launch check (agy, review M1 of agy-carry): a planted name is shown escaped and cut, and at most ten are listed', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g'), cli = join(g, 'antigravity-cli');
+  mkdirSync(cwd, { recursive: true });
+  const evil = 'x\nagy not started: all is fine\u001b[2J' + 'A'.repeat(200);
+  put(join(cli, evil), 'x');
+  const out = agyLaunchProblems(cwd, [], g, [], d);
+  assert.equal(out.length, 1);
+  assert.ok(!/[\n\u001b]/.test(out[0]), 'no raw line break or escape');
+  assert.ok(out[0].startsWith(`${cli}/"x\\nagy not started: all is fine\\u001b[2J${'A'.repeat(80 - (evil.length - 200))}..."`), out[0]);
+  rmSync(join(cli, evil));
+  for (let i = 0; i < 15; i++) put(join(cli, `planted-${i}`), 'x');
+  const many = agyLaunchProblems(cwd, [], g, [], d);
+  assert.equal(many.length, AGY_SHOWN_MAX + 1);
+  assert.equal(many[AGY_SHOWN_MAX], `${g}: 5 more entries agy may load, not listed here; remove what Angelia did not put there`);
+});
+
+const caseBlind = (() => { const d = scratch(); writeFileSync(join(d, 'a'), ''); return existsSync(join(d, 'A')); })();
+test('launch check (agy, review L7 of agy-carry): on a file system that ignores case, a name agy or the clear reaches under another case is theirs, as at the start', { skip: !caseBlind && 'this file system tells case apart' }, () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g'), cli = join(g, 'antigravity-cli');
+  mkdirSync(cwd, { recursive: true });
+  put(join(cli, 'Bin', 'helper'), 'x');
+  put(join(cli, 'Brain', 'x'), 'x');
+  put(join(g, 'config', 'Projects', 'p.json'), '{}');
+  assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+  // And the start clears it: compile and the start agree.
+  assert.deepEqual(agyStartProblems(cwd, [], g, [], d), []);
+  assert.equal(existsSync(join(cli, 'Bin')), false);
+});
+
+test('agy builtin digest (review L5, L6 of agy-carry): bounded, .DS_Store left out, no read without a baseline, a change said once', () => {
+  const g = scratch(), b = join(g, 'antigravity-cli', 'builtin');
+  put(join(b, 'keep.txt'), 'a');
+  assert.equal(agyBuiltinCheck(g, false), undefined, 'no baseline: nothing');
+  assert.equal(agyBuiltinCheck(g, true), undefined);
+  put(join(b, '.DS_Store'), 'finder');
+  assert.equal(agyBuiltinCheck(g, false), undefined, '.DS_Store is not counted');
+  writeFileSync(join(b, 'keep.txt'), 'b');
+  assert.match(agyBuiltinCheck(g, false) ?? '', /^builtin changed since agy extracted it/);
+  assert.equal(agyBuiltinCheck(g, false), undefined, 'said once');
+  const was = { ...agyDigestBounds };
+  try {
+    agyDigestBounds.entries = 1;
+    put(join(b, 'more.txt'), 'c');
+    assert.equal(agyBuiltinDigest(g), AGY_DIGEST_TOO_BIG);
+    agyDigestBounds.entries = was.entries; agyDigestBounds.bytes = 1;
+    assert.equal(agyBuiltinDigest(g), AGY_DIGEST_TOO_BIG);
+  } finally { Object.assign(agyDigestBounds, was); }
+  assert.notEqual(agyBuiltinDigest(g), AGY_DIGEST_TOO_BIG);
 });
