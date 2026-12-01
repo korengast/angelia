@@ -349,22 +349,67 @@ test('a very long answer sent as text and a file: nothing out keeps the full tex
   const o = new Orchestrator(cfg, { telegram: sender }, { stateDir: dir, bins: { 'claude-code': FAKE }, sendRetryMs: [5], owedGapMs: 0, chunkGapMs: [0, 0], now: () => clock.now });
   t.after(() => o.shutdown());
   const words = Array.from({ length: 5000 }, (_, n) => `w${n}`).join(' ');
-  await o.handle(dm('1', words));
   const file = () => (JSON.parse(readFileSync(join(dir, 'kept', 'answers.json'), 'utf8')) as { items: { text: string }[] }).items;
+  // Nothing went out: the full answer is kept, not the cut list.
+  await o.handle(dm('1', words));
   const original = file()[0].text;
   assert.ok(original.length > 4 * 4096, 'more than four parts: sent as a start and a file');
   assert.ok(original.includes('w4999'), 'the full answer is kept');
   assert.ok(!original.includes("more messages' worth"), 'not the cut list');
-  // The text parts go, the file fails: only what the file stood for stays, and the start is not sent again.
-  down = false;
-  assert.equal(await o.flushOwedOn('telegram'), 0);
-  assert.equal(sent.length, 4);
+  down = false; fileFails = false;
+  assert.equal(await o.flushOwedOn('telegram'), 1);
+  // The start goes as text and the file fails: only what the file stood for is kept, and the start is
+  // not sent again.
+  fileFails = true; sent.length = 0;
+  await o.handle(dm('1', words));
+  assert.equal(sent.length, 4, 'the start and the note');
   const rest = file()[0].text;
   assert.ok(rest.length < original.length && rest.includes('w4999') && !rest.includes(' w0 '));
   assert.ok(!rest.includes(LATE) && !rest.includes("more messages' worth"));
-  fileFails = false; sent.length = 0;
+  sent.length = 0;
   clock.now += 60_000;
   assert.equal(await o.flushOwedOn('telegram'), 1);
   assert.ok(!sent.some((s) => s.includes('echo:')), 'the start of the answer did not go out twice');
   assert.equal(o.owedCount(), 0);
+});
+
+test('a very long kept answer goes as plain text parts: no file is promised, so none can be missing', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  let down = true;
+  const sent: string[] = [];
+  let files = 0;
+  const sender = {
+    send: async (_c: string, text: string) => { if (down) throw new Error('telegram: network down'); sent.push(text); },
+    sendMedia: async () => { files++; throw new Error('upload failed'); },
+  };
+  const o = new Orchestrator(cfg, { telegram: sender }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-owed-plain-')), bins: { 'claude-code': FAKE }, sendRetryMs: [5], owedGapMs: 0, chunkGapMs: [0, 0] });
+  t.after(() => o.shutdown());
+  await o.handle(dm('1', Array.from({ length: 5000 }, (_, n) => `w${n}`).join(' ')));
+  down = false;
+  assert.equal(await o.flushOwedOn('telegram'), 1);
+  assert.equal(files, 0, 'no file tried');
+  assert.ok(sent.length > 4);
+  assert.ok(sent[0].startsWith(LATE));
+  assert.ok(!sent.some((s) => s.includes("more messages' worth") || s.includes('attached file')));
+  assert.ok(sent.at(-1)!.includes('w4999'));
+  assert.equal(o.owedCount(), 0);
+});
+
+test('a chat that took some of its answers in a round starts its wait count again', async (t) => {
+  let down = true, failFrom = Infinity, sends = 0;
+  const sender = { send: async () => { if (down) throw new Error('telegram: network down'); if (++sends >= failFrom) throw new Error('telegram: network down'); } };
+  const { o, clock } = setup(undefined, sender); t.after(() => o.shutdown());
+  for (const w of ['one', 'two', 'three']) await o.handle(dm('1', w));
+  // Two rounds with nothing out: the wait is 2 min.
+  await o.flushOwedOn('telegram');
+  clock.now += 60_000;
+  await o.flushOwedOn('telegram');
+  clock.now += 60_000;
+  assert.equal(o.owedDue('telegram'), 0);
+  clock.now += 60_000;
+  // A round where the first goes and the second fails: the count starts again, so 1 min, not 4.
+  down = false; sends = 0; failFrom = 2;
+  assert.equal(await o.flushOwedOn('telegram'), 1);
+  clock.now += 60_000;
+  assert.equal(o.owedDue('telegram'), 1);
 });

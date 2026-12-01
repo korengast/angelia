@@ -2223,7 +2223,7 @@ export class Orchestrator {
 
   /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
    *  own words, which may tag group members (SendOptions); every other line goes as written. */
-  private async reply(i: Inbound, text: string, held = false, mentions = false): Promise<void> { await this.post(i, text, held, mentions); }
+  private async reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { await this.post(i, text, held, mentions, undefined, plain); }
 
   /** A line of Angelia's own that ends or replaces a turn's answer (no answer, denied, the failure
    *  line, the agent not found or not started, a stall, a limit): said to the chat and recorded as
@@ -2237,7 +2237,9 @@ export class Orchestrator {
 
   /** `reply`, giving back what each part's send said of its message (nothing for a line that went to
    *  no platform). `ask`: the line is that permission request's (SendOptions). */
-  private async post(i: Inbound, text: string, held = false, mentions = false, ask?: string): Promise<Sent[]> {
+  /** `plain`: every part as text, never the start and a file (a kept answer: a file that failed would
+   *  leave a "the whole answer is in the attached file" line with no file, round after round). */
+  private async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> {
     const made: Sent[] = [];
     // `held` is a batch of progress lines, which a client already saw as they came.
     if (!held) this.emit(sessionKey(i), { type: 'out', text });
@@ -2248,7 +2250,7 @@ export class Orchestrator {
     let parts = all;
     // A very long answer as a hundred messages would hold the platform's bucket for minutes, every
     // other chat behind it: the start goes as text, the whole of it as a file.
-    const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia ? text : undefined;
+    const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia && !plain ? text : undefined;
     if (whole) parts = [...all.slice(0, LONG_ANSWER_PARTS - 1), `… ${all.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
     // What did not go out, so a kept answer is not sent twice: from the full text, never the cut list
     // (whose last line names a file). Nothing out: the text as it was. `sentParts`: parts that went.
@@ -2305,7 +2307,7 @@ export class Orchestrator {
       const route = matchRoute(this.cfg, i);
       for (let item = this.owed.first(key); item; item = this.owed.first(key)) {
         const late = `An answer that could not be delivered earlier:\n\n${item.text}`;
-        try { await (route ? this.replyFromAgent(i, late, this.cfg.profiles[route.profile]) : this.reply(i, late)); }
+        try { await (route ? this.replyFromAgent(i, late, this.cfg.profiles[route.profile], false, true) : this.reply(i, late, false, false, true)); }
         catch (e) {
           const { unsent, sentParts } = e as { unsent?: string; sentParts?: number };
           if (unsent && sentParts) this.owed.update(item.id, unsent);
@@ -2347,9 +2349,10 @@ export class Orchestrator {
       const r = await this.flushOwed(this.chatOf(key));
       n += r.sent;
       if (!r.ok) {
-        const k = (wait?.n ?? 0) + 1;
+        // A chat that took some of its answers this round starts its count again.
+        const k = (r.sent ? 0 : wait?.n ?? 0) + 1;
         this.owedRetry.set(key, { n: k, at: this.now() + Math.min(OWED_RETRY_MS * 2 ** (k - 1), OWED_RETRY_MAX_MS), final: !!r.final });
-        if (r.final) this.log(`late answers held key=${key}: the platform refused the chat; tried again only with its next message`);
+        if (r.final) this.log(`late answers held key=${key}: the platform refused the chat; tried again with its next message or the platform's next connect`);
       }
     }
     return n;
@@ -2399,7 +2402,8 @@ export class Orchestrator {
   /**
    * One send, tried again when the platform is down for a moment: WhatsApp between a close and its
    * reconnect, Telegram's network or its 429 (its own wait is used), a server error. A refusal that
-   * will not change (a 4xx other than 429: a chat that is gone, a bot that was blocked) is not.
+   * will not change (finalSendError: a 4xx other than the connection's 401, 408, 428, 429 and 440; a
+   * chat that is gone, a bot that was blocked) is not.
    */
   private async retrySend<T>(send: () => Promise<T>): Promise<T> {
     const waits = this.opts.sendRetryMs ?? SEND_RETRY_MS;
@@ -2421,13 +2425,13 @@ export class Orchestrator {
    * pulled out and the file is attached; the rest goes as text. Off by default: the road should not
    * read meaning into the brain's text unless this chat asked it to.
    */
-  private async replyFromAgent(i: Inbound, text: string, profile: Profile, held = false): Promise<void> {
+  private async replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
     // A progress batch (`held`) never tags: the answer that follows may tag the same member again.
     const mentions = !held;
     // An app turn's answer stays with the client; a file line in it is left as text there.
-    if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions);
+    if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions, plain);
     const { text: rest, media } = extractMediaTags(text);
-    if (rest) await this.reply(i, rest, held, mentions);
+    if (rest) await this.reply(i, rest, held, mentions, plain);
     for (const req of media) {
       try { await this.sendMediaTo(sessionKey(i), req); }
       catch (e) {
