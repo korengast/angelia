@@ -256,7 +256,7 @@ test('a job names itself as the source of every line it sends', async () => {
     ['send', 'hello', undefined, 'job s'],
     ['send', 'hi', true, 'job out'],
     ['send', 'Scheduled job bad failed (exit 2)', true, 'job bad'],
-    ['turn', 'go', undefined, undefined],
+    ['turn', 'go', undefined, 'job t'],
   ]);
 });
 
