@@ -731,6 +731,11 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  since the turn read now began (judgeIdle, followerOf): rows after their prompt row are still the
    *  chat's (chatTyped), though they wait for nothing any more. */
   private followed = new Set<string>();
+  /** A slash command typed into the turn, not yet settled (notePrompt, settleCmd): what proved the turn
+   *  before it (`lastPrompt`, `othersJoined`), `local` once the CLI's own output row for it came, `made`
+   *  once a prompt for the model came of it (a skill's text). One the CLI ran by itself (`/cost`) gave
+   *  the model nothing: it is undone, as the hook leaves it out (turn-origin.mjs). */
+  private pendingCmd?: { lastPrompt: string | undefined; othersJoined: boolean; local: boolean; made: boolean };
   private adoptKept = new Set<string>();
   /** Since the last typed row that starts a turn with one of the chat's keys (notePrompt): a prompt
    *  someone else typed (a row or a queued one, a slash command too), or a row nobody typed queued into
@@ -1279,7 +1284,7 @@ export class TuiBrain extends EventEmitter implements Brain {
       this.mergedKeys = []; this.adoptForm = ''; this.adoptKept.clear();
       this.openCalls.clear();
       // What proves the turn's rows the chat's starts again with its own prompt row (notePrompt, ADR 0018).
-      this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.cmdKey = '';
+      this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.cmdKey = ''; this.pendingCmd = undefined;
       const form = promptForm(cleanText(text));
       this.liveForm = !o.peer && form.length >= KEPT_MIN_CHARS && form.length <= TURN_FORM_MAX ? form : '';
       this.cmdName = commandName(text);
@@ -1659,7 +1664,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.mergedKeys = []; this.adoptForm = ''; this.adoptKept.clear();
     this.liveForm = ''; this.cmdName = ''; this.cmdKey = '';
     // Its prompt row is read past (skipToPrompt), which says it is one of these messages.
-    this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false;
+    this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.pendingCmd = undefined;
     this.typedKey = this.tieKey = f.keys[0];
     this.typedBy = 'follow';
     this.typedForm = '';
@@ -1910,10 +1915,10 @@ export class TuiBrain extends EventEmitter implements Brain {
     // and nobody else typed into it and no row nobody typed joined it that is not the chat's own work.
     // A turn read in the background is read for nobody.
     // Its slash command's row (not the text typed) is its own from the turn's first prompt row on (cmdKey).
-    const unproven = (): string => background ? '' : this.lastPrompt === undefined ? 'no typed prompt read'
-      : this.lastPrompt === NOT_PROVEN ? 'a row nobody typed started or joined it (a peer, a task\'s end, a schedule, a cut, a kind not known)'
-        : this.othersJoined ? 'someone else typed into it, or a row nobody typed (another session, a kind not known) joined it'
-          : this.chatTyped(this.lastPrompt) ? '' : 'its last typed prompt is not one Angelia typed for this chat';
+    const unproven = (): string => { if (background) return ''; const { lastPrompt, othersJoined } = this.proof(); return lastPrompt === undefined ? 'no typed prompt read'
+      : lastPrompt === NOT_PROVEN ? 'a row nobody typed started or joined it (a peer, a task\'s end, a schedule, a cut, a kind not known)'
+        : othersJoined ? 'someone else typed into it, or a row nobody typed (another session, a kind not known) joined it'
+          : this.chatTyped(lastPrompt) ? '' : 'its last typed prompt is not one Angelia typed for this chat'; };
     let heldSaid = false;
     const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${adopted ? ADOPT_HELD_LINE : HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
     // A key the net of keptOnMiss proved this turn's (its prompt starts or ends with the message typed).
@@ -2361,14 +2366,17 @@ export class TuiBrain extends EventEmitter implements Brain {
    */
   private notePrompt(line: string): void {
     const queuedRow = line.includes('queued_command');
+    // The model writes again: a command typed into the turn is settled.
+    if (this.pendingCmd && line.includes('"assistant"')) { try { const r = JSON.parse(line) as { type?: unknown; isSidechain?: unknown }; if (r?.type === 'assistant' && r.isSidechain !== true) this.settleCmd(); } catch { /* half a row */ } }
     if (!line.includes('"user"') && !queuedRow && !line.includes('scheduled_task_fire')) return;
     let row: { type?: unknown; subtype?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; isCompactSummary?: unknown; isVisibleInTranscriptOnly?: unknown;
       rowSource?: unknown; origin?: { kind?: unknown }; attachment?: { type?: unknown; prompt?: unknown; origin?: { kind?: unknown }; rowSource?: unknown }; message?: { content?: unknown } } | null;
     try { row = JSON.parse(line); } catch { return; }
     if (!row || typeof row !== 'object' || row.isSidechain === true) return;
     const kindOf = (o: { kind?: unknown } | undefined): string | undefined => typeof o?.kind === 'string' ? o.kind : undefined;
-    if (row.type === 'system') { if (row.subtype === 'scheduled_task_fire') this.lastPrompt = NOT_PROVEN; return; }
+    if (row.type === 'system') { if (row.subtype === 'scheduled_task_fire') { this.settleCmd(); this.lastPrompt = NOT_PROVEN; } return; }
     if (row.type === 'attachment') {
+      if (row.attachment?.type === 'queued_command') this.settleCmd();
       const a = row.attachment;
       if (!a || a.type !== 'queued_command') return;
       const said = kindOf(a.origin);
@@ -2394,15 +2402,20 @@ export class TuiBrain extends EventEmitter implements Brain {
     const text = promptText(c);
     const said = kindOf(row.origin);
     const queued = QUEUED_TAG.test(text);
-    if (row.isMeta === true && !queued && !(said && said !== 'human')) return;
-    if (text.trimStart().startsWith('[Request interrupted by user')) { this.lastPrompt = NOT_PROVEN; this.cutSeen = true; return; }
+    if (row.isMeta === true && !queued && !(said && said !== 'human')) { if (this.pendingCmd && !LOCAL_ROW_RE.test(text)) this.pendingCmd.made = true; return; }
+    if (text.trimStart().startsWith('[Request interrupted by user')) { this.settleCmd(); this.lastPrompt = NOT_PROVEN; this.cutSeen = true; return; }
     if (blocks.some((b) => b?.type === 'tool_result')) return;
-    if (LOCAL_ROW_RE.test(text)) return;
+    if (LOCAL_ROW_RE.test(text)) { if (this.pendingCmd) this.pendingCmd.local = true; return; }
     // A hook that sent the answer back (no origin): the same turn goes on. A person who types those words typed them.
     if (said !== 'human' && text.trimStart().startsWith('Stop hook feedback:')) return;
     if (!text.trim() && !blocks.length) return;
+    this.settleCmd();
     if (said !== 'human' && (said || queued || WRAPPED_TAG.test(text) || row.rowSource === 'recorded')) { this.lastPrompt = NOT_PROVEN; return; }
     const key = promptKey(text);
+    // A slash command typed into the turn that runs (a prompt of the turn read already), not the chat's:
+    // held open until it shows whether the model got a prompt of it (settleCmd).
+    const into = COMMAND_ROW_RE.test(text) && this.lastPrompt !== undefined && !this.chatTyped(key)
+      ? { lastPrompt: this.lastPrompt, othersJoined: this.othersJoined, local: false, made: false } : undefined;
     // The turn's first prompt row, when the turn typed a slash command and this is that command's row:
     // its own (Claude Code writes the command, not the text typed).
     if (this.cmdName && this.lastPrompt === undefined && commandName(text, true) === this.cmdName) this.cmdKey = key;
@@ -2423,6 +2436,23 @@ export class TuiBrain extends EventEmitter implements Brain {
     }
     // A turn of the chat's begins here (its rows are read from here on), or someone else typed.
     this.othersJoined = !this.chatTyped(key);
+    this.pendingCmd = into;
+  }
+
+  /** The command typed into the turn (pendingCmd) is settled: one the CLI ran by itself, with nothing
+   *  made of it for the model, is undone (what proved the turn before it stands); any other stays. */
+  private settleCmd(): void {
+    const c = this.pendingCmd;
+    this.pendingCmd = undefined;
+    if (c?.local && !c.made) { this.lastPrompt = c.lastPrompt; this.othersJoined = c.othersJoined; }
+  }
+
+  /** What proves the turn read now at this moment: as notePrompt left it, but a command typed into it
+   *  and not settled yet counts only once a prompt was made of it. No row of the model's follows it
+   *  yet, so nothing read so far is the command's. */
+  private proof(): { lastPrompt: string | undefined; othersJoined: boolean } {
+    const c = this.pendingCmd;
+    return c && !c.made ? { lastPrompt: c.lastPrompt, othersJoined: c.othersJoined } : { lastPrompt: this.lastPrompt, othersJoined: this.othersJoined };
   }
 
   /** One row read: when it begins a turn, its offset and time go to turnStarts. A turn begins after a

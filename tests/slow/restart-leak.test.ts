@@ -372,15 +372,24 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
   });
 
-  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: held (fail closed, accepted for 0.4.15)', { timeout: 60_000 }, async (t) => {
+  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: the chat\'s own answer is delivered (0.4.16: /cost gives the model nothing)', { timeout: 60_000 }, async (t) => {
     const { two } = await across(); t.after(() => two.o.shutdown());
     await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
     p.rows(ROW.result('t1'), ROW.prompt('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'),
       { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '<local-command-stdout>$1</local-command-stdout>' } },
       ROW.text('Chat answer.')); p.show('idle'); p.stop('Chat answer.');
-    await until(() => ended(p), 30_000); await wait(1000);
-    assert.ok(held(p), p.logs.join('\n'));
-    assert.ok(!two.sent.includes('Chat answer.'), two.sent.join('\n'));
+    await until(() => two.sent.includes('Chat answer.'), 30_000);
+    assert.deepEqual(two.sent, ['Chat answer.']);
+    assert.ok(!held(p), p.logs.join('\n'));
+  });
+
+  test('N5b: the same with no Stop marker: the quiet path delivers the chat\'s own answer; a progress line before /cost too', { timeout: 60_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ROW.text('Halfway.'), ROW.call('t2')); await wait(1200);
+    p.rows(ROW.result('t2'), ...costRows(), ROW.text('Chat answer.')); p.show('idle');
+    await until(() => two.sent.includes('Chat answer.'), 40_000);
+    assert.deepEqual(two.sent, ['Halfway.', 'Chat answer.']);
   });
 
   test('N7: the chat\'s marker waits; the owner\'s turn starts and another session joins it before the reader looks: the chat\'s answer is delivered', { timeout: 60_000 }, async (t) => {
@@ -477,12 +486,12 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     });
   }
 
-  test('X6 control, no restart: the owner runs /cost in a chat turn: held as an adopted turn is (ADR 0018, every turn)', { timeout: 60_000 }, async (t) => {
+  test('X6 control, no restart: the owner runs /cost in a chat turn: its answer is delivered as before', { timeout: 60_000 }, async (t) => {
     const one = await stubChat(); t.after(() => one.o.shutdown());
     one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
     const s = one.say('one'); await until(() => one.pane()?.enters === 1); const p = one.pane(); await wait(800);
     p.rows(ROW.result('t1'), ...costRows(), ROW.text('Normal answer.')); p.show('idle'); p.stop('Normal answer.');
     await Promise.race([s, wait(20_000)]);
-    assert.ok(!one.sent.includes('Normal answer.'), one.sent.join('\n'));
+    assert.deepEqual(one.sent, ['Normal answer.']);
   });
 });

@@ -323,10 +323,23 @@ test('a person who types "Stop hook feedback:" typed a prompt: only a row with n
   assert.equal(origin(R.typed('שלום', 3), R.text('Hello.'), R.feedback(), R.text('שלום.')).prompt_at, T0 + 3000);
 });
 
-test('a slash command typed while a turn runs counts as a typed prompt of it, a local one (/cost) too', () => {
+test('a slash command typed while a turn runs counts as a typed prompt of it when the model got a prompt of it; a local one (/cost) does not (ADR 0018)', () => {
+  // The CLI ran it by itself: its output row, nothing for the model. Neither starts nor joins the turn.
   const o = origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.'));
-  assert.equal(o.prompt_key, promptKey('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'));
-  assert.equal(o.prompts, 2);
+  assert.equal(o.prompt_key, promptKey('the chat message'));
+  assert.equal(o.prompts, 1);
+  assert.deepEqual(turnJoins(jsonl([R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.')])), { prompt_keys: [promptKey('the chat message')], joins: 0 });
+  const review = promptKey('<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args></command-args>');
+  // A skill: a prompt for the model came of it (a meta row), before or after its own output row.
+  for (const rows of [[R.command('/review', 5), R.meta('The skill text.')], [R.command('/review', 5), R.stdout('ok'), R.meta('The skill text.')]]) {
+    const s = origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), ...rows, R.text('Answer.'));
+    assert.equal(s.prompt_key, review);
+    assert.equal(s.prompts, 2);
+  }
+  // A command with no output row yet, the model writing after it: it stays (nothing shows it was local).
+  assert.equal(origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/review', 5), R.text('Answer.')).prompts, 2);
+  // An output row after the model wrote again is not the command's: it stays.
+  assert.equal(origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/review', 5), R.call('t2'), R.result('t2'), R.stdout('x'), R.text('Answer.')).prompts, 2);
 });
 
 test('turnJoins: what joined a typed turn that nobody typed, as the Stop marker writes it', () => {

@@ -172,6 +172,10 @@ export function turnStarters(raw) {
   let closedTurn = [];
   /** The API message the last assistant row was part of (one answer of the model is several rows). */
   let lastMessage;
+  /** A slash command typed while a turn ran, until the model writes again: `local` once the CLI's own
+   *  output row for it came, `made` once a prompt for the model came (a skill's text). One the CLI ran by
+   *  itself (`/cost`: local, nothing made) gave the model no prompt, and is left out at the end. */
+  let pendingCmd;
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
@@ -180,6 +184,7 @@ export function turnStarters(raw) {
     const closed = state === 'none' || state === 'said' || state === 'error';
     if (closed) starters = [];
     starters.push(starter);
+    pendingCmd = command && !closed ? starter : undefined;
     // A command typed while a turn runs does not close it.
     state = command && closed ? 'command' : command ? state : 'open';
   };
@@ -227,6 +232,7 @@ export function turnStarters(raw) {
       const id = typeof row.message?.id === 'string' && row.message.id ? row.message.id : undefined;
       if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error')) starters = [{ kind: 'other', unseen: true }];
       if (id) lastMessage = id;
+      pendingCmd = undefined;
       for (const b of Array.isArray(content) ? content : []) {
         if (b?.type === 'text') { if (String(b.text ?? '').trim()) state = 'said'; }
         else if (b?.type === 'tool_use' || b?.type === 'thinking' || b?.type === 'redacted_thinking') state = 'open';
@@ -241,7 +247,10 @@ export function turnStarters(raw) {
     // A note Claude Code wrote for the model. Right after a slash command it is the prompt the command
     // made (a skill's text): the command's row already counts as what started the turn. A note that
     // says of itself that something other than a person sent it is read on, as a row that may start a turn.
-    if (row.isMeta === true && !queued && !(said && said !== HUMAN)) { if (state === 'command' && !LOCAL_ROW.test(text)) state = 'open'; continue; }
+    if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
+      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; }
+      continue;
+    }
     const results = blocks.filter((b) => b?.type === 'tool_result');
     // Cut short (Esc, or a "No" in Claude Code's own dialog, which writes this row after the refusal):
     // the turn is over, and no Stop comes for it.
@@ -250,7 +259,7 @@ export function turnStarters(raw) {
     // reads like one, which a model can shape): the turn goes on, and what started it still did.
     if (results.length) { state = 'open'; continue; }
     // The CLI answered a slash command itself: that was no turn.
-    if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } continue; }
+    if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } else if (pendingCmd) pendingCmd.local = true; continue; }
     // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
     // person who types those words typed a prompt.
     if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
@@ -273,7 +282,9 @@ export function turnStarters(raw) {
       ...(said ? { said } : {}),
     }, COMMAND_ROW.test(text));
   }
-  return starters;
+  // A command typed into the turn that the CLI ran by itself (its output row, no prompt made of it) gave
+  // the model nothing: it neither started nor joined the turn.
+  return starters.filter((s) => !(s.local && !s.made)).map(({ local: _l, made: _m, ...s }) => s);
 }
 
 /**
