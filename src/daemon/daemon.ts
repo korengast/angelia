@@ -35,6 +35,7 @@ import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend } from './service.js';
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
+import { KEPT_DIR } from '../core/session/kept-file.js';
 import type { Inbound } from '../core/types.js';
 
 export const STATE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.angelia');
@@ -330,9 +331,9 @@ export async function runDaemon(configPath: string): Promise<void> {
   // owner hears over another platform when one stays down (platform-watch.ts).
   const watch = new PlatformWatch({
     connected: () => ({ ...(telegram ? { telegram: telegram.state === 'polling' } : {}), ...(waAdapter ? { whatsapp: waAdapter.connected } : {}) }),
-    flush: (p) => orch.flushOwedOn(p), owed: (p) => orch.owedCount(p), sentCount: (p) => orch.lateSentCount(p),
+    flush: (p, up) => orch.flushOwedOn(p, { up }), owed: (p) => orch.owedCount(p), due: (p) => orch.owedDue(p), sentCount: (p) => orch.lateSentCount(p),
     ownerChat: (p) => orch.ownerChat(p), tell: (key, text) => orch.notify(key, text),
-    alertAfterMs: cfg.defaults.platform_down_alert_minutes * 60_000, log: logLine,
+    alertAfterMs: cfg.defaults.platform_down_alert_minutes * 60_000, statePath: join(STATE_DIR, KEPT_DIR, 'platforms.json'), log: logLine,
   });
   const watchTick = () => void watch.tick().catch((e) => logLine(`platform watch failed: ${(e as Error).message}`));
   watchTick();

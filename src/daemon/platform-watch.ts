@@ -1,6 +1,15 @@
 import type { Platform } from '../core/types.js';
+import { finalSendError } from '../core/deliver/rate.js';
+import { readKept, writeKept } from '../core/session/kept-file.js';
 
 const NAME: Record<Platform, string> = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
+/** The first wait before a failed down line or a connect round with answers left is tried again; it
+ *  doubles each time, up to RETRY_MAX_MS. */
+const RETRY_MS = 60_000;
+const RETRY_MAX_MS = 30 * 60_000;
+/** An outage clock read back from disk older than this is stale (a daemon off for a week): dropped. */
+const CLOCK_MAX_AGE_MS = 7 * 24 * 3600_000;
+const CLOCK_FILE_MAX = 64_000;
 
 /** "4 h 22 min", "12 min", "under a minute". */
 export function spanText(ms: number): string {
@@ -21,12 +30,14 @@ export function backLine(p: Platform, ms: number, sent: number): string {
 export interface PlatformWatchOptions {
   /** The platforms set up, and whether each is connected right now. */
   connected: () => Partial<Record<Platform, boolean>>;
-  /** Send every kept answer of the platform; how many went (Orchestrator.flushOwedOn). */
-  flush: (p: Platform) => Promise<number>;
-  /** Kept answers waiting for the platform (Orchestrator.owedCount). */
+  /** Send the kept answers of the platform a round may try now; how many went (Orchestrator.flushOwedOn).
+   *  `up` says whether the platform is still connected, so a round stops when it drops again. */
+  flush: (p: Platform, up: () => boolean) => Promise<number>;
+  /** Kept answers waiting for the platform (Orchestrator.owedCount): the down line says how many. */
   owed: (p: Platform) => number;
-  /** Kept answers sent on the platform so far (Orchestrator.lateSentCount): the back line counts the
-   *  ones of the outage, whichever path sent them. */
+  /** Chats whose kept answers a round may try now (Orchestrator.owedDue). Default: owed. */
+  due?: (p: Platform) => number;
+  /** Kept answers sent on the platform so far (Orchestrator.lateSentCount). */
   sentCount: (p: Platform) => number;
   /** A direct chat with an owner on the platform (Orchestrator.ownerChat). */
   ownerChat: (p: Platform) => string | undefined;
@@ -34,31 +45,49 @@ export interface PlatformWatchOptions {
   tell: (key: string, text: string) => Promise<void>;
   /** Not connected this long, the owner is told over another platform. 0: never. */
   alertAfterMs: number;
+  /** Where each platform's outage clock is kept, so a restart during an outage keeps it. */
+  statePath?: string;
   log?: (line: string) => void;
   now?: () => number;
 }
 
-interface State {
-  up?: boolean;
-  /** When this outage began (the first look that saw it down). */
-  downSince?: number;
-  /** The chat the owner was told this outage in: the back line goes there too. */
+/** One outage of one platform, from the first look that saw it down. */
+interface Outage {
+  since: number;
+  /** The chat the down line reached: only then does a back line go, and there. */
   toldIn?: string;
-  /** The kept answers sent before this outage (sentCount at its start). */
-  sentBefore: number;
+  /** The down line on its way out. */
+  alerting?: Promise<void>;
+  /** A failed down line: when it may be tried again, the wait after that, or never (a final refusal). */
+  retryAt?: number;
+  waitMs?: number;
+  gaveUp?: boolean;
   /** "No other platform to tell" was logged for this outage. */
   noneLogged?: boolean;
-  /** A flush running: one at a time. */
-  flushing?: Promise<void>;
 }
+
+interface State {
+  up?: boolean;
+  outage?: Outage;
+  /** A connect round running: one at a time. */
+  flushing?: Promise<void>;
+  /** Answers were left after a round while the platform stayed up: the next round waits until then. */
+  flushAt?: number;
+  flushWaitMs?: number;
+}
+
+type Clock = Partial<Record<Platform, { since: number; toldIn?: string }>>;
+const isClock = (x: unknown): boolean => !!x && typeof x === 'object' && !Array.isArray(x);
 
 /**
  * Watches each platform's connection (tick, every few seconds, and at once on a WhatsApp open). When a
- * platform comes up (or is up at the first look: a restart), its kept answers go out. When one stays
- * down for alertAfterMs, the owner is told once, over another platform that is connected, in a direct
- * chat with them; and once it is back, told how long it was down and how many kept answers went. With
- * no other platform connected nobody is told (logged once); a platform that comes up later during the
- * same outage carries the line then.
+ * platform comes up (or is up at the first look: a restart), its kept answers go out; while it stays up
+ * with answers left (a send that failed with the platform connected), rounds are tried again, the wait
+ * doubling. When one stays down for alertAfterMs, the owner is told once, over another platform that
+ * is connected, in a direct chat with them; once it is back, and only if that line went out, told how
+ * long it was down and how many kept answers went. With no other platform connected nobody is told
+ * (logged once); a platform that comes up later during the same outage carries the line then. The
+ * outage clock is kept on disk (statePath), so a restart in the middle of an outage keeps counting.
  */
 export class PlatformWatch {
   private states = new Map<Platform, State>();
@@ -68,68 +97,110 @@ export class PlatformWatch {
   constructor(private readonly o: PlatformWatchOptions) {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? (() => {});
+    if (o.statePath) {
+      const clock = (readKept(o.statePath, CLOCK_FILE_MAX, isClock, this.log, this.now()) ?? {}) as Clock;
+      for (const p of ['whatsapp', 'telegram'] as Platform[]) {
+        const c = clock[p];
+        if (!c || typeof c.since !== 'number' || !Number.isFinite(c.since)) continue;
+        const since = Math.min(c.since, this.now());
+        if (this.now() - since > CLOCK_MAX_AGE_MS) continue;
+        this.states.set(p, { up: false, outage: { since, ...(typeof c.toldIn === 'string' ? { toldIn: c.toldIn } : {}) } });
+      }
+    }
   }
 
-  /** One look at every platform. Settles when the work it started (flushes, lines) is done. */
+  /** The outage clocks to disk. A failed write is logged: the clock still runs in memory. */
+  private save(): void {
+    if (!this.o.statePath) return;
+    const clock: Clock = {};
+    for (const [p, st] of this.states) if (st.outage) clock[p] = { since: st.outage.since, ...(st.outage.toldIn ? { toldIn: st.outage.toldIn } : {}) };
+    try { writeKept(this.o.statePath, clock); } catch (e) { this.log(`platform watch: outage clock not written: ${(e as Error).message}`); }
+  }
+
+  /** One look at every platform. Settles when the work it started (rounds, lines) is done. */
   async tick(): Promise<void> {
     const now = this.now();
     const conn = this.o.connected();
     const work: Promise<void>[] = [];
     for (const p of Object.keys(conn) as Platform[]) {
-      const st = this.states.get(p) ?? { sentBefore: this.o.sentCount(p) };
+      const st = this.states.get(p) ?? {};
       this.states.set(p, st);
-      const up = !!conn[p];
-      if (up && st.up !== true) work.push(this.cameUp(p, st, now));
-      else if (!up) {
-        if (st.downSince === undefined) { st.downSince = now; st.sentBefore = this.o.sentCount(p); }
+      if (conn[p]) {
+        if (st.up !== true) work.push(this.cameUp(p, st, now));
+        else if (!st.flushing && (st.flushAt ?? 0) <= now) work.push(this.flush(p, st));
+      } else {
         st.up = false;
-        work.push(this.maybeAlert(p, st, now, conn));
+        if (!st.outage) { st.outage = { since: now }; this.save(); }
+        work.push(this.maybeAlert(p, st.outage, now, conn));
       }
     }
     await Promise.all(work);
   }
 
   private async cameUp(p: Platform, st: State, now: number): Promise<void> {
-    const outage = st.downSince !== undefined ? now - st.downSince : undefined;
-    const toldIn = st.toldIn;
+    const out = st.outage;
+    // Kept answers can go out only while the platform is up: the ones sent from here on are this
+    // outage's, whatever starts meanwhile (a new outage gets its own object).
+    const before = this.o.sentCount(p);
     st.up = true;
-    st.downSince = undefined;
-    st.toldIn = undefined;
-    st.noneLogged = undefined;
-    if (outage !== undefined) this.log(`${p}: connected again after ${spanText(outage)}, ${this.o.owed(p)} kept answer(s) to send`);
-    await this.flush(p, st);
-    if (toldIn && outage !== undefined) {
-      const sent = this.o.sentCount(p) - st.sentBefore;
-      await this.o.tell(toldIn, backLine(p, outage, sent)).then(
-        () => this.log(`${p}: owner told it is back key=${toldIn} sent=${sent}`),
-        (e) => this.log(`${p}: back line failed key=${toldIn} ${(e as Error).message}`));
+    st.outage = undefined;
+    st.flushAt = undefined;
+    st.flushWaitMs = undefined;
+    if (out) {
+      this.save();
+      this.log(`${p}: connected again after ${spanText(now - out.since)}, ${this.o.owed(p)} kept answer(s) to send`);
     }
+    await this.flush(p, st);
+    if (!out) return;
+    // A down line still on its way: its result decides whether a back line goes.
+    await out.alerting;
+    if (!out.toldIn) return;
+    const sent = this.o.sentCount(p) - before;
+    await this.o.tell(out.toldIn, backLine(p, now - out.since, sent)).then(
+      () => this.log(`${p}: owner told it is back key=${out.toldIn} sent=${sent}`),
+      (e) => this.log(`${p}: back line failed key=${out.toldIn} ${(e as Error).message}`));
   }
 
+  /** A round of kept answers. Answers a round may still try left after it, with the platform up: the
+   *  next round waits, the wait doubling up to RETRY_MAX_MS; a round that leaves none resets it. */
   private flush(p: Platform, st: State): Promise<void> {
     if (st.flushing) return st.flushing;
-    if (!this.o.owed(p)) return Promise.resolve();
-    st.flushing = this.o.flush(p)
+    if (!(this.o.due ?? this.o.owed)(p)) return Promise.resolve();
+    const up = () => !!this.o.connected()[p];
+    st.flushing = this.o.flush(p, up)
       .then((n) => { if (n) this.log(`${p}: sent ${n} kept answer(s)`); }, (e) => this.log(`${p}: kept answers failed ${(e as Error).message}`))
-      .finally(() => { st.flushing = undefined; });
+      .finally(() => {
+        st.flushing = undefined;
+        if (this.o.owed(p) && st.up) {
+          st.flushWaitMs = Math.min(Math.max((st.flushWaitMs ?? 0) * 2, RETRY_MS), RETRY_MAX_MS);
+          st.flushAt = this.now() + st.flushWaitMs;
+        } else { st.flushAt = undefined; st.flushWaitMs = undefined; }
+      });
     return st.flushing;
   }
 
-  private async maybeAlert(p: Platform, st: State, now: number, conn: Partial<Record<Platform, boolean>>): Promise<void> {
-    if (!this.o.alertAfterMs || st.toldIn || st.downSince === undefined || now - st.downSince < this.o.alertAfterMs) return;
+  private async maybeAlert(p: Platform, out: Outage, now: number, conn: Partial<Record<Platform, boolean>>): Promise<void> {
+    if (!this.o.alertAfterMs || out.toldIn || out.alerting || out.gaveUp || now - out.since < this.o.alertAfterMs || (out.retryAt ?? 0) > now) return;
     const via = (Object.keys(conn) as Platform[]).filter((q) => q !== p && conn[q]).map((q) => this.o.ownerChat(q)).find((k) => k);
     if (!via) {
-      if (!st.noneLogged) this.log(`${p}: not connected for ${spanText(now - st.downSince)}; no other connected platform has a direct chat with an owner to tell`);
-      st.noneLogged = true;
+      if (!out.noneLogged) this.log(`${p}: not connected for ${spanText(now - out.since)}; no other connected platform has a direct chat with an owner to tell`);
+      out.noneLogged = true;
       return;
     }
-    st.toldIn = via; // set before the send: a slow send must not let the next tick send it again
-    try {
-      await this.o.tell(via, downLine(p, now - st.downSince, this.o.owed(p)));
-      this.log(`${p}: owner told it is down key=${via}`);
-    } catch (e) {
-      st.toldIn = undefined; // tried again at the next tick
-      this.log(`${p}: down line failed key=${via} ${(e as Error).message}`);
-    }
+    out.alerting = (async () => {
+      try {
+        await this.o.tell(via, downLine(p, now - out.since, this.o.owed(p)));
+        out.toldIn = via;
+        // The outage may be over by now (cameUp took it): its clock is gone from the file then.
+        if (this.states.get(p)?.outage === out) this.save();
+        this.log(`${p}: owner told it is down key=${via}`);
+      } catch (e) {
+        if (finalSendError(e)) { out.gaveUp = true; this.log(`${p}: down line refused key=${via} ${(e as Error).message}; not tried again this outage`); return; }
+        out.waitMs = Math.min(Math.max((out.waitMs ?? 0) * 2, RETRY_MS), RETRY_MAX_MS);
+        out.retryAt = this.now() + out.waitMs;
+        this.log(`${p}: down line failed key=${via} ${(e as Error).message}; again in ${spanText(out.waitMs)}`);
+      } finally { out.alerting = undefined; }
+    })();
+    await out.alerting;
   }
 }

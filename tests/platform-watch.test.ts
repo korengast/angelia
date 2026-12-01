@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,22 +17,23 @@ const FAKE = join(here, 'fake-claude.mjs');
 const MIN = 60_000;
 
 /** A watch over fakes: a clock, which platforms are up, and what it told whom. */
-function fakeWatch(o: { alertAfterMs?: number; owed?: number; ownerOn?: Platform[] } = {}) {
-  let now = 0, sent = 0, owed = o.owed ?? 0;
+function fakeWatch(o: { alertAfterMs?: number; owed?: number; ownerOn?: Platform[]; statePath?: string; start?: number; tell?: (key: string, text: string) => Promise<void> } = {}) {
+  let now = o.start ?? 0, sent = 0, owed = o.owed ?? 0, stuck = 0;
   const up: Partial<Record<Platform, boolean>> = { whatsapp: true, telegram: true };
   const told: { key: string; text: string }[] = [], log: string[] = [], flushed: Platform[] = [];
   const w = new PlatformWatch({
     connected: () => ({ ...up }),
-    flush: async (p) => { flushed.push(p); const n = owed; sent += n; owed = 0; return n; },
-    owed: () => owed,
+    flush: async (p) => { flushed.push(p); const n = p === 'whatsapp' ? owed - stuck : 0; sent += n; owed -= n; return n; },
+    owed: (p) => (p === 'whatsapp' ? owed : 0),
     sentCount: () => sent,
     ownerChat: (p) => ((o.ownerOn ?? ['telegram', 'whatsapp']).includes(p) ? `${p}:owner` : undefined),
-    tell: async (key, text) => { told.push({ key, text }); },
+    tell: o.tell ?? (async (key, text) => { told.push({ key, text }); }),
     alertAfterMs: o.alertAfterMs ?? 10 * MIN,
+    ...(o.statePath ? { statePath: o.statePath } : {}),
     now: () => now,
     log: (l) => log.push(l),
   });
-  return { w, up, told, log, flushed, at: (ms: number) => { now = ms; }, setOwed: (n: number) => { owed = n; } };
+  return { w, up, told, log, flushed, at: (ms: number) => { now = ms; }, setOwed: (n: number) => { owed = n; }, setStuck: (n: number) => { stuck = n; }, sent: () => sent };
 }
 
 test('spans read as hours and minutes', () => {
@@ -173,4 +174,121 @@ test('end to end: WhatsApp down, the answer kept, the owner told on Telegram, th
   wa.up = false; now = 71 * MIN; await w.tick();
   wa.up = true; now = 72 * MIN; await w.tick();
   assert.equal(wa.sent.length, 1);
+});
+
+test('kept answers left while the platform stays up are tried again on later ticks, the wait doubling', async () => {
+  const f = fakeWatch();
+  await f.w.tick();
+  f.setOwed(2); f.setStuck(2); // a send that fails with the platform connected
+  f.at(1_000); await f.w.tick();
+  assert.equal(f.flushed.length, 1);
+  f.at(30_000); await f.w.tick();
+  assert.equal(f.flushed.length, 1, 'a minute first');
+  f.at(61_000); await f.w.tick();
+  assert.equal(f.flushed.length, 2);
+  f.at(61_000 + 90_000); await f.w.tick();
+  assert.equal(f.flushed.length, 2, 'then two minutes');
+  f.setStuck(0);
+  f.at(61_000 + 120_000); await f.w.tick();
+  assert.equal(f.flushed.length, 3);
+  assert.equal(f.sent(), 2);
+  f.at(61_000 + 125_000); await f.w.tick();
+  assert.equal(f.flushed.length, 3, 'nothing left: no more rounds');
+});
+
+test('a restart during an outage keeps its clock: no second alert, and the back line counts the whole outage', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'angelia-watch-')), 'kept', 'platforms.json');
+  const a = fakeWatch({ statePath: path });
+  await a.w.tick();
+  a.up.whatsapp = false;
+  a.at(1 * MIN); await a.w.tick();
+  a.at(12 * MIN); await a.w.tick();
+  assert.equal(a.told.length, 1);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { whatsapp: { since: 1 * MIN, toldIn: 'telegram:owner' } });
+  // The daemon restarts (the dead-socket exit) with WhatsApp still down.
+  const b = fakeWatch({ statePath: path, start: 30 * MIN });
+  b.up.whatsapp = false;
+  b.at(30 * MIN); await b.w.tick();
+  b.at(60 * MIN); await b.w.tick();
+  assert.deepEqual(b.told, [], 'told before the restart already');
+  b.setOwed(1);
+  b.up.whatsapp = true;
+  b.at(181 * MIN); await b.w.tick();
+  assert.deepEqual(b.told, [{ key: 'telegram:owner', text: 'WhatsApp is back after 3 h. 1 kept answer sent.' }]);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {}, 'the clock is cleared');
+  // A restart in an outage nobody was told of yet: the clock still counts from its start.
+  const c = fakeWatch({ statePath: path, start: 200 * MIN });
+  c.up.whatsapp = false;
+  c.at(200 * MIN); await c.w.tick();
+  const d = fakeWatch({ statePath: path, start: 205 * MIN });
+  d.up.whatsapp = false;
+  d.at(205 * MIN); await d.w.tick();
+  assert.deepEqual(d.told, []);
+  d.at(210 * MIN); await d.w.tick();
+  assert.match(d.told[0].text, /^WhatsApp has not been connected for 10 min\./);
+});
+
+test('a down line refused for good is not tried again; one that failed for a moment backs off', async () => {
+  let calls = 0;
+  const refused = fakeWatch({ tell: async () => { calls++; throw Object.assign(new Error('Forbidden: bot was blocked by the user'), { error_code: 403 }); } });
+  refused.up.whatsapp = false;
+  await refused.w.tick();
+  for (let m = 11; m < 120; m++) { refused.at(m * MIN); await refused.w.tick(); }
+  assert.equal(calls, 1);
+  calls = 0;
+  const flaky = fakeWatch({ tell: async () => { calls++; throw new Error('telegram: network down'); } });
+  flaky.up.whatsapp = false;
+  await flaky.w.tick();
+  for (let s = 600; s < 600 + 7 * 60; s += 15) { flaky.at(s * 1000); await flaky.w.tick(); }
+  assert.equal(calls, 3, 'at 10, 11 and 13 min (the next at 17): not every 15 s');
+});
+
+test('a back line goes only when the down line went out, and waits for one still on its way', async () => {
+  // Never delivered: no back line.
+  const failing = fakeWatch({ tell: async () => { throw new Error('telegram: network down'); } });
+  failing.up.whatsapp = false;
+  await failing.w.tick();
+  failing.at(11 * MIN); await failing.w.tick();
+  failing.up.whatsapp = true;
+  failing.at(20 * MIN); await failing.w.tick();
+  // A slow down line: WhatsApp comes back while it is on its way; the back line comes after it.
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const slow = fakeWatch({ tell: async (_k, text) => { if (text.includes('has not been')) await gate; order.push(text.split(' ').slice(1, 3).join(' ')); } });
+  slow.up.whatsapp = false;
+  await slow.w.tick();
+  slow.at(11 * MIN);
+  const alerting = slow.w.tick();
+  slow.up.whatsapp = true;
+  slow.at(12 * MIN);
+  const back = slow.w.tick();
+  release();
+  await Promise.all([alerting, back]);
+  assert.deepEqual(order, ['has not', 'is back']);
+});
+
+test('an outage that starts while the last one\'s answers are still going out does not change the last one\'s count', async () => {
+  let sent = 0, owed = 3, now = 0;
+  const up: Partial<Record<Platform, boolean>> = { whatsapp: false, telegram: true };
+  const told: string[] = [];
+  let w!: PlatformWatch;
+  w = new PlatformWatch({
+    connected: () => ({ ...up }),
+    flush: async () => {
+      sent += 2; owed -= 2;
+      // WhatsApp drops again in the middle of the round, and a tick sees it.
+      up.whatsapp = false; now = 61 * MIN; await w.tick();
+      sent += 1; owed -= 1;
+      return 3;
+    },
+    owed: (p) => (p === 'whatsapp' ? owed : 0), sentCount: () => sent, ownerChat: (p) => `${p}:owner`,
+    tell: async (_k, text) => { told.push(text); }, alertAfterMs: 10 * MIN, now: () => now,
+  });
+  await w.tick();
+  now = 11 * MIN; await w.tick();
+  up.whatsapp = true; now = 60 * MIN;
+  await w.tick();
+  assert.equal(told.at(-1), 'WhatsApp is back after 1 h. 3 kept answers sent.');
 });
