@@ -311,7 +311,7 @@ the other platform, once, and again when it is back with how many kept answers w
 platform set up, or no owner DM routed on the other one, the log says `no other connected platform has a
 direct chat with an owner to tell` once per outage: route your own DM on the second platform to be told.
 `late answers held key=...` means the platform refused that chat for good (it is gone, or the bot was
-blocked): its answers wait for the chat's next message or their 24 hours. The outage start is kept in
+blocked): its answers wait for the chat's next message, the platform's next connect, or their 24 hours. The outage start is kept in
 `kept/platforms.json`, so a restart in the middle of an outage keeps its clock.
 
 **A restart while a tmux turn runs.** The shutdown writes the turn to `adopt-turns.json` in the state
