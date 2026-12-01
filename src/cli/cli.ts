@@ -209,6 +209,11 @@ try {
       await updateCommand(rest);
       break;
     }
+    case 'watchdog': {
+      const { watchdogCommand } = await import('../daemon/watchdog-cli.js');
+      await watchdogCommand();
+      break;
+    }
     case 'health': {
       const { healthCommand } = await import('../daemon/health.js');
       await healthCommand(rest);

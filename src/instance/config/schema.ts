@@ -246,6 +246,10 @@ export const Config = z.object({
       /** Messages two profiles' chats may send each other in a row (`angelia send`, `turn` and `ask`
        *  between them, both ways) with no person writing in either chat. Past it they are refused, and
        *  the chat whose agent sent is told once, until a person writes there or in the other chat. 0: no limit. */
+      /** The daemon not running this long (the service installed and loaded): the watchdog that
+       *  `angelia service install` sets up tells the owner once, by Telegram when the table has a direct
+       *  chat with an owner there, else on the Mac's screen, and again when it runs. 0: never. */
+      daemon_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
       peer_in_a_row: z.number().int().nonnegative().max(1000).default(5),
       api_retry_minutes: z.array(z.number().positive().max(1440)).max(5).default([1, 5, 15]),
       /** Capabilities every profile gets, unless it lists them under except. */
