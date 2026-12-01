@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WOKEN_LINE } from '../src/core/deliver/text.js';
+import { NO_ANSWER_LINE, WOKEN_LINE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
 // The fresh review of 0.4.18 (ADR 0018): each finding, as a test. Own state dir and socket before the
@@ -110,12 +110,13 @@ describe('review of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
     assert.ok(lstatSync(file).isSymbolicLink());
   });
 
-  test('L1: a woken turn found as the chat\'s next turn is typed: its line comes after that turn, unless the agent posted', { timeout: 18_000 }, async (t) => {
+  test('L1: a woken turn found as the chat\'s next turn is typed: its line comes after that turn only when the turn gave no answer and the agent did not post', { timeout: 18_000 }, async (t) => {
     for (const posted of [false, true]) {
       const c = await stubChat(); t.after(() => c.o.shutdown());
       c.onEnter((n, p) => {
         if (n === 1) { p.rows(p.prompt(), ...ROW.background('toolu_1'), ROW.text('Started.')); p.stop('Started.'); }
-        if (n === 2) { p.rows(p.prompt(), ROW.text('Second.')); p.stop('Second.'); }
+        // The next turn gives no answer (recheck 2 L4: an answer after the woken turn makes its line noise).
+        if (n === 2) p.rows(p.prompt());
       });
       await c.say('start the build');
       const p = c.pane();
@@ -125,7 +126,9 @@ describe('review of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
       if (posted) await c.o.notify(c.key, 'The build is done.', undefined, { mentions: true, source: null, byChat: true });
       await c.say('and now?');
       await wait(200);
-      assert.deepEqual(c.sent, posted ? ['Started.', 'The build is done.', 'Second.'] : ['Started.', 'Second.', WOKEN_LINE]);
+      await until(() => c.sent.length === 3);
+      await wait(200);
+      assert.deepEqual(c.sent, posted ? ['Started.', 'The build is done.', NO_ANSWER_LINE] : ['Started.', NO_ANSWER_LINE, WOKEN_LINE]);
     }
   });
 

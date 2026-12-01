@@ -508,7 +508,7 @@ export const START_EXIT = 'the agent exited while starting';
  * prompt an owner may replace: it is how delivery works here. In the launch fingerprint, as the self
  * prompt is: an idle pane launched before it is started again (with --resume) at its next message.
  */
-export const TUI_WOKEN_NOTE = `Delivery in this tmux session. Your answer to a chat message reaches the chat by itself: do not also post it. That holds when a background task's end or a teammate's message arrives while you are still answering that message: it is part of that answer, not a turn that started by itself. A turn that starts by itself (after your answer ended, a background task, subagent or teammate you started ends or reports, or a prompt you scheduled fires) is never delivered: post its result yourself, once, with \`angelia send "$ANGELIA_SESSION_KEY" "<result>"\` (this session's own chat, the one whose message started the work), then answer [SILENT]. Answer [SILENT] alone when there is nothing to tell. If you post nothing, the chat only hears that an answer waits in the session.`;
+export const TUI_WOKEN_NOTE = `Delivery in this tmux session. Your answer to a chat message reaches the chat by itself: do not also post it. A chat message is one whose first line is Angelia's envelope, such as "[whatsapp group ...]" or "[telegram dm ...]". A task's end or a teammate's message that arrives while you still answer such a message is part of that answer. A turn that starts by itself after your answer ended (a background task, subagent or teammate ends or reports, or a scheduled prompt fires) is never delivered. Post its result with \`angelia send "$ANGELIA_SESSION_KEY" "<result>"\`, once, then answer [SILENT], only when a chat message (with that envelope) started that work. Work started by a prompt with no envelope (typed in the Claude app or the pane), by the desk app, or by a scheduled prompt the owner made is the owner's: never post it to the chat; answer in the session. When unsure who started it, do not post. Answer [SILENT] alone when there is nothing to tell.`;
 
 /** The system prompt a tmux pane launches with: the self prompt, then TUI_WOKEN_NOTE. */
 export function tuiSystem(self: string | undefined): string {
@@ -745,6 +745,12 @@ export class TuiBrain extends EventEmitter implements Brain {
   /** How many of the events readTranscript returned last came before the turn read now was proven the
    *  chat's (proofWhy, judged at each row): the reader drops them. */
   private provenFrom = 0;
+  /** Per event readTranscript returned last: `ok` read while the turn was proven the chat's, `not` read
+   *  while it was not, `after` read after the chat's proven turn ended (turnClosed). */
+  private eventProof: ('ok' | 'not' | 'after')[] = [];
+  /** The chat's proven turn ended: a row nobody typed began a new turn after it closed (a woken turn, a
+   *  scheduled prompt). What was read before stands as that turn's; nothing after is its. */
+  private turnClosed = false;
   /** How the row noteStart read last begins a turn: after a closed one, or one cut with no row that says
    *  so (the turn before was open, nothing owed); undefined: it begins none. notePrompt reads it. */
   private rowStart: 'closed' | 'cut' | undefined;
@@ -914,7 +920,9 @@ export class TuiBrain extends EventEmitter implements Brain {
       // A transcript that is there but cannot be read says nothing of them: the pane is kept then too. One
       // that is not there yet (nothing ran in the session) has none.
       const read = existsSync(this.transcript) ? openTasksInTranscript(this.transcript) : 0;
-      const open = Math.max(this.openTasks.size, read ?? 0);
+      // Only tasks started within TEAMMATE_MAX_MS count, as openTaskCount counts them.
+      const live = [...this.openTasks.values()].filter((at) => Date.now() - at < TEAMMATE_MAX_MS).length;
+      const open = Math.max(live, read ?? 0);
       if (read === null || open > 0) { this.emit('log', `tmux: the pane's launch is out of date, but ${read === null ? 'its transcript cannot be read to tell whether' : `${open}`} background task(s) still run in it; not launched again pane=${this.name}`); return null; }
       await this.tm(['kill-session', '-t', exact(this.name)]);
       this.up = false;
@@ -1309,7 +1317,7 @@ export class TuiBrain extends EventEmitter implements Brain {
       this.mergedKeys = []; this.adoptForm = ''; this.adoptKept.clear();
       this.openCalls.clear();
       // What proves the turn's rows the chat's starts again with its own prompt row (notePrompt, ADR 0018).
-      this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.cmdKey = ''; this.pendingCmd = undefined; this.ownRowSeen = false;
+      this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.cmdKey = ''; this.pendingCmd = undefined; this.ownRowSeen = false; this.turnClosed = false;
       const form = promptForm(cleanText(text));
       this.liveForm = !o.peer && form.length >= KEPT_MIN_CHARS && form.length <= TURN_FORM_MAX ? form : '';
       this.cmdName = commandName(text);
@@ -1689,7 +1697,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.mergedKeys = []; this.adoptForm = ''; this.adoptKept.clear();
     this.liveForm = ''; this.cmdName = ''; this.cmdKey = '';
     // Its prompt row is read past (skipToPrompt), which says it is one of these messages.
-    this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.pendingCmd = undefined;
+    this.lastPrompt = undefined; this.othersJoined = false; this.cutSeen = false; this.pendingCmd = undefined; this.turnClosed = false;
     this.typedKey = this.tieKey = f.keys[0];
     this.typedBy = 'follow';
     this.typedForm = '';
@@ -1861,13 +1869,15 @@ export class TuiBrain extends EventEmitter implements Brain {
     // The chat's own task ids the last daemon left, before the rows are read: a task's end among them
     // (written in the restart gap) is the chat's.
     this.applyRestoredWork('ids');
+    // An adopted turn is the chat's turn: what it starts while it is proven, in the restart gap too, is the
+    // chat's work (noteBackground holds that to the proof at each row).
+    if (o.adopted) this.recording = true;
     this.readTranscript();
     this.from = this.at;
     this.applyRestoredWork();
-    // An adopted turn is the chat's turn from here on: what it starts while it is proven is the chat's
-    // work (noteBackground holds that to the proof at each row).
-    if (o.adopted) this.recording = true;
     this.ownRowSeen = !this.proofWhy();
+    // What the rows read now say of a turn before this one is no end of this one.
+    this.turnClosed = false;
     // The hook relays from now on, before the reader's first poll: after a restart a hook that waits for
     // a fresh heartbeat must not wait on the chat's platform opening.
     this.startBeat(gen);
@@ -1950,7 +1960,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     // and nobody else typed into it and no row nobody typed joined it that is not the chat's own work.
     // A turn read in the background is read for nobody.
     // Its slash command's row (not the text typed) is its own from the turn's first prompt row on (cmdKey).
-    const unproven = (): string => (background ? '' : this.proofWhy());
+    // A chat turn that ended before a row nobody typed began the next: proven as it stood then.
+    const unproven = (): string => (background || this.turnClosed ? '' : this.proofWhy());
     let heldSaid = false;
     const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${adopted ? ADOPT_HELD_LINE : HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
     // A key the net of keptOnMiss proved this turn's (its prompt starts or ends with the message typed).
@@ -1978,20 +1989,28 @@ export class TuiBrain extends EventEmitter implements Brain {
         const lines: string[] = [];
         // Events read while the turn was not proven the chat's (before the row that proves it) are no
         // words of the chat's turn (ADR 0018; the rest of the poll is judged below as a whole).
-        const notYet = background ? 0 : this.provenFrom;
-        if (notYet) hold(this.proofWhy() || 'text written before the turn\'s own prompt row');
-        for (const ev of rows.slice(notYet)) {
-          if (ev.kind === 'api-error') { if (pending) lines.push(pending); pending = null; apiFailed = ev.text; continue; }
+        // Each event as the proof stood at its row (readTranscript): one read while the turn was not proven
+        // the chat's is none of its words, but ends the text before it (a progress line, as any row after
+        // text does); one read after the chat's turn ended belongs to the next turn and changes nothing.
+        const proofs = this.eventProof;
+        let dropped = false;
+        rows.forEach((ev, k) => {
+          const st = background ? 'ok' : proofs[k] ?? 'ok';
+          if (st === 'after') return;
+          if (st === 'not') { dropped = true; if (pending) lines.push(pending); pending = null; return; }
+          if (ev.kind === 'api-error') { if (pending) lines.push(pending); pending = null; apiFailed = ev.text; return; }
           apiFailed = null; // the turn went on after it
           if (ev.kind === 'text') { if (pending) lines.push(pending); pending = ev.text; }
           else if (pending) { lines.push(pending); pending = null; }
-        }
+        });
         // The marker's words are never a progress line too: its own turn's answer carries them, or the
         // reader between turns gives them as another turn's (a follower, a task's end), so a line read in
         // the same poll as that marker would go out twice (midturn final2).
-        // An adopted turn not proven the chat's: none of its words is a progress line, nor its answer.
+        // A turn not proven the chat's now: its proven words before stay progress lines; its last text,
+        // which may answer what marked it, is not its answer.
         const notOurs = unproven();
-        if (notOurs) { if (lines.length || pending !== null) hold(notOurs); lines.length = 0; pending = null; }
+        if (dropped) hold(notOurs || 'text read while the turn was not proven the chat\'s');
+        if (notOurs) { if (pending !== null) { hold(notOurs); lines.push(pending); } pending = null; }
         const mk = background || !lines.length ? null : this.readMarker();
         const marked = mk?.at && mk.at >= sentAt ? String(mk.text ?? '') : '';
         for (const line of lines) if (!marked || !sameAnswer(marked, line)) yield { kind: 'progress', text: line };
@@ -2050,6 +2069,18 @@ export class TuiBrain extends EventEmitter implements Brain {
               this.emit('log', `${KEY_MISS_LINE} prompts=1 chars=${text.length} ${keys} pane=${this.name}`);
               continue;
             }
+          }
+          // The chat's turn ended before a turn nobody typed began, and that turn's marker (not keyed as the
+          // chat's) is here: this turn's own Stop never came, or came and was written over. It ends with
+          // what it said last, as the quiet path would end it.
+          if (m?.at && m.at >= sentAt && this.turnClosed && !(typeof m.prompt_key === 'string' && this.chatTyped(m.prompt_key))) {
+            rmSync(this.markerPath, { force: true });
+            const answer = pending ?? '';
+            over();
+            if (!background) this.closeAbsorbed(sentAt, readTo);
+            ended('the next turn, one nobody typed, began after it', answer);
+            yield { kind: 'result', text: answer, isError: false };
+            return;
           }
           // No prompt row of this turn's own read yet, and a marker not keyed as one of the chat's: the end
           // of a turn that began before ours (another session's message, a turn the hook cannot place).
@@ -2240,6 +2271,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   private readTranscript(): TranscriptEvent[] {
     // Of this read only: a read that finds nothing new drops nothing (watch).
     this.provenFrom = 0;
+    this.eventProof = [];
     let fd: number;
     try { fd = openSync(this.transcript, 'r'); } catch { return []; }
     try {
@@ -2265,7 +2297,12 @@ export class TuiBrain extends EventEmitter implements Brain {
         // ADR 0018: what proves the turn is judged at each row, so text written before the row that
         // proves it (a turn that began before Angelia's Enter, read in the same poll) is never this turn's.
         const ev = transcriptEvents(line);
-        if (ev.length) { events.push(...ev); if (this.proofWhy()) this.provenFrom = events.length; }
+        if (ev.length) {
+          events.push(...ev);
+          const st = this.turnClosed ? 'after' : this.proofWhy() ? 'not' : 'ok';
+          for (let k = 0; k < ev.length; k++) this.eventProof.push(st);
+          if (st === 'not') this.provenFrom = events.length;
+        }
         start = end + 1;
       }
       this.rows = turnRows(rows, this.rows);
@@ -2429,7 +2466,15 @@ export class TuiBrain extends EventEmitter implements Brain {
     const kindOf = (o: { kind?: unknown } | undefined): string | undefined => typeof o?.kind === 'string' ? o.kind : undefined;
     // ADR 0018: what proves the turn only moves toward held. A row nobody typed that starts or joins it
     // marks it (othersJoined) for good: only a turn that starts with the chat's own prompt row is the chat's.
-    if (row.type === 'system') { if (row.subtype === 'scheduled_task_fire') { this.settleCmd(); this.lastPrompt = NOT_PROVEN; this.othersJoined = true; } return; }
+    if (row.type === 'system') {
+      if (row.subtype === 'scheduled_task_fire') {
+        this.settleCmd();
+        // A scheduled prompt after the chat's turn closed begins a turn of its own: the chat's ends there.
+        const closed = this.startState === 'none' || this.startState === 'said' || this.startState === 'error';
+        this.notChat(closed);
+      }
+      return;
+    }
     if (row.type === 'attachment') {
       if (row.attachment?.type === 'queued_command') this.settleCmd();
       const a = row.attachment;
@@ -2444,7 +2489,9 @@ export class TuiBrain extends EventEmitter implements Brain {
         if (!this.ownTaskEnd(text)) this.othersJoined = true;
         return;
       }
-      if ((said && said !== 'human') || (!said && (a.rowSource ?? row.rowSource) === 'recorded')) { this.lastPrompt = NOT_PROVEN; this.othersJoined = true; return; }
+      // A message of the chat's own open teammate, queued into the turn: the turn goes on (as a task's end).
+      if (!said && (a.rowSource ?? row.rowSource) === 'recorded' && this.lastPrompt !== undefined && this.lastPrompt !== NOT_PROVEN && this.ownTeammateMessage(text)) return;
+      if ((said && said !== 'human') || (!said && (a.rowSource ?? row.rowSource) === 'recorded')) { this.notChat(false); return; }
       // Queued into a turn whose own prompt row was not read: a turn that began before Angelia's Enter
       // (someone typed in the app, or Claude Code woke by itself) took the chat's message into it. Not
       // the chat's turn, whatever was queued.
@@ -2461,7 +2508,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     const said = kindOf(row.origin);
     const queued = QUEUED_TAG.test(text);
     if (row.isMeta === true && !queued && !(said && said !== 'human')) { if (this.pendingCmd && !LOCAL_ROW_RE.test(text)) this.pendingCmd.made = true; return; }
-    if (text.trimStart().startsWith('[Request interrupted by user')) { this.settleCmd(); this.lastPrompt = NOT_PROVEN; this.othersJoined = true; this.cutSeen = true; return; }
+    if (text.trimStart().startsWith('[Request interrupted by user')) { this.settleCmd(); this.notChat(false); this.cutSeen = true; return; }
     if (blocks.some((b) => b?.type === 'tool_result')) return;
     if (LOCAL_ROW_RE.test(text)) { if (this.pendingCmd) this.pendingCmd.local = true; return; }
     // A hook that sent the answer back (no origin): the same turn goes on. A person who types those words typed them.
@@ -2471,8 +2518,12 @@ export class TuiBrain extends EventEmitter implements Brain {
     // The end of the chat's own task as a row of its own, inside the turn (not one that starts a turn
     // after a closed one, which is a turn Claude Code started by itself): the turn goes on, as with
     // the queued form above.
-    if (said === 'task-notification' && queued && this.rowStart !== 'closed' && this.lastPrompt !== undefined && this.ownTaskEnd(text)) return;
-    if (said !== 'human' && (said || queued || WRAPPED_TAG.test(text) || row.rowSource === 'recorded')) { this.lastPrompt = NOT_PROVEN; this.othersJoined = true; return; }
+    const inTurn = this.rowStart !== 'closed' && this.lastPrompt !== undefined && this.lastPrompt !== NOT_PROVEN;
+    if (said === 'task-notification' && queued && inTurn && this.ownTaskEnd(text)) return;
+    // A message of the chat's own open teammate inside its turn (no origin, `rowSource: recorded`): the
+    // turn goes on. One after the turn closed starts a turn of its own (judgeIdle).
+    if (!said && row.rowSource === 'recorded' && inTurn && this.ownTeammateMessage(text)) return;
+    if (said !== 'human' && (said || queued || WRAPPED_TAG.test(text) || row.rowSource === 'recorded')) { this.notChat(this.rowStart === 'closed'); return; }
     const key = promptKey(text);
     // A slash command typed into the turn that runs (a prompt of the turn read already), not the chat's:
     // held open until it shows whether the model got a prompt of it (settleCmd).
@@ -2480,7 +2531,11 @@ export class TuiBrain extends EventEmitter implements Brain {
       ? { lastPrompt: this.lastPrompt, othersJoined: this.othersJoined, local: false, made: false } : undefined;
     // The turn's first prompt row, when the turn typed a slash command and this is that command's row:
     // its own (Claude Code writes the command, not the text typed).
-    if (this.cmdName && this.lastPrompt === undefined && commandName(text, true) === this.cmdName) this.cmdKey = key;
+    // Claude Code may write it under another name (a plugin's skill): the turn's first command row, written
+    // from its Enter on, is its own all the same, as ofThisTurn takes it.
+    const at0 = Date.parse(String(row.timestamp ?? ''));
+    if (this.cmdName && this.lastPrompt === undefined && (commandName(text, true) === this.cmdName
+      || (COMMAND_ROW_RE.test(text) && this.turnSentAt !== undefined && !Number.isNaN(at0) && at0 >= this.turnSentAt - 1000))) this.cmdKey = key;
     const lastBefore = this.lastPrompt;
     this.lastPrompt = key;
     // The net of keptOnMiss: the prompt starts or ends with the message typed (by this daemon, or by the
@@ -2505,6 +2560,24 @@ export class TuiBrain extends EventEmitter implements Brain {
     // The first prompt row Angelia's own turn reads (its Enter put it there) starts that turn.
     else if (lastBefore === undefined) this.ownRowSeen = true;
     this.pendingCmd = into;
+  }
+
+  /** A row nobody typed started or joined the turn: held for good. `closes`: it began a turn of its own
+   *  after the turn closed; when the chat's proven turn is what closed, that turn ends here as it stood
+   *  (turnClosed), and nothing after is its. */
+  private notChat(closes: boolean): void {
+    if (closes && this.ownRowSeen && !this.turnClosed && !this.proofWhy()) this.turnClosed = true;
+    this.lastPrompt = NOT_PROVEN;
+    this.othersJoined = true;
+  }
+
+  /** A teammate's message names only the chat's own open teammates (workOf, a peer's included for
+   *  delivery). */
+  private ownTeammateMessage(text: string): boolean {
+    if (!/^\s*Another Claude session sent a message:\s*<teammate-message\b/.test(text)) return false;
+    const names = [...text.matchAll(/<teammate-message\b[^>]*\bteammate_id="([A-Za-z0-9_.-]{1,64}(?:@[^"\s]{0,128})?)"/g)].map((m) => m[1]);
+    const opens = (text.match(/<teammate-message\b/g) ?? []).length;
+    return names.length > 0 && names.length === opens && this.workOf({ origin: 'notification', teammates: names }) !== 'none';
   }
 
   /** The end of a task (a row of Claude Code's) names only the chat's own work, a peer's included
@@ -2603,6 +2676,10 @@ export class TuiBrain extends EventEmitter implements Brain {
     const lateOwn = !!q && m.at >= q.sentAt && m.prompts === 1 && typeof m.prompt_at === 'number' && m.prompt_at >= q.sentAt - 1000 && m.prompt_at <= q.endedAt
       && (m.prompt_key === q.key || (!!q.cmd && m.prompt_key === q.cmd));
     const follower = lateOwn ? null : this.followerOf(m);
+    // Every prompt the hook lists is one of those messages, or all of them joined (L7).
+    const listedKeys = follower ? promptKeysOf(originOf(m) ?? { origin: '' }) : [];
+    const followerKeys = follower ? new Set([...follower.map((a) => a.key), promptKey(follower.map((a) => a.text).join('\n\n'))]) : new Set<string>();
+    const foreign = !!follower && !(listedKeys.length > 0 && listedKeys.every((k) => followerKeys.has(k)));
     if (follower) {
       {
         ours();
@@ -2614,6 +2691,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         // It runs only after the turn it was typed into: a turn closed on the quiet path is over too.
         if (!inTurn && this.quietEnd && m.at! >= this.quietEnd.sentAt) this.quietEnd = undefined;
         this.lastUsedAt = Date.now();
+        if (foreign) return no('a message typed into the last turn, but the hook lists a prompt that is none of the chat\'s messages');
         // ADR 0018: and nothing nobody typed joined it but the chat's own work.
         if (!this.joinsProven(m)) return no('a message typed into the last turn, but a row nobody typed joined it that is not the chat\'s own work');
         if (failedRow) return no('a message typed into the last turn, and an API error of the CLI');
@@ -2634,8 +2712,12 @@ export class TuiBrain extends EventEmitter implements Brain {
       // and the last typed prompt it keys is one of them.
       // A message taken late into that turn (turn(): found queued after the turn closed) is one of them too.
       const taken = [...new Set([...late.taken, ...this.absorbed.filter((a) => a.turn === late.sentAt).map((a) => a.key)])];
-      const own = ((m.prompt_key === late.key || (!!late.cmd && m.prompt_key === late.cmd)) && m.prompts === 1)
-        || (taken.length > 0 && m.prompts === 1 + taken.length && typeof m.prompt_key === 'string' && taken.includes(m.prompt_key));
+      // And every prompt the hook lists is one of those (L7): the last key alone could hide one before it.
+      const allowed = new Set([late.key, ...(late.cmd ? [late.cmd] : []), ...taken]);
+      const listed = promptKeysOf(originOf(m) ?? { origin: '' });
+      const own = (((m.prompt_key === late.key || (!!late.cmd && m.prompt_key === late.cmd)) && m.prompts === 1)
+        || (taken.length > 0 && m.prompts === 1 + taken.length && typeof m.prompt_key === 'string' && taken.includes(m.prompt_key)))
+        && listed.length > 0 && listed.every((k) => allowed.has(k));
       if (m.origin !== 'notification' && typedAt !== undefined && typedAt >= late.sentAt - 1000 && typedAt <= late.endedAt && !own) {
         return no('late, but the prompt the hook read is not the one Angelia typed');
       }
@@ -2655,7 +2737,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         if (text === SILENT) return no('late, and [SILENT]');
         // The same words, or the lines before them too, which went out as progress lines.
         if (sameAnswer(text, late.said)) return no('late, and the chat has it as the turn\'s answer');
-        return { answer: 'late', text };
+        return { answer: 'late', text, ...(late.said ? {} : { afterNoAnswer: true }) };
       }
     }
     if (m.origin !== 'notification') {

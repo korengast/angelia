@@ -558,6 +558,21 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(two.sent, ['Started the build.', 'The build ended.', 'Yes: all green.']);
   });
 
+  // Recheck 2 (M2): the adopted turn starts a background task in the restart gap; its end joins that turn.
+  for (const marker of [true, false]) {
+    test(`R1${marker ? 'm' : ''}: a task the adopted turn started in the restart gap is the chat's: its end joining the turn is delivered`, { timeout: 60_000 }, async (t) => {
+      const { one, two } = await across(); t.after(() => two.o.shutdown());
+      one.pane().rows(ROW.result('t1'), ...ROW.background('toolu_gap'), ROW.call('t2'));
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      assert.ok(two.brain().ours.has('toolu_gap'));
+      p.rows(ROW.result('t2'), taskEnd('toolu_gap'), ROW.text('The build ended.'), ROW.call('t3')); await wait(1500);
+      p.rows(ROW.result('t3'), ROW.text('All green.')); p.show('idle');
+      if (marker) p.stop('All green.');
+      await until(() => two.sent.includes('All green.'), 40_000);
+      assert.deepEqual(two.sent, ['The build ended.', 'All green.']);
+    });
+  }
+
   test('X6 control, no restart: the owner runs /cost in a chat turn: its answer is delivered as before', { timeout: 60_000 }, async (t) => {
     const one = await stubChat(); t.after(() => one.o.shutdown());
     one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });

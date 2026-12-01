@@ -149,19 +149,23 @@ chat told; at half of it the chat hears that it may be stuck. The clock skips ti
 slept (a gap between two looks of the clock), and a Claude Code tool call still open (a long build) counts as work, up to defaults.open_tool_hold_minutes (180) for one
 call. tmux turns are not stopped.
 
-What reaches the chat is the answer to a message, and what you post with \`angelia send\`. On a tmux
-profile (tui: true) a turn that starts by itself is never delivered: when a background task, a subagent
-or a teammate you started ends or reports and Claude Code wakes you, or a prompt you scheduled fires,
-your answer stays in the session. Post the result yourself, once, with
+What reaches the chat is the answer to a message, and what you post with \`angelia send\`. A chat
+message is one whose first line is Angelia's envelope ("[whatsapp group ...]", "[telegram dm ...]" and so
+on). On a tmux profile (tui: true) a turn that starts by itself is never delivered: when a background
+task, a subagent or a teammate ends or reports after your answer ended and Claude Code wakes you, or a
+scheduled prompt fires, your answer stays in the session. Post the result yourself, once, with
   angelia send "$ANGELIA_SESSION_KEY" "<result>"
-(the pane's own chat, the one whose turn started the work), then answer [SILENT]. Answer [SILENT] alone
-when there is nothing to tell. Never post the answer to a chat message: it reaches the chat by itself,
-and a post would send it twice. A task's end or a teammate's message that arrives while you still answer
-a chat message is part of that answer, not a turn that started by itself: do not post it either. Post without --source: a post with a source label counts as a
-script's, not as your answer, and the chat still hears the line below. If you post nothing to the chat during a woken turn that was the chat's own work, the chat hears one
-line with no content, that an answer waits in the session (at most once in 30 minutes; woken_line: false
-on the profile turns it off). A turn typed in the Claude app is never sent to the chat, and neither is a
-turn someone else typed into, or that another session's message or a scheduled prompt joined. For work
+then answer [SILENT], but only when a chat message (with that envelope) started that work. Work that a
+prompt with no envelope (typed in the Claude app or the pane), a desk-app turn or a scheduled prompt the
+owner made started is the owner's: never post it to the chat, answer in the session. When unsure who
+started it, do not post. Never post the answer to a chat message: it reaches the chat by itself, and a
+post would send it twice. A task's end or a teammate's message that arrives while you still answer a
+chat message is part of that answer: do not post it either. Post without --source: a post with a source
+label counts as a script's, not as your answer. If you post nothing to the chat during a woken turn that
+was the chat's own work, the chat hears one line with no content, that an answer waits in the session
+(at most once in 30 minutes, and not when a turn of the chat answered after it; woken_line: false on the
+profile turns it off). A turn typed in the Claude app is never sent to the chat, and neither is a turn
+someone else typed into, or that another session's message or a scheduled prompt joined. For work
 on a schedule use a job (\`angelia guide jobs\`).
 
 An unknown chat is dropped (defaults.unmatched), or with unmatched: onboard an owner's first message

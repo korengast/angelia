@@ -424,6 +424,8 @@ export class Orchestrator {
   /** Per chat, a woken turn that ended while a turn of the chat's ran (when it began): its line waits
    *  for that turn's end (turnOnce). */
   private wokenPending = new Map<string, number>();
+  /** Per chat, when the agent's words (an answer, a progress line) last reached it. */
+  private agentAnsweredAt = new Map<string, number>();
   /** Per chat, the answers those caps held back, oldest first, and how many were dropped for room. In
    *  memory only: a restart loses them. */
   private held = new Map<string, { list: { teammate: boolean; text: string }[]; dropped: number }>();
@@ -1570,10 +1572,15 @@ export class Orchestrator {
         if (!open?.size) this.asks.delete(key);
       }
       this.lastTurn.set(key, i);
-      // A woken turn that ended while this one ran (or as it was typed) gets its line now, unless the
-      // agent posted to the chat since that woken turn began (wokenLine).
+      // A woken turn that ended while this one ran (or as it was typed): this turn answered the chat after
+      // it, with the woken turn's result in the session it read, so its line would be noise. Only a turn
+      // that gave no answer leaves it to be said, unless the agent posted meanwhile (wokenLine).
       const woken = this.wokenPending.get(key);
-      if (woken !== undefined && !this.running.has(key)) { this.wokenPending.delete(key); void this.wokenLine(key, woken); }
+      if (woken !== undefined && !this.running.has(key)) {
+        this.wokenPending.delete(key);
+        if ((this.agentAnsweredAt.get(key) ?? 0) < woken) void this.wokenLine(key, woken);
+        else this.log(`woken turn: no waiting line key=${key} reason=a turn of the chat answered after it`);
+      }
       this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key) });
     }
     return failed;
@@ -1983,6 +1990,11 @@ export class Orchestrator {
       if (!text || text === '[SILENT]') return no(text ? 'silent' : 'empty');
       const chat = this.chatOf(key);
       let to = chat;
+      if (a.answer === 'late' && a.afterNoAnswer && (this.running.has(key) || this.queue.queued(key) > 0)) {
+        // The chat was told the turn gave no answer, and has sent a newer message since: an answer to the
+        // old one now would read as the answer to the new one.
+        return no('a newer message of the chat is queued or running');
+      }
       if (a.answer === 'late' || a.answer === 'midturn') {
         // Where the turn's own answer went: the chat, or the app for a turn typed there. A message
         // typed into a turn came from the chat that turn was for.
@@ -3092,6 +3104,8 @@ export class Orchestrator {
   private async replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
     // A progress batch (`held`) never tags: the answer that follows may tag the same member again.
     const mentions = !held;
+    // The agent's words reached the chat: a woken turn's waiting line before them is noise (turnOnce).
+    if (i.surface !== 'app' && text.trim()) this.agentAnsweredAt.set(sessionKey(i), Date.now());
     // An app turn's answer stays with the client; a file line in it is left as text there.
     if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions, plain);
     const { text: rest, media } = extractMediaTags(text);

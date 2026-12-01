@@ -126,7 +126,7 @@ describe('tmux mode: a turn the agent started by itself, between turns', { concu
     assert.ok(off.lines().includes(`woken turn: no waiting line key=${off.key} reason=off`), off.lines().join('\n'));
   });
 
-  test('a teammate\'s idle note gives no waiting line; a woken turn found as the chat\'s next turn starts gives it after that turn', { timeout: 18_000 }, async (t) => {
+  test('a teammate\'s idle note gives no waiting line; a woken turn found as the chat\'s next turn starts gives none once that turn answered', { timeout: 18_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => { first(n, p); if (n === 2) { p.rows(p.prompt(), ROW.text('Second.')); p.stop('Second.'); } });
     await c.say('start the build');
@@ -138,9 +138,9 @@ describe('tmux mode: a turn the agent started by itself, between turns', { concu
     c.brain().stopIdle();
     p.mark(woke('The build passed.'));
     await c.say('and now?');
-    // Its line waits for that turn's end (review L1): the agent posted nothing meanwhile.
-    await until(() => c.sent.length === 3);
-    assert.deepEqual(c.sent, ['Started.', 'Second.', WOKEN_LINE]);
+    // That turn answered after it: no waiting line (recheck 2 L4).
+    await wait(200);
+    assert.deepEqual(c.sent, ['Started.', 'Second.']);
   });
 
   test('a pane adopted after a restart: the old task starts its first read finds are not the chat\'s', { timeout: 18_000 }, async (t) => {

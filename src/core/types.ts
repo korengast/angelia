@@ -119,7 +119,8 @@ export type BrainEvent =
  */
 /** `by`, of a `self` answer: `teammate` when only teammates' messages started the turn (no task's end).
  *  `idle`: every message that started it is a teammate's idle note. */
-export interface UnaskedAnswer { answer: 'late' | 'self' | 'midturn' | 'waiting'; text: string; by?: 'teammate'; idle?: boolean; since?: number }
+/** `afterNoAnswer`, of a `late` answer: the chat was told its turn ended with no answer. */
+export interface UnaskedAnswer { answer: 'late' | 'self' | 'midturn' | 'waiting'; text: string; by?: 'teammate'; idle?: boolean; since?: number; afterNoAnswer?: boolean }
 
 export function sessionKey(i: Pick<Inbound, 'platform' | 'chat' | 'thread'>): string {
   return i.thread ? `${i.platform}:${i.chat}:${i.thread}` : `${i.platform}:${i.chat}`;

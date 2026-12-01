@@ -35,6 +35,22 @@ test('L4: a pane whose launch is out of date is not launched again while a backg
     assert.equal(calls.some((a) => a[0] === 'kill-session'), !busy, busy ? 'kept: its task would end' : 'an idle pane with nothing running is launched again');
     assert.equal(logs.some((l) => l.includes('background task(s) still run in it; not launched again')), busy);
   }
+  // Recheck 2 L6: a task the book opened more than 12 hours ago (TEAMMATE_MAX_MS) no longer keeps the pane.
+  {
+    const cwd = mkdtempSync(join(tmpdir(), 'angelia-review0416l-cwd-'));
+    const profile = Config.parse({ profiles: { x: { cwd, tui: true } }, routes: [] }).profiles.x;
+    const brain = new TuiBrain(profile, { id: crypto.randomUUID(), started: true }, { bin: '/bin/false' });
+    const b = brain as any, calls: string[][] = [];
+    mkdirSync(b.dir, { recursive: true });
+    writeFileSync(join(b.dir, 'launch.sha256'), 'an older launch');
+    b.transcript = join(cwd, 'transcript.jsonl');
+    writeFileSync(b.transcript, jsonl([ROW.prompt('build it'), ROW.text('Done.')]));
+    b.openTasks.set('toolu_old', Date.now() - 13 * 3600_000);
+    b.capture = async () => readFileSync(join(here, 'fixtures', 'pane-idle.txt'), 'utf8');
+    b.tm = async (a: string[]) => { calls.push(a); return { code: 0, out: '', err: '' }; };
+    await b.ensure(true);
+    assert.ok(calls.some((a) => a[0] === 'kill-session'), 'a stale entry keeps no pane');
+  }
   // Recheck L-D: a transcript that is there but cannot be read keeps the pane; one not there yet does not.
   for (const how of ['unreadable', 'none'] as const) {
     const cwd = mkdtempSync(join(tmpdir(), 'angelia-review0416l-cwd-'));
