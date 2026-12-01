@@ -61,6 +61,11 @@ export const AUTO_DENY_MESSAGE = 'Not permitted. Do not retry it; tell the user 
 export function autoDenyCapLine(max: number): string {
   return `The agent asked for ${max} things this profile does not permit, so Angelia stopped it.`;
 }
+/** The first request a chat is asked on a day the profile's levels have used their approvals
+ *  (max_auto_approvals_per_day): why it is asked though a rule would pass it. */
+export function dailyCapLine(max: number, profile: string): string {
+  return `Profile ${profile} has had ${max} requests approved by its rules today, its daily limit, so the rest of today's are asked here. /log shows them.`;
+}
 /** permission_prompts: deny, but no hook waited for the refusal (tmux mode): Claude asks in its own dialog. */
 export const AUTO_DENY_FAILED_LINE = 'Claude asked for a permission this profile refuses, but the refusal could not reach it. Answer it in the Claude app or in its pane.';
 

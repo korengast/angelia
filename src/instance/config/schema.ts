@@ -91,6 +91,8 @@ export const Profile = z.object({
   permissions: Permissions.optional(),
   /** Replaces defaults.max_in_per_hour for this profile. */
   max_in_per_hour: z.number().int().nonnegative().optional(),
+  /** Replaces defaults.max_auto_approvals_per_day for this profile. */
+  max_auto_approvals_per_day: z.number().int().nonnegative().optional(),
   model: Model.optional(),
   effort: Effort.optional(),
   add_dirs: z.array(z.string()).default([]),
@@ -259,6 +261,9 @@ export const Config = z.object({
        *  chat with an owner there, else on the Mac's screen, and again when it runs. 0: never, and the
        *  watchdog is not installed. */
       daemon_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
+      /** Requests a profile's `permissions` approve by themselves, per profile and local day; past it each
+       *  one is asked in the chat (the decision log keeps the count through a restart). 0: no cap. */
+      max_auto_approvals_per_day: z.number().int().nonnegative().max(1_000_000).default(200),
       /** A usage limit whose reset time the CLI gave: offer the owner /resend, which sends the message
        *  again once at that time. false: only the reset time is said. */
       limit_resend: z.boolean().default(true),

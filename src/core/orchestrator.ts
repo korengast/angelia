@@ -16,6 +16,7 @@ import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-err
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { OwedStore } from './session/owed.js';
 import { KEPT_DIR } from './session/kept-file.js';
+import { DecisionLog, logLine } from './session/decisions.js';
 import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
 import { grokPage, grokReplay } from '../brain/grok-history.js';
@@ -28,7 +29,7 @@ import { profileCacheDir } from '../brain/cache.js';
 import { chunk, LIMITS } from './deliver/chunk.js';
 import { assertOrigin, extractMediaTags, resolveMedia, snapshotMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { finalSendError, ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
@@ -432,6 +433,13 @@ export class Orchestrator {
   /** Per chat, the message a usage limit stopped, offered for /resend once its reset time is known, and
    *  the timer once the owner said yes. In memory only: a restart loses the offer. */
   private resends = new Map<string, { i: Inbound; name: string; at: number; timer?: NodeJS.Timeout }>();
+  /** Every permission decision, per profile, on disk (session/decisions.ts): /log, the daily cap. */
+  private readonly decisions: DecisionLog;
+  /** What the decision log needs of an asked request when it ends: its profile, and whether the
+   *  profile's default level asked it (no rule), with the kind of approve rule it falls under. */
+  private askMeta = new WeakMap<WaitingPermission, { name: string; plain: boolean; kind?: string }>();
+  /** Per chat, the day it was told that the profile's daily cap on approvals was reached. */
+  private capTold = new Map<string, string>();
   private log: (line: string) => void;
 
   constructor(private readonly cfg: Config, private readonly senders: Partial<Record<Platform, Sender>>, private readonly opts: OrchestratorOptions = {}) {
@@ -441,6 +449,7 @@ export class Orchestrator {
     this.log = opts.log ?? (() => {});
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
+    this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
     this.owed = new OwedStore(join(dir, KEPT_DIR, 'answers.json'), { log: (line) => this.log(line), now: this.now, routed: (key) => !!this.profileFor(key) });
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
   }
@@ -574,6 +583,7 @@ export class Orchestrator {
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
       case 'backend': return this.backendCommand(i, key, profileName, cmd.value);
       case 'resend': return this.reply(i, this.resendCommand(key, cmd.value));
+      case 'log': return this.reply(i, this.logCommand(key, profileName, cmd.value));
       case 'resume': {
         if (!cmd.selector) return this.reply(i, resumeListText(this.map, key));
         await this.dropBrain(key);
@@ -667,6 +677,35 @@ export class Orchestrator {
     this.resends.delete(key);
     if (r.timer) { clearTimeout(r.timer); this.log(`resend cancelled key=${key} reason=${why}`); return true; }
     return false;
+  }
+
+  /**
+   * The profile's levels may approve no more today (max_auto_approvals_per_day, default
+   * defaults.max_auto_approvals_per_day; 0: no cap): the request is asked instead. Logged once per
+   * profile and day; the chat is told once a day (capLine).
+   */
+  private overDailyCap(name: string, profile: Profile, key: string, e: { tool: string; preview: string }): boolean {
+    const max = profile.max_auto_approvals_per_day ?? this.cfg.defaults.max_auto_approvals_per_day;
+    if (!(max > 0) || this.decisions.approvedToday(name) < max) return false;
+    this.log(`permission asked key=${key} tool=${e.tool}: the profile's ${max} approvals for today are used`);
+    this.decisions.add(name, { key, decision: 'capped', tool: e.tool, what: e.preview });
+    return true;
+  }
+
+  /** The line above the first request a chat is asked each day because the daily cap was reached. */
+  private capLine(key: string, name: string, profile: Profile): string | undefined {
+    const d = new Date(), day = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    if (this.capTold.get(key) === day) return undefined;
+    this.capTold.set(key, day);
+    return dailyCapLine(profile.max_auto_approvals_per_day ?? this.cfg.defaults.max_auto_approvals_per_day, name);
+  }
+
+  /** /log [N]: the chat's last permission decisions from the decision log, newest last. */
+  private logCommand(key: string, name: string, value?: string): string {
+    const n = Math.min(Math.max(Number.parseInt(value ?? '', 10) || 15, 1), 50);
+    const rows = this.decisions.recent(name, key, n);
+    if (!rows.length) return 'No permission decisions in this chat yet.';
+    return [`Last ${rows.length} permission decision${rows.length === 1 ? '' : 's'} in this chat:`, ...rows.map((e) => logLine(e))].join('\n');
   }
 
   /** End the chat's agent, and with it any turn it runs. False when nothing was running. */
@@ -1205,11 +1244,13 @@ export class Orchestrator {
   private async selfPermission(key: string, b: Brain, e: SelfPermission): Promise<void> {
     const profile = this.profileFor(key);
     if (!profile) { b.answerPermission(e.id, false); this.log(`permission between turns denied key=${key} tool=${e.tool} reason=not-routed`); return; }
+    const name = this.profileName(key) ?? '';
     const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
     const turn = e.work === 'chat' ? 'a turn the agent started by itself' : e.work === 'peer' ? 'a turn tied to a peer\'s work' : 'a turn nothing ties to the chat\'s work';
     const by = `${d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`} (between turns, ${turn})`;
     let n = this.selfCounts.get(key);
     if (!n || n.turn !== e.turn) this.selfCounts.set(key, n = { turn: e.turn, approved: 0, denied: 0 });
+    let capped = false;
     const chat = this.chatOf(key);
     if (e.work === 'none') { if (d.level !== 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}: nothing ties it to the chat's work, so the levels do not ${d.level} it at once`); }
     else if (d.level === 'refuse') {
@@ -1219,7 +1260,7 @@ export class Orchestrator {
         await this.told(chat, autoDenyCapLine(AUTO_DENY_MAX)).catch(() => {});
         return;
       }
-      if (b.answerPermission(e.id, false, { message: AUTO_DENY_MESSAGE })) { this.log(`permission auto-denied key=${key} tool=${e.tool} ${by}`); this.denied.add(key); }
+      if (b.answerPermission(e.id, false, { message: AUTO_DENY_MESSAGE })) { this.log(`permission auto-denied key=${key} tool=${e.tool} ${by}`); this.decisions.add(name, { key, decision: 'refused', tool: e.tool, what: e.preview, by: 'rule, between turns', ...(d.rule ? { rule: d.rule } : {}) }); this.denied.add(key); }
       else {
         this.log(`permission auto-deny failed key=${key} tool=${e.tool}: no hook waits for it (between turns)`);
         await this.reply(chat, AUTO_DENY_FAILED_LINE).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
@@ -1231,7 +1272,9 @@ export class Orchestrator {
     else if (d.level === 'approve') {
       if (++n.approved > AUTO_APPROVE_MAX) {
         if (n.approved === AUTO_APPROVE_MAX + 1) this.log(`permission auto-approved ${AUTO_APPROVE_MAX} times key=${key} between turns: the rest of that turn is asked`);
-      } else if (b.answerPermission(e.id, true)) { this.log(`permission auto-approved key=${key} tool=${e.tool} ${by}`); return; }
+      } else if ((capped = this.overDailyCap(name, profile, key, e))) {
+        // Asked below, with a line saying why.
+      } else if (b.answerPermission(e.id, true)) { this.log(`permission auto-approved key=${key} tool=${e.tool} ${by}`); this.decisions.add(name, { key, decision: 'approved', tool: e.tool, what: e.preview, by: 'rule, between turns', ...(d.rule ? { rule: d.rule } : {}) }); return; }
       else this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead (between turns)`);
     }
     if (e.work === 'chat' || d.level === 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
@@ -1239,11 +1282,13 @@ export class Orchestrator {
     if (!open) this.asks.set(key, open = new Map());
     const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
     open.set(e.id, ask);
+    this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask' });
     this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
     try {
       this.shown.add(ask);
       const detail = e.detail ? await this.post(chat, e.detail) : [];
-      const line = await this.post(chat, `${e.work === 'none' ? SELF_ASK_UNTIED_LINE : SELF_ASK_LINE}\n${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
+      const cap = capped ? this.capLine(key, name, profile) : undefined;
+      const line = await this.post(chat, `${cap ? `${cap}\n` : ''}${e.work === 'none' ? SELF_ASK_UNTIED_LINE : SELF_ASK_LINE}\n${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
       this.keepLines(key, e.id, [...detail, ...line]);
@@ -1467,6 +1512,7 @@ export class Orchestrator {
           // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
           const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
           const by = d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
+          let capped = false;
           if (d.level === 'refuse') {
             // Each refusal is a sign of life to the stall clock, so an agent that keeps trying would run
             // to the turn limit: past AUTO_DENY_MAX in one turn, the turn is stopped.
@@ -1478,6 +1524,7 @@ export class Orchestrator {
             }
             if (b.answerPermission(e.id, false, { message: AUTO_DENY_MESSAGE })) {
               this.log(`permission auto-denied key=${key} tool=${e.tool} ${by}`);
+              this.decisions.add(name, { key, decision: 'refused', tool: e.tool, what: e.preview, ...(d.rule ? { rule: d.rule } : {}) });
               this.denied.add(key);
             } else {
               // tmux mode: the hook stepped aside before the answer landed, so Claude asks in its own dialog.
@@ -1495,8 +1542,11 @@ export class Orchestrator {
             // loop of approved requests is worth a look from the owner.
             if (++autoApproved > AUTO_APPROVE_MAX) {
               if (autoApproved === AUTO_APPROVE_MAX + 1) this.log(`permission auto-approved ${AUTO_APPROVE_MAX} times key=${key}: the rest of the turn is asked`);
+            } else if ((capped = this.overDailyCap(name, profile, key, e))) {
+              // Asked below, with a line saying why.
             } else if (b.answerPermission(e.id, true)) {
               this.log(`permission auto-approved key=${key} tool=${e.tool} ${by}`);
+              this.decisions.add(name, { key, decision: 'approved', tool: e.tool, what: e.preview, ...(d.rule ? { rule: d.rule } : {}) });
               continue;
             } else {
               // No hook waits for it (tmux mode), or a dialog read off the screen: asked as before.
@@ -1507,12 +1557,14 @@ export class Orchestrator {
           if (!open) this.asks.set(key, open = new Map());
           const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
           open.set(e.id, ask);
+          this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask' });
           this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
           if (app) continue;
           try {
             this.shown.add(ask);
             const detail = e.detail ? await this.post(i, e.detail) : [];
-            const line = await this.post(i, permissionLine(e.id, e.tool, e.preview), false, false, e.id);
+            const cap = capped ? this.capLine(key, name, profile) : undefined;
+            const line = await this.post(i, `${cap ? `${cap}\n` : ''}${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
             const platform = line.at(-1)?.at;
             this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
             this.keepLines(key, e.id, [...detail, ...line]);
@@ -1950,9 +2002,17 @@ export class Orchestrator {
     return { text: pressedText(allow, ask), over: true };
   }
 
-  private answered(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal'): void {
+  private answered(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string): void {
     const ask = this.asks.get(key)?.get(id);
     this.asks.get(key)?.delete(id);
+    const meta = ask && this.askMeta.get(ask);
+    if (ask && meta) {
+      this.decisions.add(meta.name, {
+        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview,
+        by: by === 'chat' ? 'the owner in the chat' : by === 'app' ? 'the owner in the desk app' : by === 'terminal' ? 'the Claude app or the pane' : 'the clock',
+        ...(reason ? { reason } : {}), ...(meta.kind ? { kind: meta.kind } : {}), ...(meta.plain ? { plain: true as const } : {}),
+      });
+    }
     this.askOver(key, ask);
     // Ended with no answer from the chat: a bare word typed for it may still be on its way.
     if (by !== 'chat' && ask && this.posted.has(ask)) {
