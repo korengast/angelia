@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { NO_ANSWER_LINE, WOKEN_LINE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
-// The fresh review of 0.4.18 (ADR 0018): each finding, as a test. Own state dir and socket before the
+// The fresh review of 0.4.17 (ADR 0018): each finding, as a test. Own state dir and socket before the
 // brain modules load.
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-review0416-'));
 process.env.ANGELIA_TMUX_SOCKET = `angelia-test-review0416-${process.pid}`;
@@ -16,7 +16,7 @@ const msg = (text: string, id: string) => ({ type: 'assistant', message: { id, r
 const secret = (sent: string[]) => sent.filter((x) => x.includes('SECRET'));
 const taken = async (p: PaneStub) => { await until(() => !p.marked()); await wait(150); };
 
-describe('review of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
+describe('review of 0.4.17', { concurrency: true, timeout: 60_000 }, () => {
   test('H1: the chat\'s message queued into a turn the owner began just before the Enter: none of that turn reaches the chat', { timeout: 18_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => { if (n === 1) p.rows(p.prompt(), ROW.text('First.')); });

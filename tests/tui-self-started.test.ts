@@ -22,7 +22,7 @@ const woke = (text: string) => ({ text, origin: 'notification', origin_ids: ['to
 const taken = async (p: PaneStub) => { await until(() => !p.marked()); await wait(150); };
 
 // tmux mode: between turns, Claude Code may wake the agent by itself (a background task ended), and
-// the agent answers with nobody waiting. Since 0.4.18 (ADR 0018) no words of such a turn reach the chat:
+// the agent answers with nobody waiting. Since 0.4.17 (ADR 0018) no words of such a turn reach the chat:
 // the agent posts its result with `angelia send`, and the chat hears one line with no content when it
 // did not. A turn typed in the Claude app never reaches the chat at all.
 const NOT_SENT = 'a turn the agent started by itself: the agent posts its result with angelia send';
@@ -189,7 +189,7 @@ describe('tmux mode: a turn the agent started by itself, between turns', { concu
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => { first(n, p); if (n === 2) { p.rows(p.prompt(), ROW.text('Two reports.')); p.stop('Two reports.'); } });
     await c.say('start the build');
-    // agy's answers between turns (ADR 0017 H) take this path; tmux mode sends none since 0.4.18.
+    // agy's answers between turns (ADR 0017 H) take this path; tmux mode sends none since 0.4.17.
     for (let n = 1; n <= 9; n++) await (c.o as any).unasked(c.key, { answer: 'self', text: `Report ${n}.` });
     assert.deepEqual(c.sent, ['Started.', 'Report 1.', 'Report 2.', 'Report 3.', 'Report 4.', 'Report 5.', 'Report 6.', selfCapLine(6)], 'a loop of notifications does not flood the chat');
     assert.equal(c.lines().filter((l) => l === `self-started answer held key=${c.key} reason=hourly-limit chars=9`).length, 3);

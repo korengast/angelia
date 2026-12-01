@@ -373,7 +373,7 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
   });
 
-  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: the chat\'s own answer is delivered (0.4.18: /cost gives the model nothing)', { timeout: 60_000 }, async (t) => {
+  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: the chat\'s own answer is delivered (0.4.17: /cost gives the model nothing)', { timeout: 60_000 }, async (t) => {
     const { two } = await across(); t.after(() => two.o.shutdown());
     await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
     p.rows(ROW.result('t1'), ROW.prompt('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'),
@@ -487,7 +487,7 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     });
   }
 
-  // ADR 0018 (0.4.18): the chat's own background work is carried through the restart (AdoptTurn.work).
+  // ADR 0018 (0.4.17): the chat's own background work is carried through the restart (AdoptTurn.work).
   const taskEnd = (id: string) => ROW.queuedPrompt(`<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`, 'task-notification');
   test('W1: the end of a task the chat\'s turn started joins the adopted turn: its progress and answer are delivered', { timeout: 60_000 }, async (t) => {
     const { two, kept } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
@@ -525,7 +525,7 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(two.sent, ['Started the build.', WOKEN_LINE]);
   });
 
-  // Recheck 1 (0.4.18): probes 2 and 5.
+  // Recheck 1 (0.4.17): probes 2 and 5.
   for (const marker of [true, false]) {
     test(`P3${marker ? 'm' : ''}: the chat's own task ends and joins the adopted turn in the restart gap: its answer is delivered`, { timeout: 60_000 }, async (t) => {
       const { one, two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);

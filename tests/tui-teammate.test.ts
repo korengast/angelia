@@ -17,7 +17,7 @@ const taken = async (p: PaneStub) => { await until(() => !p.marked()); await wai
 // tmux mode: a named teammate (the Agent tool with `name`) sends the lead its report, and Claude Code
 // starts a turn with it (measured on claude 2.1.332; 62 such answers were dropped on 2026-11-25 as
 // "a person typed it"). A teammate spawned in a turn of the chat's is the chat's work, as a background
-// task is. Since 0.4.18 (ADR 0018) the answer to its message is not sent: the chat hears the waiting
+// task is. Since 0.4.17 (ADR 0018) the answer to its message is not sent: the chat hears the waiting
 // line (WOKEN_LINE), and only for a turn tied to its work.
 const tiedLines = (c: { lines: () => string[] }) => c.lines().filter((l) => l.includes('the agent posts its result with angelia send')).length;
 describe('tmux mode: a turn a teammate\'s message started, between turns', { concurrency: true }, () => {
@@ -154,7 +154,7 @@ describe('tmux mode: a turn a teammate\'s message started, between turns', { con
     assert.equal(b2.oursTeammates.size, 0);
   });
 
-  test('teammates\' reports have their own hourly count (30), idle notes among them (the orchestrator\'s caps, for agy since 0.4.18)', { timeout: 30_000 }, async (t) => {
+  test('teammates\' reports have their own hourly count (30), idle notes among them (the orchestrator\'s caps, for agy since 0.4.17)', { timeout: 30_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ROW.text('spawned')); p.stop('spawned'); } });
     await c.say('send a scout');

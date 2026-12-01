@@ -10,7 +10,7 @@ import { Config } from '../src/instance/config/schema.js';
 import { WOKEN_LINE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until } from './tui-stub.js';
 
-// The fresh review of 0.4.18 (ADR 0018): L4, a pane with background work is not launched again for a new
+// The fresh review of 0.4.17 (ADR 0018): L4, a pane with background work is not launched again for a new
 // launch; L6, the agent's own `angelia send`, end to end. Own state dir and socket first.
 const here = dirname(fileURLToPath(import.meta.url));
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-review0416l-'));

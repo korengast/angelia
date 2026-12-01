@@ -53,7 +53,7 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)));
   });
 
-  test('1b: a person\'s turn that goes on in a new API message after a meta note (0.4.18, review M2) stays theirs: never approved at once', { timeout: 20_000 }, async (t) => {
+  test('1b: a person\'s turn that goes on in a new API message after a meta note (0.4.17, review M2) stays theirs: never approved at once', { timeout: 20_000 }, async (t) => {
     const c = await stubChat({}, {}, { permissions: 'approve' }); t.after(() => c.o.shutdown());
     c.onEnter(first);
     await c.say('start the build');

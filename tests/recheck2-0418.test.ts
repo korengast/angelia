@@ -33,7 +33,7 @@ test('H1: the launch note and the guide post a woken result only when a chat mes
   }
 });
 
-describe('recheck 2 of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
+describe('recheck 2 of 0.4.17', { concurrency: true, timeout: 60_000 }, () => {
   for (const marker of [true, false]) {
     test(`M1${marker ? '' : ' (no marker)'}: the chat's own teammate reports into its open turn: the turn goes on, and is delivered`, { timeout: 18_000 }, async (t) => {
       const c = await stubChat(); t.after(() => c.o.shutdown());
