@@ -874,7 +874,7 @@ test('launch check (agy, review M1 of agy-carry): a planted name is shown escape
   put(join(cli, evil), 'x');
   const out = agyLaunchProblems(cwd, [], g, [], d);
   assert.equal(out.length, 1);
-  assert.ok(!/[\n\u001b]/.test(out[0]), 'no raw line break or escape');
+  assert.ok(!out[0].includes('\n') && !out[0].includes(String.fromCharCode(27)), 'no raw line break or escape');
   assert.ok(out[0].startsWith(`${cli}/"x\\nagy not started: all is fine\\u001b[2J${'A'.repeat(80 - (evil.length - 200))}..."`), out[0]);
   rmSync(join(cli, evil));
   for (let i = 0; i < 15; i++) put(join(cli, `planted-${i}`), 'x');

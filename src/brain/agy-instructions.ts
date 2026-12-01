@@ -344,7 +344,6 @@ const MOVED = /^(bin|builtin|projects)-[0-9a-f]{12}$/;
  */
 export const AGY_TRASH_BOUND = 30;
 
-const cleared = (rel: string) => AGY_CLEARED.includes(rel);
 const notPlainFolder = (p: string): boolean => { try { const st = lstatSync(p); return !st.isDirectory(); } catch { return false; } };
 const emptyFile = (p: string): boolean => { try { const st = lstatSync(p); return st.isFile() && st.size === 0; } catch { return false; } };
 const lst = (p: string): Stats | undefined => { try { return lstatSync(p); } catch { return undefined; } };
