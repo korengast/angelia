@@ -952,3 +952,16 @@ test('agy (recheck of agy-carry, 2): names and notes in the daemon\'s folder, an
   put(join(b, 'skills', 'x\ny', 'SKILL.md'), '');
   assert.deepEqual(agyBuiltinExtras(dirname(dirname(b))), ['"skills/x\\ny/SKILL.md"']);
 });
+
+test('agy builtin digest (recheck of agy-carry, 4): a builtin too big to check is said once at the start that clears, then not again; the read stops at the cap', () => {
+  const g = scratch(), b = join(g, 'antigravity-cli', 'builtin');
+  for (let i = 0; i < 5; i++) put(join(b, `f${i}`), 'x');
+  const was = { ...agyDigestBounds };
+  try {
+    agyDigestBounds.entries = 2;
+    assert.equal(agyBuiltinDigest(g), AGY_DIGEST_TOO_BIG);
+    assert.match(agyBuiltinCheck(g, true) ?? '', /^builtin has more than 2 entries or \d+ MB, so a change in place there is not checked$/);
+    assert.equal(agyBuiltinCheck(g, true), undefined, 'said once');
+    assert.equal(agyBuiltinCheck(g, false), undefined, 'a reusing start compares "too big" with "too big"');
+  } finally { Object.assign(agyDigestBounds, was); }
+});

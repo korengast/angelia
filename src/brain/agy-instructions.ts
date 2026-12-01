@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, closeSync, constants, fchmodSync, fstatSync, lchmodSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
+import { accessSync, closeSync, constants, opendirSync, type Dir, fchmodSync, fstatSync, lchmodSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { readPlainText } from '../core/paths.js';
@@ -768,6 +768,8 @@ export function agyBuiltinExtras(geminiDir: string): string[] {
 /** What builtin/ held right after the fresh extraction of the last start that cleared it, per gemini dir
  *  (review M1 rest): a start beside a running agy clears nothing and so reuses that copy. */
 const extracted = new Map<string, string>();
+/** The gemini dirs whose builtin/ was said to be too big to check. */
+const tooBigSaid = new Set<string>();
 
 /** Bounds of the builtin digest (review L5 of agy-carry): agy 1.5.20 extracts 46 files, 828 KB. A tree
  *  past either bound is not read on (the daemon's event loop waits on it) and gets one digest, "too big". */
@@ -785,9 +787,19 @@ export function agyBuiltinDigest(geminiDir: string): string | undefined {
   let entries = 0, bytes = 0;
   const buf = Buffer.alloc(1 << 16);
   const walk = (dir: string, rel: string): boolean => {
-    for (const n of list(dir).sort()) {
-      if (n === '.DS_Store') continue;
-      if (++entries > agyDigestBounds.entries) return false;
+    // Read one by one up to the cap (recheck of agy-carry, 4): a folder of a million names is not listed
+    // whole first. Sorted after, so the digest does not hang on the order the system gives.
+    const names: string[] = [];
+    let it: Dir | undefined;
+    try {
+      it = opendirSync(dir);
+      for (let e; (e = it.readSync()); ) {
+        if (e.name === '.DS_Store') continue;
+        if (++entries > agyDigestBounds.entries) return false;
+        names.push(e.name);
+      }
+    } catch { h.update(`unreadable ${rel}\n`); } finally { try { it?.closeSync(); } catch { /* closed */ } }
+    for (const n of names.sort()) {
       const f = join(dir, n), r = rel ? `${rel}/${n}` : n, e = lst(f);
       if (e?.isDirectory()) { h.update(`d ${r}\n`); if (!walk(f, r)) return false; continue; }
       if (!e?.isFile()) { h.update(`o ${r}\n`); continue; }
@@ -822,7 +834,15 @@ export function agyBuiltinCheck(geminiDir: string, cleared: boolean): string | u
   // Nothing to compare with: not read at all (review L5 of agy-carry).
   if (!cleared && !extracted.has(k)) return undefined;
   const now = agyBuiltinDigest(geminiDir);
-  if (cleared) { if (now) extracted.set(k, now); else extracted.delete(k); return undefined; }
+  if (cleared) {
+    if (now) extracted.set(k, now); else extracted.delete(k);
+    // Too big to compare: said, once per folder, so the silence is not read as "unchanged" (recheck 4).
+    if (now === AGY_DIGEST_TOO_BIG && !tooBigSaid.has(k)) {
+      tooBigSaid.add(k);
+      return `builtin has more than ${agyDigestBounds.entries} entries or ${agyDigestBounds.bytes >> 20} MB, so a change in place there is not checked`;
+    }
+    return undefined;
+  }
   const was = extracted.get(k);
   if (!now || was === now) return undefined;
   // Said once per change (review L6 of agy-carry): the next start beside it compares with this copy.
