@@ -237,6 +237,9 @@ export const Config = z.object({
        *  of it, and at the full time the CLI is stopped and the chat told so. 0: never. tmux turns
        *  have their own hourly line and are not stopped. */
       turn_stall_minutes: z.number().nonnegative().max(35_000).default(60),
+      /** A platform (WhatsApp, Telegram) not connected this long: the owner is told once, in a direct
+       *  chat on another platform that is connected, and again when it is back. 0: never. */
+      platform_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
       /** Denied to every profile, unless it lists them under its own capabilities. */

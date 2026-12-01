@@ -34,6 +34,7 @@ import { switchBackend as switchProfileBackend } from '../instance/switch-backen
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend } from './service.js';
 import { redactLog } from './redact.js';
+import { PlatformWatch } from './platform-watch.js';
 import type { Inbound } from '../core/types.js';
 
 export const STATE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.angelia');
@@ -45,6 +46,8 @@ export function envFile(stateDir = STATE_DIR): Record<string, string> {
 
 /** Past this size the log moves to daemon.log.1, replacing the one before: two files at most. */
 const LOG_MAX = 10 << 20;
+/** How often each platform's connection is looked at (platform-watch.ts). */
+const PLATFORM_WATCH_MS = 15_000;
 let logSize = -1;
 
 /** `quiet`: the file only (a terminal command such as `angelia profile connect` prints its own words). */
@@ -323,6 +326,18 @@ export async function runDaemon(configPath: string): Promise<void> {
     whenUp(key, () => { toldCut.add(key); void orch.notify(key, CUT_LINE).catch((e) => logLine(`cut turn note: ${(e as Error).message}`)); });
   }
   const deferTimer = setInterval(() => deferred.tick(), 2000);
+  // Each platform's connection: kept answers go out when it is back (also after this start), and the
+  // owner hears over another platform when one stays down (platform-watch.ts).
+  const watch = new PlatformWatch({
+    connected: () => ({ ...(telegram ? { telegram: telegram.state === 'polling' } : {}), ...(waAdapter ? { whatsapp: waAdapter.connected } : {}) }),
+    flush: (p) => orch.flushOwedOn(p), owed: (p) => orch.owedCount(p), sentCount: (p) => orch.lateSentCount(p),
+    ownerChat: (p) => orch.ownerChat(p), tell: (key, text) => orch.notify(key, text),
+    alertAfterMs: cfg.defaults.platform_down_alert_minutes * 60_000, log: logLine,
+  });
+  const watchTick = () => void watch.tick().catch((e) => logLine(`platform watch failed: ${(e as Error).message}`));
+  watchTick();
+  const watchTimer = setInterval(watchTick, PLATFORM_WATCH_MS);
+  waAdapter?.on('open', watchTick);
   // A permission dialog in a chat's pane that no relayed request accounts for: the chat hears of it within a minute (core/screen-asks.ts).
   const dialogTimer = setInterval(() => void orch.scanDialogs().catch((e) => logLine(`dialog scan failed: ${(e as Error).message}`)), SCAN_MS);
   orch.onEvent((e) => { if (e.type === 'turn-end') deferred.tick(e.key); });
@@ -337,7 +352,7 @@ export async function runDaemon(configPath: string): Promise<void> {
     // A stop that hangs (a tmux that does not answer, a socket that never ends) must still end in an
     // exit, or nothing restarts us; 20 s is more than a stop ever took.
     setTimeout(() => process.exit(code), 20_000).unref();
-    clearInterval(statusTimer); clearInterval(reapTimer); clearInterval(deferTimer); clearInterval(dialogTimer);
+    clearInterval(statusTimer); clearInterval(watchTimer); clearInterval(reapTimer); clearInterval(deferTimer); clearInterval(dialogTimer);
     try {
       // The chats with a turn running, for the next daemon to tell: before anything that can hang.
       await orch.beforeStop(owedCut());
