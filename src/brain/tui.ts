@@ -2525,6 +2525,8 @@ export class TuiBrain extends EventEmitter implements Brain {
         // It runs only after the turn it was typed into: a turn closed on the quiet path is over too.
         if (!inTurn && this.quietEnd && m.at! >= this.quietEnd.sentAt) this.quietEnd = undefined;
         this.lastUsedAt = Date.now();
+        // ADR 0018: and nothing nobody typed joined it but the chat's own work.
+        if (!this.joinsProven(m)) return no('a message typed into the last turn, but a row nobody typed joined it that is not the chat\'s own work');
         if (failedRow) return no('a message typed into the last turn, and an API error of the CLI');
         if (!text) return no('a message typed into the last turn, with no text');
         if (text === SILENT) return no('a message typed into the last turn, and [SILENT]');
@@ -2555,6 +2557,8 @@ export class TuiBrain extends EventEmitter implements Brain {
         // One typed prompt: only Angelia's own message ran in that turn. A message pressed into it and
         // found queued later did not: Claude Code runs it as its own turn, whose marker it answers.
         if (m.prompts !== 1) this.absorbed = this.absorbed.filter((a) => a.turn !== late.sentAt);
+        // ADR 0018: and nothing nobody typed joined it but the chat's own work.
+        if (!this.joinsProven(m)) return no('late, but a row nobody typed joined it that is not the chat\'s own work');
         // A usage limit comes as the CLI's error row too: named as what it is.
         if (isLimitText(text)) return no('late, and a usage limit of the CLI');
         if (failedRow) return no('late, and an API error of the CLI, not an answer');
@@ -2810,6 +2814,12 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (command && keys.length === 1 && o.promptAt !== undefined && o.promptAt >= sentAt) { this.tieKey = keys[0]; return true; }
     const own = this.ownKeys();
     return keys.every((k) => own.has(k));
+  }
+
+  /** The hook says what joined the marker's turn (`joins`), and each such row is the chat's own work. */
+  private joinsProven(m: Marker): boolean {
+    const o = originOf(m);
+    return !!o && o.joins !== undefined && (o.joins === 0 || this.joinedOurs(o));
   }
 
   /** Each row nobody typed that joined a typed turn is known (the hook listed all of them: `joins`) and

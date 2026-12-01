@@ -59,7 +59,7 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     await c.say('check both');
     assert.deepEqual(c.sent, ['The first is fine.', 'The second is fine too.'], 'a progress line, then the last text as the answer');
     // The hook's text with other line ends and white space at the ends of lines: the same answer.
-    c.pane().mark({ text: 'The first is fine.  \r\n\r\n\r\nThe second is fine too.\n', origin: 'prompt', prompt_at: c.pane().enteredAt[0] + 1, prompt_key: promptKey(c.pane().typed), prompts: 1 });
+    c.pane().mark({ text: 'The first is fine.  \r\n\r\n\r\nThe second is fine too.\n', origin: 'prompt', prompt_at: c.pane().enteredAt[0] + 1, prompt_key: promptKey(c.pane().typed), prompts: 1, prompt_keys: [promptKey(c.pane().typed)], joins: 0 });
     await until(() => !c.pane().marked());
     await wait(250);
     assert.equal(c.sent.length, 2);

@@ -31,7 +31,7 @@ test('a message pressed into a turn and taken late: the turn Claude Code ran for
   b.unsure.set('msg-1', unsure(b, text));
   writeFileSync(b.transcript, row({ type: 'queue-operation', operation: 'enqueue', content: text }));
   // Claude Code ran it by itself and ended before the chat's own turn for it looked.
-  marker(b, { at: Date.now(), origin: 'prompt', prompt_key: promptKey(text), prompts: 1, text: 'Done, and this too.' });
+  marker(b, { at: Date.now(), origin: 'prompt', prompt_key: promptKey(text), prompts: 1, prompt_keys: [promptKey(text)], joins: 0, text: 'Done, and this too.' });
   assert.deepEqual(b.takeIdle(), { answer: 'midturn', text: 'Done, and this too.' });
   b.paste = () => assert.fail('typed');
   const events = [];

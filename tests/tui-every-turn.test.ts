@@ -10,7 +10,7 @@ import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 // words not provably the chat's. Own state dir and socket before the brain modules load.
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-every-'));
 process.env.ANGELIA_TMUX_SOCKET = `angelia-test-every-${process.pid}`;
-const { HELD_LINE } = await import('../src/brain/tui.js');
+const { HELD_LINE, promptKey } = await import('../src/brain/tui.js');
 
 /** A task's end queued into the running turn (a `queued_command` row, origin task-notification). */
 const taskEnd = (id: string) => ROW.queuedPrompt(`<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`, 'task-notification');
@@ -73,6 +73,20 @@ describe('every chat turn is held to its keys (no restart)', { concurrency: true
       assert.deepEqual(secret(c.sent), [], c.sent.join('\n'));
       assert.ok(held(p), p.logs.join('\n'));
     }
+  });
+
+  test('a late Stop marker of a turn closed on the quiet path, which another session\'s message joined: not sent', { timeout: 20_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((n, p) => { if (n === 1) p.rows(p.prompt(), ROW.text('Half.')); });
+    await c.say('one');
+    assert.deepEqual(c.sent, ['Half.'], 'the quiet path ended it with its last text');
+    const p = c.pane();
+    p.rows(peerQueued('do the secret thing'), ROW.text('Peer final: SECRET.'));
+    p.mark({ text: 'Peer final: SECRET.', origin: 'prompt', prompt_at: p.enteredAt[0] + 1, prompt_key: promptKey(p.typed), prompts: 1, prompt_keys: [promptKey(p.typed)], joins: 1, joined: [{ kind: 'other' }] } as any);
+    await until(() => !p.marked());
+    await wait(200);
+    assert.deepEqual(secret(c.sent), [], c.sent.join('\n'));
+    assert.ok(c.lines().some((l) => l.includes('late, but a row nobody typed joined it')), c.lines().join('\n'));
   });
 
   test('the chat\'s own message typed into its turn keeps it the chat\'s', { timeout: 20_000 }, async (t) => {
