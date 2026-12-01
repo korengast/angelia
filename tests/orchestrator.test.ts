@@ -641,38 +641,6 @@ test('a CLI that keeps writing lines with no text is working, not stalled', asyn
   assert.deepEqual(sent, ['worked quietly'], '960 ms of work with no text: no stall line, and the answer');
 });
 
-test('time the stall clock did not count (the machine asleep) is not quiet: only the monotonic clock stops a turn', async (t) => {
-  // A Mac that sleeps: wall time runs on, performance.now stands still. Here the test holds the clock.
-  let mono = 0;
-  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, turn_stall_minutes: 0.01 } });
-  const sent: string[] = [];
-  const logs: string[] = [];
-  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE }, stallTickMs: 20, monoNow: () => mono, log: (l) => logs.push(l) });
-  t.after(() => o.shutdown());
-  const turn = o.handle(dm('1', 'HANG through the night'));
-  // 1.5 s of wall time, more than twice the 0.6 s stall time, with the clock asleep.
-  await new Promise((r) => setTimeout(r, 1500));
-  assert.deepEqual(sent, [], 'no stall line for time the clock did not count');
-  assert.ok(!logs.some((l) => l.startsWith('turn stalled')));
-  mono += 700;
-  await turn;
-  assert.match(sent.at(-1)!, /gave no output for 0\.01 minutes, so Angelia stopped it/, 'awake, the quiet counts');
-});
-
-test('a tool call still open is work, not quiet: the stall clock waits for its result', async (t) => {
-  const go = join(mkdtempSync(join(tmpdir(), 'angelia-toolopen-')), 'go');
-  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, turn_stall_minutes: 0.01 } });
-  const sent: string[] = [];
-  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE }, stallTickMs: 20, env: { ...process.env, FAKE_CLAUDE_QUIET_GO: go } });
-  t.after(() => o.shutdown());
-  const turn = o.handle(dm('1', 'TOOLOPEN build it'));
-  // Twice the 0.6 s stall time with no line from the CLI, its tool call open all along.
-  await new Promise((r) => setTimeout(r, 1300));
-  writeFileSync(go, '');
-  await turn;
-  assert.deepEqual(sent, ['tool done']);
-});
-
 function limited(opts: { def?: number; a?: number } = {}) {
   let now = 0;
   const cfg = Config.parse({

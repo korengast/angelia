@@ -1335,22 +1335,38 @@ export class Orchestrator {
     // A CLI that stops answering would hold the chat for good, typing, with every later message
     // queued behind it. In print mode any event is a sign of life: none for half the stall time and
     // the chat hears so; none for all of it and the CLI is stopped. tmux mode watches its own pane.
-    // The clock is monotonic (performance.now): time the machine slept is not quiet, so a Mac that wakes
-    // after a night does not stop the turn it slept through.
+    // Time the machine slept is not quiet, so a Mac that wakes after a night does not stop the turn it
+    // slept through. No clock in Node stands still in sleep on macOS (performance.now is
+    // mach_continuous_time there), so the sleep is read from the ticks: a timer does not fire while the
+    // machine sleeps, and a gap between two ticks past twice their interval is time nobody worked or
+    // waited. That gap, less one interval, is added to the last sign of life.
     const stallMs = this.cfg.defaults.turn_stall_minutes * 60_000;
+    const tickMs = this.opts.stallTickMs ?? 60_000;
     const mono = this.opts.monoNow ?? (() => performance.now());
-    let lastEvent = mono(), seenOutput = b.lastOutputAt, told = false, stalled = false;
+    let lastEvent = mono(), lastTick = lastEvent, seenOutput = b.lastOutputAt, told = false, stalled = false;
+    /** When this clock first saw a tool call open; reset by any line (a call's start or end is one). */
+    let toolSince: number | undefined;
     let autoDenied = 0, overDenied = false, autoApproved = 0;
     const watch = stallMs > 0 && !profile.tui && !follow ? setInterval(() => {
       const now = mono();
+      const gap = now - lastTick;
+      lastTick = now;
+      if (gap > 2 * tickMs) {
+        const slept = gap - tickMs;
+        lastEvent += slept;
+        if (toolSince !== undefined) toolSince += slept;
+        this.log(`turn clock key=${key}: ${Math.round(slept / 1000)} s between two looks (the machine slept?), not counted as quiet`);
+      }
       // A permission waiting on the owner is not a stall: the clock starts again once it is answered.
       if (b.pendingPermissionCount > 0) { lastEvent = now; return; }
+      const open = b.openToolCount?.() ?? 0;
       // Any line from the CLI counts, not only the ones that become chat events: a long run of tool
       // calls with no text between them is work, not silence. Seen at the tick (lastOutputAt is wall time).
-      if (b.lastOutputAt !== seenOutput) { seenOutput = b.lastOutputAt; lastEvent = now; }
-      // A tool call still open (a long build, a slow fetch) is work too, up to TOOL_OPEN_MAX_MS for one call.
-      const open = b.toolOpenSince?.();
-      if (open !== undefined && now - open < TOOL_OPEN_MAX_MS) lastEvent = now;
+      if (b.lastOutputAt !== seenOutput) { seenOutput = b.lastOutputAt; lastEvent = now; toolSince = open ? now : undefined; }
+      // A tool call still open (a long build, a slow fetch) is work too, up to TOOL_OPEN_MAX_MS, on this clock.
+      if (!open) toolSince = undefined;
+      else if (toolSince === undefined) toolSince = now;
+      if (toolSince !== undefined && now - toolSince < TOOL_OPEN_MAX_MS) lastEvent = now;
       const idle = now - lastEvent;
       if (idle >= stallMs && !stalled) {
         stalled = true;
@@ -1360,7 +1376,7 @@ export class Orchestrator {
         told = true;
         void this.reply(i, `Nothing new from the agent for ${Math.round(idle / 60_000)} minutes. It may be stuck; Angelia stops it at ${this.cfg.defaults.turn_stall_minutes} minutes, or send /stop now.`).catch(() => {});
       }
-    }, this.opts.stallTickMs ?? 60_000) : undefined;
+    }, tickMs) : undefined;
     watch?.unref?.();
     try {
       for await (const e of events) {

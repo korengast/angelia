@@ -22,9 +22,9 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   /** Background tasks open in the child (a shell command, a subagent), by tool_use id, and when. */
   private tasks = new Map<string, number>();
   private calls = new Map<string, 'bash' | 'agent'>();
-  /** Tool calls the model made that have no result yet, by tool_use id, and when (performance.now):
-   *  the stall clock does not count that time as quiet (toolOpenSince). */
-  private openTools = new Map<string, number>();
+  /** Tool calls the model made that have no result yet, by tool_use id: the stall clock does not count
+   *  the time one is open as quiet (openToolCount). */
+  private openTools = new Set<string>();
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;
@@ -127,16 +127,12 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     const blocks: unknown = l.message?.content;
     if (!Array.isArray(blocks)) return;
     for (const b of blocks as Line[]) {
-      if (l.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string') this.openTools.set(b.id, performance.now());
+      if (l.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string') this.openTools.add(b.id);
       else if (l.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') this.openTools.delete(b.tool_use_id);
     }
   }
 
-  toolOpenSince(): number | undefined {
-    let first: number | undefined;
-    for (const at of this.openTools.values()) if (first === undefined || at < first) first = at;
-    return first;
-  }
+  openToolCount(): number { return this.openTools.size; }
 
   openTaskCount(): number {
     for (const [id, at] of this.tasks) if (Date.now() - at >= TEAMMATE_MAX_MS) this.tasks.delete(id);
