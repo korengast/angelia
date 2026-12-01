@@ -563,3 +563,15 @@ test('agy (review L2 of agy-carry): the sign-in copy goes only into a plain anti
   assert.equal(readFileSync(join(g, AGY_TOKEN), 'utf8'), read());
   assert.deepEqual(readdirSync(join(g, 'antigravity-cli')), ['antigravity-oauth-token'], 'no temp file left');
 });
+
+test('agy (recheck of agy-carry, 3): a sign-in copy that fails leaves no temp file; a temp file left by an earlier one is removed first, a folder by that name is not', () => {
+  const login = JSON.stringify({ token: { refresh_token: 'r2' } });
+  const g = scratch(), cli = join(g, 'antigravity-cli');
+  mkdirSync(cli);
+  writeFileSync(join(cli, 'antigravity-oauth-token.0123456789abcdef.tmp'), 'an old copy of the sign-in');
+  mkdirSync(join(cli, 'antigravity-oauth-token.fedcba9876543210.tmp'));
+  // The rename fails: a folder with a file in it is put at the token's place after the daemon's look.
+  const read = () => { mkdirSync(join(g, AGY_TOKEN, 'x'), { recursive: true }); return login; };
+  assert.equal(agySeedLogin(g, read), false);
+  assert.deepEqual(readdirSync(cli).sort(), ['antigravity-oauth-token', 'antigravity-oauth-token.fedcba9876543210.tmp'], 'the failed temp file and the old one are gone; the folder stays');
+});

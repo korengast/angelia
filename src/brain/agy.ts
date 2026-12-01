@@ -73,6 +73,12 @@ export function agySeedLogin(geminiDir: string, read: () => string | undefined =
   const d = agyPlainSubdir(geminiDir, 'antigravity-cli');
   if ('problem' in d) return false;
   const name = basename(AGY_TOKEN), dest = join(d.dir, name);
+  // The daemon's own temp files from an earlier copy that failed or was killed (recheck of agy-carry, 3):
+  // removed, plain files only, so none stays beside the token with a copy of the sign-in.
+  for (const n of readdirSafe(d.dir)) {
+    if (!TOKEN_TEMP.test(n) || !sameDir(d.dir, d.st)) continue;
+    if (lstatOf(join(d.dir, n))?.isFile()) { try { unlinkSync(join(d.dir, n)); } catch { /* gone */ } }
+  }
   // A link, a named pipe or a folder planted at the file itself is removed, then the file is seeded
   // (review 3, L4): left there, it would keep the sign-in out for good. A folder with files in it stays,
   // and the seed fails.
@@ -89,17 +95,28 @@ export function agySeedLogin(geminiDir: string, read: () => string | undefined =
   const fresh = login && refreshOf(login);
   if (fresh && fresh !== refreshOf(have)) {
     const tmpName = `${name}.${randomBytes(8).toString('hex')}.tmp`, tmp = join(d.dir, tmpName);
-    const made = createIn(d, tmpName, login, 0o600);
-    if (made === 'moved') { try { unlinkSync(tmp); } catch { /* gone */ } return false; }
-    if (made !== 'made') return false;
-    // rename replaces a link, never writes through one; checked again so a link planted meanwhile is
-    // refused, not replaced silently, and the folder must still be the one checked.
-    if (isLink(dest) || !sameDir(d.dir, d.st)) { try { unlinkSync(tmp); } catch { /* gone */ } return false; }
-    renameSync(tmp, dest);
-    return true;
+    let done = false;
+    try {
+      // A write that fails (ENOSPC) throws after the file is made: the finally removes it.
+      if (createIn(d, tmpName, login, 0o600) !== 'made') return false;
+      // rename replaces a link, never writes through one; checked again so a link planted meanwhile is
+      // refused, not replaced silently, and the folder must still be the one checked.
+      if (isLink(dest) || !sameDir(d.dir, d.st)) return false;
+      renameSync(tmp, dest);
+      done = true;
+      return true;
+    } catch { return false; } finally {
+      // Never left behind on a failure (recheck of agy-carry, 3): it holds the sign-in, and the launch
+      // check accepts it as a temp file.
+      if (!done) { try { unlinkSync(tmp); } catch { /* not made, or gone */ } }
+    }
   }
   return !!have?.trim();
 }
+
+/** The daemon's own temp file beside the sign-in copy. */
+const TOKEN_TEMP = new RegExp(`^${basename(AGY_TOKEN).replace(/[.-]/g, '\\$&')}\\.[0-9a-f]{16}\\.tmp$`);
+const readdirSafe = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
 
 const isLink = (p: string): boolean => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
