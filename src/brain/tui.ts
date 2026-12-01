@@ -10,7 +10,7 @@ import { cleanText, type BrainEvent, type SelfPermission, type SelfWork, type Un
 import { isLimitText, NOT_RUN, TMUX_STALLED } from '../core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorRow } from './api-error.js';
 import { childEnv, CLAUDE_ENV, claudeTuiArgv, MIN_CLAUDE_VERSION, remoteControlName, STRIP_ENV, tuiSettings, versionAtLeast } from './argv.js';
-import { blockedShort, deniedConnectorCount, PermissionBook, type Brain, type BrainOptions, type BrainSession, type PermissionAnswer, type TurnFlags } from './brain.js';
+import { blockedShort, deniedConnectorCount, PermissionBook, type Brain, type BrainOptions, type BrainSession, type OwnWork, type PermissionAnswer, type TurnFlags } from './brain.js';
 import { addDirAccepted, addDirDialog, boxHoldsOnly, boxText, boxTyped, exact, importsAccepted, importsDialogOpen, loadBuffer, paneAboveFoot, paneBusy, paneHasBox, paneIdle, paneMidTurn, pasteLanded, permissionDialog, resumeDialog, submitPasted, tmux, TMUX_SOCKET, trustAccepted, trustDialogOpen } from './tmux.js';
 import { HOOK_GIVE_UP_MS, originOf, paneVerdict, PermissionRelay, REJECTED, RELAY_BEAT_MS, relayedPermission, ScreenDialogs, type RelayedRequest, type RequestOrigin } from './tui-permissions.js';
 import { LOST_SESSION_LINE, placeTranscript, transcriptPath } from './transcripts.js';
@@ -736,6 +736,8 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  once a prompt for the model came of it (a skill's text). One the CLI ran by itself (`/cost`) gave
    *  the model nothing: it is undone, as the hook leaves it out (turn-origin.mjs). */
   private pendingCmd?: { lastPrompt: string | undefined; othersJoined: boolean; local: boolean; made: boolean };
+  /** The chat's own work the last daemon left (restoreOwnWork), until follow() read the transcript. */
+  private restoredWork?: unknown;
   private adoptKept = new Set<string>();
   /** Since the last typed row that starts a turn with one of the chat's keys (notePrompt): a prompt
    *  someone else typed (a row or a queued one, a slash command too), or a row nobody typed queued into
@@ -1835,6 +1837,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     // early from here either. Read as every poll reads, so the turn's rows start on a whole line.
     this.readTranscript();
     this.from = this.at;
+    if (this.restoredWork !== undefined) { this.applyOwnWork(this.restoredWork); this.restoredWork = undefined; }
     // The hook relays from now on, before the reader's first poll: after a restart a hook that waits for
     // a fresh heartbeat must not wait on the chat's platform opening.
     this.startBeat(gen);
@@ -2821,6 +2824,36 @@ export class TuiBrain extends EventEmitter implements Brain {
 
   /** The key of the turn read now, for the daemon after a restart (the orchestrator's cutTurns). */
   turnKey(): string | undefined { return this.tieKey || undefined; }
+
+  /** The chat's own work (not a peer's), for the daemon after a restart (cutTurns): a task's end or a
+   *  teammate's message that joins the adopted turn is still proven the chat's (joinedOurs). The newest
+   *  OURS_MAX of each. */
+  ownWork(): OwnWork {
+    if (this.restoredWork !== undefined) { this.applyOwnWork(this.restoredWork); this.restoredWork = undefined; }
+    const ids = [...this.ours].filter((id) => !this.peerIds.has(id)).slice(-OURS_MAX);
+    const teammates = [...this.oursTeammates].filter((n) => !this.peerTeammates.has(n)).slice(-OURS_MAX)
+      .map((name) => ({ name, ...(this.teams.has(name) ? { team: this.teams.get(name)! } : {}) }));
+    return { ids, teammates };
+  }
+
+  /** After adopt, before the turn's reader starts: the chat's own work as the last daemon left it. Only
+   *  well-formed entries; a teammate counts only while the transcript shows it open (workOf). */
+  restoreOwnWork(work: unknown): void {
+    // Applied once follow() read the transcript up to now: a teammate's spawn read then, with nobody
+    // reading for the chat, would drop its name again (noteBackground).
+    this.restoredWork = work;
+  }
+
+  private applyOwnWork(work: unknown): void {
+    const w = work && typeof work === 'object' ? work as { ids?: unknown; teammates?: unknown } : {};
+    const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(v);
+    const name = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v);
+    for (const i of (Array.isArray(w.ids) ? w.ids : []).filter(id).slice(-OURS_MAX)) this.own(i, undefined, false);
+    for (const t of (Array.isArray(w.teammates) ? w.teammates : []).slice(-OURS_MAX)) {
+      const n = (t as { name?: unknown })?.name, team = (t as { team?: unknown })?.team;
+      if (name(n)) this.own(undefined, n, false, typeof team === 'string' && team.length <= 128 ? team : undefined);
+    }
+  }
 
   /** After adopt, before the turn's reader starts: the key of what the last daemon typed for this turn. */
   /** `form`: the message it typed, in promptForm (turnForm), for the net of keptOnMiss. */

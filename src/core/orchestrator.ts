@@ -3395,8 +3395,11 @@ export class Orchestrator {
       // A stop the turn cannot have caused keeps the count and its time as they were.
       const prev = this.recovered.get(inbound), now = Date.now();
       const recoveries = !counted ? prev?.n ?? 0 : prev && now - prev.at < RECOVERY_WINDOW_MS ? prev.n + 1 : 1, cutAt = counted ? now : prev?.at ?? now;
+      // The chat's own background work: a task's end that joins the adopted turn is still the chat's (ADR 0018).
+      const work = b.ownWork?.();
       adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries, cutAt,
-        ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}) });
+        ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}),
+        ...(work && (work.ids.length || work.teammates.length) ? { work } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
@@ -3419,7 +3422,8 @@ export class Orchestrator {
       const now = Date.now();
       const recoveries = !counted ? t.recoveries ?? 1 : t.cutAt === undefined || now - t.cutAt < RECOVERY_WINDOW_MS ? (t.recoveries ?? 1) + 1 : 1;
       const cutAt = counted ? now : t.cutAt ?? now;
-      adopt.push({ ...t, recoveries, cutAt, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
+      const own = b?.ownWork?.(), work = own && (own.ids.length || own.teammates.length) ? own : t.work;
+      adopt.push({ ...t, ...(work ? { work } : {}), recoveries, cutAt, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
       if (b?.release) void b.release({ restart: true });
@@ -3544,6 +3548,7 @@ export class Orchestrator {
       // Before its reader starts: what was typed into the turn, and whether it may take more.
       b.restoreMidturn?.(t.absorbed ?? []);
       b.restoreTurnKey?.(t.typedKey, t.typedKeys, t.typedForm);
+      b.restoreOwnWork?.(t.work);
       if (t.joined?.length) this.intoTurnTaken.set(t.key, t.joined);
       this.recovered.set(t.inbound, { n: t.recoveries ?? 1, at: t.cutAt ?? Date.now() });
       // Read as a turn adopted after a restart: only what is proven the chat's goes to it.

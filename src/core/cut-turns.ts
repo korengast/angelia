@@ -53,10 +53,11 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  permission requests are still held to it. `typedKeys`: every key, for a turn Claude Code ran for
  *  several messages, and the key of a slash command's row (TuiBrain.turnKeys). `typedForm`: the message
  *  typed, in promptForm (TuiBrain.turnForm), for the net of keptOnMiss. */
-/** `recoveries`: the stops this turn was carried through close together (RECOVERY_WINDOW_MS), this
+/** `work`: the chat's own background tasks and teammates (TuiBrain.ownWork), so a task's end that joins
+ *  the adopted turn is still proven the chat's (ADR 0018). `recoveries`: the stops this turn was carried through close together (RECOVERY_WINDOW_MS), this
  *  one included (MAX_RECOVERIES); `cutAt`: when this stop cut it. `waitingOnly`: no turn to adopt, only
  *  the messages that waited behind one that is not followed (the recovery cap): they run. */
-export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; waitingOnly?: boolean }
+export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; waitingOnly?: boolean; work?: { ids: string[]; teammates: { name: string; team?: string }[] } }
 
 /** The restarts one turn is taken back after. A turn cut by one more is ended, and its chat told
  *  (RECOVERY_CAP_LINE): a turn that restarts the daemon again and again may be the cause. */
@@ -86,6 +87,18 @@ function clearOdd(path: string): void {
   try { st = lstatSync(path); } catch { return; }
   if (st.isFile()) return;
   try { if (st.isDirectory()) rmSync(path, { recursive: true, force: true }); else unlinkSync(path); } catch { /* left: the read refuses it again */ }
+}
+
+/** The most ids and teammates of the chat's own work carried (TuiBrain keeps 500 of each). */
+const WORK_MAX = 500;
+function workOf(v: unknown): AdoptTurn['work'] {
+  if (!v || typeof v !== 'object') return undefined;
+  const w = v as { ids?: unknown; teammates?: unknown };
+  const ids = Array.isArray(w.ids) ? w.ids.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(x)).slice(-WORK_MAX) : [];
+  const teammates = Array.isArray(w.teammates) ? w.teammates.filter((t): t is { name: string; team?: string } => !!t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'
+    && /^[A-Za-z0-9_.-]{1,64}$/.test((t as { name: string }).name) && ((t as { team?: unknown }).team === undefined || (typeof (t as { team?: unknown }).team === 'string' && (t as { team: string }).team.length <= 128)))
+    .map((t) => ({ name: t.name, ...(t.team !== undefined ? { team: t.team } : {}) })).slice(-WORK_MAX) : [];
+  return ids.length || teammates.length ? { ids, teammates } : undefined;
 }
 
 export function writeAdoptTurns(stateDir: string, turns: AdoptTurn[]): void {
@@ -131,5 +144,7 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
       recoveries: Number.isInteger(t.recoveries) && t.recoveries! >= 0 ? Math.min(t.recoveries!, 1000) : undefined,
       cutAt: typeof t.cutAt === 'number' && Number.isFinite(t.cutAt) ? t.cutAt : undefined,
       waitingOnly: t.waitingOnly === true ? true : undefined,
+      // The brain checks each entry again (restoreOwnWork); here only the shape and the count.
+      work: workOf(t.work),
     }));
 }

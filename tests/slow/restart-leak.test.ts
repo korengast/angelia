@@ -13,6 +13,7 @@ process.env.ANGELIA_TMUX_SOCKET = `angelia-test-restart-leak-${process.pid}`;
 
 const { ADOPT_TURNS } = await import('../../src/core/cut-turns.js');
 const { promptKey, ADOPT_HELD_LINE } = await import('../../src/brain/tui.js');
+const { WOKEN_LINE } = await import('../../src/core/deliver/text.js');
 
 type P = any;
 const NO_ANSWER = /ended its turn without an answer/;
@@ -52,12 +53,12 @@ const secret = (sent: string[]) => sent.filter((x) => x.includes('SECRET'));
 const held = (p: P) => p.logs.some((l: string) => l.startsWith(ADOPT_HELD_LINE));
 
 /** A chat turn at work ('one'), then a restart: the next daemon is up, nothing adopted yet. */
-async function across(text = 'one', firstRows?: (p: P) => void) {
+async function across(text = 'one', firstRows?: (p: P) => void, readMs = 300) {
   const one = await stubChat();
   one.onEnter((n: number, p: P) => { if (n === 1) { if (firstRows) firstRows(p); else p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
   const first = one.say(text);
   await until(() => one.pane()?.enters === 1);
-  await wait(300);
+  await wait(readMs);
   (one.o as any).cutTurns();
   await one.o.shutdown();
   await Promise.race([first, wait(2000)]);
@@ -485,6 +486,44 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
       assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
     });
   }
+
+  // ADR 0018 (0.4.16): the chat's own background work is carried through the restart (AdoptTurn.work).
+  const taskEnd = (id: string) => ROW.queuedPrompt(`<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`, 'task-notification');
+  test('W1: the end of a task the chat\'s turn started joins the adopted turn: its progress and answer are delivered', { timeout: 60_000 }, async (t) => {
+    const { two, kept } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+    t.after(() => two.o.shutdown());
+    assert.deepEqual(kept.work?.ids, ['toolu_chat'], 'the chat\'s task is carried to the next daemon');
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), taskEnd('toolu_chat'), ROW.text('The build ended.'), ROW.call('t2')); await wait(1500);
+    p.rows(ROW.result('t2'), ROW.text('All green.')); p.show('idle'); p.stop('All green.');
+    await until(() => two.sent.includes('All green.'), 30_000);
+    assert.deepEqual(two.sent, ['The build ended.', 'All green.']);
+    assert.ok(!held(p), p.logs.join('\n'));
+  });
+
+  test('W2: the end of a task nobody carried (the owner\'s) joins the adopted turn: held, with and without a Stop marker', { timeout: 60_000 }, async (t) => {
+    for (const marker of [true, false]) {
+      const { two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+      t.after(() => two.o.shutdown());
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      p.rows(ROW.result('t1'), taskEnd('toolu_owner'), ROW.text('Owner task: SECRET one.'), ROW.call('t2')); await wait(1500);
+      p.rows(ROW.result('t2'), ROW.text('Owner final: SECRET two.')); p.show('idle');
+      if (marker) p.stop('Owner final: SECRET two.');
+      await until(() => ended(p), 40_000); await wait(1000);
+      assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+    }
+  });
+
+  test('W3: the chat\'s task ends after the adopted turn, as a turn of its own: its words are not sent; the waiting line is', { timeout: 60_000 }, async (t) => {
+    const { two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+    t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ROW.text('Started the build.')); p.show('idle'); p.stop('Started the build.');
+    await until(() => two.sent.includes('Started the build.'), 30_000);
+    p.rows(ROW.over(), ROW.notification('toolu_chat'), ROW.text('The build passed: SECRET.')); p.stop('The build passed: SECRET.');
+    await until(() => two.sent.includes(WOKEN_LINE), 20_000);
+    assert.deepEqual(two.sent, ['Started the build.', WOKEN_LINE]);
+  });
 
   test('X6 control, no restart: the owner runs /cost in a chat turn: its answer is delivered as before', { timeout: 60_000 }, async (t) => {
     const one = await stubChat(); t.after(() => one.o.shutdown());
