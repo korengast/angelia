@@ -12,8 +12,8 @@ export type BackendName = Profile['backend'];
  *  pressed into the last turn is known as that message, not by its words (another with the same words
  *  is another message). */
 /** The chat's own background work in a tmux session (TuiBrain.ownWork): tool-use ids of its tasks, and
- *  its named teammates (with the team a spawn named, if any). */
-export interface OwnWork { ids: string[]; teammates: { name: string; team?: string }[] }
+ *  its named teammates, each with the id of its spawn (and the team a spawn named, if any). */
+export interface OwnWork { ids: string[]; teammates: { name: string; id: string; team?: string }[] }
 
 export interface TurnFlags { app?: boolean; peer?: boolean; msg?: string }
 

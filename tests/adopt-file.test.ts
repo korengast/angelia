@@ -22,9 +22,9 @@ describe('the turns-to-adopt file', () => {
 
   test('the chat\'s own work is read back, only well-formed entries (ADR 0018)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'angelia-adopt-file-'));
-    const work = { ids: ['toolu_1', 'bad id!', 7, 'toolu_2'], teammates: [{ name: 'scout', team: 'session-1' }, { name: 'x y' }, { name: 'builder' }, 'scout'] };
+    const work = { ids: ['toolu_1', 'bad id!', 7, 'toolu_2'], teammates: [{ name: 'scout', id: 'toolu_s', team: 'session-1' }, { name: 'x y', id: 'toolu_x' }, { name: 'builder', id: 'toolu_b' }, { name: 'nameonly' }, 'scout'] };
     writeAdoptTurns(dir, [{ ...turn, work } as any]);
-    assert.deepEqual(takeAdoptTurns(dir)[0]?.work, { ids: ['toolu_1', 'toolu_2'], teammates: [{ name: 'scout', team: 'session-1' }, { name: 'builder' }] });
+    assert.deepEqual(takeAdoptTurns(dir)[0]?.work, { ids: ['toolu_1', 'toolu_2'], teammates: [{ name: 'scout', id: 'toolu_s', team: 'session-1' }, { name: 'builder', id: 'toolu_b' }] }, 'a teammate goes only with its spawn id');
     writeAdoptTurns(dir, [{ ...turn, work: { ids: ['bad id!'] } } as any]);
     assert.equal(takeAdoptTurns(dir)[0]?.work, undefined, 'nothing left: none');
   });

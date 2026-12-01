@@ -57,7 +57,7 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  the adopted turn is still proven the chat's (ADR 0018). `recoveries`: the stops this turn was carried through close together (RECOVERY_WINDOW_MS), this
  *  one included (MAX_RECOVERIES); `cutAt`: when this stop cut it. `waitingOnly`: no turn to adopt, only
  *  the messages that waited behind one that is not followed (the recovery cap): they run. */
-export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; waitingOnly?: boolean; work?: { ids: string[]; teammates: { name: string; team?: string }[] } }
+export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; waitingOnly?: boolean; work?: { ids: string[]; teammates: { name: string; id: string; team?: string }[] } }
 
 /** The restarts one turn is taken back after. A turn cut by one more is ended, and its chat told
  *  (RECOVERY_CAP_LINE): a turn that restarts the daemon again and again may be the cause. */
@@ -95,9 +95,12 @@ function workOf(v: unknown): AdoptTurn['work'] {
   if (!v || typeof v !== 'object') return undefined;
   const w = v as { ids?: unknown; teammates?: unknown };
   const ids = Array.isArray(w.ids) ? w.ids.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(x)).slice(-WORK_MAX) : [];
-  const teammates = Array.isArray(w.teammates) ? w.teammates.filter((t): t is { name: string; team?: string } => !!t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'
-    && /^[A-Za-z0-9_.-]{1,64}$/.test((t as { name: string }).name) && ((t as { team?: unknown }).team === undefined || (typeof (t as { team?: unknown }).team === 'string' && (t as { team: string }).team.length <= 128)))
-    .map((t) => ({ name: t.name, ...(t.team !== undefined ? { team: t.team } : {}) })).slice(-WORK_MAX) : [];
+  // A teammate goes with the id of its spawn (the Agent call): the next daemon takes it back only for
+  // that very spawn, never for a name alone.
+  const teammates = Array.isArray(w.teammates) ? w.teammates.filter((t): t is { name: string; id: string; team?: string } => !!t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'
+    && /^[A-Za-z0-9_.-]{1,64}$/.test((t as { name: string }).name) && typeof (t as { id?: unknown }).id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test((t as { id: string }).id)
+    && ((t as { team?: unknown }).team === undefined || (typeof (t as { team?: unknown }).team === 'string' && (t as { team: string }).team.length <= 128)))
+    .map((t) => ({ name: t.name, id: t.id, ...(t.team !== undefined ? { team: t.team } : {}) })).slice(-WORK_MAX) : [];
   return ids.length || teammates.length ? { ids, teammates } : undefined;
 }
 

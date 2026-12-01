@@ -525,6 +525,39 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(two.sent, ['Started the build.', WOKEN_LINE]);
   });
 
+  // Recheck 1 (0.4.17): probes 2 and 5.
+  for (const marker of [true, false]) {
+    test(`P3${marker ? 'm' : ''}: the chat's own task ends and joins the adopted turn in the restart gap: its answer is delivered`, { timeout: 60_000 }, async (t) => {
+      const { one, two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+      t.after(() => two.o.shutdown());
+      one.pane().rows(ROW.result('t1'), taskEnd('toolu_chat'), ROW.text('The build ended.'), ROW.call('t2'));
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      p.rows(ROW.result('t2'), ROW.text('Looking at the log.'), ROW.call('t3')); await wait(1500);
+      p.rows(ROW.result('t3'), ROW.text('All green.')); p.show('idle');
+      if (marker) p.stop('All green.');
+      await until(() => two.sent.includes('All green.'), 40_000);
+      assert.deepEqual(two.sent, ['Looking at the log.', 'All green.']);
+      assert.ok(!held(p), p.logs.join('\n'));
+    });
+  }
+
+  test('P8: the adopted chat turn starts a background task; its end joins the chat\'s next turn: delivered', { timeout: 60_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ...ROW.background('toolu_after'), ROW.text('Started the build.')); p.show('idle'); p.stop('Started the build.');
+    await until(() => two.sent.includes('Started the build.'), 30_000);
+    assert.ok(two.brain().ours.has('toolu_after'), 'started while the adopted turn was proven: the chat\'s work');
+    two.onEnter((_n: number, pp: P) => { pp.rows(ROW.over(), pp.prompt(), ROW.call('u1')); pp.show('busy'); });
+    const said = two.say('is it done?');
+    await until(() => p.enters >= 1);
+    await wait(900);
+    p.rows(ROW.result('u1'), taskEnd('toolu_after'), ROW.text('The build ended.'), ROW.call('u2'));
+    await wait(1200);
+    p.rows(ROW.result('u2'), ROW.text('Yes: all green.')); p.show('idle'); p.stop('Yes: all green.');
+    await said;
+    assert.deepEqual(two.sent, ['Started the build.', 'The build ended.', 'Yes: all green.']);
+  });
+
   test('X6 control, no restart: the owner runs /cost in a chat turn: its answer is delivered as before', { timeout: 60_000 }, async (t) => {
     const one = await stubChat(); t.after(() => one.o.shutdown());
     one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });

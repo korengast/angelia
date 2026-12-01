@@ -178,10 +178,8 @@ export function turnStarters(raw) {
    *  output row for it came, `made` once a prompt for the model came (a skill's text). One the CLI ran by
    *  itself (`/cost`: local, nothing made) gave the model no prompt, and is left out at the end. */
   let pendingCmd;
-  /** This CLI writes the row that ends a turn (`turn_duration`, 2.1.329 on): its absence between two
-   *  messages of the model means they are of one turn. And a note Claude Code wrote for the model since
-   *  the last message (a continuation after the output limit is one). */
-  let sawOver = false, noteSince = false;
+  /** A note Claude Code wrote for the model since its last message (the output limit's continuation). */
+  let noteSince = false;
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
@@ -203,7 +201,7 @@ export function turnStarters(raw) {
     if (row.type === 'system') {
       // The turn is over. What comes next starts a new one; with no row that starts one, nothing
       // here says what did (the rows of the turn that ended must not speak for it).
-      if (row.subtype === TURN_OVER) { closedTurn = starters; starters = []; state = 'none'; sawOver = true; }
+      if (row.subtype === TURN_OVER) { closedTurn = starters; starters = []; state = 'none'; }
       else if (row.subtype === SCHEDULED) {
         const at = Date.parse(String(row.timestamp ?? ''));
         if (state === 'none' || state === 'said' || state === 'error') starters = [];
@@ -236,10 +234,9 @@ export function turnStarters(raw) {
       // file does not see started it. Then the rows of the turn before say nothing about this one.
       // (A second net under `turn_duration`, for a transcript that has no such row.)
       const id = typeof row.message?.id === 'string' && row.message.id ? row.message.id : undefined;
-      // But not inside a turn a typed prompt opened, when nothing says it ended: on a CLI that writes the
-      // row that ends a turn, or after a note Claude Code wrote for the model (the output limit's
-      // continuation, measured as a new message with no row that starts a turn), the model goes on.
-      const goesOn = starters[0]?.kind === 'prompt' && (sawOver || noteSince);
+      // But not inside a turn a typed prompt opened, right after a note Claude Code wrote for the model
+      // (the output limit's continuation, a new message with no row that starts a turn): the model goes on.
+      const goesOn = starters[0]?.kind === 'prompt' && noteSince;
       if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error') && !goesOn) starters = [{ kind: 'other', unseen: true }];
       if (id) lastMessage = id;
       noteSince = false;

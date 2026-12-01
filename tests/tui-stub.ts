@@ -41,7 +41,7 @@ const suggestionColours = idle.replace(/❯\s+Try "refactor <filepath>"/, '\x1b[
 const draftGuess = idle.replace(/❯\s+Try "refactor <filepath>"/, '❯ an old message before a guess');
 
 /** The Stop marker as the real hook writes it at `marker` for the turn the transcript ends with: the
- *  answer, and what started the turn and was typed into it (scripts/turn-origin.mjs). Since 0.4.16 a turn
+ *  answer, and what started the turn and was typed into it (scripts/turn-origin.mjs). Since 0.4.17 a turn
  *  read for the chat delivers only a marker that proves it the chat's (ADR 0018), as the hook's does. */
 export function hookMarker(marker: string, transcript: string, text: string): void {
   execFileSync(process.execPath, [HOOK], {

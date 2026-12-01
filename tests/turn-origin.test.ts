@@ -245,12 +245,11 @@ test('a turn with no row that starts it says nothing by the turn before it, with
   // of a kind not known here, so never delivered, and named in the why.
   assert.deepEqual(origin(R.typed('x', 1), said('m1', 'X.'), { type: 'user', isMeta: true, origin: { kind: 'some-new-kind' }, message: { content: [{ type: 'text', text: 'Check the mail.' }] } }, said('m2', 'No mail.')),
     { origin: 'unknown', origin_why: 'a row nobody typed (origin some-new-kind)' });
-  // 0.4.16 (review M2): inside a turn a typed prompt opened, the model goes on in a new message after
-  // a note Claude Code wrote for it (the output limit's continuation), or on a CLI that writes the row
-  // that ends a turn and wrote none since: the same turn.
+  // Review M2: inside a turn a typed prompt opened, the model goes on in a new message after a note
+  // Claude Code wrote for it (the output limit's continuation): the same turn. With no note, still unknown.
   const goOn = { type: 'user', isMeta: true, message: { role: 'user', content: 'Output token limit hit. Resume directly.' } };
   assert.equal(origin(R.typed('x', 1), said('m1', 'Part one.'), goOn, said('m2', 'Part two.')).origin, 'prompt');
-  assert.equal(origin(R.typed('a', 0), R.text('A.'), R.over(), R.typed('x', 1), said('m1', 'Part one.'), said('m2', 'Part two.')).origin, 'prompt');
+  assert.equal(origin(R.typed('a', 0), R.text('A.'), R.over(), R.typed('x', 1), said('m1', 'Part one.'), said('m2', 'Part two.')).origin, 'unknown');
   // But not a turn nobody typed, nor after the row that ends a turn.
   assert.equal(origin(R.typed('a', 0), said('m0', 'A.'), R.over(), said('m2', 'By itself.')).origin, 'unknown');
 });

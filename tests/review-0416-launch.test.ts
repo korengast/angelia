@@ -10,7 +10,7 @@ import { Config } from '../src/instance/config/schema.js';
 import { WOKEN_LINE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until } from './tui-stub.js';
 
-// The fresh review of 0.4.16 (ADR 0018): L4, a pane with background work is not launched again for a new
+// The fresh review of 0.4.17 (ADR 0018): L4, a pane with background work is not launched again for a new
 // launch; L6, the agent's own `angelia send`, end to end. Own state dir and socket first.
 const here = dirname(fileURLToPath(import.meta.url));
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-review0416l-'));
@@ -34,6 +34,21 @@ test('L4: a pane whose launch is out of date is not launched again while a backg
     await b.ensure(true);
     assert.equal(calls.some((a) => a[0] === 'kill-session'), !busy, busy ? 'kept: its task would end' : 'an idle pane with nothing running is launched again');
     assert.equal(logs.some((l) => l.includes('background task(s) still run in it; not launched again')), busy);
+  }
+  // Recheck L-D: a transcript that is there but cannot be read keeps the pane; one not there yet does not.
+  for (const how of ['unreadable', 'none'] as const) {
+    const cwd = mkdtempSync(join(tmpdir(), 'angelia-review0416l-cwd-'));
+    const profile = Config.parse({ profiles: { x: { cwd, tui: true } }, routes: [] }).profiles.x;
+    const brain = new TuiBrain(profile, { id: crypto.randomUUID(), started: true }, { bin: '/bin/false' });
+    const b = brain as any, calls: string[][] = [];
+    mkdirSync(b.dir, { recursive: true });
+    writeFileSync(join(b.dir, 'launch.sha256'), 'an older launch');
+    b.transcript = join(cwd, 'transcript.jsonl');
+    if (how === 'unreadable') mkdirSync(b.transcript); // a folder where the file should be: stat works, the read fails
+    b.capture = async () => readFileSync(join(here, 'fixtures', 'pane-idle.txt'), 'utf8');
+    b.tm = async (a: string[]) => { calls.push(a); return { code: 0, out: '', err: '' }; };
+    await b.ensure(true);
+    assert.equal(calls.some((a) => a[0] === 'kill-session'), how === 'none', how);
   }
 });
 
