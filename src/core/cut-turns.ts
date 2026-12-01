@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readPlainText } from './paths.js';
 import { writeKept } from './session/kept-file.js';
@@ -51,17 +51,30 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  adopted turn (its reader is a follow, which takes no messages): what the chat sends meanwhile runs as
  *  turns of their own, after it. `typedKey`: the key of what the turn typed (TuiBrain.turnKey), so its
  *  permission requests are still held to it. `typedKeys`: every key, for a turn Claude Code ran for
- *  several messages (TuiBrain.turnKeys). */
-export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[] }
+ *  several messages, and the key of a slash command's row (TuiBrain.turnKeys). `typedForm`: the message
+ *  typed, in promptForm (TuiBrain.turnForm), for the net of keptOnMiss. */
+export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string }
 
 /** The most a turns-to-adopt file may hold: the messages of a few chats, never more. A larger one is
  *  not the daemon's: it is not read. */
 const ADOPT_MAX_BYTES = 8 * 1024 * 1024;
 /** A key as promptKey makes it: what the next daemon holds an adopted turn's answer to. */
 const isKey = (k: unknown): k is string => typeof k === 'string' && /^[0-9a-f]{32}$/.test(k);
+/** The longest typed message kept (TuiBrain.turnForm). */
+const FORM_MAX = 64 * 1024;
+
+/** Whatever is at `path` that is not a plain file (a folder, a link, a pipe) goes, so the next write
+ *  can rename into place: never followed, a link itself is removed, not what it points at. */
+function clearOdd(path: string): void {
+  let st;
+  try { st = lstatSync(path); } catch { return; }
+  if (st.isFile()) return;
+  try { if (st.isDirectory()) rmSync(path, { recursive: true, force: true }); else unlinkSync(path); } catch { /* left: the read refuses it again */ }
+}
 
 export function writeAdoptTurns(stateDir: string, turns: AdoptTurn[]): void {
   const path = join(stateDir, ADOPT_TURNS);
+  clearOdd(path);
   if (!turns.length) { try { unlinkSync(path); } catch { /* none */ } return; }
   // Written aside (a link planted at the temporary name is never followed), flushed, renamed into
   // place, mode 0600: the next daemon never reads half a file.
@@ -77,11 +90,12 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
   // Only a plain file of a sane size, never through a link: what it says decides where an answer goes.
   let st;
   try { st = lstatSync(path); } catch { return []; }
-  if (!st.isFile() || st.size > ADOPT_MAX_BYTES) { try { unlinkSync(path); } catch {} return []; }
+  if (!st.isFile()) { clearOdd(path); return []; }
+  if (st.size > ADOPT_MAX_BYTES) { try { unlinkSync(path); } catch {} return []; }
   let raw: string;
   try { raw = readPlainText(path, { follow: false, max: ADOPT_MAX_BYTES + 1 }); } catch { try { unlinkSync(path); } catch {} return []; }
   try { unlinkSync(path); } catch {}
-  if (raw.length > ADOPT_MAX_BYTES) return [];
+  if (Buffer.byteLength(raw, 'utf8') > ADOPT_MAX_BYTES) return [];
   let note: { turns?: unknown; at?: string };
   try { note = JSON.parse(raw); } catch { return []; }
   if (!note || !Array.isArray(note.turns) || !note.at || now - Date.parse(note.at) > CUT_TTL_MS) return [];
@@ -92,9 +106,11 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
       waiting: Array.isArray(t.waiting) ? t.waiting.filter((w): w is AdoptWaiting => !!w && isInbound(w.inbound)).map((w) => ({ inbound: w.inbound, bare: w.bare === true })) : [],
       // Each one the turn's own chat's, under the id of its `turn` event: the file is data, never trusted blind.
       joined: Array.isArray(t.joined) ? t.joined.filter((j) => !!j && isInbound(j.i) && typeof j.turn === 'string' && sessionKey(j.i) === t.key).map((j) => ({ i: { ...j.i, turnId: j.turn }, turn: j.turn })) : [],
-      absorbed: Array.isArray(t.absorbed) ? t.absorbed : [],
+      // Each one's key a key as promptKey makes it: what an adopted turn's answer may be held to.
+      absorbed: Array.isArray(t.absorbed) ? t.absorbed.filter((a) => !!a && typeof a === 'object' && isKey((a as { key?: unknown }).key)) : [],
       // The keys the adopted turn's answer is held to (TuiBrain.restoreTurnKey): a key, or none.
       typedKey: isKey(t.typedKey) ? t.typedKey : undefined,
       typedKeys: Array.isArray(t.typedKeys) ? t.typedKeys.filter(isKey).slice(0, 50) : undefined,
+      typedForm: typeof t.typedForm === 'string' && t.typedForm.length <= FORM_MAX ? t.typedForm : undefined,
     }));
 }

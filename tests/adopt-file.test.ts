@@ -37,10 +37,34 @@ describe('the turns-to-adopt file', () => {
     assert.ok(!existsSync(join(dir, ADOPT_TURNS)));
   });
 
-  test('a folder under its name is not read', () => {
+  test('a folder under its name is not read, and goes, so the next stop can write the file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'angelia-adopt-file-'));
     mkdirSync(join(dir, ADOPT_TURNS));
+    writeFileSync(join(dir, ADOPT_TURNS, 'x'), 'planted');
     assert.deepEqual(takeAdoptTurns(dir), []);
+    assert.ok(!existsSync(join(dir, ADOPT_TURNS)), 'the folder is removed');
+    mkdirSync(join(dir, ADOPT_TURNS));
+    writeAdoptTurns(dir, [turn as any]);
+    assert.equal(takeAdoptTurns(dir)[0]?.typedKey, 'a'.repeat(32), 'a write over a planted folder lands');
+  });
+
+  test('the size cap counts bytes, not characters', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'angelia-adopt-file-'));
+    // 3 bytes a character: under the cap in characters, over it in bytes.
+    const big = JSON.stringify({ turns: [{ ...turn, pad: '中'.repeat(3 * 1024 * 1024) }], at: new Date().toISOString() });
+    writeFileSync(join(dir, ADOPT_TURNS), big);
+    assert.deepEqual(takeAdoptTurns(dir), []);
+  });
+
+  test('a message typed into the turn whose key is not a key is dropped; the typed form is kept within its cap', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'angelia-adopt-file-'));
+    const good = { key: 'c'.repeat(32), text: 't', at: 1, turn: 1 };
+    writeAdoptTurns(dir, [{ ...turn, absorbed: [good, { ...good, key: '../x' }, { ...good, key: 7 }, null], typedForm: 'a message typed before the restart' } as any]);
+    const [t] = takeAdoptTurns(dir);
+    assert.deepEqual(t?.absorbed, [good]);
+    assert.equal(t?.typedForm, 'a message typed before the restart');
+    writeAdoptTurns(dir, [{ ...turn, typedForm: 'x'.repeat(70 * 1024) } as any]);
+    assert.equal(takeAdoptTurns(dir)[0]?.typedForm, undefined);
   });
 
   test('a link planted at the temporary name is not written through', () => {
