@@ -40,6 +40,16 @@ const suggestionColours = idle.replace(/❯\s+Try "refactor <filepath>"/, '\x1b[
 // An old message in the box; once Ctrl-K Ctrl-U clear it, Claude Code draws its guess there.
 const draftGuess = idle.replace(/❯\s+Try "refactor <filepath>"/, '❯ an old message before a guess');
 
+/** The Stop marker as the real hook writes it at `marker` for the turn the transcript ends with: the
+ *  answer, and what started the turn and was typed into it (scripts/turn-origin.mjs). Since 0.4.17 a turn
+ *  read for the chat delivers only a marker that proves it the chat's (ADR 0018), as the hook's does. */
+export function hookMarker(marker: string, transcript: string, text: string): void {
+  execFileSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'Stop', transcript_path: transcript, session_id: 's', last_assistant_message: text }),
+    env: { ...process.env, ANGELIA_TUI_MARKER: marker },
+  });
+}
+
 /** Rows shaped as the readers in src/brain take them from a session's transcript. Content made up. */
 export const ROW = {
   /** A typed message, as Claude Code 2.1.329 marks it (`origin.kind: human`, measured live). */
@@ -103,7 +113,7 @@ export interface PaneStub {
   stop(lastMessage: string): void;
   rows(...rows: object[]): void;
   /** The Stop hook's file, as the hook writes it: `at` is now unless given. */
-  mark(m: { text: string; origin?: string; origin_why?: string; prompt_at?: number; prompt_key?: string; prompts?: number; origin_ids?: string[]; origin_teammates?: string[]; origin_idle?: boolean; at?: number; transcript_path?: string }): void;
+  mark(m: { text: string; origin?: string; origin_why?: string; prompt_at?: number; prompt_key?: string; prompts?: number; prompt_keys?: string[]; joins?: number; origin_ids?: string[]; origin_teammates?: string[]; origin_idle?: boolean; at?: number; transcript_path?: string }): void;
   /** What Angelia last typed into the pane, as it typed it. */
   typed: string;
   /** That, as the user row Claude Code writes for it. */
@@ -242,7 +252,7 @@ export const FAST = { quietMs: 300, quietTextMs: 700, quietOpenMs: 900, idlePoll
  * what the chat got, in order. Each brain the orchestrator makes gets a new stub pane on the same session folder.
  * `onEnter` / `onPaste` count across panes, from 1. `defaults`: the table's (a short idle time).
  */
-export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Record<string, unknown> = {}, profile: Record<string, unknown> = {}, place: { cwd?: string; stateDir?: string } = {}) {
+export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Record<string, unknown> = {}, profile: Record<string, unknown> = {}, place: { cwd?: string; stateDir?: string; orch?: Record<string, unknown> } = {}) {
   const { mkdtempSync, realpathSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { Orchestrator } = await import('../src/core/orchestrator.js');
@@ -257,7 +267,7 @@ export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Recor
   const bin = join(stateDir, 'claude-stand-in');
   writeFileSync(bin, '#!/bin/sh\necho "2.1.332 (Claude Code)"\nexit 1\n', { mode: 0o755 });
   const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } },
-    { stateDir, bins: { 'claude-code': bin }, log: (l) => log.push(l) });
+    { stateDir, bins: { 'claude-code': bin }, log: (l) => log.push(l), ...place.orch });
   const panes: PaneStub[] = [], brains: any[] = [];
   const enters: ((n: number, p: PaneStub) => void)[] = [], pastes: ((n: number, p: PaneStub) => void)[] = [];
   let entered = 0;
@@ -281,6 +291,6 @@ export async function stubChat(waits: Partial<typeof FAST> = {}, defaults: Recor
     onPaste: (fn: (n: number, p: PaneStub) => void) => { pastes.push(fn); },
     say: (text: string) => o.handle({ platform: 'telegram', chat: '1', sender: 'u1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [] }),
     /** The brain's and the orchestrator's log lines about answers nobody asked for. */
-    lines: () => log.filter((l) => /late answer|self-started answer|ended between turns/.test(l)),
+    lines: () => log.filter((l) => /late answer|self-started answer|ended between turns|woken turn/.test(l)),
   };
 }

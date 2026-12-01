@@ -78,8 +78,10 @@ const IDLE = /^\s*\{\s*"type"\s*:\s*"idle_notification"/;
 const NOTIFICATION_KINDS = new Set(['task-notification']);
 /** A tool-use id in a task's end, as background.ts reads it; the daemon ties the turn to its own work by it. */
 const TOOL_USE_ID = /<tool-use-id>\s*([A-Za-z0-9_-]{1,100})\s*<\/tool-use-id>/g;
-/** Kept per turn: a turn that names more is not tied to anything. */
-const IDS_MAX = 20;
+/** Kept per turn: a turn that names more is not tied to anything. The lists of a turn (`prompt_keys`,
+ *  `joined`) hold every distinct entry up to this many (one long turn of a busy chat can end dozens of
+ *  its own tasks); past it they say they are not whole (`complete` is left out), which holds the turn. */
+const IDS_MAX = 500;
 /** A row any newer CLI stamps with where it came from. JSON escapes quotes inside a string, so this
  *  never matches words of the conversation. */
 const STAMPED = /"origin":\s*\{\s*"kind"/;
@@ -172,6 +174,12 @@ export function turnStarters(raw) {
   let closedTurn = [];
   /** The API message the last assistant row was part of (one answer of the model is several rows). */
   let lastMessage;
+  /** A slash command typed while a turn ran, until the model writes again: `local` once the CLI's own
+   *  output row for it came, `made` once a prompt for the model came (a skill's text). One the CLI ran by
+   *  itself (`/cost`: local, nothing made) gave the model no prompt, and is left out at the end. */
+  let pendingCmd;
+  /** A note Claude Code wrote for the model since its last message (the output limit's continuation). */
+  let noteSince = false;
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
@@ -180,12 +188,13 @@ export function turnStarters(raw) {
     const closed = state === 'none' || state === 'said' || state === 'error';
     if (closed) starters = [];
     starters.push(starter);
+    pendingCmd = command && !closed ? starter : undefined;
     // A command typed while a turn runs does not close it.
     state = command && closed ? 'command' : command ? state : 'open';
   };
   for (const line of text0.split('\n')) {
     // Most rows are bookkeeping.
-    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes(TURN_OVER) && !line.includes(SCHEDULED) && !line.includes(QUEUED_COMMAND)) continue;
+    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes(TURN_OVER) && !line.includes(SCHEDULED) && !line.includes(QUEUED_COMMAND) && !line.includes('"origin"')) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
@@ -199,6 +208,14 @@ export function turnStarters(raw) {
         starters.push({ kind: 'notification', tag: 'scheduled-prompt', ...(Number.isNaN(at) ? {} : { at }) });
         state = 'open';
       }
+      // A system row of a kind not known here that says where it came from: something put it there to
+      // start or join a turn. Fail closed: a row nobody typed.
+      else if (row.origin !== undefined) {
+        if (state === 'none' || state === 'said' || state === 'error') starters = [];
+        const said = saidOrigin(row);
+        starters.push({ kind: 'other', ...(said ? { said } : {}) });
+        state = 'open';
+      }
       continue;
     }
     if (row.type === 'attachment') {
@@ -208,7 +225,10 @@ export function turnStarters(raw) {
       const a = row.attachment;
       if (!a || typeof a !== 'object' || a.type !== QUEUED_COMMAND) continue;
       const text = userText(a.prompt);
-      const said = saidOrigin(a);
+      // No origin but a command mode other than a prompt (`task-notification`): Claude Code queued it
+      // itself; read it as that kind, never as a person's prompt.
+      const mode = typeof a.commandMode === 'string' && /^[a-z0-9_-]{1,40}$/i.test(a.commandMode) && a.commandMode !== 'prompt' ? a.commandMode : undefined;
+      const said = saidOrigin(a) ?? mode;
       const at = Date.parse(String(a.timestamp ?? row.timestamp ?? ''));
       const when = Number.isNaN(at) ? {} : { at };
       const queued = QUEUED.exec(text);
@@ -225,8 +245,13 @@ export function turnStarters(raw) {
       // file does not see started it. Then the rows of the turn before say nothing about this one.
       // (A second net under `turn_duration`, for a transcript that has no such row.)
       const id = typeof row.message?.id === 'string' && row.message.id ? row.message.id : undefined;
-      if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error')) starters = [{ kind: 'other', unseen: true }];
+      // But not inside a turn a typed prompt opened, right after a note Claude Code wrote for the model
+      // (the output limit's continuation, a new message with no row that starts a turn): the model goes on.
+      const goesOn = starters[0]?.kind === 'prompt' && noteSince;
+      if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error') && !goesOn) starters = [{ kind: 'other', unseen: true }];
       if (id) lastMessage = id;
+      noteSince = false;
+      pendingCmd = undefined;
       for (const b of Array.isArray(content) ? content : []) {
         if (b?.type === 'text') { if (String(b.text ?? '').trim()) state = 'said'; }
         else if (b?.type === 'tool_use' || b?.type === 'thinking' || b?.type === 'redacted_thinking') state = 'open';
@@ -241,7 +266,10 @@ export function turnStarters(raw) {
     // A note Claude Code wrote for the model. Right after a slash command it is the prompt the command
     // made (a skill's text): the command's row already counts as what started the turn. A note that
     // says of itself that something other than a person sent it is read on, as a row that may start a turn.
-    if (row.isMeta === true && !queued && !(said && said !== HUMAN)) { if (state === 'command' && !LOCAL_ROW.test(text)) state = 'open'; continue; }
+    if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
+      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; noteSince = true; }
+      continue;
+    }
     const results = blocks.filter((b) => b?.type === 'tool_result');
     // Cut short (Esc, or a "No" in Claude Code's own dialog, which writes this row after the refusal):
     // the turn is over, and no Stop comes for it.
@@ -250,7 +278,7 @@ export function turnStarters(raw) {
     // reads like one, which a model can shape): the turn goes on, and what started it still did.
     if (results.length) { state = 'open'; continue; }
     // The CLI answered a slash command itself: that was no turn.
-    if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } continue; }
+    if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } else if (pendingCmd) pendingCmd.local = true; continue; }
     // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
     // person who types those words typed a prompt.
     if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
@@ -273,7 +301,9 @@ export function turnStarters(raw) {
       ...(said ? { said } : {}),
     }, COMMAND_ROW.test(text));
   }
-  return starters;
+  // A command typed into the turn that the CLI ran by itself (its output row, no prompt made of it) gave
+  // the model nothing: it neither started nor joined the turn.
+  return starters.filter((s) => !(s.local && !s.made)).map(({ local: _l, made: _m, ...s }) => s);
 }
 
 /**
@@ -319,15 +349,29 @@ export function turnOrigin(raw) {
  *  when every prompt typed into it is the chat's and nothing but its own work joined it. */
 export function turnJoins(raw) {
   const starters = turnStarters(raw);
-  const joined = starters.filter((s) => s.kind !== 'prompt');
+  // `opened_by`: the kind of the row that opened the turn. The daemon delivers only a turn a typed prompt
+  // opened (ADR 0018): a woken turn the chat's message was queued into is not the chat's.
+  return { ...listsOf(starters), ...(starters[0] ? { opened_by: starters[0].kind } : {}) };
+}
+
+/** `prompt_keys` and `joined` of a turn's starters: each distinct key and each distinct row nobody typed
+ *  (its kind, ids and teammates), in order, at most IDS_MAX of each; `joins`: how many such rows; and
+ *  `complete` when both lists are whole (the daemon then checks every entry, whatever the counts). */
+function listsOf(starters) {
+  const keys = [...new Set(starters.filter((s) => s.kind === 'prompt').map((s) => s.key))];
+  const joinedRows = starters.filter((s) => s.kind !== 'prompt');
+  const seen = new Map();
+  for (const s of joinedRows) {
+    const j = { kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind, ...(s.ids?.length ? { ids: s.ids } : {}), ...(s.teammates?.length ? { teammates: s.teammates } : {}) };
+    seen.set(JSON.stringify(j), j);
+  }
+  const joined = [...seen.values()];
+  const complete = keys.length <= IDS_MAX && joined.length <= IDS_MAX;
   return {
-    prompt_keys: starters.filter((s) => s.kind === 'prompt').slice(-IDS_MAX).map((s) => s.key),
-    joins: joined.length,
-    ...(joined.length ? { joined: joined.slice(-IDS_MAX).map((s) => ({
-      kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind,
-      ...(s.ids?.length ? { ids: s.ids } : {}),
-      ...(s.teammates?.length ? { teammates: s.teammates } : {}),
-    })) } : {}),
+    prompt_keys: keys.slice(-IDS_MAX),
+    joins: joinedRows.length,
+    ...(joined.length ? { joined: joined.slice(-IDS_MAX) } : {}),
+    ...(complete ? { complete: true } : {}),
   };
 }
 
@@ -340,15 +384,10 @@ export function requestOrigin(raw) {
   // a task's end, a teammate's message), each its kind (`notification`, `scheduled`, `other`) and the
   // task ids or teammates it names: such a row keeps the chat turn's levels only when it is the chat's own work.
   const starters = o.prompt_key ? turnStarters(raw) : [];
-  const joined = starters.filter((s) => s.kind !== 'prompt');
+  const lists = o.prompt_key ? listsOf(starters) : undefined;
   return {
     origin: o.origin, origin_why: o.origin_why,
-    ...(o.prompt_key ? { prompt_key: o.prompt_key, prompts: o.prompts, prompt_keys: starters.filter((s) => s.kind === 'prompt').slice(-IDS_MAX).map((s) => s.key), opened_by: starters[0]?.kind, joins: joined.length } : {}),
-    ...(joined.length ? { joined: joined.slice(-IDS_MAX).map((s) => ({
-      kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind,
-      ...(s.ids?.length ? { ids: s.ids } : {}),
-      ...(s.teammates?.length ? { teammates: s.teammates } : {}),
-    })) } : {}),
+    ...(lists ? { prompt_key: o.prompt_key, prompts: o.prompts, opened_by: starters[0]?.kind, ...lists } : {}),
     ...(typeof o.prompt_at === 'number' ? { prompt_at: o.prompt_at } : {}),
     ...(o.origin_ids ? { origin_ids: o.origin_ids } : {}),
     ...(o.origin_teammates ? { origin_teammates: o.origin_teammates } : {}),

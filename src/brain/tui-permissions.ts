@@ -40,7 +40,9 @@ const REQUEST = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})
  *  `promptAt`: when the last was written; `openedBy`: what opened the turn (`prompt`, `notification`,
  *  `other`); `joined`: the rows nobody typed that joined a typed turn (the last 20; `joins` counts them
  *  all), each its kind (`notification`, `scheduled`, `other`) and the task ids and teammates it names. */
-export interface RequestOrigin { origin: string; why?: string; promptKey?: string; prompts?: number; promptKeys?: string[]; promptAt?: number; openedBy?: string; ids?: string[]; teammates?: string[]; joins?: number; joined?: JoinedRow[] }
+/** `complete`: the hook listed every distinct typed prompt (`promptKeys`) and every distinct row nobody
+ *  typed (`joined`) of the turn; the counts (`prompts`, `joins`) may then be larger than the lists. */
+export interface RequestOrigin { origin: string; why?: string; promptKey?: string; prompts?: number; promptKeys?: string[]; promptAt?: number; openedBy?: string; ids?: string[]; teammates?: string[]; joins?: number; joined?: JoinedRow[]; complete?: boolean }
 /** One row nobody typed in a typed turn (RequestOrigin.joined). */
 export interface JoinedRow { kind: string; ids?: string[]; teammates?: string[] }
 
@@ -138,11 +140,14 @@ export class PermissionRelay {
   }
 }
 
+/** The longest list of the hook's taken (turn-origin.mjs, IDS_MAX). */
+const LIST_MAX = 500;
+
 /** The hook's `origin` field, kept only in its own shape: plain words, keys, a time, a count. */
 export function originOf(v: unknown): RequestOrigin | undefined {
   if (!v || typeof v !== 'object') return undefined;
-  const o = v as { origin?: unknown; origin_why?: unknown; prompt_key?: unknown; prompts?: unknown; prompt_keys?: unknown; prompt_at?: unknown; opened_by?: unknown; origin_ids?: unknown; origin_teammates?: unknown; joins?: unknown; joined?: unknown };
-  const keys = Array.isArray(o.prompt_keys) && o.prompt_keys.length <= 20 && o.prompt_keys.every((k) => typeof k === 'string' && /^[0-9a-f]{1,128}$/.test(k)) ? o.prompt_keys as string[] : undefined;
+  const o = v as { origin?: unknown; origin_why?: unknown; prompt_key?: unknown; prompts?: unknown; prompt_keys?: unknown; prompt_at?: unknown; opened_by?: unknown; origin_ids?: unknown; origin_teammates?: unknown; joins?: unknown; joined?: unknown; complete?: unknown };
+  const keys = Array.isArray(o.prompt_keys) && o.prompt_keys.length <= LIST_MAX && o.prompt_keys.every((k) => typeof k === 'string' && /^[0-9a-f]{1,128}$/.test(k)) ? o.prompt_keys as string[] : undefined;
   if (typeof o.origin !== 'string' || !/^[a-z]{1,20}$/.test(o.origin)) return undefined;
   return {
     origin: o.origin,
@@ -155,7 +160,8 @@ export function originOf(v: unknown): RequestOrigin | undefined {
     ...(words(o.origin_ids) ? { ids: words(o.origin_ids) } : {}),
     ...(words(o.origin_teammates) ? { teammates: words(o.origin_teammates) } : {}),
     ...(typeof o.joins === 'number' && Number.isInteger(o.joins) && o.joins >= 0 ? { joins: o.joins } : {}),
-    ...(Array.isArray(o.joined) && o.joined.length <= 20 ? { joined: o.joined.map(joinedOf) } : {}),
+    ...(Array.isArray(o.joined) && o.joined.length <= LIST_MAX ? { joined: o.joined.map(joinedOf) } : {}),
+    ...(o.complete === true ? { complete: true } : {}),
   };
 }
 
@@ -172,7 +178,7 @@ function joinedOf(v: unknown): JoinedRow {
 /** A list of ids or names as the hook writes them (turn-origin.mjs: TOOL_USE_ID, TEAMMATE_ID): plain
  *  words, at most 20. Anything else is no list, and ties the request to nothing. */
 function words(v: unknown): string[] | undefined {
-  if (!Array.isArray(v) || !v.length || v.length > 20) return undefined;
+  if (!Array.isArray(v) || !v.length || v.length > LIST_MAX) return undefined;
   return v.every((x) => typeof x === 'string' && /^[A-Za-z0-9_.-]{1,100}(@[^"\s]{0,128})?$/.test(x)) ? v as string[] : undefined;
 }
 

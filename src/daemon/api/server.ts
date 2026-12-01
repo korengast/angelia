@@ -14,7 +14,8 @@ import { openApiDocument } from './openapi.js';
 
 export interface ApiDeps {
   /** Post a line into a chat. `fromKey`: another profile's agent posted it, and the line says so. */
-  send(key: string, text: string, fromKey?: string, source?: string | null): Promise<void>;
+  /** `byChat`: the chat's own token posted it (its agent, or a script the agent ran). */
+  send(key: string, text: string, fromKey?: string, source?: string | null, byChat?: boolean): Promise<void>;
   /** Type a prompt into a chat's session. `fromAgent`: an agent asked, with its own chat's token, so
    *  the prompt is plain text and never a CLI command; otherwise it runs as if an owner had sent it. */
   /** `source`: who the owner's token says it is (a job names itself, `job <name>`); none for a person. */
@@ -28,7 +29,7 @@ export interface ApiDeps {
    *  must be one its profile may read. Rejects with a MediaError whose message is safe to show. */
   /** `source` (send and sendMedia): who posted it, as the chat's agent is told at its next turn;
    *  `null`: the agent itself. */
-  sendMedia(key: string, req: MediaRequest, byOwner: boolean, source?: string | null): Promise<void>;
+  sendMedia(key: string, req: MediaRequest, byOwner: boolean, source?: string | null, byChat?: boolean): Promise<void>;
   /** Is `key` a routed chat? */
   routed(key: string): boolean;
   /** A question for chat `key`, answered in a read-only copy of its session (`angelia ask`). `fromKey`:
@@ -198,7 +199,7 @@ export class ApiServer {
       if (!key || !path) return json(res, { error: 'key and path required' }, 400);
       if (!this.d.routed(key)) return json(res, { error: 'not a routed chat' }, 404);
       try {
-        await this.d.sendMedia(key, { path, caption: body.caption ? String(body.caption) : undefined, voice: body.voice === undefined ? undefined : body.voice !== false, fileName: body.file_name ? String(body.file_name) : undefined }, who === 'owner', source);
+        await this.d.sendMedia(key, { path, caption: body.caption ? String(body.caption) : undefined, voice: body.voice === undefined ? undefined : body.voice !== false, fileName: body.file_name ? String(body.file_name) : undefined }, who === 'owner', source, who === 'chat');
       } catch (e) {
         if (e instanceof MediaError) return json(res, { error: e.message }, 400);
         throw e;
@@ -226,8 +227,8 @@ export class ApiServer {
       // `MEDIA:<absolute path>` lines are honoured here too, so a script that already writes them
       // can post text and files in one call.
       const { text: rest, media } = who === 'peer' ? { text, media: [] } : extractMediaTags(text);
-      if (rest) await this.d.send(key, rest, who === 'peer' ? from : undefined, source);
-      try { for (const item of media) await this.d.sendMedia(key, item, who === 'owner', source); }
+      if (rest) await this.d.send(key, rest, who === 'peer' ? from : undefined, source, who === 'chat');
+      try { for (const item of media) await this.d.sendMedia(key, item, who === 'owner', source, who === 'chat'); }
       catch (e) { if (e instanceof MediaError) return json(res, { error: e.message }, 400); throw e; }
       return json(res, { ok: true, ...(media.length ? { media: media.length } : {}) });
     }

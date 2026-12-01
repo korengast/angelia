@@ -104,7 +104,7 @@ test('desk api: an app turn answers on the event stream only, never in the chat'
   assert.ok(s.events.some((e) => e.type === 'progress' && e.text === 'working on it'), 'progress streams live');
   const out = s.events.filter((e) => e.type === 'out') as Extract<ChatEvent, { type: 'out' }>[];
   assert.equal(out.length, 1);
-  assert.match(out[0].text, /desk app \(local\)\]\n\nPROGRESS hello from the desk$/, 'the agent is told it came from the owner in the app');
+  assert.match(out[0].text, /^echo: \[desk app · the owner \(local\) · session of telegram dm 1\]\n\nPROGRESS hello from the desk$/, 'the agent is told it came from the owner in the app, never in a chat envelope\'s shape');
   assert.equal((s.events.at(-1) as Extract<ChatEvent, { type: 'turn-end' }>).ok, true);
   assert.deepEqual(sent, [], 'nothing reached the chat');
 });

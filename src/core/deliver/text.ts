@@ -43,6 +43,10 @@ export const NO_ANSWER_LINE = 'The agent ended its turn without an answer. Send 
 export function selfCapLine(max: number): string {
   return `The agent keeps reporting by itself, as its background work ends: ${max} such messages reached this chat in the last hour, so more are held back. They come later, as one message. They are kept until Angelia restarts, or until /new.`;
 }
+/** tmux mode (ADR 0018): a turn the agent started by itself (the end of background work a turn of the
+ *  chat started) ended with an answer, and the agent did not post it here with `angelia send`. The
+ *  answer itself is never sent: this line carries none of its words. */
+export const WOKEN_LINE = 'Background work ended; the agent\'s answer is in the session (the Claude app), not posted here.';
 /** The one message that carries the answers held back by that cap: a first line, then each one. */
 export function heldLine(answers: string[], dropped: number): string {
   const lost = dropped ? ` ${dropped} older one${dropped === 1 ? ' was' : 's were'} dropped to keep within the limit.` : '';

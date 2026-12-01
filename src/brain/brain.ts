@@ -11,6 +11,10 @@ export type BackendName = Profile['backend'];
  *  `msg`: the orchestrator's id for the chat message, the one absorb() was given for it, so a message
  *  pressed into the last turn is known as that message, not by its words (another with the same words
  *  is another message). */
+/** The chat's own background work in a tmux session (TuiBrain.ownWork): tool-use ids of its tasks, and
+ *  its named teammates, each with the id of its spawn (and the team a spawn named, if any). */
+export interface OwnWork { ids: string[]; teammates: { name: string; id: string; team?: string }[] }
+
 export interface TurnFlags { app?: boolean; peer?: boolean; msg?: string }
 
 export interface BrainOptions {
@@ -180,6 +184,10 @@ export interface Brain extends EventEmitter {
   turnKeys?(): string[] | undefined;
   turnForm?(): string | undefined;
   restoreTurnKey?(key: unknown, keys?: unknown, form?: unknown): void;
+  /** tmux mode: the background tasks and teammates the chat's turns started (not a peer's), carried
+   *  through a restart so a task's end that joins the adopted turn is still proven the chat's (ADR 0018). */
+  ownWork?(): OwnWork;
+  restoreOwnWork?(work: unknown): void;
   /** The background tasks (shell commands, subagents, teammates) still running in the session. A
    *  session with one is not reaped: reaping would end it (print mode) or stop reading for its end. */
   openTaskCount?(): number;

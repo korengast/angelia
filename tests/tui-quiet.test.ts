@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
-import { drawnPaste, idleWith } from './tui-stub.js';
+import { drawnPaste, hookMarker, idleWith } from './tui-stub.js';
 
 // Own state dir before tui.js reads it at import, so nothing here can touch a live Angelia.
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-tuiquiet-'));
+const { promptKey, HELD_LINE } = await import('../src/brain/tui.js');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frame = (name: string) => readFileSync(join(here, 'fixtures', `pane-${name}.txt`), 'utf8');
@@ -39,7 +40,7 @@ const FAST = { quietMs: 1000, quietTextMs: 4000, quietOpenMs: 6000 };
 const HELD = 'transcript shows the turn open';
 
 interface Step { when: number | 'held'; rows?: object[]; marker?: string }
-interface Stub { waits?: Partial<typeof FAST>; pane?: (n: number) => string; before?: object[]; follow?: boolean }
+interface Stub { waits?: Partial<typeof FAST>; pane?: (n: number) => string; before?: object[]; follow?: boolean; followKey?: string }
 
 /** A turn on a stubbed pane that reads idle from Enter on, as a screen the busy check misreads does.
  *  `steps`: what is written to the transcript, and the Stop hook's marker: so many ms after Enter, or
@@ -60,7 +61,8 @@ async function turnWith(text: string, steps: Step[], stub: Stub = {}) {
   const timers: NodeJS.Timeout[] = [];
   const run = (s: Step) => {
     if (s.rows) appendFileSync(b.transcript, jsonl(s.rows));
-    if (s.marker !== undefined) writeFileSync(join(b.dir, 'turn.json'), JSON.stringify({ text: s.marker, at: Date.now() }));
+    // Written by the real hook: it says what started the turn, which the reader holds the marker to.
+    if (s.marker !== undefined) hookMarker(join(b.dir, 'turn.json'), b.transcript, s.marker);
   };
   const logs: string[] = [];
   brain.on('log', (l: string) => {
@@ -76,7 +78,8 @@ async function turnWith(text: string, steps: Step[], stub: Stub = {}) {
   b.tm = async (a: string[]) => { if (a[0] === 'load-buffer') landed = idleWith(drawnPaste(readFileSync(a[a.length - 1], 'utf8'))); if (a[0] === 'send-keys' && a.includes('Enter') && !entered) start(); return { code: 0, out: '' }; };
   const events: any[] = [];
   try {
-    if (stub.follow) { b.turnSentAt = Date.now() - 60_000; start(); for await (const e of brain.follow()) events.push(e); }
+    // The brain that sent the turn to the background typed it: its key ties the turn to the chat (ADR 0018).
+    if (stub.follow) { b.turnSentAt = Date.now() - 60_000; b.tieKey = stub.followKey ?? ''; start(); for await (const e of brain.follow()) events.push(e); }
     else for await (const e of brain.turn(text)) events.push(e);
   } finally { for (const t of timers) clearTimeout(t); }
   const ms = Date.now() - enteredAt; // from Enter: typing the message takes seconds of its own
@@ -234,9 +237,17 @@ describe('tmux mode: an idle-looking pane and the turn\'s transcript', { concurr
     // The turn so far, written while the session was in the background: a tool runs.
     const { events, logs } = await turnWith('', [
       { when: 'held', rows: [R.result('t1'), R.text('The check passed.')], marker: 'The check passed.' },
-    ], { follow: true, before: [R.prompt('run the long check'), R.text('Starting the check.'), R.call('t1')] });
+    ], { follow: true, followKey: promptKey('run the long check'), before: [R.prompt('run the long check'), R.text('Starting the check.'), R.call('t1')] });
     assert.deepEqual(events, [{ kind: 'result', text: 'The check passed.', isError: false }], 'the answer, and no old line as progress');
     assert.equal(logs.filter((l) => l.includes(HELD)).length, 1);
+  });
+
+  test('a running turn taken back (/resume) that nothing ties to the chat (its key not known here) gives the chat nothing', { timeout: 30_000 }, async () => {
+    const { events, logs } = await turnWith('', [
+      { when: 'held', rows: [R.result('t1'), R.text('The owner\'s check passed.')], marker: 'The owner\'s check passed.' },
+    ], { follow: true, before: [R.prompt('run my own check'), R.text('Starting.'), R.call('t1')] });
+    assert.deepEqual(events, [{ kind: 'result', text: '', isError: false }]);
+    assert.ok(logs.some((l) => l.startsWith(HELD_LINE)), logs.join('\n'));
   });
 
   test('a message that leaves no row in the transcript ends by the quiet pane as before, and the screen it ended on is kept', { timeout: 30_000 }, async () => {

@@ -127,10 +127,14 @@ export const Profile = z.object({
    *  letting the line through as text. Off by default: a model that quotes such a line in prose would
    *  otherwise send a file nobody asked for. Turn it on for a chat whose instructions use the convention. */
   media_tags: z.boolean().default(false),
-  /** tmux mode: how many answers to turns the agent started by itself (a background task's end) reach a
+  /** agy: how many answers to turns the agent started by itself (a background command's end) reach a
    *  chat in an hour; past it they are held and sent later as one message. Unset: 6. Teammates'
-   *  messages have their own cap of 30. */
+   *  messages have their own cap of 30. tmux mode sends no such answer since 0.4.17 (ADR 0018). */
   self_per_hour: z.number().int().min(1).max(60).optional(),
+  /** tmux mode (ADR 0018): when a turn the agent started by itself (the end of background work a turn of
+   *  the chat started) ends with an answer it did not post with `angelia send`, the chat hears one short
+   *  line with no content, at most once in 30 minutes. `false` turns that line off. Unset: on. */
+  woken_line: z.boolean().optional(),
   /** CLI slash commands every member of a group may send as commands, such as `compact`. Owners may
    *  send any; from anyone else, a message that starts with a slash is text in the envelope. */
   agent_commands: z.array(z.string().regex(/^[a-z0-9:_-]+$/i).transform((s) => s.toLowerCase())).default([]),

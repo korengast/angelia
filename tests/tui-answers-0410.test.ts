@@ -99,7 +99,7 @@ describe('0.4.10 lost or doubled answers', { concurrency: true, timeout: 180_000
     // In one poll: that turn's text and marker, and this turn's own text after it. This turn's Stop
     // hook then fails (no marker): the quiet path ends it.
     p.rows(ROW.prompt(text), ROW.text('The pressed one.'), ROW.over(), ROW.text('Own answer.'));
-    p.mark({ text: 'The pressed one.', origin: 'prompt', prompt_key: promptKey(text), prompts: 1 });
+    p.mark({ text: 'The pressed one.', origin: 'prompt', prompt_key: promptKey(text), prompts: 1, prompt_keys: [promptKey(text)], joins: 0 });
     p.show('idle');
     await first;
     await until(() => c.sent.length >= 2, 3000).catch(() => {});

@@ -40,7 +40,7 @@ By hand:
 2. Add it under \`profiles:\` in routing.yaml. Fields: cwd, backend (claude-code | grok | pi | codex | agy),
    permission_mode (default | acceptEdits | bypassPermissions | plan: which actions the CLI asks
    about at all), permissions (what Angelia does with each of those requests; see below), model, effort, add_dirs,
-   shell, shell_timeout_seconds, chrome, tui (claude-code only), media_tags, self_per_hour, bin (the CLI's full
+   shell, shell_timeout_seconds, chrome, tui (claude-code only), media_tags, self_per_hour (agy), woken_line (tmux), bin (the CLI's full
    path when it is not found), unsafe_ok, agent_commands (CLI slash commands every group member
    may send, e.g. [compact]), sandbox (claude-code: the CLI's own sandbox on, no escape; shell
    network only to sandbox.network.allowedDomains in settings.local.json; codex, pi and agy: on unless false),
@@ -149,20 +149,24 @@ chat told; at half of it the chat hears that it may be stuck. The clock skips ti
 slept (a gap between two looks of the clock), and a Claude Code tool call still open (a long build) counts as work, up to defaults.open_tool_hold_minutes (180) for one
 call. tmux turns are not stopped.
 
-What reaches the chat is the answer to a message. On a tmux profile (tui: true) one more thing does:
-when a background task or a subagent you started in a turn of the chat ends and Claude Code wakes
-you with its notification, or a teammate you spawned in such a turn (the Agent tool with a name)
-sends you its message, what you answer then is sent to the chat as your message. A teammate's idle
-note needs no word: answer [SILENT]. Do not also post that
-result with \`angelia send\`: the chat would get it twice. Answer [SILENT] when there is nothing to
-tell. At most 6 such messages an hour reach one chat; past that the chat is told that more are held
-back. Only while Angelia reads the session: until defaults.idle_exit_minutes (30) pass with no
-message from the chat and no turn woken by the end of such work, and none still runs (at
-most 12 hours per task). It does not hold for a prompt you scheduled inside the
-session, a teammate spawned in the app, in print mode, or when the daemon restarted while the
-task ran: there your words stay in the session, so post the result with \`angelia send\`. For work
-on a schedule use a job (\`angelia guide jobs\`). A turn typed in the Claude app is never sent to
-the chat.
+What reaches the chat is the answer to a message, and what you post with \`angelia send\`. A chat
+message is one whose first line is Angelia's envelope ("[whatsapp group ...]", "[telegram dm ...]" and so
+on). On a tmux profile (tui: true) a turn that starts by itself is never delivered: when a background
+task, a subagent or a teammate ends or reports after your answer ended and Claude Code wakes you, or a
+scheduled prompt fires, your answer stays in the session. Post the result yourself, once, with
+  angelia send "$ANGELIA_SESSION_KEY" "<result>"
+then answer [SILENT], but only when a chat message (with that envelope) started that work. Work that a
+prompt with no envelope (typed in the Claude app or the pane), a desk-app turn (its first line starts
+"[desk app") or a scheduled prompt the owner made started is the owner's: never post it to the chat, answer in the session. When unsure who
+started it, do not post. Never post the answer to a chat message: it reaches the chat by itself, and a
+post would send it twice. A task's end or a teammate's message that arrives while you still answer a
+chat message is part of that answer: do not post it either. Post without --source: a post with a source
+label counts as a script's, not as your answer. If you post nothing to the chat during a woken turn that
+was the chat's own work, the chat hears one line with no content, that an answer waits in the session
+(at most once in 30 minutes, and not when a turn of the chat answered after it; woken_line: false on the
+profile turns it off). A turn typed in the Claude app is never sent to the chat, and neither is a turn
+someone else typed into, or that another session's message or a scheduled prompt joined. For work
+on a schedule use a job (\`angelia guide jobs\`).
 
 An unknown chat is dropped (defaults.unmatched), or with unmatched: onboard an owner's first message
 there (in a group, one that mentions the bot) makes its profile (\`angelia guide onboard\`). The daemon reads the table only at start:

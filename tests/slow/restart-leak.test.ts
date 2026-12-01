@@ -13,6 +13,7 @@ process.env.ANGELIA_TMUX_SOCKET = `angelia-test-restart-leak-${process.pid}`;
 
 const { ADOPT_TURNS } = await import('../../src/core/cut-turns.js');
 const { promptKey, ADOPT_HELD_LINE } = await import('../../src/brain/tui.js');
+const { WOKEN_LINE } = await import('../../src/core/deliver/text.js');
 
 type P = any;
 const NO_ANSWER = /ended its turn without an answer/;
@@ -52,12 +53,12 @@ const secret = (sent: string[]) => sent.filter((x) => x.includes('SECRET'));
 const held = (p: P) => p.logs.some((l: string) => l.startsWith(ADOPT_HELD_LINE));
 
 /** A chat turn at work ('one'), then a restart: the next daemon is up, nothing adopted yet. */
-async function across(text = 'one', firstRows?: (p: P) => void) {
+async function across(text = 'one', firstRows?: (p: P) => void, readMs = 300) {
   const one = await stubChat();
   one.onEnter((n: number, p: P) => { if (n === 1) { if (firstRows) firstRows(p); else p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
   const first = one.say(text);
   await until(() => one.pane()?.enters === 1);
-  await wait(300);
+  await wait(readMs);
   (one.o as any).cutTurns();
   await one.o.shutdown();
   await Promise.race([first, wait(2000)]);
@@ -372,15 +373,24 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
   });
 
-  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: held (fail closed, accepted for 0.4.15)', { timeout: 60_000 }, async (t) => {
+  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: the chat\'s own answer is delivered (0.4.17: /cost gives the model nothing)', { timeout: 60_000 }, async (t) => {
     const { two } = await across(); t.after(() => two.o.shutdown());
     await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
     p.rows(ROW.result('t1'), ROW.prompt('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'),
       { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '<local-command-stdout>$1</local-command-stdout>' } },
       ROW.text('Chat answer.')); p.show('idle'); p.stop('Chat answer.');
-    await until(() => ended(p), 30_000); await wait(1000);
-    assert.ok(held(p), p.logs.join('\n'));
-    assert.ok(!two.sent.includes('Chat answer.'), two.sent.join('\n'));
+    await until(() => two.sent.includes('Chat answer.'), 30_000);
+    assert.deepEqual(two.sent, ['Chat answer.']);
+    assert.ok(!held(p), p.logs.join('\n'));
+  });
+
+  test('N5b: the same with no Stop marker: the quiet path delivers the chat\'s own answer; a progress line before /cost too', { timeout: 60_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ROW.text('Halfway.'), ROW.call('t2')); await wait(1200);
+    p.rows(ROW.result('t2'), ...costRows(), ROW.text('Chat answer.')); p.show('idle');
+    await until(() => two.sent.includes('Chat answer.'), 40_000);
+    assert.deepEqual(two.sent, ['Halfway.', 'Chat answer.']);
   });
 
   test('N7: the chat\'s marker waits; the owner\'s turn starts and another session joins it before the reader looks: the chat\'s answer is delivered', { timeout: 60_000 }, async (t) => {
@@ -474,6 +484,92 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
       p.rows(ROW.result(name.startsWith('X4:') ? 't2' : 't3'), ROW.text('Skill final: SECRET two.')); p.show('idle'); p.stop('Skill final: SECRET two.');
       await until(() => ended(p), 40_000); await wait(1200);
       assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+    });
+  }
+
+  // ADR 0018 (0.4.17): the chat's own background work is carried through the restart (AdoptTurn.work).
+  const taskEnd = (id: string) => ROW.queuedPrompt(`<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`, 'task-notification');
+  test('W1: the end of a task the chat\'s turn started joins the adopted turn: its progress and answer are delivered', { timeout: 60_000 }, async (t) => {
+    const { two, kept } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+    t.after(() => two.o.shutdown());
+    assert.deepEqual(kept.work?.ids, ['toolu_chat'], 'the chat\'s task is carried to the next daemon');
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), taskEnd('toolu_chat'), ROW.text('The build ended.'), ROW.call('t2')); await wait(1500);
+    p.rows(ROW.result('t2'), ROW.text('All green.')); p.show('idle'); p.stop('All green.');
+    await until(() => two.sent.includes('All green.'), 30_000);
+    assert.deepEqual(two.sent, ['The build ended.', 'All green.']);
+    assert.ok(!held(p), p.logs.join('\n'));
+  });
+
+  test('W2: the end of a task nobody carried (the owner\'s) joins the adopted turn: held, with and without a Stop marker', { timeout: 60_000 }, async (t) => {
+    for (const marker of [true, false]) {
+      const { two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+      t.after(() => two.o.shutdown());
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      p.rows(ROW.result('t1'), taskEnd('toolu_owner'), ROW.text('Owner task: SECRET one.'), ROW.call('t2')); await wait(1500);
+      p.rows(ROW.result('t2'), ROW.text('Owner final: SECRET two.')); p.show('idle');
+      if (marker) p.stop('Owner final: SECRET two.');
+      await until(() => ended(p), 40_000); await wait(1000);
+      assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+    }
+  });
+
+  test('W3: the chat\'s task ends after the adopted turn, as a turn of its own: its words are not sent; the waiting line is', { timeout: 60_000 }, async (t) => {
+    const { two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+    t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ROW.text('Started the build.')); p.show('idle'); p.stop('Started the build.');
+    await until(() => two.sent.includes('Started the build.'), 30_000);
+    p.rows(ROW.over(), ROW.notification('toolu_chat'), ROW.text('The build passed: SECRET.')); p.stop('The build passed: SECRET.');
+    await until(() => two.sent.includes(WOKEN_LINE), 20_000);
+    assert.deepEqual(two.sent, ['Started the build.', WOKEN_LINE]);
+  });
+
+  // Recheck 1 (0.4.17): probes 2 and 5.
+  for (const marker of [true, false]) {
+    test(`P3${marker ? 'm' : ''}: the chat's own task ends and joins the adopted turn in the restart gap: its answer is delivered`, { timeout: 60_000 }, async (t) => {
+      const { one, two } = await across('one', (p) => p.rows(p.prompt(), ...ROW.background('toolu_chat'), ROW.call('t1')), 1500);
+      t.after(() => two.o.shutdown());
+      one.pane().rows(ROW.result('t1'), taskEnd('toolu_chat'), ROW.text('The build ended.'), ROW.call('t2'));
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      p.rows(ROW.result('t2'), ROW.text('Looking at the log.'), ROW.call('t3')); await wait(1500);
+      p.rows(ROW.result('t3'), ROW.text('All green.')); p.show('idle');
+      if (marker) p.stop('All green.');
+      await until(() => two.sent.includes('All green.'), 40_000);
+      assert.deepEqual(two.sent, ['Looking at the log.', 'All green.']);
+      assert.ok(!held(p), p.logs.join('\n'));
+    });
+  }
+
+  test('P8: the adopted chat turn starts a background task; its end joins the chat\'s next turn: delivered', { timeout: 60_000 }, async (t) => {
+    const { two } = await across(); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ...ROW.background('toolu_after'), ROW.text('Started the build.')); p.show('idle'); p.stop('Started the build.');
+    await until(() => two.sent.includes('Started the build.'), 30_000);
+    assert.ok(two.brain().ours.has('toolu_after'), 'started while the adopted turn was proven: the chat\'s work');
+    two.onEnter((_n: number, pp: P) => { pp.rows(ROW.over(), pp.prompt(), ROW.call('u1')); pp.show('busy'); });
+    const said = two.say('is it done?');
+    await until(() => p.enters >= 1);
+    await wait(900);
+    p.rows(ROW.result('u1'), taskEnd('toolu_after'), ROW.text('The build ended.'), ROW.call('u2'));
+    await wait(1200);
+    p.rows(ROW.result('u2'), ROW.text('Yes: all green.')); p.show('idle'); p.stop('Yes: all green.');
+    await said;
+    assert.deepEqual(two.sent, ['Started the build.', 'The build ended.', 'Yes: all green.']);
+  });
+
+  // Recheck 2 (M2): the adopted turn starts a background task in the restart gap; its end joins that turn.
+  for (const marker of [true, false]) {
+    test(`R1${marker ? 'm' : ''}: a task the adopted turn started in the restart gap is the chat's: its end joining the turn is delivered`, { timeout: 60_000 }, async (t) => {
+      const { one, two } = await across(); t.after(() => two.o.shutdown());
+      one.pane().rows(ROW.result('t1'), ...ROW.background('toolu_gap'), ROW.call('t2'));
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      assert.ok(two.brain().ours.has('toolu_gap'));
+      p.rows(ROW.result('t2'), taskEnd('toolu_gap'), ROW.text('The build ended.'), ROW.call('t3')); await wait(1500);
+      p.rows(ROW.result('t3'), ROW.text('All green.')); p.show('idle');
+      if (marker) p.stop('All green.');
+      await until(() => two.sent.includes('All green.'), 40_000);
+      assert.deepEqual(two.sent, ['The build ended.', 'All green.']);
     });
   }
 

@@ -53,7 +53,7 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)));
   });
 
-  test('1b: a turn the hook cannot place (text, a meta row, a new API message) is asked in the chat, never approved at once', { timeout: 20_000 }, async (t) => {
+  test('1b: a person\'s turn that goes on in a new API message after a meta note (0.4.17, review M2) stays theirs: never approved at once', { timeout: 20_000 }, async (t) => {
     const c = await stubChat({}, {}, { permissions: 'approve' }); t.after(() => c.o.shutdown());
     c.onEnter(first);
     await c.say('start the build');
@@ -62,14 +62,10 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     p.rows(ROW.over(), ROW.prompt('typed in the app'), { type: 'assistant', message: { id: 'msg_1', role: 'assistant', content: [{ type: 'text', text: 'Sure.' }] } },
       { type: 'user', isMeta: true, message: { role: 'user', content: [{ type: 'text', text: 'a note' }] } },
       { type: 'assistant', message: { id: 'msg_2', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_7', name: 'Bash', input: { command: 'git push' } }] } });
-    const hook = ask(p, 'git push');
-    await until(() => c.sent.length === 2);
-    assert.ok(c.sent[1].startsWith(`${SELF_ASK_UNTIED_LINE}\n🔐 Bash: git push`), c.sent[1]);
+    // The same turn (the note Claude Code wrote goes on with it): the person's, so the hook steps aside.
+    assert.deepEqual(await ask(p, 'git push').done, { code: 0, out: '' });
+    assert.ok(c.log.some((l) => /in a turn a person typed .*not relayed/.test(l)), c.log.join('\n'));
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)));
-    assert.ok(c.log.some((l) => /permission asked key=telegram:1 tool=Bash by=default approve \(between turns, a turn nothing ties to the chat's work\): nothing ties it/.test(l)), c.log.join('\n'));
-    const id = /\(request ([0-9a-f]{8})\)/.exec(c.sent[1])?.[1];
-    await c.say(`no ${id}`);
-    assert.equal(JSON.parse((await hook.done).out).hookSpecificOutput.decision.behavior, 'deny');
   });
 
   test('1c: a tool\'s error that reads like a refusal (a model can shape it) does not end the owner\'s turn', { timeout: 20_000 }, async (t) => {

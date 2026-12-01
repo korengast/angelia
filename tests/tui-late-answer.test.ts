@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NO_ANSWER_LINE } from '../src/core/deliver/text.js';
+import { NO_ANSWER_LINE, WOKEN_LINE } from '../src/core/deliver/text.js';
 import { promptKey } from '../src/brain/tui.js';
 import { ROW, stubChat, until, wait } from './tui-stub.js';
 
@@ -59,7 +59,7 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     await c.say('check both');
     assert.deepEqual(c.sent, ['The first is fine.', 'The second is fine too.'], 'a progress line, then the last text as the answer');
     // The hook's text with other line ends and white space at the ends of lines: the same answer.
-    c.pane().mark({ text: 'The first is fine.  \r\n\r\n\r\nThe second is fine too.\n', origin: 'prompt', prompt_at: c.pane().enteredAt[0] + 1, prompt_key: promptKey(c.pane().typed), prompts: 1 });
+    c.pane().mark({ text: 'The first is fine.  \r\n\r\n\r\nThe second is fine too.\n', origin: 'prompt', prompt_at: c.pane().enteredAt[0] + 1, prompt_key: promptKey(c.pane().typed), prompts: 1, prompt_keys: [promptKey(c.pane().typed)], joins: 0 });
     await until(() => !c.pane().marked());
     await wait(250);
     assert.equal(c.sent.length, 2);
@@ -77,8 +77,9 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     await wait(200);
     assert.equal(c.pane().marked(), true, 'nobody took it yet');
     await c.say('second');
-    assert.deepEqual(c.sent, [NO_ANSWER_LINE, 'The first answer.', 'The second answer.'], 'in order');
-    assert.deepEqual(c.lines(), [`late answer delivered key=${c.key} chars=17`]);
+    // Recheck 2 L5: the chat heard "no answer" and has sent a newer message: the late one is dropped.
+    assert.deepEqual(c.sent, [NO_ANSWER_LINE, 'The second answer.']);
+    assert.deepEqual(c.lines(), [`late answer not delivered key=${c.key} reason=a newer message of the chat is queued or running chars=17`]);
   });
 
   test('a turn typed in the Claude app after the close is not taken for the late answer', { timeout: 18_000 }, async (t) => {
@@ -100,7 +101,7 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     assert.deepEqual(c.sent, [NO_ANSWER_LINE]);
   });
 
-  test('a marker of a turn the agent started by itself, come once a turn is typed, is told as such: the turn waits for its own', { timeout: 18_000 }, async (t) => {
+  test('a marker of a turn the agent started by itself, come once a turn is typed, is not sent: the turn waits for its own', { timeout: 18_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
     c.onEnter((n, p) => {
       if (n === 1) { p.rows(p.prompt(), ...ROW.background('toolu_1'), ROW.text('Started.')); p.stop('Started.'); }
@@ -114,8 +115,12 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     });
     await c.say('first');
     await c.say('second');
-    assert.deepEqual(c.sent, ['Started.', 'The build passed.', 'Second.'], 'the task\'s answer as its own message, then the turn\'s');
-    assert.deepEqual(c.lines(), [`self-started answer delivered key=${c.key} chars=17`]);
+    // ADR 0018: the woken turn's words are not sent. It began after this turn's Enter (its rows are
+    // written then), so this turn did not read it: its waiting line comes after the turn's answer.
+    await until(() => c.sent.length === 3);
+    assert.deepEqual(c.sent, ['Started.', 'Second.', WOKEN_LINE], 'the turn\'s own answer, then the line, never the woken words');
+    assert.equal(c.lines().filter((l) => l.startsWith('tmux:')).length, 1);
+    assert.ok(c.lines()[0].startsWith('tmux: a turn ended between turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result with angelia send; 17 chars'), c.lines()[0]);
   });
 
   test('a marker that comes as a turn is typed, of work no turn of this chat started, is neither the turn\'s answer nor sent', { timeout: 18_000 }, async (t) => {
@@ -210,7 +215,7 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     assert.match(c.lines()[0], /late, but the prompt the hook read is not the one Angelia typed; 31 chars/);
   });
 
-  test('an answer that ends while the next message waits to be typed goes out first, then the turn\'s', { timeout: 18_000 }, async (t) => {
+  test('a woken turn\'s answer that ends while the next message waits to be typed is not sent; the turn\'s is', { timeout: 18_000 }, async (t) => {
     const c = await stubChat({ idlePollMs: 600_000 }); t.after(() => c.o.shutdown());
     c.onPaste((n, p) => {
       // A task's end is answered just before the Enter of message 2.
@@ -222,7 +227,10 @@ describe('tmux mode: the Stop marker of a turn that was closed without it', { co
     });
     await c.say('first');
     await c.say('second');
-    assert.deepEqual(c.sent, ['First.', 'The build passed.', 'Second.']);
-    assert.deepEqual(c.lines(), [`self-started answer delivered key=${c.key} chars=17`]);
+    // ADR 0018: the woken turn's words are not sent; the turn after it answered, so no waiting line (L4).
+    await wait(200);
+    assert.deepEqual(c.sent, ['First.', 'Second.']);
+    assert.equal(c.lines().filter((l) => l.startsWith('tmux:')).length, 1);
+    assert.ok(c.lines()[0].startsWith('tmux: a turn ended between turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result with angelia send; 17 chars'), c.lines()[0]);
   });
 });
