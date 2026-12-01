@@ -14,7 +14,7 @@ import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js'
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
 import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
-import { AGY_CONFIG_DEFAULT, agyBuiltinExtras, agyGeminiInputs, agyHold } from './agy-instructions.js';
+import { AGY_CONFIG_DEFAULT, AGY_MIGRATED, agyBuiltinExtras, agyGeminiInputs, agyHold } from './agy-instructions.js';
 
 export { agyMcpName };
 import { SANDBOX_EXEC, decide, sandboxProfile, type PiPolicy } from './pi-gate.js';
@@ -320,8 +320,11 @@ export class AgyBrain extends AcpBrain {
       const config = agyPlainSubdir(this.geminiDir, 'config');
       const cli = agyPlainSubdir(this.geminiDir, 'antigravity-cli');
       if (config && cli) {
-        // Created only where nothing is, a dangling link included; never through a link.
-        for (const [name, text] of [['mcp_config.json', ''], ['config.json', AGY_CONFIG_DEFAULT]] as const) {
+        // Created only where nothing is, a dangling link included; never through a link. The empty
+        // `.migrated` marker too (review L5): agy cannot make it in the closed config/, so its one-time
+        // migration (from antigravity-cli/ into config/) ran on every sandboxed start and failed at the
+        // marker (measured 2026-12-01, agy 1.5.20). With the marker there it does not run.
+        for (const [name, text] of [['mcp_config.json', ''], ['config.json', AGY_CONFIG_DEFAULT], [AGY_MIGRATED, '']] as const) {
           if (createIn(config, name, text, 0o600) === 'moved') this.emit('log', `agy: ${config.dir} changed while the daemon wrote ${name} there (a link swapped in?)`);
         }
         if (!agySeedLogin(this.geminiDir, AgyBrain.readLogin)) this.emit('log', 'agy: no sign-in copied into its folder; inside the sandbox agy cannot reach the keychain, so it will say it is not signed in');

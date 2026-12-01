@@ -521,3 +521,18 @@ test('agy (review L3): createIn writes only into the folder that was checked', (
   assert.equal(existsSync(join(other, 'b.json')), false);
   assert.equal(agyPlainSubdir(g, 'config'), undefined, 'a link is not a plain folder');
 });
+
+test('agy (review L5): a sandboxed start makes agy\'s empty .migrated marker, so agy\'s one-time migration stops running every start; a link there is not followed and refuses', () => {
+  const p = { cwd: ws(), add_dirs: [], unsafe_ok: false, shell: false, shell_timeout_seconds: 60, chrome: false, backend: 'agy', permission_mode: 'default', sandbox: true } as unknown as Profile;
+  const g = scratch();
+  const b = new AgyBrain(p, { id: 's', started: false }, { bin: FAKE_AGY, geminiDir: g, stateDir: scratch() });
+  (b as any).beforeSpawn();
+  const st = lstatSync(join(g, 'config', '.migrated'));
+  assert.ok(st.isFile() && st.size === 0);
+  const g2 = scratch(), target = join(scratch(), 'target');
+  mkdirSync(join(g2, 'config'));
+  symlinkSync(target, join(g2, 'config', '.migrated'));
+  const c = new AgyBrain(p, { id: 's', started: false }, { bin: FAKE_AGY, geminiDir: g2, stateDir: scratch() });
+  assert.throws(() => (c as any).beforeSpawn(), /\.migrated: agy may load it/);
+  assert.equal(existsSync(target), false, 'nothing written through the link');
+});
