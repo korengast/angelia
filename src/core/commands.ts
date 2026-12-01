@@ -4,6 +4,7 @@ export type Command =
   | { name: 'new' } | { name: 'stop' } | { name: 'status' } | { name: 'help' } | { name: 'restart'; value?: string }
   | { name: 'resume'; selector?: string }
   | { name: 'model'; value?: string } | { name: 'effort'; value?: string } | { name: 'backend'; value?: string }
+  | { name: 'resend'; value?: string }
   | { name: 'sh'; script: string };
 
 /** The router commands the desk app has buttons for. */
@@ -14,13 +15,14 @@ export type AppCommand = typeof APP_COMMANDS[number];
 export function parseCommand(text: string): Command | null {
   const sh = /^\/sh(?:@\w+)?(?:\s+|\n)([\s\S]+)$/i.exec(text.trim());
   if (sh) return { name: 'sh', script: sh[1].trim() };
-  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(text.trim());
+  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart|resend)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(text.trim());
   if (!m) return null;
   const word = m[1].toLowerCase();
   // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
   const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh'>;
   if (name === 'resume') return { name, selector: m[2] };
   if (name === 'model' || name === 'effort' || name === 'backend') return { name, value: m[2] };
+  if (name === 'resend') return m[2] ? { name, value: m[2] } : { name };
   if (name === 'restart') return m[2] ? { name, value: m[2] } : { name };
   return { name };
 }
@@ -35,6 +37,7 @@ export const COMMANDS: { command: string; args?: string; description: string }[]
   { command: 'effort', args: '[level | default]', description: 'the effort now and the levels to choose from; set it for this session only (also /thinking, /reasoning)' },
   { command: 'backend', args: '[claude-code | grok | codex]', description: 'the CLI now and the ones installed; switch this profile to another (owner only)' },
   { command: 'sh', args: '<command>', description: 'run a shell command in the profile directory, no agent involved' },
+  { command: 'resend', args: '[off]', description: 'after a usage limit: send the message again once the limit resets (owner only)' },
   { command: 'restart', args: '[confirm]', description: 'check the routing table, then restart Angelia; confirm accepts new rights it lists (owner only)' },
   { command: 'help', description: 'this list' },
 ];

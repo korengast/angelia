@@ -1,3 +1,4 @@
+import type { PlanUsage } from '../core/limits.js';
 import type { McpLaunch } from '../capabilities/compile.js';
 import type { EventEmitter } from 'node:events';
 import type { Profile } from '../instance/config/schema.js';
@@ -123,6 +124,9 @@ export interface Brain extends EventEmitter {
   openToolCount?(): number;
   /** Backend version when it reports one; empty otherwise. */
   version: string;
+  /** The plan's usage as the CLI last reported it, where it reports it (print-mode Claude Code's
+   *  rate_limit_event, Codex's account/rateLimits/updated); undefined elsewhere. */
+  usage?: PlanUsage;
   /** The backend's own id for this conversation once known. Backends that mint their own ids
    *  (grok) differ from `session.id` after the first turn; the orchestrator renames the row. */
   backendSessionId?: string;

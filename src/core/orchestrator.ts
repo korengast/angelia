@@ -43,6 +43,7 @@ import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import type { Switched } from '../instance/switch-backend.js';
+import { clockAt, readReset, rejectedReset, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
 /** `mentions`: the text is the agent's own (an answer, `angelia send`): WhatsApp turns `@<number>` of a
  *  group member into a tag. Off for everything Angelia writes itself and for progress lines. A late
@@ -97,6 +98,8 @@ export interface OrchestratorOptions {
   /** Tests: the waits before a turn whose answer was an API error runs again (default
    *  defaults.api_retry_minutes). One number: that wait before each try the table allows. */
   apiRetryMs?: number | number[];
+  /** Tests: how long after a usage limit's reset /resend sends the message again (default a minute). */
+  resendSlackMs?: number;
   /** Tests: the random gap between the chunks of one long answer (default 1.5 to 4 s). */
   chunkGapMs?: [number, number];
   /** Tests: how long a permission request must have been in the chat before a bare "yes" or "no", or
@@ -423,6 +426,12 @@ export class Orchestrator {
   private lines = new Map<string, Map<string, string>>();
   /** Per chat: when a request shown there last ended with no answer from the chat (BARE_AFTER_CLOSE_MS). */
   private closed = new Map<string, number>();
+  /** The plan's usage each profile's CLI last reported (Brain.usage), by `profile backend`: /status
+   *  shows it while the session is cold too. */
+  private usage = new Map<string, PlanUsage>();
+  /** Per chat, the message a usage limit stopped, offered for /resend once its reset time is known, and
+   *  the timer once the owner said yes. In memory only: a restart loses the offer. */
+  private resends = new Map<string, { i: Inbound; name: string; at: number; timer?: NodeJS.Timeout }>();
   private log: (line: string) => void;
 
   constructor(private readonly cfg: Config, private readonly senders: Partial<Record<Platform, Sender>>, private readonly opts: OrchestratorOptions = {}) {
@@ -559,11 +568,12 @@ export class Orchestrator {
         return;
       }
       case 'status': return this.reply(i, this.statusOf(key, profileName, owner));
-      case 'new': { const n = this.queue.drop(key); return this.reply(i, await this.newSession(key) + waitingDropped(n)); }
-      case 'stop': { const n = this.queue.drop(key); return this.reply(i, await this.stop(key) || n ? 'Stopped.' + waitingDropped(n) : 'Nothing running.'); }
+      case 'new': { const n = this.queue.drop(key); this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + waitingDropped(n)); }
+      case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); return this.reply(i, await this.stop(key) || n || r ? 'Stopped.' + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
       case 'model': return this.modelCommand(i, key, profileName, cmd.value);
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
       case 'backend': return this.backendCommand(i, key, profileName, cmd.value);
+      case 'resend': return this.reply(i, this.resendCommand(key, cmd.value));
       case 'resume': {
         if (!cmd.selector) return this.reply(i, resumeListText(this.map, key));
         await this.dropBrain(key);
@@ -592,7 +602,11 @@ export class Orchestrator {
       ? claudeTerminalLine(withOverrides(p, row), row.id, undefined, this.terminalMcp(profileName, p.cwd))
       : undefined;
     const off = this.brains.get(key)?.midturnOff;
-    return statusText(this.map, key, profileName, this.brains.get(key)?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '');
+    const b = this.brains.get(key);
+    const backend = row?.backend ?? p?.backend;
+    const usage = (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`);
+    const resend = this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
+    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend;
   }
 
   private async newSession(key: string): Promise<string> {
@@ -602,6 +616,57 @@ export class Orchestrator {
     const held = this.held.get(key);
     if (held) { this.held.delete(key); this.log(`held answers dropped key=${key} reason=new-session count=${held.list.length}`); }
     return `New session ${this.map.startNew(key).id.slice(0, 8)} started.`;
+  }
+
+  /**
+   * The lines under a usage limit: when it resets (read from the CLI's line, or from the window its
+   * events marked refused), how to switch model now, and, for a chat's own message with a known reset,
+   * the offer of /resend (defaults.limit_resend). The offer replaces any earlier one of the chat.
+   */
+  private limitLines(i: Inbound, key: string, name: string, profile: Profile, text: string, b: Brain): string[] {
+    const reset = readReset(text) ?? rejectedReset(b.usage);
+    const lines: string[] = [];
+    if (reset !== undefined) lines.push(resetLine(reset));
+    lines.push(limitHint(profile.backend));
+    const own = this.chatTurns.has(i) && i.sender !== 'local' && i.sender !== 'profile';
+    if (reset !== undefined && own && this.cfg.defaults.limit_resend && reset - Date.now() <= 8 * 86_400_000) {
+      this.dropResend(key, 'a newer limit');
+      this.resends.set(key, { i, name, at: reset });
+      lines.push(resendOfferLine(reset));
+    }
+    this.log(`usage limit key=${key} reset=${reset !== undefined ? new Date(reset).toISOString() : 'unknown'}`);
+    return lines;
+  }
+
+  /** /resend: the owner's yes to the offer under a usage limit. The message goes once, a minute after
+   *  the reset, as a turn of its own; `off` takes the yes back. */
+  private resendCommand(key: string, value?: string): string {
+    const r = this.resends.get(key);
+    if (value?.toLowerCase() === 'off') return r?.timer && this.dropResend(key, 'off') ? 'Cancelled: the message will not be sent again.' : 'Nothing was set to be sent again.';
+    if (!r) return 'Nothing to send again: /resend works after a usage limit whose reset time is known.';
+    if (r.timer) return `Already set: your message goes again at ${clockAt(r.at)}. /resend off cancels.`;
+    const wait = Math.max(0, r.at - Date.now()) + (this.opts.resendSlackMs ?? 60_000);
+    r.timer = setTimeout(() => {
+      if (this.resends.get(key) !== r) return;
+      this.resends.delete(key);
+      if (this.stopping || !this.profileFor(key)) { this.log(`resend dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'not routed'}`); return; }
+      this.log(`resend key=${key}: the usage limit reset`);
+      this.chatTurns.add(r.i);
+      void this.told(r.i, 'The usage limit has reset: your message goes to the agent again now.').catch(() => {});
+      void this.queue.enqueue(key, () => this.turn(r.i, key, r.name, {}), { inbound: r.i, bare: false } satisfies AdoptWaiting).catch((e) => this.log(`resend failed key=${key}: ${(e as Error).message}`));
+    }, wait);
+    r.timer.unref?.();
+    this.log(`resend set key=${key} at=${new Date(r.at).toISOString()}`);
+    return `Set: your message goes to the agent again at ${clockAt(r.at)}, once. /resend off cancels.`;
+  }
+
+  /** The chat's /resend offer goes, and its timer if the owner said yes. True when one was set. */
+  private dropResend(key: string, why: string): boolean {
+    const r = this.resends.get(key);
+    if (!r) return false;
+    this.resends.delete(key);
+    if (r.timer) { clearTimeout(r.timer); this.log(`resend cancelled key=${key} reason=${why}`); return true; }
+    return false;
   }
 
   /** End the chat's agent, and with it any turn it runs. False when nothing was running. */
@@ -1469,6 +1534,7 @@ export class Orchestrator {
     } finally {
       if (watch) clearInterval(watch);
       if (!app) await sender?.typing?.(i.chat, false);
+      if (b.usage) this.usage.set(`${name} ${profile.backend}`, b.usage);
     }
     if (reached || (result && !result.isError) || result?.reason === TMUX_STALLED) given?.();
     // What the agent said along the way and the rate limit held back goes in front of the answer.
@@ -1562,8 +1628,8 @@ export class Orchestrator {
       }
       await this.forget(key);
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile);
-      // Out of usage: say so, and how to switch model, instead of "something broke".
-      if (result?.text && isLimitText(result.text)) await this.told(i, `${result.text}\n${limitHint(profile.backend)}`);
+      // Out of usage: say so, when it resets, and how to switch model, instead of "something broke".
+      if (result?.text && isLimitText(result.text)) await this.told(i, [result.text, ...this.limitLines(i, key, name, profile, result.text, b)].join('\n'));
       // The retry failed the same way: what to do about it, not the CLI's own words.
       else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.told(i, LOGIN_LOST_LINE);
       else await this.told(i, failureLine(result?.reason, homedir(), i.isGroup));
@@ -1595,7 +1661,7 @@ export class Orchestrator {
         if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
         own = true; // the limit is the CLI's line, not the agent's answer
         if (fresh) await this.reply(i, result.text);
-        await status(limitHint(profile.backend));
+        await status(this.limitLines(i, key, name, profile, result.text, b).join('\n'));
       } else if (result.text && fresh) await this.replyFromAgent(i, [...tail, result.text].join('\n\n'), profile);
       else if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
       else if (!result.text && !progress.lastSent && bare) await status(`${i.text.trim().split(/\s/)[0]} done.`);
@@ -3059,6 +3125,7 @@ export class Orchestrator {
     for (const a of this.questions) a.abort();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
     await Promise.all([...this.brains.keys()].map((k) => this.dropBrain(k, false, true)));
+    for (const k of this.resends.keys()) this.dropResend(k, 'the daemon stops');
     // Stopped: an orchestrator used after its shutdown (a test, an embedding) takes turns again.
     this.stopping = false;
   }

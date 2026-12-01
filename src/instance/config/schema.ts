@@ -259,6 +259,9 @@ export const Config = z.object({
        *  chat with an owner there, else on the Mac's screen, and again when it runs. 0: never, and the
        *  watchdog is not installed. */
       daemon_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
+      /** A usage limit whose reset time the CLI gave: offer the owner /resend, which sends the message
+       *  again once at that time. false: only the reset time is said. */
+      limit_resend: z.boolean().default(true),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
       /** Denied to every profile, unless it lists them under its own capabilities. */
