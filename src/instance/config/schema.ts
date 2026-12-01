@@ -129,7 +129,7 @@ export const Profile = z.object({
   media_tags: z.boolean().default(false),
   /** agy: how many answers to turns the agent started by itself (a background command's end) reach a
    *  chat in an hour; past it they are held and sent later as one message. Unset: 6. Teammates'
-   *  messages have their own cap of 30. tmux mode sends no such answer since 0.4.17 (ADR 0018). */
+   *  messages have their own cap of 30. tmux mode sends no such answer since 0.4.18 (ADR 0018). */
   self_per_hour: z.number().int().min(1).max(60).optional(),
   /** tmux mode (ADR 0018): when a turn the agent started by itself (the end of background work a turn of
    *  the chat started) ends with an answer it did not post with `angelia send`, the chat hears one short

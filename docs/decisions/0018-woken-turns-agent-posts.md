@@ -1,6 +1,6 @@
 # ADR 0018 — tmux mode: a woken turn's answer is posted by the agent, never read off the transcript
 
-Status: accepted 2026-12-01 (0.4.17). Amends ADR 0008, "Answers nobody is waiting for": the `self`
+Status: accepted 2026-12-01 (0.4.18). Amends ADR 0008, "Answers nobody is waiting for": the `self`
 answer of a turn Claude Code started by itself is no longer sent to the chat.
 
 ## Context
@@ -97,7 +97,7 @@ there costs a line or a question, never words.
   rate-limited and can be turned off.
 - A live turn the owner types into from the app, or that another session's message or the owner's
   task's end joins, now ends with no answer in the chat (it was delivered before).
-- `TUI_WOKEN_NOTE` is part of the launch argv, so an idle pane launched before 0.4.17 is started again
+- `TUI_WOKEN_NOTE` is part of the launch argv, so an idle pane launched before 0.4.18 is started again
   (with `--resume`) at its next message, as any change to the self prompt does; one with background
   work still running keeps its old launch (and the old note) until that work ends.
 - A background turn restored after a restart and taken back with `/resume` has no key here, so its

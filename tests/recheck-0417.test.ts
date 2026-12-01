@@ -22,7 +22,7 @@ const starters: Record<string, () => object[]> = {
   peer: () => [peerRow('hello from another session')],
 };
 
-describe('recheck 1 of 0.4.17', { concurrency: true, timeout: 60_000 }, () => {
+describe('recheck 1 of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
   for (const [name, mk] of Object.entries(starters)) {
     test(`P1 ${name}: a turn nobody typed starts right after the Enter and the chat's message is queued into it: none of it reaches the chat`, { timeout: 18_000 }, async (t) => {
       const c = await stubChat(); t.after(() => c.o.shutdown());

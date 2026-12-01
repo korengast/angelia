@@ -246,7 +246,7 @@ typed another turn in the Claude app in between, and not when the turn's typed p
 one Angelia typed (someone typed into it): `late, but the prompt the hook read is not the one
 Angelia typed`.
 
-**A message from the agent that nobody asked for (tui profiles).** Since 0.4.17 ([ADR
+**A message from the agent that nobody asked for (tui profiles).** Since 0.4.18 ([ADR
 0018](decisions/0018-woken-turns-agent-posts.md)) Angelia never sends what the agent says in a turn
 it started by itself (a background task, a subagent or a teammate that ended or reported, a prompt
 the session scheduled). The agent posts its result with `angelia send`, and that post is what the
@@ -258,7 +258,7 @@ waiting line key=<chat> reason=<why>` (`the agent posted to the chat`, `said in 
 does not count as the agent's. The brain's own line for such a turn is `tmux: a turn ended between
 turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result
 with angelia send`. An agent that keeps answering in plain text instead of posting: check that its
-pane was started on 0.4.17 or later (the launch tells it the rule) and that its instructions do not
+pane was started on 0.4.18 or later (the launch tells it the rule) and that its instructions do not
 say otherwise. To stop a loop, `/stop` or `/new` in the chat ends the session and its tasks.
 
 **A chat turn ended with no answer, and the log says `turn held, not proven the chat's` (tui
