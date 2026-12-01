@@ -147,7 +147,7 @@ test('an answered request is logged with who answered', async (t) => {
 });
 
 test('credentials are masked before the cut: URL userinfo, curl -u, --password=, mysql -p; -p elsewhere stays', () => {
-  assert.equal(maskRequest('git clone https://koren:s3cretpw@github.com/x/y'), 'git clone https://<redacted>@github.com/x/y');
+  assert.equal(maskRequest('git clone https://someone:s3cretpw@github.com/x/y'), 'git clone https://<redacted>@github.com/x/y');
   assert.equal(maskRequest('curl -u admin:hunter22 https://x'), 'curl -u <redacted> https://x');
   assert.equal(maskRequest('curl --user=admin:hunter22 https://x'), 'curl --user=<redacted> https://x');
   assert.equal(maskRequest('tool --password=hunter22 run'), 'tool --password=<redacted> run');
