@@ -146,7 +146,7 @@ A file's caption never tags, but a phone the group hides is written as its lid t
 
 A turn whose CLI gives no output for defaults.turn_stall_minutes (60; 0 for never) is stopped and the
 chat told; at half of it the chat hears that it may be stuck. The clock skips time the machine
-slept (a gap between two looks of the clock), and a Claude Code tool call still open (a long build) counts as work, up to 3 hours for one
+slept (a gap between two looks of the clock), and a Claude Code tool call still open (a long build) counts as work, up to defaults.open_tool_hold_minutes (180) for one
 call. tmux turns are not stopped.
 
 What reaches the chat is the answer to a message. On a tmux profile (tui: true) one more thing does:

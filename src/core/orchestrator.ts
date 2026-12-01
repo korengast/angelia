@@ -196,8 +196,6 @@ export function apiRetryLine(waits: number[]): string {
  *  each failed round, up to OWED_RETRY_MAX_MS. */
 const OWED_RETRY_MS = 60_000;
 const OWED_RETRY_MAX_MS = 30 * 60_000;
-/** How long one open tool call holds the stall clock: a call that hangs past this is quiet again. */
-const TOOL_OPEN_MAX_MS = 3 * 3600_000;
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
@@ -1372,10 +1370,10 @@ export class Orchestrator {
       // Any line from the CLI counts, not only the ones that become chat events: a long run of tool
       // calls with no text between them is work, not silence. Seen at the tick (lastOutputAt is wall time).
       if (b.lastOutputAt !== seenOutput) { seenOutput = b.lastOutputAt; lastEvent = now; toolSince = open ? now : undefined; }
-      // A tool call still open (a long build, a slow fetch) is work too, up to TOOL_OPEN_MAX_MS, on this clock.
+      // A tool call still open (a long build, a slow fetch) is work too, up to open_tool_hold_minutes, on this clock.
       if (!open) toolSince = undefined;
       else if (toolSince === undefined) toolSince = now;
-      if (toolSince !== undefined && now - toolSince < TOOL_OPEN_MAX_MS) lastEvent = now;
+      if (toolSince !== undefined && now - toolSince < this.cfg.defaults.open_tool_hold_minutes * 60_000) lastEvent = now;
       const idle = now - lastEvent;
       if (idle >= stallMs && !stalled) {
         stalled = true;

@@ -237,6 +237,9 @@ export const Config = z.object({
        *  of it, and at the full time the CLI is stopped and the chat told so. 0: never. tmux turns
        *  have their own hourly line and are not stopped. */
       turn_stall_minutes: z.number().nonnegative().max(35_000).default(60),
+      /** Print mode, Claude Code: how long one tool call still open (a long build, a slow fetch) counts as
+       *  work to the stall clock. Past it, a call that hangs is quiet like any other. */
+      open_tool_hold_minutes: z.number().nonnegative().max(35_000).default(180),
       /** A platform (WhatsApp, Telegram) not connected this long: the owner is told once, in a direct
        *  chat on another platform that is connected, and again when it is back. 0: never. */
       platform_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),

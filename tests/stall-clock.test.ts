@@ -14,8 +14,8 @@ const FAKE = join(here, 'fake-claude.mjs');
 const STALL_MIN = 0.005; // 300 ms
 const dm = (text: string): Inbound => ({ platform: 'telegram', chat: '1', sender: '1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [] });
 
-function setup(o: { monoNow?: () => number; env?: NodeJS.ProcessEnv } = {}) {
-  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, turn_stall_minutes: STALL_MIN } });
+function setup(o: { monoNow?: () => number; env?: NodeJS.ProcessEnv } = {}, defaults: Record<string, unknown> = {}) {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, turn_stall_minutes: STALL_MIN, ...defaults } });
   const sent: string[] = [];
   const logs: string[] = [];
   const orch = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-stall-')), bins: { 'claude-code': FAKE }, stallTickMs: 20, log: (l) => logs.push(l), ...o });
@@ -49,3 +49,11 @@ test('a tool call still open is work, not quiet: the stall clock waits for its r
   assert.deepEqual(sent, ['tool done']);
 });
 
+
+test('past open_tool_hold_minutes an open tool call is quiet again: a call that hangs is stopped', async (t) => {
+  const go = join(mkdtempSync(join(tmpdir(), 'angelia-toolhang-')), 'go');
+  const { o, sent } = setup({ env: { ...process.env, FAKE_CLAUDE_QUIET_GO: go } }, { open_tool_hold_minutes: 0.002 });
+  t.after(() => o.shutdown());
+  await o.handle(dm('TOOLOPEN that hangs'));
+  assert.match(sent.at(-1)!, /gave no output for 0\.005 minutes, so Angelia stopped it/);
+});
