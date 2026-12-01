@@ -33,7 +33,7 @@ import { apiDeps } from './api/deps.js';
 import { switchBackend as switchProfileBackend } from '../instance/switch-backend.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend, readService } from './service.js';
-import { installWatchdog, watchdogLoaded } from './watchdog.js';
+import { clearRunning, installWatchdog, markRunning, restartUnderWay, watchdogLoaded } from './watchdog.js';
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
 import { KEPT_DIR } from '../core/session/kept-file.js';
@@ -97,6 +97,7 @@ export async function runDaemon(configPath: string): Promise<void> {
     if (old) logLine(`daemon.pid named pid ${old}, which is not a running angelia daemon (left by a crash?); replaced`);
   }
   writeFileSync(pidFile, String(process.pid));
+  markRunning(STATE_DIR);
   adoptOldNotes(STATE_DIR, logLine);
   // A warning, not a refusal: refusing would take every chat down, and the fix is the owner's to install.
   const started = nodeStart(), open = nodeFixProblem(process.versions.node, process.execPath);
@@ -252,7 +253,10 @@ export async function runDaemon(configPath: string): Promise<void> {
   const lost: string[] = [];
   const toldCut = new Set<string>();
   const owedCut = () => [...cutBefore, ...lost].filter((k) => !toldCut.has(k));
-  const earlyStop = (sig: string) => { logLine(`shutdown on ${sig} while starting`); try { orch.cutTurns(owedCut()); } catch (e) { logLine(`shutdown: ${(e as Error).message}`); } process.exit(0); };
+  // A stop no turn can cause (the WhatsApp self-exit, a restart or update the owner ran) does not count
+  // toward a turn's recovery cap (Orchestrator.cutTurns).
+  const counted = (sig: string) => sig !== 'whatsapp dead' && !restartUnderWay(STATE_DIR);
+  const earlyStop = (sig: string) => { logLine(`shutdown on ${sig} while starting`); try { orch.cutTurns(owedCut(), counted(sig)); } catch (e) { logLine(`shutdown: ${(e as Error).message}`); } clearRunning(STATE_DIR); process.exit(0); };
   const earlyTerm = () => earlyStop('SIGTERM'), earlyInt = () => earlyStop('SIGINT');
   process.on('SIGTERM', earlyTerm);
   process.on('SIGINT', earlyInt);
@@ -357,10 +361,12 @@ export async function runDaemon(configPath: string): Promise<void> {
     clearInterval(statusTimer); clearInterval(watchTimer); clearInterval(reapTimer); clearInterval(deferTimer); clearInterval(dialogTimer);
     try {
       // The chats with a turn running, for the next daemon to tell: before anything that can hang.
-      await orch.beforeStop(owedCut());
+      await orch.beforeStop(owedCut(), counted(sig));
       await Promise.allSettled(adapters.map((a) => a.stop()));
       await orch.shutdown();
       try { unlinkSync(pidFile); } catch {}
+      // A stop through Angelia: the watchdog reads a clean exit as one on purpose. Not the self-exit (code 1).
+      if (code === 0) clearRunning(STATE_DIR);
     } finally { process.exit(code); }
   };
   process.off('SIGTERM', earlyTerm);

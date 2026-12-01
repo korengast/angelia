@@ -304,6 +304,9 @@ export class Orchestrator {
   private retryWaiting = new Set<string>();
   /** Chats whose turn was ended at the recovery cap and not yet told so: owed the cut line at a stop. */
   private capOwed = new Set<string>();
+  /** Turns not followed at the recovery cap (or carried waiting-only): their waiting messages go to the
+   *  next daemon if a stop comes before they run. */
+  private capWaiting = new Map<string, AdoptTurn>();
   /** Messages in a row between two chats with no person writing in either, by the pair (peerPair); `told`:
    *  the chat whose agent was refused at the limit heard so (defaults.peer_in_a_row). */
   private peerRow = new Map<string, { n: number; told: boolean; last: string; at: number }>();
@@ -2783,7 +2786,9 @@ export class Orchestrator {
    * so cutTurns sees it as typed into the turn, never as one still waiting (the next daemon would run
    * it twice). Then cutTurns.
    */
-  async beforeStop(owed: string[] = []): Promise<void> {
+  /** `counted`: false for a stop no turn can cause (the WhatsApp self-exit, a restart or an update the
+   *  owner ran): it does not count toward MAX_RECOVERIES. */
+  async beforeStop(owed: string[] = [], counted = true): Promise<void> {
     this.closingDown = true;
     if (!this.stopping) {
       const settling = [...this.brains.values()].map((b) => b.stopAbsorbing?.()).filter((p): p is Promise<void> => !!p);
@@ -2791,13 +2796,13 @@ export class Orchestrator {
       if (settling.length) await Promise.race([Promise.all(settling), new Promise<void>((r) => { timer = setTimeout(r, this.opts.stopAbsorbMs ?? STOP_ABSORB_MS); })]);
       clearTimeout(timer);
     }
-    this.cutTurns(owed);
+    this.cutTurns(owed, counted);
   }
 
   /** `owed`: chats owed the cut line that this daemon has not told yet (daemon.ts, a stop while it
    *  starts: the last shutdown's cut list it took, the turns it could not adopt). They go into the cut
    *  list beside this stop's own, so the next daemon tells them. */
-  cutTurns(owed: string[] = []): void {
+  cutTurns(owed: string[] = [], counted = true): void {
     // Once: the daemon calls it before the adapters stop, shutdown() again; by then the readers it let
     // go of are no longer alive, and a second pass would drop the turns it kept for the next daemon.
     if (this.stopping) return;
@@ -2850,8 +2855,10 @@ export class Orchestrator {
       const absorbed = b.midturnState?.();
       const typedKey = b.turnKey?.(), typedKeys = b.turnKeys?.(), typedForm = b.turnForm?.();
       // Counted only when the stop before was close: restarts far apart are not a loop.
-      const prev = this.recovered.get(inbound), cutAt = Date.now();
-      adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries: prev && cutAt - prev.at < RECOVERY_WINDOW_MS ? prev.n + 1 : 1, cutAt,
+      // A stop the turn cannot have caused keeps the count and its time as they were.
+      const prev = this.recovered.get(inbound), now = Date.now();
+      const recoveries = !counted ? prev?.n ?? 0 : prev && now - prev.at < RECOVERY_WINDOW_MS ? prev.n + 1 : 1, cutAt = counted ? now : prev?.at ?? now;
+      adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries, cutAt,
         ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
@@ -2872,12 +2879,24 @@ export class Orchestrator {
       const typedKey = b?.turnKey?.() ?? t.typedKey, typedKeys = b?.turnKeys?.() ?? t.typedKeys, typedForm = b?.turnForm?.() ?? t.typedForm;
       // Another stop that cut this turn: counted as any other (MAX_RECOVERIES), so a daemon that dies before
       // its platform is up again and again still reaches the cap.
-      const cutAt = Date.now(), recoveries = t.cutAt === undefined || cutAt - t.cutAt < RECOVERY_WINDOW_MS ? (t.recoveries ?? 1) + 1 : 1;
+      const now = Date.now();
+      const recoveries = !counted ? t.recoveries ?? 1 : t.cutAt === undefined || now - t.cutAt < RECOVERY_WINDOW_MS ? (t.recoveries ?? 1) + 1 : 1;
+      const cutAt = counted ? now : t.cutAt ?? now;
       adopt.push({ ...t, recoveries, cutAt, waiting, ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}), ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}) });
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
       dropRest(key, all);
       if (b?.release) void b.release({ restart: true });
       this.log(`shutdown: an adopted turn that had not started yet goes to the next daemon again key=${key}`);
+    }
+    // The messages that waited behind a turn not followed, still waiting: carried, with no turn to adopt.
+    for (const [key, t] of this.capWaiting) {
+      if (this.running.has(key) || adopt.some((a) => a.key === key)) continue;
+      const all = this.queue.heldTags(key).length + this.queue.waitingTags(key).length;
+      const waiting = waitingOf(key);
+      if (!waiting.length) continue;
+      adopt.push({ key, session: t.session, since: t.since, inbound: t.inbound, waiting, waitingOnly: true });
+      dropRest(key, all);
+      this.log(`shutdown: ${waiting.length} message(s) waiting behind a turn not followed go to the next daemon key=${key}`);
     }
     this.pendingAdopt.clear();
     this.pendingQueued.clear();
@@ -2947,26 +2966,39 @@ export class Orchestrator {
       if (this.stopping) break;
       // The message must be the chat's own, and the chat still routed: the file is data, never trusted blind.
       if (!name || sessionKey(t.inbound) !== t.key) { this.pendingAdopt.delete(t.key); this.log(`restart: turn not adopted key=${t.key} (not a routed chat, or not its message)`); lost.push(t.key); continue; }
-      const b = await this.adoptWithin(t.key, t.session, t.since);
-      // A tmux that did not answer goes the lost way below (the cut line, owed through a stop).
-      if ((t.recoveries ?? 1) > MAX_RECOVERIES && b !== 'timeout') {
-        // Cut by one restart more than a turn is taken back after: it may be what restarts the daemon.
-        // Its pane's turn is ended (as /stop does), the chat told once, and what waited behind it runs.
-        // Until that line is out the chat stays owed the cut line: a stop meanwhile writes it (cutTurns).
+      // Only messages that waited behind a turn not followed (the recovery cap, below): they run, nothing is adopted.
+      if (t.waitingOnly) {
         this.pendingAdopt.delete(t.key);
-        this.capOwed.add(t.key);
-        if (b) { this.brains.set(t.key, b); await this.dropBrain(t.key); }
-        this.log(`restart: turn not adopted key=${t.key} (cut by ${t.recoveries} restarts; more than ${MAX_RECOVERIES} are not taken back), its turn ended`);
+        this.capWaiting.set(t.key, t);
         const up = new Promise<void>((r) => whenUp(t.key, r));
-        const dropped = (t.joined ?? []).map((j) => j.i.text);
-        if (dropped.length) this.log(`restart: ${dropped.length} message(s) typed into the ended turn are not carried key=${t.key}`);
-        void up.then(() => this.notify(t.key, recoveryCapLine(t.recoveries!, dropped))).then(() => { this.capOwed.delete(t.key); }, (e) => this.log(`recovery line failed key=${t.key} ${(e as Error).message}`));
+        this.log(`restart: ${t.waiting?.length ?? 0} waiting message(s) carried key=${t.key}`);
         for (const w of t.waiting ?? []) {
           if (sessionKey(w.inbound) !== t.key) continue;
           void this.queue.enqueue(t.key, async () => { await up; return this.turn(w.inbound, t.key, name, { bare: w.bare }); }, w);
         }
         continue;
       }
+      if ((t.recoveries ?? 1) > MAX_RECOVERIES) {
+        // Cut by one restart more than a turn is taken back after: it may be what restarts the daemon. It
+        // is not followed again, and nothing is ended: its pane goes on, and its answer may still come
+        // (read between turns, as an unasked one) or never. The chat is told so once, and what waited
+        // behind it runs. Until that line is out the chat stays owed the cut line, and what still waits
+        // goes to the next daemon (cutTurns, waitingOnly).
+        this.pendingAdopt.delete(t.key);
+        this.capOwed.add(t.key);
+        this.capWaiting.set(t.key, t);
+        this.log(`restart: turn not adopted key=${t.key} (cut by ${t.recoveries} restarts close together; more than ${MAX_RECOVERIES} are not taken back), its pane left running`);
+        const up = new Promise<void>((r) => whenUp(t.key, r));
+        const typed = (t.joined ?? []).map((j) => j.i.text);
+        if (typed.length) this.log(`restart: ${typed.length} message(s) typed into the turn not followed key=${t.key}`);
+        void up.then(() => this.notify(t.key, recoveryCapLine(t.recoveries!, typed))).then(() => { this.capOwed.delete(t.key); }, (e) => this.log(`recovery line failed key=${t.key} ${(e as Error).message}`));
+        for (const w of t.waiting ?? []) {
+          if (sessionKey(w.inbound) !== t.key) continue;
+          void this.queue.enqueue(t.key, async () => { await up; return this.turn(w.inbound, t.key, name, { bare: w.bare }); }, w);
+        }
+        continue;
+      }
+      const b = await this.adoptWithin(t.key, t.session, t.since);
       if (b === 'timeout' || !b?.follow) this.pendingAdopt.delete(t.key);
       if (b === 'timeout') { this.log(`restart: turn not adopted key=${t.key} (tmux did not answer within ${ADOPT_TIMEOUT_MS / 1000} s)`); lost.push(t.key); continue; }
       if (!b?.follow) { this.log(`restart: turn not adopted key=${t.key} (pane or session gone)`); lost.push(t.key); continue; }

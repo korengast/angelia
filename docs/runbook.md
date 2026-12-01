@@ -326,9 +326,13 @@ to grow old. The new daemon logs `restart: turn adopted key=...`, reads the turn
 requests that were waiting, and delivers the answer; a pane that is gone logs `restart: turn not
 adopted` and its chat gets the "send it again" line. One turn is taken back after at most 3 restarts
 close together (the file counts them, `recoveries`; a restart more than 30 minutes after the one before
-starts the count again): cut by a fourth, its pane's turn is ended as `/stop` would, the log says
-`restart: turn not adopted ... (cut by 4 restarts ...)`, and the chat gets one line that the work itself
-may be what keeps restarting Angelia, naming any messages typed into that work, which end with it. Chat messages that waited behind the turn go with it
+starts the count again). Stops no turn can cause do not count: the WhatsApp self-exit (`whatsapp dead`)
+and a stop while `kept/restarting.json` is fresh (`angelia restart`, `/restart`). Cut by a fourth, the
+turn is not followed again, and nothing is ended: its pane goes on, and its answer may still come later
+(read between turns) or never. The log says `restart: turn not adopted ... (cut by 4 restarts close
+together ...), its pane left running`, and the chat gets one line saying so, naming any messages typed
+into that work. Messages that waited behind it run; if a stop comes before they do, they go to the next
+daemon as waiting-only entries of `adopt-turns.json`. Chat messages that waited behind the turn go with it
 and run after it as turns of their own (nothing more is typed into an adopted turn), a message that comes
 in while the daemon stops too; one from the desk app does not. Other turns waiting behind it (`angelia
 turn`, a job's or another profile's turn, a /resume) are dropped, with one log line (`shutdown: ... not

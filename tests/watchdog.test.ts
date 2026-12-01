@@ -189,3 +189,32 @@ test('the daemon adds the watchdog when its file is there but not loaded (an ins
   assert.equal(watchdogLoaded('launchd', home, () => ({ code: 0, out: '' })), true);
   assert.equal(watchdogLoaded('launchd', tmp(), () => ({ code: 0, out: '' })), false, 'no file');
 });
+
+test('a restart under way: the stop is the owner\'s, not one a turn caused; the daemon passes that to the cut', async () => {
+  const { markRestart, restartUnderWay, RESTART_GRACE_MS } = await import('../src/daemon/watchdog.js');
+  const dir = tmp();
+  const t0 = 9_000_000;
+  assert.equal(restartUnderWay(dir, t0), false);
+  markRestart(dir, t0);
+  assert.equal(restartUnderWay(dir, t0 + 1000), true);
+  assert.equal(restartUnderWay(dir, t0 + RESTART_GRACE_MS + 1000), false, 'old: not under way any more');
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'daemon', 'daemon.ts'), 'utf8');
+  assert.match(src, /const counted = \(sig: string\) => sig !== 'whatsapp dead' && !restartUnderWay\(STATE_DIR\)/);
+  assert.match(src, /orch\.beforeStop\(owedCut\(\), counted\(sig\)\)/);
+  assert.match(src, /orch\.cutTurns\(owedCut\(\), counted\(sig\)\)/);
+});
+
+test('Linux: the running mark makes a clean exit that did not stop through Angelia read as down', async () => {
+  const { clearRunning, markRunning, runningMarked } = await import('../src/daemon/watchdog.js');
+  const dir = tmp();
+  assert.equal(runningMarked(dir), false);
+  markRunning(dir);
+  assert.equal(runningMarked(dir), true);
+  clearRunning(dir);
+  assert.equal(runningMarked(dir), false);
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'daemon', 'daemon.ts'), 'utf8');
+  assert.match(src, /writeFileSync\(pidFile, String\(process\.pid\)\);\n  markRunning\(STATE_DIR\);/);
+  assert.match(src, /if \(code === 0\) clearRunning\(STATE_DIR\);/);
+  const cli = readFileSync(join(import.meta.dirname, '..', 'src', 'daemon', 'watchdog-cli.ts'), 'utf8');
+  assert.match(cli, /restartFailed\(STATE_DIR\) \|\| runningMarked\(STATE_DIR\)/);
+});

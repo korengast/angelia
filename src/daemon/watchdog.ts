@@ -46,6 +46,25 @@ export function markRestart(stateDir: string, now = Date.now()): void {
 export function clearRestart(stateDir: string): void {
   try { unlinkSync(join(stateDir, KEPT_DIR, RESTART_MARK)); } catch { /* none */ }
 }
+/** A restart (or an update's) is under way: its mark is there and young. A stop now is the owner's. */
+export function restartUnderWay(stateDir: string, now = Date.now()): boolean {
+  const m = readKept(join(stateDir, KEPT_DIR, RESTART_MARK), 1024, (x) => !!x && typeof (x as { at?: unknown }).at === 'number', () => {}, now) as { at: number } | undefined;
+  return !!m && now - m.at <= RESTART_GRACE_MS;
+}
+
+/** The daemon writes this at its start and removes it only when it stops through Angelia (a signal, a
+ *  restart). A unit that reads cleanly stopped while it is still there exited without that: down. */
+const RUNNING_MARK = 'daemon-running.json';
+export function markRunning(stateDir: string, pid = process.pid): void {
+  try { writeKept(join(stateDir, KEPT_DIR, RUNNING_MARK), { pid }); } catch { /* the watchdog then reads a clean exit as a stop */ }
+}
+export function clearRunning(stateDir: string): void {
+  try { unlinkSync(join(stateDir, KEPT_DIR, RUNNING_MARK)); } catch { /* none */ }
+}
+export function runningMarked(stateDir: string): boolean {
+  return existsSync(join(stateDir, KEPT_DIR, RUNNING_MARK));
+}
+
 /** A restart began more than RESTART_GRACE_MS ago and never finished. */
 export function restartFailed(stateDir: string, now = Date.now(), log: (line: string) => void = () => {}): boolean {
   const m = readKept(join(stateDir, KEPT_DIR, RESTART_MARK), 1024, (x) => !!x && typeof (x as { at?: unknown }).at === 'number', log, now) as { at: number } | undefined;

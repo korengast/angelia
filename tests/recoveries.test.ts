@@ -61,19 +61,55 @@ test('each restart a turn is carried through is counted in the turns-to-adopt fi
   await o.shutdown();
 });
 
-test(`a turn cut by more than ${MAX_RECOVERIES} restarts is ended, not taken back, and its chat told once`, async () => {
+test(`a turn cut by more than ${MAX_RECOVERIES} restarts is not followed, its pane left running, and its chat told once`, async () => {
   const { o, sent, logs } = rig();
-  const b = paneBrain();
-  o.makeBrain = () => b;
+  let made = 0;
+  o.makeBrain = () => { made++; return paneBrain(); };
   writeAdoptTurns(state, [{ key: KEY, session: o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1, joined: [{ i: msg('also check the logs'), turn: 't1' }] }]);
   assert.deepEqual(await o.restoreTurns(), [], 'not a lost turn: it gets its own line, not the cut line');
   await sleep(50);
-  assert.equal(b.stopped, 1, 'its pane turn ended, as /stop does');
+  assert.equal(made, 0, 'no brain made: the pane is neither adopted nor ended');
   assert.ok(!o.running.has(KEY));
   assert.deepEqual(sent, [recoveryCapLine(MAX_RECOVERIES + 1, ['also check the logs'])]);
-  assert.match(sent[0], /It also drops the message you sent into that work: "also check the logs"\./);
-  assert.ok(logs.some((l) => /restart: turn not adopted key=whatsapp:g@g.us \(cut by 4 restarts/.test(l)));
+  assert.match(sent[0], /Its answer may still come later, or not at all\. The same goes for the message you sent into that work: "also check the logs"\./);
+  assert.ok(logs.some((l) => /restart: turn not adopted key=whatsapp:g@g.us \(cut by 4 restarts close together.*its pane left running/.test(l)));
   await o.shutdown();
+});
+
+test('a stop the turn cannot cause (the WhatsApp self-exit, a restart the owner ran) keeps the count as it was', async () => {
+  const { o } = rig();
+  o.makeBrain = () => paneBrain();
+  writeAdoptTurns(state, [{ key: KEY, session: o.map.getActive(KEY).id, since: 1, inbound: msg('a long one'), recoveries: 2, cutAt: Date.now() - 1000 }]);
+  await o.restoreTurns();
+  for (let n = 0; n < 50 && !o.running.has(KEY); n++) await sleep(10);
+  o.cutTurns([], false);
+  const t = JSON.parse(readFileSync(join(state, ADOPT_TURNS), 'utf8')).turns[0];
+  assert.equal(t.recoveries, 2, 'not counted');
+  await o.shutdown();
+});
+
+test('at the cap, messages that waited behind the turn and have not run go to the next daemon, waiting-only', async () => {
+  const first = rig();
+  first.o.makeBrain = () => paneBrain();
+  writeAdoptTurns(state, [{ key: KEY, session: first.o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1, waiting: [{ inbound: msg('behind it'), bare: false }] }]);
+  // The platform never comes up: the waiting message has not run when the stop comes.
+  await first.o.restoreTurns(() => {});
+  first.o.cutTurns();
+  const [t] = takeAdoptTurns(state);
+  assert.equal(t.waitingOnly, true);
+  assert.deepEqual(t.waiting!.map((w) => w.inbound.text), ['behind it']);
+  await first.o.shutdown();
+  // The next daemon runs it, adopting nothing.
+  const second = rig();
+  let made = 0;
+  second.o.makeBrain = () => { made++; return paneBrain(); };
+  second.o.turn = async (i: Inbound) => { second.sent.push(`ran ${i.text}`); };
+  writeAdoptTurns(state, [t]);
+  await second.o.restoreTurns();
+  await sleep(50);
+  assert.deepEqual(second.sent, ['ran behind it']);
+  assert.equal(made, 0);
+  await second.o.shutdown();
 });
 
 test('restarts far apart are not a loop: the count starts again', async () => {
@@ -102,7 +138,7 @@ test('a stop before the platform is up counts as a restart too', async () => {
   await o.shutdown();
 });
 
-test('at the cap: a stop before the line went keeps the chat owed the cut line; a tmux that does not answer goes the lost way', async () => {
+test('at the cap: a stop before the line went keeps the chat owed the cut line', async () => {
   const first = rig();
   first.o.makeBrain = () => paneBrain();
   writeAdoptTurns(state, [{ key: KEY, session: first.o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1 }]);
@@ -110,12 +146,6 @@ test('at the cap: a stop before the line went keeps the chat owed the cut line; 
   first.o.cutTurns();
   assert.deepEqual(takeCutTurns(state), [KEY], 'owed the cut line, the cap line never went');
   await first.o.shutdown();
-  const second = rig();
-  second.o.makeBrain = () => ({ ...paneBrain(), alive: false, adopt: () => new Promise<boolean>(() => {}) });
-  writeAdoptTurns(state, [{ key: KEY, session: second.o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1 }]);
-  assert.deepEqual(await second.o.restoreTurns(() => {}), [KEY], 'lost: the daemon owes it the cut line');
-  assert.deepEqual(second.sent, []);
-  await second.o.shutdown();
 });
 
 test('a turns-to-adopt file with a bad count reads as none', () => {
