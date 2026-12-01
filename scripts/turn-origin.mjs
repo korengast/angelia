@@ -251,8 +251,9 @@ export function turnStarters(raw) {
     if (results.length) { state = 'open'; continue; }
     // The CLI answered a slash command itself: that was no turn.
     if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } continue; }
-    // A hook sent the answer back (the language check): the same turn goes on.
-    if (text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
+    // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
+    // person who types those words typed a prompt.
+    if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
     if (!text.trim() && !blocks.length) continue;
     const at = Date.parse(String(row.timestamp ?? ''));
     const wrapped = WRAPPED.exec(text);
@@ -311,6 +312,25 @@ export function turnOrigin(raw) {
  * What the permission hook writes with a request (scripts/tui-permission-hook.mjs): turnOrigin's
  * fixed words, keys, ids, names, time and counts, never the conversation.
  */
+/** For a turn a prompt was typed into (`origin: prompt`): `prompt_keys` (the keys of its typed prompts,
+ *  the last IDS_MAX), and `joins` (how many) and `joined` (the last IDS_MAX) of the rows nobody typed that
+ *  joined it, each its kind (`notification`, `scheduled`, `other`) and the task ids or teammates it
+ *  names. The Stop hook writes them too: the daemon delivers a turn it adopted after a restart only
+ *  when every prompt typed into it is the chat's and nothing but its own work joined it. */
+export function turnJoins(raw) {
+  const starters = turnStarters(raw);
+  const joined = starters.filter((s) => s.kind !== 'prompt');
+  return {
+    prompt_keys: starters.filter((s) => s.kind === 'prompt').slice(-IDS_MAX).map((s) => s.key),
+    joins: joined.length,
+    ...(joined.length ? { joined: joined.slice(-IDS_MAX).map((s) => ({
+      kind: s.tag === 'scheduled-prompt' ? 'scheduled' : s.kind,
+      ...(s.ids?.length ? { ids: s.ids } : {}),
+      ...(s.teammates?.length ? { teammates: s.teammates } : {}),
+    })) } : {}),
+  };
+}
+
 export function requestOrigin(raw) {
   const o = turnOrigin(raw);
   // For a turn a prompt was typed into, also `prompt_keys` (the last IDS_MAX) and `opened_by` (the kind

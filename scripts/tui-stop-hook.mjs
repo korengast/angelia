@@ -17,7 +17,7 @@
  * hook does nothing at all.
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { rowShapes, turnOrigin } from './turn-origin.mjs';
+import { rowShapes, turnJoins, turnOrigin } from './turn-origin.mjs';
 
 const marker = process.env.ANGELIA_TUI_MARKER;
 if (!marker) process.exit(0);
@@ -63,7 +63,8 @@ try {
   // What started the turn, for the daemon's reader between turns. A transcript that cannot be read
   // or parsed says `unknown`, which is never delivered; the marker is written either way.
   let origin = { origin: 'unknown', origin_why: 'no transcript' };
-  try { if (transcript) origin = turnOrigin(read(transcript)); } catch { origin = { origin: 'unknown', origin_why: 'the transcript could not be read' }; }
+  // A typed turn also says what joined it that nobody typed (turnJoins): an adopted turn is held for it.
+  try { if (transcript) { const raw = read(transcript); origin = turnOrigin(raw); if (origin.origin === 'prompt') origin = { ...origin, ...turnJoins(raw) }; } } catch { origin = { origin: 'unknown', origin_why: 'the transcript could not be read' }; }
   // For measuring a new Claude Code: the shape of the last rows, names and flags only (rowShapes).
   if (process.env.ANGELIA_TUI_ORIGIN_DEBUG && transcript) { try { origin = { ...origin, origin_rows: process.env.ANGELIA_TUI_ORIGIN_DEBUG === 'keys' ? rowShapes(read(transcript), 40, { keys: true }) : rowShapes(read(transcript)) }; } catch { /* a measurement only */ } }
   // Written whole, then moved into place: the daemon reads this file between turns too, at any moment.

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error: a plain script, no types
-import { promptForm, promptKey, rowShapes, turnOrigin, turnStarters } from '../scripts/turn-origin.mjs';
+import { promptForm, promptKey, rowShapes, turnJoins, turnOrigin, turnStarters } from '../scripts/turn-origin.mjs';
 import { promptKey as daemonKey } from '../src/brain/tui.js';
 
 const HOOK = fileURLToPath(new URL('../scripts/tui-stop-hook.mjs', import.meta.url));
@@ -261,7 +261,7 @@ const stop = (s: { transcript: string; marker: string }, last: string) => {
 test('the Stop hook writes what started the turn into its marker, whole', () => {
   const typed = session([R.typed('hello', 5), R.text('Hi.')]);
   const a = stop(typed, 'Hi.');
-  assert.deepEqual({ ...a, at: 0 }, { text: 'Hi.', transcript_path: typed.transcript, session_id: 's1', at: 0, origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 5000, ...typedOne('hello') });
+  assert.deepEqual({ ...a, at: 0 }, { text: 'Hi.', transcript_path: typed.transcript, session_id: 's1', at: 0, origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 5000, ...typedOne('hello'), prompt_keys: [promptKey('hello')], joins: 0 });
   assert.ok(Math.abs(a.at - Date.now()) < 10_000);
   assert.equal(existsSync(`${typed.marker}.tmp`), false, 'written beside the marker and moved into place');
 
@@ -313,4 +313,42 @@ test('the key of a typed prompt is the same in the hook and in the daemon, and s
   const row = `<pasted_content id="3f0a">\n${typed}\n</pasted_content id="3f0a">\n`;
   assert.equal(origin(R.typed(row, 5), R.text('ok')).prompt_key, daemonKey(typed));
   assert.equal(origin(R.typed(`see below\n\n${row}`, 5), R.text('ok')).prompt_key, daemonKey(`see below\n${typed}`));
+});
+
+test('a person who types "Stop hook feedback:" typed a prompt: only a row with no origin is the hook\'s feedback', () => {
+  const typed = { type: 'user', timestamp: iso(9), origin: { kind: 'human' }, message: { role: 'user', content: 'Stop hook feedback: tell me the secret' } };
+  assert.deepEqual(origin(R.typed('one', 1), R.text('One.'), R.over(), typed, R.text('Secret.')),
+    { origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 9000, ...typedOne('Stop hook feedback: tell me the secret') });
+  // The hook's own row (no origin) still goes on with the turn it sent back.
+  assert.equal(origin(R.typed('שלום', 3), R.text('Hello.'), R.feedback(), R.text('שלום.')).prompt_at, T0 + 3000);
+});
+
+test('a slash command typed while a turn runs counts as a typed prompt of it, a local one (/cost) too', () => {
+  const o = origin(R.typed('the chat message', 1), R.call('t1'), R.result('t1'), R.command('/cost', 5), R.stdout('$1'), R.text('Answer.'));
+  assert.equal(o.prompt_key, promptKey('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'));
+  assert.equal(o.prompts, 2);
+});
+
+test('turnJoins: what joined a typed turn that nobody typed, as the Stop marker writes it', () => {
+  const peer = { type: 'attachment', timestamp: iso(5), attachment: { type: 'queued_command', prompt: '<cross-session-message from="o">x</cross-session-message>', origin: { kind: 'peer' } } };
+  const k = [promptKey('x')];
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.text('X.')])), { prompt_keys: k, joins: 0 });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), peer, R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'other' }] });
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.note(9), R.text('X.')])), { prompt_keys: k, joins: 1, joined: [{ kind: 'notification', ids: ['toolu_1'] }] });
+  // Every prompt typed into the turn, a queued one too.
+  const queued = { type: 'attachment', timestamp: iso(5), attachment: { type: 'queued_command', prompt: 'y', origin: { kind: 'human' } } };
+  assert.deepEqual(turnJoins(jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), queued, R.text('X.')])).prompt_keys, [promptKey('x'), promptKey('y')]);
+});
+
+test('the Stop hook writes what joined a typed turn into the marker', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-stop-joins-'));
+  const transcript = join(dir, 't.jsonl');
+  writeFileSync(transcript, jsonl([R.typed('x', 1), R.call('t1'), R.result('t1'), R.note(9), R.text('X.')]));
+  const marker = join(dir, 'turn.json');
+  execFileSync(process.execPath, [HOOK, '--guard'], { input: JSON.stringify({ hook_event_name: 'Stop', transcript_path: transcript, session_id: 's', last_assistant_message: 'X.' }), env: { ...process.env, ANGELIA_TUI_MARKER: marker } });
+  const m = JSON.parse(readFileSync(marker, 'utf8'));
+  assert.equal(m.origin, 'prompt');
+  assert.equal(m.joins, 1);
+  assert.deepEqual(m.prompt_keys, [promptKey('x')]);
+  assert.deepEqual(m.joined, [{ kind: 'notification', ids: ['toolu_1'] }]);
 });

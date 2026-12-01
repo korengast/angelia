@@ -119,6 +119,9 @@ test('a restart in the middle of a tmux turn: the next daemon adopts it, offers 
   t.after(() => o2.shutdown());
   assert.equal(o2.map.getActive(KEY)?.id, row.id);
   assert.deepEqual(await o2.restoreTurns(), [], 'adopted, so no cut line');
+  // Claude Code's transcript of the session, with the turn's own prompt row: an adopted turn's answer
+  // goes to the chat only when that is the last typed prompt (restart-leak).
+  o2.brains.get(KEY).transcript = transcript;
   assert.ok(!existsSync(join(state, ADOPT_TURNS)), 'taken once');
   assert.ok(!existsSync(join(other, 'relay.json')), 'a pane nobody adopted has no heartbeat any more');
   assert.ok(existsSync(relayFile), 'the adopted one beats');
@@ -130,7 +133,7 @@ test('a restart in the middle of a tmux turn: the next daemon adopts it, offers 
   assert.deepEqual(JSON.parse(out).hookSpecificOutput.decision, { behavior: 'allow' }, 'the chat\'s yes reached the request Claude made');
 
   // The turn ends: its answer goes to the chat it came from.
-  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'Updated, and Angelia is back.', at: Date.now() }));
+  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'Updated, and Angelia is back.', at: Date.now(), origin: 'prompt', prompt_key: promptKey('please update and restart'), prompts: 1, prompt_keys: [promptKey('please update and restart')], joins: 0 }));
   await until('the answer', () => two.sent.includes('Updated, and Angelia is back.'));
 });
 
@@ -138,13 +141,17 @@ test('a restart stops the turn\'s reader before the adapters: the answer waits f
   t.after(killServer);
   const one = rig(true);
   const o1 = one.o as any;
-  const { dir } = await runningTurn(o1, 'a long task');
+  const { brain, dir } = await runningTurn(o1, 'a long task');
+  // What the turn typed (as turn() keeps it) and its prompt row in the session's transcript.
+  brain.restoreTurnKey(promptKey('a long task'));
+  const transcript = join(state, 'rr-transcript-long.jsonl');
+  writeFileSync(transcript, `${JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: 'a long task' } })}\n`);
   void o1.handle(msg('boss', 'and then this one'));
   await until('the second message waits', () => o1.queue.queued(KEY) === 2);
 
   o1.cutTurns();
   // The answer comes while the adapters stop: the old daemon does not take it.
-  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'The long task is done.', at: Date.now() }));
+  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'The long task is done.', at: Date.now(), origin: 'prompt', prompt_key: promptKey('a long task'), prompts: 1, prompt_keys: [promptKey('a long task')], joins: 0 }));
   await sleep(1500);
   assert.ok(existsSync(join(dir, 'turn.json')), 'the Stop marker stays for the next daemon');
   assert.ok(!one.sent.includes('The long task is done.'), 'nothing went to a stopping adapter');
@@ -159,6 +166,7 @@ test('a restart stops the turn\'s reader before the adapters: the answer waits f
   const turns: string[] = [];
   o2.onEvent((e: { type: string; text?: string }) => { if (e.type === 'turn') turns.push(e.text ?? ''); });
   assert.deepEqual(await o2.restoreTurns(), []);
+  o2.brains.get(KEY).transcript = transcript;
   await until('the answer', () => two.sent.includes('The long task is done.'));
   await until('the waiting message runs after it', () => turns.includes('and then this one'));
   assert.deepEqual(turns, ['a long task', 'and then this one'], 'in their order');

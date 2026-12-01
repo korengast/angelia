@@ -139,7 +139,7 @@ export class PermissionRelay {
 }
 
 /** The hook's `origin` field, kept only in its own shape: plain words, keys, a time, a count. */
-function originOf(v: unknown): RequestOrigin | undefined {
+export function originOf(v: unknown): RequestOrigin | undefined {
   if (!v || typeof v !== 'object') return undefined;
   const o = v as { origin?: unknown; origin_why?: unknown; prompt_key?: unknown; prompts?: unknown; prompt_keys?: unknown; prompt_at?: unknown; opened_by?: unknown; origin_ids?: unknown; origin_teammates?: unknown; joins?: unknown; joined?: unknown };
   const keys = Array.isArray(o.prompt_keys) && o.prompt_keys.length <= 20 && o.prompt_keys.every((k) => typeof k === 'string' && /^[0-9a-f]{1,128}$/.test(k)) ? o.prompt_keys as string[] : undefined;
