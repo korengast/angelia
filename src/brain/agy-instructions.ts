@@ -184,7 +184,8 @@ function present(p: string): boolean {
  * - in the profile's --gemini-dir: GEMINI.md and config/GEMINI.md (rules for every session),
  *   config/mcp_config.json (servers), config/config.json beyond agy's default (plugins),
  *   antigravity-cli/settings.json (hooks), and in config/skills anything compile did not link (`skills`).
- * - in config/ and antigravity-cli/ any other entry, and either folder as a link. Not counted: what agy
+ * - in config/ any other entry; in antigravity-cli/ anything not on the allowlist of what agy writes
+ *   there as it works (AGY_CLI_DATA, review L4); either folder as a link. Not counted: what agy
  *   writes itself and the start removes first (AGY_CLEARED, agyStartProblems), and its empty `.migrated`.
  * - what would stop that removal (agyClearProblems).
  */
@@ -244,9 +245,15 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
     if (n === AGY_MIGRATED && emptyFile(join(geminiDir, 'config', n))) continue;
     out.push(`${join(geminiDir, 'config', n)}: agy may load it (plugins, hooks, skills) for every session of this profile, and Angelia put none there; remove it`);
   }
-  for (const d of AGY_CLOSED_DIRS) {
-    const f = join(geminiDir, 'antigravity-cli', d);
-    if (!cleared(join('antigravity-cli', d)) && present(f)) out.push(`${f}: agy may load programs, plugins or hooks from it for every session of this profile, and Angelia put none there; remove it`);
+  // antigravity-cli/ by an allowlist (review L4): what agy writes there as it works, and nothing else. A
+  // folder a later agy loads from is refused until it is measured and named here.
+  let inCli: string[] = [];
+  try { inCli = readdirSync(join(geminiDir, 'antigravity-cli')); } catch { /* none */ }
+  for (const n of inCli) {
+    const f = join(geminiDir, 'antigravity-cli', n);
+    if (cleared(join('antigravity-cli', n)) || agyCliData(n)) continue;
+    if (AGY_CLOSED_DIRS.includes(n)) out.push(`${f}: agy may load programs, plugins or hooks from it for every session of this profile, and Angelia put none there; remove it`);
+    else out.push(`${f}: not one of the files agy ${AGY_MEASURED} writes there as it works, so agy may load it (a plugin, hooks, settings) for every session of this profile; remove it (a newer agy that writes it itself needs a newer Angelia)`);
   }
   if (skills) {
     let names: string[] = [];
@@ -257,6 +264,25 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
   out.push(...agyClearProblems(geminiDir));
   return out;
 }
+
+/** The agy version the allowlist of antigravity-cli/ (AGY_CLI_DATA) was measured on. */
+export const AGY_MEASURED = '1.5.20';
+
+/**
+ * What agy writes into antigravity-cli/ as it works, data it does not load code or settings from (review
+ * L4). Measured 2026-12-01 on agy 1.5.20: a fresh gemini dir after initialize and session/new (no
+ * sign-in) holds brain/, builtin/, conversation_summaries.db, conversations/, crashes/, implicit/,
+ * installation_id, jetski_state.pbtxt and log/; the owner's own agy folder, after months of signed-in use,
+ * adds annotations/, cache/, cli.log (a link into log/), history.jsonl, jetbox_summaries_proto.pb,
+ * last_check.timestamp, plugin_data/, presence/, remote-control-serve-telemetry.json, scratch/ and
+ * updater/, and SQLite's -shm, -wal and -journal files beside the database. Also: the sign-in copy the
+ * daemon writes (AGY_TOKEN), settings.json (checked on its own: empty only), Finder's .DS_Store.
+ * Not here: AGY_CLEARED (removed before a start) and AGY_CLOSED_DIRS (refused by name).
+ */
+export const AGY_CLI_DATA = ['annotations', 'antigravity-oauth-token', 'brain', 'cache', 'cli.log', 'conversations', 'crashes', 'history.jsonl', 'implicit',
+  'installation_id', 'jetbox_summaries_proto.pb', 'jetski_state.pbtxt', 'last_check.timestamp', 'log', 'plugin_data', 'presence',
+  'remote-control-serve-telemetry.json', 'scratch', 'settings.json', 'updater', '.DS_Store'];
+const agyCliData = (n: string): boolean => AGY_CLI_DATA.includes(n) || /^conversation_summaries\.db(-shm|-wal|-journal)?$/.test(n);
 
 /** agy's migration marker in config/ (measured 2026-11-29, agy 1.5.20: made empty on the first start). */
 export const AGY_MIGRATED = '.migrated';

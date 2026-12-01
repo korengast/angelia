@@ -299,6 +299,25 @@ test('launch check (agy): a plugin folder in config/, or a hooks or plugins fold
   assert.ok(!out.includes('conversations'), 'what agy writes as it works is no problem');
 });
 
+test('launch check (agy, review L4): antigravity-cli/ is checked by an allowlist: what agy 1.5.20 writes as it works passes, any other name stops the start', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g');
+  mkdirSync(cwd, { recursive: true });
+  // Measured on a fresh gemini dir (agy 1.5.20, no sign-in), and the owner's long-used one.
+  for (const f of ['brain/x/plan.md', 'conversations/c.db', 'crashes/crash_1.log', 'implicit/a.pb', 'log/acp.log', 'cache/onboarding.json', 'annotations/a.pbtxt',
+    'presence/p.lock', 'scratch/hello.txt', 'updater/update.lock', 'plugin_data/x/y', 'conversation_summaries.db', 'conversation_summaries.db-wal', 'conversation_summaries.db-shm',
+    'installation_id', 'jetski_state.pbtxt', 'jetbox_summaries_proto.pb', 'history.jsonl', 'last_check.timestamp', 'remote-control-serve-telemetry.json', 'antigravity-oauth-token', '.DS_Store',
+    'bin/helper', 'builtin/keep.txt']) put(join(g, 'antigravity-cli', f), '');
+  symlinkSync('log/acp.log', join(g, 'antigravity-cli', 'cli.log'));
+  assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+  for (const n of ['agents', 'workflows', 'rules.md', 'conversation_summaries.dbx']) {
+    put(join(g, 'antigravity-cli', n, 'x'), '{}');
+    const out = agyLaunchProblems(cwd, [], g, [], d);
+    assert.equal(out.length, 1, out.join('\n'));
+    assert.match(out[0], new RegExp(`^${join(g, 'antigravity-cli', n).replace(/[.]/g, '\\.')}: not one of the files agy 1\\.5\\.20 writes there as it works`));
+    rmSync(join(g, 'antigravity-cli', n), { recursive: true });
+  }
+});
+
 /** What agy 1.5.19 and 1.5.20 write into a gemini dir on start (measured 2026-11-29 in a scratch dir and
  *  the owner's ~/.gemini): the migration marker, the project registry, the built-ins from its binary. */
 function agyOwn(g: string) {

@@ -88,7 +88,6 @@ test('agy 1.5.19+: a second start of the same profile without the sandbox is acc
   // What the fake writes as agy 1.5.19+ does: the start before the fix refused every later start for it.
   assert.ok(existsSync(checksum) && existsSync(join(g, 'config', 'projects', 'default-cli-project.json')) && statSync(join(g, 'config', '.migrated')).size === 0);
   const first = a.backendSessionId!, was = ino();
-  writeFileSync(join(g, 'antigravity-cli', 'bin-marker'), 'x');
   mkdirSync(join(g, 'antigravity-cli', 'bin'), { recursive: true }); writeFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'a\'s shell helper');
   const b = make({ geminiDir: g, id: 'sess-2' });
   assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
