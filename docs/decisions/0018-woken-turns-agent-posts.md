@@ -1,6 +1,6 @@
 # ADR 0018 — tmux mode: a woken turn's answer is posted by the agent, never read off the transcript
 
-Status: accepted 2026-12-01 (0.4.16). Amends ADR 0008, "Answers nobody is waiting for": the `self`
+Status: accepted 2026-12-01 (0.4.17). Amends ADR 0008, "Answers nobody is waiting for": the `self`
 answer of a turn Claude Code started by itself is no longer sent to the chat.
 
 ## Context
@@ -28,15 +28,22 @@ shared transcript.
    prompt typed into it is the chat's, and every row nobody typed that joined it is the chat's own
    work (the end of a task, or a message of a teammate, that a turn of the chat started). Anything
    else holds the turn (`tmux: turn held, not proven the chat's:`, or `tmux: adopted turn held` after
-   a restart), and the chat hears the turn ended with no answer. Proof is judged at each row: text
+   a restart), and the chat hears the turn ended with no answer. The proof only ever moves toward
+   held: a row nobody typed that starts or joins the turn (a scheduled prompt, a task's end that is not
+   the chat's work, a teammate's or another session's message, a cut) marks it for good, and no later
+   row of the chat's in the same turn clears that. Only a turn that starts with the chat's own prompt
+   row, read by Angelia, is proven. Before such a row is read, a Stop marker not keyed as the chat's is
+   the end of a turn that began before Angelia's Enter: it is dropped, and the turn waits for its own.
+   A background task or teammate started at a row where the turn is not proven is not the chat's work.
+   Proof is judged at each row: text
    read before the row that proves the turn (a turn that began before Angelia's Enter, read in the
    same poll) is dropped, and the chat's message queued into a turn whose own prompt row was not read
    (one that began before the Enter) proves nothing. The hook lists every distinct typed prompt and
    every distinct row nobody typed (`complete`, up to 500 each), so a turn that ends many of the
-   chat's own tasks is not held for its length. A new message of the model inside a turn a typed
-   prompt opened goes on with that turn when nothing says the turn ended (a note Claude Code wrote
-   for the model, such as the output limit's continuation, or a CLI that writes the row that ends a
-   turn and wrote none). The late answer of a turn closed on
+   chat's own tasks is not held for its length. For what goes to the chat, the end of work a peer's
+   turn of this chat started counts as the chat's own; permission levels hold to the chat's alone. A new message of the model inside a turn a typed
+   prompt opened goes on with that turn right after a note Claude Code wrote for the model (the output
+   limit's continuation). The late answer of a turn closed on
    the quiet path, and the answer of a turn Claude Code ran for the chat's untaken messages, stay:
    both are proven by the key of what Angelia typed.
 2. **A woken turn's words are never sent.** A turn Claude Code started by itself returns `waiting`
@@ -59,15 +66,18 @@ shared transcript.
    starts nor joins the turn, in the hook and in the reader. A skill (a prompt made of it) still
    holds the turn.
 5. **The chat's own work goes through a restart.** Every release of a pane (a shutdown, the idle
-   reap, a handoff) writes the chat's own task ids to `own-work.json` in the pane's state folder (0600,
+   reap, a handoff) and every turn's end writes the chat's own task ids to `own-work.json` in the pane's state folder (0600,
    written aside and renamed, never through a link, at most 128 KB read back), and the next brain of
    that session reads it; `stop` removes it. A teammate's name is not kept that way (anyone can spawn
    one of the same name while nobody reads the pane); an adopted turn carries the teammates too, in
-   `adopt-turns.json` (`work`), and is read again from the transcript's start. So the end of the
+   `adopt-turns.json` (`work`), each with the id of its spawn, taken back only while the transcript
+   shows that very spawn open. The task ids are in place before an adopted turn's rows are read again,
+   so the end of the chat's task in the restart gap is the chat's; an adopted turn's own spawns are the
+   chat's work while it is proven. So the end of the
    chat's own task that joins a later turn, or wakes the agent, is still the chat's after a restart.
 6. **No relaunch under running work.** A pane whose launch is out of date (an upgrade changed it, as
    this release's note does) is not launched again while a background task or teammate still runs in
-   it: a relaunch would end that work.
+   it, or while its transcript cannot be read to tell: a relaunch would end that work.
 
 ## Why
 
@@ -87,7 +97,7 @@ there costs a line or a question, never words.
   rate-limited and can be turned off.
 - A live turn the owner types into from the app, or that another session's message or the owner's
   task's end joins, now ends with no answer in the chat (it was delivered before).
-- `TUI_WOKEN_NOTE` is part of the launch argv, so an idle pane launched before 0.4.16 is started again
+- `TUI_WOKEN_NOTE` is part of the launch argv, so an idle pane launched before 0.4.17 is started again
   (with `--resume`) at its next message, as any change to the self prompt does; one with background
   work still running keeps its old launch (and the old note) until that work ends.
 - A background turn restored after a restart and taken back with `/resume` has no key here, so its
