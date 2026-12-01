@@ -304,12 +304,15 @@ by hand, restart it (`angelia restart`). A chat whose message was being answered
 "Angelia restarted while working on your message. Send it again." from the new daemon.
 
 **A platform down for a while (WhatsApp `closed code=405` again and again, Telegram `error: ...; retrying`).**
-Answers that could not be sent are kept in `owed.json` in the state folder and go out when the platform
+Answers that could not be sent are kept in `kept/answers.json` in the state folder and go out when the platform
 is connected again (`late answer delivered key=...`; one older than 24 hours is dropped with `owed answer
 dropped`). After `defaults.platform_down_alert_minutes` (default 10) the owner hears it in a direct chat on
 the other platform, once, and again when it is back with how many kept answers went out. With only one
 platform set up, or no owner DM routed on the other one, the log says `no other connected platform has a
 direct chat with an owner to tell` once per outage: route your own DM on the second platform to be told.
+`late answers held key=...` means the platform refused that chat for good (it is gone, or the bot was
+blocked): its answers wait for the chat's next message or their 24 hours. The outage start is kept in
+`kept/platforms.json`, so a restart in the middle of an outage keeps its clock.
 
 **A restart while a tmux turn runs.** The shutdown writes the turn to `adopt-turns.json` in the state
 folder instead of the cut list, and leaves the pane's last heartbeat (`tui/<pane>/permissions/relay.json`)
