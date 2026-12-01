@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import pino from 'pino';
 import { ChatChains, MAX_INBOUND, SenderQuota, saveInbound } from '../inbox.js';
-import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, downloadMediaMessage, DisconnectReason, WAMessageStubType, type AnyMessageContent, type GroupMetadata, type WASocket } from 'baileys';
+import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, DisconnectReason, WAMessageStubType, type AnyMessageContent, type GroupMetadata, type WASocket } from 'baileys';
 import qrcode from 'qrcode-terminal';
 import type { Inbound } from '../../core/types.js';
 import type { Sender, SendOptions, Sent } from '../../core/orchestrator.js';
@@ -233,11 +233,16 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
 
   private version?: Promise<[number, number, number] | undefined>;
 
-  /** The WhatsApp Web version to announce: asked once per daemon, for five seconds at most. Without an
-   *  answer Baileys uses the one it ships with. A reconnect never waits on it again. */
+  /** The WhatsApp Web version to announce, for five seconds at most: WhatsApp Web's own current
+   *  version first (web.whatsapp.com), then the one Baileys' repository names, then none (Baileys uses
+   *  the one it ships with). Asked once per daemon; a 405 (WhatsApp refuses the version) asks again.
+   *  2026-12-01: WhatsApp refused the Baileys version with 405 for every reconnect. */
   private waVersion(): Promise<[number, number, number] | undefined> {
     this.version ??= Promise.race([
-      fetchLatestBaileysVersion().then((r) => r.version as [number, number, number]).catch(() => undefined),
+      fetchLatestWaWebVersion()
+        .then((r) => (r.isLatest ? r.version as [number, number, number] : Promise.reject(new Error('stale'))))
+        .catch(() => fetchLatestBaileysVersion().then((r) => r.version as [number, number, number]))
+        .catch(() => undefined),
       sleep(5000, undefined, { ref: false }),
     ]);
     return this.version;
@@ -311,6 +316,8 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       if (code === DisconnectReason.restartRequired) delay = 1000;
       else if (code === DisconnectReason.connectionReplaced) { delay = Math.min(this.backoffMs * 2, 30 * 60_000); this.backoffMs = delay; if (Date.now() - this.lastBackoffNotice > 6 * 3600_000) { this.lastBackoffNotice = Date.now(); this.log('whatsapp: conflict (440): another client holds this session; backing off'); } }
       else { this.backoffMs = Math.min(this.backoffMs * 2, 30_000); delay = this.backoffMs; }
+      // 405: the server refuses the client version we announced; ask for the current one before the next try.
+      if (code === 405) this.version = undefined;
       this.log(`whatsapp: closed code=${code ?? '?'} reconnect_in=${delay}ms`);
       this.reopenIn(delay);
     }
