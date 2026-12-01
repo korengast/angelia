@@ -405,7 +405,7 @@ The page for people: https://useangelia.com/docs/api.md`,
     get body() {
       return `${usageLines().join('\n')}
 
-In a chat the router itself answers /new /stop /resume /status /model /effort /backend /sh /restart /help;
+In a chat the router itself answers /new /stop /resume /status /model /effort (also /thinking, /reasoning) /backend /sh /restart /help;
 those never reach the agent. angelia restart from a terminal is owner only; in a chat the owner
 sends /restart.
 

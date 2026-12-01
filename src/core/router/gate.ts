@@ -33,7 +33,7 @@ export function isOwner(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Route): b
 
 /**
  * Commands only an owner may run in a group. They are not read-only: `/new` and `/resume` change
- * which conversation the group is talking to, `/model` and `/effort` change what it costs and kill
+ * which conversation the group is talking to, `/model` and `/effort` (and its aliases `/thinking`, `/reasoning`, parsed to `effort`) change what it costs and kill
  * the running child to apply. Any member who can reach the chat could reach those; the README said
  * otherwise, and only `/sh` was actually gated.
  *

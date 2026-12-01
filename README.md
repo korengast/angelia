@@ -137,7 +137,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/resume` | List past sessions and switch back to one |
 | `/stop` | End the current turn and drop the messages waiting behind it (the answer says how many) |
 | `/status` | The active session, its turns and last use. In a Claude Code chat, an owner also gets the line that opens the same session in a terminal |
-| `/model`, `/effort` | Alone: the one in use and the choices the CLI offers. With a value: set it for this session only |
+| `/model`, `/effort` (also `/thinking`, `/reasoning`) | Alone: the one in use and the choices the CLI offers. With a value: set it for this session only |
 | `/backend` | Alone: the CLI in use and the ones installed. `/backend codex`: move this profile to another CLI, with a fresh session |
 | `/sh <command>` | Run a shell command in the profile folder, no agent (opt-in per profile) |
 | `/restart` | Check the routing table, then restart Angelia; it says "back up" when it is |

@@ -14,9 +14,11 @@ export type AppCommand = typeof APP_COMMANDS[number];
 export function parseCommand(text: string): Command | null {
   const sh = /^\/sh(?:@\w+)?(?:\s+|\n)([\s\S]+)$/i.exec(text.trim());
   if (sh) return { name: 'sh', script: sh[1].trim() };
-  const m = /^\/(new|stop|status|help|resume|model|effort|backend|restart)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(text.trim());
+  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(text.trim());
   if (!m) return null;
-  const name = m[1].toLowerCase() as Exclude<Command['name'], 'sh'>;
+  const word = m[1].toLowerCase();
+  // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
+  const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh'>;
   if (name === 'resume') return { name, selector: m[2] };
   if (name === 'model' || name === 'effort' || name === 'backend') return { name, value: m[2] };
   if (name === 'restart') return m[2] ? { name, value: m[2] } : { name };
@@ -30,7 +32,7 @@ export const COMMANDS: { command: string; args?: string; description: string }[]
   { command: 'status', description: 'active session, turns, last use' },
   { command: 'resume', args: '[N | id prefix]', description: 'list recent sessions, or switch to one' },
   { command: 'model', args: '[name | default]', description: 'the model now and the ones to choose from; set it for this session only' },
-  { command: 'effort', args: '[level | default]', description: 'the effort now and the levels to choose from; set it for this session only' },
+  { command: 'effort', args: '[level | default]', description: 'the effort now and the levels to choose from; set it for this session only (also /thinking, /reasoning)' },
   { command: 'backend', args: '[claude-code | grok | codex]', description: 'the CLI now and the ones installed; switch this profile to another (owner only)' },
   { command: 'sh', args: '<command>', description: 'run a shell command in the profile directory, no agent involved' },
   { command: 'restart', args: '[confirm]', description: 'check the routing table, then restart Angelia; confirm accepts new rights it lists (owner only)' },
