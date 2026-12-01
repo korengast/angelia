@@ -142,3 +142,28 @@ test('a flush stops at the first send that fails and keeps that answer and the r
   const late = sent.filter((s) => s.startsWith(LATE));
   assert.deepEqual(late.map((s) => /echo: .*?(one|two|three)/s.exec(s)?.[1]), ['one', 'two', 'three']);
 });
+
+test('a chat that refuses its kept answer does not hold back the next chat\'s; two failing in a row stop the round', async (t) => {
+  let down = true;
+  const gone = new Set(['1']);
+  const sent: { chat: string; text: string }[] = [];
+  const sender = { send: async (chat: string, text: string) => {
+    if (down) throw new Error('telegram: network down');
+    if (gone.has(chat)) throw Object.assign(new Error('Forbidden: bot was blocked by the user'), { error_code: 403 });
+    sent.push({ chat, text });
+  } };
+  const { o } = setup(undefined, sender); t.after(() => o.shutdown());
+  await o.handle(dm('1', 'to the gone chat'));
+  await o.handle(dm('2', 'to the live chat'));
+  down = false;
+  assert.equal(await o.flushOwedOn('telegram'), 1);
+  assert.deepEqual(sent.map((s) => s.chat), ['2']);
+  assert.equal(o.owedCount(), 1, 'the refused one stays, for its age limit');
+  // Both chats failing: the round stops after two.
+  gone.add('2');
+  down = true;
+  await o.handle(dm('2', 'again'));
+  down = false;
+  assert.equal(await o.flushOwedOn('telegram'), 0);
+  assert.equal(o.owedCount(), 2);
+});

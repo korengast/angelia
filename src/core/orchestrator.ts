@@ -2305,18 +2305,20 @@ export class Orchestrator {
   /**
    * The platform is connected again (or the daemon just started with it up): every chat of it with
    * answers kept gets them now, chat by chat, `gapMs` apart (the platform's rate limit paces the sends
-   * too). Stops at the first send that fails: the platform went down again, and the rest wait for the
+   * too). A chat whose send fails keeps its answers, and the next chat is tried (one chat may be gone);
+   * two chats failing in a row stop the round: the platform went down again, and the rest wait for the
    * next connect. Returns how many answers went out.
    */
   async flushOwedOn(p: Platform, gapMs = this.opts.owedGapMs ?? 1_000): Promise<number> {
-    let n = 0, first = true;
+    let n = 0, first = true, failed = 0;
     for (const key of this.owed.keys()) {
       if (parseSessionKey(key).platform !== p) continue;
       if (!first && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
       first = false;
       const r = await this.flushOwed(this.chatOf(key));
       n += r.sent;
-      if (!r.ok) break;
+      failed = r.ok ? 0 : failed + 1;
+      if (failed >= 2) break;
     }
     return n;
   }
