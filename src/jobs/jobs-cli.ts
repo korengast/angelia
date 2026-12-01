@@ -139,21 +139,9 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   };
   let late = 0;
   try { if (once) late = (d.now ?? new Date()).getTime() - atDate(once).getTime(); } catch { /* not a date: the run below says what is wrong */ }
-  // One run of a job at a time: a timer that fires while the last run still works (a slow command, a
-  // run by hand) skips, and says so in the log only.
-  // No job by that name (or a file that does not load): no lock and no mark, since the name came from
-  // the command line, not from a job file; runJob says what is wrong.
   const label = jobLabel(profile, job);
-  const lock: ReturnType<typeof lockJob> = def ? lockJob(d.stateDir, label, def.timeout_seconds * 1000 + DOWN_WAIT_MS) : { none: 'no such job' };
-  if ('none' in lock && def) log(`no lock (${lock.none}); runs without one`);
-  if ('heldBy' in lock) {
-    const said = `skipped: the last run still runs${lock.heldBy ? ` (pid ${lock.heldBy})` : ''}`;
-    log(said);
-    d.print?.(said);
-    // A one-time job's timer still goes: the run that holds the lock is that job's run.
-    done();
-    return said;
-  }
+  // Taken in the run below, after the timer's own date is checked: an early or missed fire never waits on it.
+  let lock: ReturnType<typeof lockJob> = { none: 'not taken' };
   // A failure is said once: while the job fails again and again, the chat hears nothing more until a
   // run works, which is said in one line. A one-time job has no next run, so it keeps no such mark.
   const failing = once || !def ? undefined : jobFailing(d.stateDir, label);
@@ -164,6 +152,19 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
     // keeps its timer even when the file changed since.
     if (late < -AT_EARLY_MS) throw new JobEarly(`job ${profile}/${job} is due at ${once}, not before`);
     if (late > AT_GRACE_MS) throw new JobMissed(`job ${profile}/${job} was due at ${once}; its timer fired more than ${AT_GRACE_MS / 3600_000} h after that, so it does not run`);
+    // One run of a job at a time: a timer that fires while the last run still works (a slow command, a
+    // run by hand) skips, and says so in the log only. No job by that name (or a file that does not
+    // load): no lock and no mark, since the name came from the command line; runJob says what is wrong.
+    lock = def ? lockJob(d.stateDir, label, def.timeout_seconds * 1000 + DOWN_WAIT_MS) : { none: 'no such job' };
+    if ('none' in lock && def) log(`no lock (${lock.none}); runs without one`);
+    if ('heldBy' in lock) {
+      const said = `skipped: the last run still runs${lock.heldBy ? ` (pid ${lock.heldBy})` : ''}`;
+      log(said);
+      d.print?.(said);
+      // A one-time job's timer still goes: the run that holds the lock is that job's run.
+      done();
+      return said;
+    }
     line = await runJob(cfg, profile, job, deliver, { hash, secrets: d.secrets, stateDir: d.stateDir, chatToken: d.chatToken, now: d.now, quietFailure: !!failing });
   } catch (e) {
     if ('release' in lock) lock.release();

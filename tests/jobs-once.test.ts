@@ -338,3 +338,14 @@ test('a one-time job skipped for the lock still has its timer removed', async ()
   assert.match(await x.go('once', hashOf(r, 'once'), plus(5_000), AT), /^skipped: /);
   assert.ok(x.events.some((e) => e.startsWith(`unload ${jobLabel('p', 'once')}`)));
 });
+
+test('an early or missed fire is told by its date first, whatever lock is held', async () => {
+  const r = rig(`jobs:\n  once: {at: "${AT}", send: hi}\n`);
+  const locks = join(r.state, 'kept', 'jobs-running');
+  mkdirSync(locks, { recursive: true });
+  writeFileSync(join(locks, `${jobLabel('p', 'once')}.lock`), String(process.ppid));
+  const x = run(r);
+  assert.match(await x.go('once', hashOf(r, 'once'), plus(-365 * 24 * H), AT), /^early: /, 'not skipped for the lock');
+  await assert.rejects(x.go('once', hashOf(r, 'once'), plus(13 * H), AT), /more than 12 h/);
+  assert.match(x.log(), /p\/once missed: /);
+});
