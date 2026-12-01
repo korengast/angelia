@@ -93,3 +93,18 @@ export class ProgressOutbox {
     return this.pending.splice(0);
   }
 }
+
+/** 4xx codes that say the connection, not the chat, failed: 408 (timed out, connection lost), 429 (a
+ *  rate limit), and Baileys' 428 (connection closed: every send in flight when the socket drops), 440
+ *  (another client took the session) and 401 (logged out; Telegram: the token). A reconnect or the
+ *  owner fixes those, never the chat. */
+const CONNECTION_CODES = new Set([401, 408, 428, 429, 440]);
+
+/** A send refused for good: a 4xx that is not a connection's (a chat that is gone, a bot that was
+ *  blocked). Telegram (grammY) gives error_code, WhatsApp (Baileys, a Boom error) output.statusCode.
+ *  Trying it again changes nothing. */
+export function finalSendError(e: unknown): boolean {
+  const err = e as { error_code?: number; output?: { statusCode?: number } } | undefined;
+  const code = err?.error_code ?? err?.output?.statusCode;
+  return typeof code === 'number' && code >= 400 && code < 500 && !CONNECTION_CODES.has(code);
+}

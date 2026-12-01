@@ -24,13 +24,13 @@ export const INSTANCE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.a
 
 /** What in the state folder no agent may open: the secrets file, the WhatsApp login (a copy of wa/ is
  *  that account), the local API's token, the tmux hosts' files, the session map (a session id is
- *  enough to resume another chat's conversation), the posted lines of every chat (posted-lines.json), and what the last compile of each profile wrote
+ *  enough to resume another chat's conversation), the posted lines of every chat (posted-lines.json), what the daemon keeps through a platform outage (kept/: undelivered answers, the outage clock), and what the last compile of each profile wrote
  *  (the launch guard checks a profile against it). The deny floor (compile.ts) and the media check
  *  (media.ts) both read this list. */
 export const STATE_PRIVATE = {
   // app-notes.json: the posted lines' name before 0.4.6, closed for one more version.
   files: ['env', 'api.token', 'sessions.json', 'posted-lines.json', 'app-notes.json'],
-  dirs: ['wa', 'tui', 'compiled'],
+  dirs: ['wa', 'tui', 'compiled', 'kept'],
 };
 
 /** Credential and private-mail locations under the home folder. Every profile's file tools are denied
