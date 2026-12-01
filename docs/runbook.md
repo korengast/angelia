@@ -254,7 +254,8 @@ chat sees. When the turn was the chat's own work, ended with an answer, and the 
 to the chat during it, the chat hears one line with no content ("Background work ended; the agent's
 answer is in the session ..."): `woken turn: waiting line sent key=<chat>`. No line: `woken turn: no
 waiting line key=<chat> reason=<why>` (`the agent posted to the chat`, `said in the last 30 minutes`,
-`off` for `woken_line: false`). The brain's own line for such a turn is `tmux: a turn ended between
+`off` for `woken_line: false`, `a turn of the chat runs: kept for its end`). A post with `--source`
+does not count as the agent's. The brain's own line for such a turn is `tmux: a turn ended between
 turns and its answer is not delivered: a turn the agent started by itself: the agent posts its result
 with angelia send`. An agent that keeps answering in plain text instead of posting: check that its
 pane was started on 0.4.16 or later (the launch tells it the rule) and that its instructions do not
@@ -265,6 +266,10 @@ profiles).** Someone typed into the chat's turn from the Claude app or the pane,
 message, a scheduled prompt or the end of a task the chat did not start joined it: what the model
 said after that may answer them, so none of it goes to the chat. After a restart the line reads
 `adopted turn held`. A `/cost` or another command the CLI runs by itself does not do this.
+
+**`tmux: the pane's launch is out of date, but N background task(s) still run in it; not launched
+again`.** An upgrade changed how panes launch; this pane keeps its old launch until its background
+work ends, and is launched again (with `--resume`) at the first message after that.
 
 **The agent finished background work and the chat heard nothing (tui profiles).** The agent did not
 post its result with `angelia send` (the session has it: ask the agent), and the waiting line did not

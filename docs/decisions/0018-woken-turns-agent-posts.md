@@ -28,7 +28,15 @@ shared transcript.
    prompt typed into it is the chat's, and every row nobody typed that joined it is the chat's own
    work (the end of a task, or a message of a teammate, that a turn of the chat started). Anything
    else holds the turn (`tmux: turn held, not proven the chat's:`, or `tmux: adopted turn held` after
-   a restart), and the chat hears the turn ended with no answer. The late answer of a turn closed on
+   a restart), and the chat hears the turn ended with no answer. Proof is judged at each row: text
+   read before the row that proves the turn (a turn that began before Angelia's Enter, read in the
+   same poll) is dropped, and the chat's message queued into a turn whose own prompt row was not read
+   (one that began before the Enter) proves nothing. The hook lists every distinct typed prompt and
+   every distinct row nobody typed (`complete`, up to 500 each), so a turn that ends many of the
+   chat's own tasks is not held for its length. A new message of the model inside a turn a typed
+   prompt opened goes on with that turn when nothing says the turn ended (a note Claude Code wrote
+   for the model, such as the output limit's continuation, or a CLI that writes the row that ends a
+   turn and wrote none). The late answer of a turn closed on
    the quiet path, and the answer of a turn Claude Code ran for the chat's untaken messages, stay:
    both are proven by the key of what Angelia typed.
 2. **A woken turn's words are never sent.** A turn Claude Code started by itself returns `waiting`
@@ -38,19 +46,28 @@ shared transcript.
 3. **One line with no content when the agent posted nothing.** When a woken turn that is tied to the
    chat's own work ends with an answer (not empty, not `[SILENT]`, not an error or a usage limit, not
    only a teammate's idle note), and the chat's own agent did not post to the chat since that turn
-   began (`/send` or `/send-media` with the chat's token: `byChat`), the chat hears `WOKEN_LINE`:
+   began (`/send` or `/send-media` with the chat's token and no source label: `byChat`; a job's or a
+   script's labelled post does not count), the chat hears `WOKEN_LINE`:
    "Background work ended; the agent's answer is in the session (the Claude app), not posted here."
-   At most once in 30 minutes per chat; `woken_line: false` on the profile turns it off. Not while a
-   turn of the chat's starts or runs: its answer is coming. The pane belongs to one chat (its
+   At most once in 30 minutes per chat, counted from a line that went out; `woken_line: false` on the
+   profile turns it off. While a turn of the chat's starts or runs, the line waits for that turn's end,
+   and goes then only if the agent posted nothing since the woken turn began. The pane belongs to one chat (its
    `ANGELIA_SESSION_KEY` is pinned at launch), so the line goes to that chat; a turn not tied to the
    chat's work (the owner's task, a scheduled prompt, a turn the hook cannot place) gives no line.
 4. **A local command proves nothing either way.** A slash command typed into a running turn that the
    CLI runs by itself (`/cost`: its own output row, no prompt made of it for the model) neither
    starts nor joins the turn, in the hook and in the reader. A skill (a prompt made of it) still
    holds the turn.
-5. **The chat's own work goes through a restart.** `adopt-turns.json` carries the chat's task ids and
-   teammates (`work`), so the end of the chat's own task that joins an adopted turn is proven the
-   chat's after a restart.
+5. **The chat's own work goes through a restart.** Every release of a pane (a shutdown, the idle
+   reap, a handoff) writes the chat's own task ids to `own-work.json` in the pane's state folder (0600,
+   written aside and renamed, never through a link, at most 128 KB read back), and the next brain of
+   that session reads it; `stop` removes it. A teammate's name is not kept that way (anyone can spawn
+   one of the same name while nobody reads the pane); an adopted turn carries the teammates too, in
+   `adopt-turns.json` (`work`), and is read again from the transcript's start. So the end of the
+   chat's own task that joins a later turn, or wakes the agent, is still the chat's after a restart.
+6. **No relaunch under running work.** A pane whose launch is out of date (an upgrade changed it, as
+   this release's note does) is not launched again while a background task or teammate still runs in
+   it: a relaunch would end that work.
 
 ## Why
 
@@ -71,7 +88,11 @@ there costs a line or a question, never words.
 - A live turn the owner types into from the app, or that another session's message or the owner's
   task's end joins, now ends with no answer in the chat (it was delivered before).
 - `TUI_WOKEN_NOTE` is part of the launch argv, so an idle pane launched before 0.4.16 is started again
-  (with `--resume`) at its next message, as any change to the self prompt does.
+  (with `--resume`) at its next message, as any change to the self prompt does; one with background
+  work still running keeps its old launch (and the old note) until that work ends.
 - A background turn restored after a restart and taken back with `/resume` has no key here, so its
   answer is held.
+- A turn of a person's whose model goes on in a new message after a note Claude Code wrote is now read
+  as that person's turn, not as one the hook cannot place: its permission requests go to Claude's own
+  dialog instead of the chat; neither approves them at once.
 - The hourly caps (`self_per_hour`, 30 for teammates) now apply to agy only (ADR 0017 H).
