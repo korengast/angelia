@@ -11,13 +11,14 @@ import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
 import { SessionMap } from './session/map.js';
 import { KeyedQueue } from './session/queue.js';
 import { createBrain, locateBin, profileBin, type Brain, type BackendName } from '../brain/index.js';
-import { projectFolder, projectsDir } from '../brain/transcripts.js';
+import { findTranscripts, LOST_SESSION_LINE, projectFolder, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { OwedStore } from './session/owed.js';
 import { KEPT_DIR } from './session/kept-file.js';
 import { DecisionLog, logLine } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
+import { briefText, RecentLog } from './session/recent.js';
 import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
 import { grokPage, grokReplay } from '../brain/grok-history.js';
@@ -164,7 +165,8 @@ export interface OrchestratorOptions {
 /** `midturnFollow`: the turn is the one Claude Code runs by itself for chat messages typed into the turn
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
-type TurnOptions = { bare?: boolean; preface?: string; retried?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
+/** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
+type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
 
 /** The backends /backend offers. */
 const SWITCHABLE: BackendName[] = ['claude-code', 'grok', 'codex', 'pi', 'agy'];
@@ -445,6 +447,10 @@ export class Orchestrator {
   private restoredAsks = new Map<string, Map<string, StoredAsk>>();
   /** Per chat, the requests that ask exactly what an open one asks, by that one's id: answered with it. */
   private joins = new Map<string, Map<string, { id: string; tool: string; preview: string }[]>>();
+  /** The chats' last messages (session/recent.ts), for the brief of a new session; and per chat, the
+   *  brief its next turn starts with (/backend, a lost conversation found after the turn began). */
+  private readonly recent: RecentLog;
+  private briefs = new Map<string, string>();
   /** Per chat, the day it was told that the profile's daily cap on approvals was reached. */
   private capTold = new Map<string, string>();
   private log: (line: string) => void;
@@ -458,6 +464,7 @@ export class Orchestrator {
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
     this.asksFile = new AsksFile(dir, (line) => this.log(line));
+    this.recent = new RecentLog(dir, (line) => this.log(line));
     for (const a of this.asksFile.load()) {
       let m = this.restoredAsks.get(a.key);
       if (!m) this.restoredAsks.set(a.key, m = new Map());
@@ -639,6 +646,8 @@ export class Orchestrator {
 
   private async newSession(key: string): Promise<string> {
     await this.dropBrain(key);
+    // A fresh start is what /new asks for: no brief of the old conversation.
+    this.briefs.delete(key);
     // Answers the hourly cap held back are the old conversation's: sent later, they would land in the
     // new one. A /stop keeps them (the conversation goes on at the next message).
     const held = this.held.get(key);
@@ -724,6 +733,23 @@ export class Orchestrator {
     const rows = this.decisions.recent(name, key, n);
     if (!rows.length) return 'No permission decisions in this chat yet.';
     return [`Last ${rows.length} permission decision${rows.length === 1 ? '' : 's'} in this chat:`, ...rows.map((e) => logLine(e))].join('\n');
+  }
+
+  /**
+   * The brief this turn starts with, if any (defaults.session_brief): one set for the chat (/backend), or,
+   * for a Claude Code session about to start with no transcript anywhere (the brain then starts it fresh
+   * under the same id, LOST_SESSION_LINE), the chat's last messages. Taken once.
+   */
+  private takeBrief(key: string, row: SessionRow, profile: Profile, cold: boolean): string | undefined {
+    if (!this.cfg.defaults.session_brief) { this.briefs.delete(key); return undefined; }
+    const set = this.briefs.get(key);
+    if (set) { this.briefs.delete(key); this.log(`session brief key=${key} reason=set`); return set; }
+    if (!cold || !row.started || (row.backend ?? profile.backend) !== 'claude-code' || !this.opts.transcripts) return undefined;
+    const root = this.opts.transcripts === true ? projectsDir() : this.opts.transcripts;
+    if (findTranscripts(row.id, root).length) return undefined;
+    const brief = briefText(this.recent.of(key), 'the earlier conversation was not found on disk');
+    if (brief) this.log(`session brief key=${key} reason=lost-transcript items=${this.recent.of(key).length}`);
+    return brief || undefined;
   }
 
   /** End the chat's agent, and with it any turn it runs. False when nothing was running. */
@@ -1178,8 +1204,17 @@ export class Orchestrator {
       if (chats.has(`${s.platform}:${s.chat}`) && !this.map.getActive(k)?.started) this.map.setOverride(k, { model: null, effort: null });
     }
     const row = this.map.startNew(key);
+    // Each chat's new session on the new CLI starts with that chat's last messages (session_brief).
+    if (this.cfg.defaults.session_brief) {
+      for (const k of this.recent.keys()) {
+        const s = parseSessionKey(k);
+        if (!chats.has(`${s.platform}:${s.chat}`)) continue;
+        const brief = briefText(this.recent.of(k), `the profile moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
+        if (brief) this.briefs.set(k, brief);
+      }
+    }
     return this.reply(i, [
-      `Profile ${profileName} now runs on ${LABELS[b]}. New session ${row.id.slice(0, 8)} started.`,
+      `Profile ${profileName} now runs on ${LABELS[b]}. New session ${row.id.slice(0, 8)} started.${this.briefs.has(key) ? ' Its first turn gets the last messages of this chat as a brief.' : ''}`,
       ...(done.removed.length ? [`Taken off the profile, they belonged to ${LABELS[from]}: ${done.removed.join(', ')}.`] : []),
       ...(done.restored.length ? [`Put back on the profile, as it was on ${LABELS[b]} before: ${done.restored.join(', ')}.`] : []),
       ...(others > 0 ? [`${others} other chat${others > 1 ? 's on this profile switch' : ' on this profile switches'} at their next message.`] : []),
@@ -1479,6 +1514,8 @@ export class Orchestrator {
       await this.told(i, `This chat's agent was not started: ${why}. Nothing was sent to it. The owner can fix it with: angelia compile --write ${name}`);
       return 'launch refused';
     }
+    // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).
+    const cold = !this.brains.get(key)?.alive;
     const b = await this.brainFor(key, name);
     // What was posted into the chat past its agent since its last turn: told before the envelope, as
     // data. They count as told once the turn reached the agent (given, below): a turn that never did
@@ -1488,8 +1525,11 @@ export class Orchestrator {
     const lines = o.sent === undefined && !bare && !follow ? this.notes.unseen(key) : undefined;
     const sent = o.sent ?? (lines ? sentPreface(lines.notes.filter((n) => this.peerLineShown(name, n.source)), quoteLookalikes) : '');
     const given = o.given ?? lines?.given;
-    o = { ...o, sent, given };
-    const before = [preface, sent].filter(Boolean).join('\n\n');
+    // A new session that lost the conversation, or that /backend started: the chat's last messages go
+    // first (session/recent.ts). Kept in the options, so a retry of this turn carries it again.
+    const brief = o.brief ?? (!bare && !follow ? this.takeBrief(key, row, profile, cold) : undefined);
+    o = { ...o, sent, given, ...(brief ? { brief } : {}) };
+    const before = [preface, brief, sent].filter(Boolean).join('\n\n');
     const text = before ? `${before}\n\n${agentText(i, bare)}` : agentText(i, bare);
     // A turn another profile asked for (sender `profile`): what it starts is a peer's work (TurnFlags.peer).
     const events = follow ?? b.turn(text, { app, msg: this.msgId(i), ...(i.sender === 'profile' ? { peer: true } : {}) });
@@ -1559,7 +1599,17 @@ export class Orchestrator {
         }
         // A line that cannot be delivered must not end the turn: the agent works on, the answer is
         // what matters, and a permission line nobody saw times out as a no.
-        else if (e.kind === 'notice') await this.reply(i, e.text).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
+        else if (e.kind === 'notice') {
+          // A lost conversation: the chat hears whether its last messages went with this turn, or go
+          // with the next (a backend that finds the loss only as the turn starts).
+          let text = e.text;
+          if (text === LOST_SESSION_LINE && this.cfg.defaults.session_brief) {
+            const n = this.recent.of(key).length;
+            if (brief) text += ' The new session got the last messages of this chat as a brief.';
+            else if (n && !bare) { this.briefs.set(key, briefText(this.recent.of(key), 'the earlier conversation was not found on disk')); text += ' Your next message takes the last messages of this chat to it as a brief.'; }
+          }
+          await this.reply(i, text).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
+        }
         else if (e.kind === 'permission') {
           // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
           const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
@@ -1749,6 +1799,11 @@ export class Orchestrator {
     // the row takes that id so the next spawn can resume it.
     const id = b.backendSessionId && b.backendSessionId !== row.id ? this.map.rename(key, row.id, b.backendSessionId) : row.id;
     this.map.recordTurn(key, id, i.text, profile.backend);
+    // Kept for the brief of a later new session (session/recent.ts): the message and what the agent said.
+    if (this.cfg.defaults.session_brief && !bare && !follow) {
+      const said = result.text?.trim() === '[SILENT]' || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
+      this.recent.add(key, [{ role: 'user', who: i.senderName ?? i.sender, text: i.text }, { role: 'agent', text: said }]);
+    }
     // Delivery can fail on its own - a platform hiccup, a chat that no longer exists. That must not
     // escape the turn: the queue entry would reject and the agent child would be left running with
     // nobody holding it.
