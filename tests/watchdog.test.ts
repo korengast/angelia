@@ -167,3 +167,25 @@ test('Linux: a unit stopped cleanly is a stop on purpose; a failed or restarting
   assert.equal(cleanlyStopped('ActiveState=activating\nResult=exit-code\n'), false);
   assert.equal(cleanlyStopped('ActiveState=active\nResult=success\n'), false);
 });
+
+test('a restart that never finished: its mark, once old, reads as a failed restart; the daemon up clears it', async () => {
+  const { markRestart, restartFailed, RESTART_GRACE_MS } = await import('../src/daemon/watchdog.js');
+  const dir = tmp();
+  const t0 = 5_000_000;
+  assert.equal(restartFailed(dir, t0), false, 'no mark');
+  markRestart(dir, t0);
+  assert.equal(restartFailed(dir, t0 + 30_000), false, 'a restart under way');
+  assert.equal(restartFailed(dir, t0 + RESTART_GRACE_MS + 1000), true, 'old: it failed');
+  await watchOnce({ stateDir: dir, serviceOn: () => true, daemonUp: async () => true, alert: async () => ({ channel: 'none' }), alertMinutes: 10, log: () => {}, now: () => t0 });
+  assert.equal(restartFailed(dir, t0 + RESTART_GRACE_MS + 1000), false, 'cleared once the daemon runs');
+});
+
+test('the daemon adds the watchdog when its file is there but not loaded (an install whose load failed)', async () => {
+  const { watchdogLoaded } = await import('../src/daemon/watchdog.js');
+  const home = tmp();
+  const i = { node: '/n', entry: '/e', stateDir: '/s', path: '/usr/bin', home };
+  installWatchdog('launchd', i, () => ({ code: 0, out: '' }));
+  assert.equal(watchdogLoaded('launchd', home, () => ({ code: 113, out: 'not found' })), false);
+  assert.equal(watchdogLoaded('launchd', home, () => ({ code: 0, out: '' })), true);
+  assert.equal(watchdogLoaded('launchd', tmp(), () => ({ code: 0, out: '' })), false, 'no file');
+});

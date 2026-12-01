@@ -1359,8 +1359,8 @@ export class Orchestrator {
       lastTick = now;
       if (gap > 2 * tickMs) {
         const slept = gap - tickMs;
-        lastEvent += slept;
-        if (toolSince !== undefined) toolSince += slept;
+        lastEvent = Math.min(now, lastEvent + slept);
+        if (toolSince !== undefined) toolSince = Math.min(now, toolSince + slept);
         this.log(`turn clock key=${key}: ${Math.round(slept / 1000)} s between two looks (the machine slept?), not counted as quiet`);
       }
       // A permission waiting on the owner is not a stall: the clock starts again once it is answered.

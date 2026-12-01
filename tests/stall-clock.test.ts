@@ -48,3 +48,4 @@ test('a tool call still open is work, not quiet: the stall clock waits for its r
   await turn;
   assert.deepEqual(sent, ['tool done']);
 });
+

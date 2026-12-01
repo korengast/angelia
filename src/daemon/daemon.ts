@@ -33,7 +33,7 @@ import { apiDeps } from './api/deps.js';
 import { switchBackend as switchProfileBackend } from '../instance/switch-backend.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend, readService } from './service.js';
-import { installWatchdog, watchdogExists } from './watchdog.js';
+import { installWatchdog, watchdogLoaded } from './watchdog.js';
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
 import { KEPT_DIR } from '../core/session/kept-file.js';
@@ -377,18 +377,19 @@ export async function runDaemon(configPath: string): Promise<void> {
     if (service) { logLine('whatsapp: still not connected; exiting so the service starts a fresh process'); void shutdown('whatsapp dead', 1); }
     else logLine('whatsapp: still not connected; restart the daemon');
   });
-  // One process carries every chat on every platform. A transient error in one of them - a socket
-  // that closed mid-write, a promise nobody awaited - must not be the end of all of them. Node's
-  // default for both of these is to print and exit.
   // A service installed before the watchdog existed gets it now, once: an update brings it without a
-  // second `angelia service install`. Only a daemon the service started, and only when there is none.
+  // second `angelia service install`, and one whose load failed is tried again. Only a daemon the
+  // service started, and only when none is loaded.
   if (backend()?.startedByService()) {
     const svc = backend()!, prog = readService();
-    if (prog && cfg.defaults.daemon_down_alert_minutes && !watchdogExists(svc.name)) {
+    if (prog && cfg.defaults.daemon_down_alert_minutes && !watchdogLoaded(svc.name)) {
       try { logLine(installWatchdog(svc.name, { node: prog.node, entry: prog.entry, stateDir: STATE_DIR, path: process.env.PATH ?? '', home: homedir() })); }
       catch (e) { logLine(`watchdog: not installed: ${(e as Error).message}`); }
     }
   }
+  // One process carries every chat on every platform. A transient error in one of them - a socket
+  // that closed mid-write, a promise nobody awaited - must not be the end of all of them. Node's
+  // default for both of these is to print and exit.
   process.on('unhandledRejection', (reason) => logLine(`unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`));
   process.on('uncaughtException', (err) => logLine(`uncaught exception: ${err.message}`));
   await new Promise(() => {});

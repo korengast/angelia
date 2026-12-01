@@ -34,6 +34,23 @@ const STATE_FILE = 'daemon-down.json';
 const SEND_WAIT_MS = 15_000;
 
 export type DaemonState = 'up' | 'down' | 'off';
+
+/** `angelia restart` writes this before it stops the service and removes it once the new daemon is up.
+ *  Still there after RESTART_GRACE_MS, the restart failed: a cleanly stopped unit is then down, not a
+ *  stop on purpose (Linux, where a stop and a failed start can both read inactive and success). */
+const RESTART_MARK = 'restarting.json';
+export const RESTART_GRACE_MS = 2 * 60_000;
+export function markRestart(stateDir: string, now = Date.now()): void {
+  try { writeKept(join(stateDir, KEPT_DIR, RESTART_MARK), { at: now }); } catch { /* the watchdog then reads a clean stop as one on purpose */ }
+}
+export function clearRestart(stateDir: string): void {
+  try { unlinkSync(join(stateDir, KEPT_DIR, RESTART_MARK)); } catch { /* none */ }
+}
+/** A restart began more than RESTART_GRACE_MS ago and never finished. */
+export function restartFailed(stateDir: string, now = Date.now(), log: (line: string) => void = () => {}): boolean {
+  const m = readKept(join(stateDir, KEPT_DIR, RESTART_MARK), 1024, (x) => !!x && typeof (x as { at?: unknown }).at === 'number', log, now) as { at: number } | undefined;
+  return !!m && now - m.at > RESTART_GRACE_MS;
+}
 export type Channel = 'telegram' | 'notification' | 'none';
 
 interface DownState { since: number; told?: Channel; via?: string }
@@ -115,6 +132,7 @@ export async function watchOnce(d: WatchDeps): Promise<DaemonState> {
   const clear = () => { try { unlinkSync(path); } catch { /* none */ } };
   if (!d.serviceOn()) { if (st) clear(); return 'off'; }
   if (await d.daemonUp()) {
+    clearRestart(d.stateDir);
     if (st?.told && st.told !== 'none') {
       const r = await d.alert(upText(now - st.since, d.host)).catch(() => ({ channel: 'none' as Channel }));
       d.log(`watchdog: the daemon runs again after ${spanText(now - st.since)}; told by ${r.channel}`);
@@ -237,6 +255,12 @@ export function removeWatchdog(kind: 'launchd' | 'systemd', home = homedir(), ru
 /** A watchdog timer file is on disk (whatever it holds). */
 export function watchdogExists(kind: 'launchd' | 'systemd', home = homedir()): boolean {
   return existsSync(kind === 'launchd' ? watchPlistPath(home) : join(unitDir(home), `${WATCH_UNIT}.timer`));
+}
+
+/** The watchdog timer is on disk and loaded: a file left by an install whose load failed is not enough. */
+export function watchdogLoaded(kind: 'launchd' | 'systemd', home = homedir(), run: (cmd: string, args: string[]) => { code: number; out: string } = exec): boolean {
+  if (!watchdogExists(kind, home)) return false;
+  return kind === 'launchd' ? run('launchctl', ['print', `${domain()}/${WATCH_LABEL}`]).code === 0 : run('systemctl', ['--user', 'is-enabled', `${WATCH_UNIT}.timer`]).code === 0;
 }
 
 

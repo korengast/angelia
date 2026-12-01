@@ -10,7 +10,7 @@ import { isDaemonPid } from './pid.js';
 import { exec } from './launchd.js';
 import { UNIT } from './systemd.js';
 import { backend, readService, serviceInstalled } from './service.js';
-import { alertOwner, apiAnswers, watchOnce } from './watchdog.js';
+import { alertOwner, apiAnswers, restartFailed, watchOnce } from './watchdog.js';
 
 /** `systemctl show -p ActiveState -p Result`: inactive after a stop or an exit 0. A crash reads
  *  failed, or activating while Restart= waits. */
@@ -31,7 +31,7 @@ export async function watchdogCommand(): Promise<void> {
     // bootstrap failed leaves launchd without the job, and that is down, not off. On Linux a unit stopped
     // cleanly (`systemctl --user stop`) is a stop on purpose; a failed or restarting one is not.
     serviceOn: () => !!svc && serviceInstalled(homedir(), STATE_DIR)
-      && (svc.name === 'launchd' || !cleanlyStopped(exec('systemctl', ['--user', 'show', UNIT, '-p', 'ActiveState', '-p', 'Result']).out)),
+      && (svc.name === 'launchd' || !cleanlyStopped(exec('systemctl', ['--user', 'show', UNIT, '-p', 'ActiveState', '-p', 'Result']).out) || restartFailed(STATE_DIR)),
     daemonUp: async () => {
       let pid = 0;
       try { pid = Number(readFileSync(join(STATE_DIR, 'daemon.pid'), 'utf8').trim()) || 0; } catch { /* none */ }
