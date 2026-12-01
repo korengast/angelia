@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WOKEN_LINE } from '../src/core/deliver/text.js';
-import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
+import { WOKEN_LINE } from '../../src/core/deliver/text.js';
+import { ROW, stubChat, until, wait, type PaneStub } from '../tui-stub.js';
 
 // The Fable recheck of 0.4.4: a message typed into a turn whose tmux stalled, and the owner's teammate
 // settled as the chat's. Own state dir and socket before the brain modules load; the panes are stubs.
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-recheck-044-'));
 process.env.ANGELIA_TMUX_SOCKET = `angelia-test-recheck-044-${process.pid}`;
-const { TMUX_STALLED_LINE } = await import('../src/core/deliver/text.js');
+const { TMUX_STALLED_LINE } = await import('../../src/core/deliver/text.js');
 
 const taken = async (p: PaneStub) => { await until(() => !p.marked()); await wait(150); };
 const interrupted = () => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });

@@ -424,8 +424,6 @@ export class Orchestrator {
   /** Per chat, a woken turn that ended while a turn of the chat's ran (when it began): its line waits
    *  for that turn's end (turnOnce). */
   private wokenPending = new Map<string, number>();
-  /** Per chat, when the agent's words (an answer, a progress line) last reached it. */
-  private agentAnsweredAt = new Map<string, number>();
   /** Per chat, the answers those caps held back, oldest first, and how many were dropped for room. In
    *  memory only: a restart loses them. */
   private held = new Map<string, { list: { teammate: boolean; text: string }[]; dropped: number }>();
@@ -1572,14 +1570,12 @@ export class Orchestrator {
         if (!open?.size) this.asks.delete(key);
       }
       this.lastTurn.set(key, i);
-      // A woken turn that ended while this one ran (or as it was typed): this turn answered the chat after
-      // it, with the woken turn's result in the session it read, so its line would be noise. Only a turn
-      // that gave no answer leaves it to be said, unless the agent posted meanwhile (wokenLine).
+      // A woken turn that began after this turn's Enter and ended while it ran gets its line now, unless
+      // the agent posted meanwhile (wokenLine). One that began before the Enter was dropped (beforeEnter).
       const woken = this.wokenPending.get(key);
       if (woken !== undefined && !this.running.has(key)) {
         this.wokenPending.delete(key);
-        if ((this.agentAnsweredAt.get(key) ?? 0) < woken) void this.wokenLine(key, woken);
-        else this.log(`woken turn: no waiting line key=${key} reason=a turn of the chat answered after it`);
+        void this.wokenLine(key, woken);
       }
       this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key) });
     }
@@ -1980,7 +1976,7 @@ export class Orchestrator {
    * teammate's idle note among them), and the ones past it are held for later (sendHeld). Both are the agent's words, sent as an answer is. Never throws.
    */
   private async unasked(key: string, a: UnaskedAnswer): Promise<void> {
-    if (a.answer === 'waiting') return this.wokenLine(key, a.since ?? 0);
+    if (a.answer === 'waiting') return this.wokenLine(key, a.since ?? 0, a.beforeEnter === true);
     const what = a.answer === 'late' ? 'late answer' : a.answer === 'midturn' ? 'mid-turn answer' : 'self-started answer';
     const text = a.text.trim();
     const no = (why: string): void => this.log(`${what} not delivered key=${key} reason=${why} chars=${text.length}`);
@@ -2027,7 +2023,7 @@ export class Orchestrator {
    * (`since`), the chat hears WOKEN_LINE, which carries no words of the session: at most once in
    * WOKEN_LINE_MS, and not at all with the profile's `woken_line: false`. Never throws.
    */
-  private async wokenLine(key: string, since: number): Promise<void> {
+  private async wokenLine(key: string, since: number, beforeEnter = false): Promise<void> {
     const no = (why: string): void => this.log(`woken turn: no waiting line key=${key} reason=${why}`);
     try {
       const profile = this.profileFor(key);
@@ -2036,6 +2032,8 @@ export class Orchestrator {
       // A turn of the chat's runs: the line waits for its end, and is said then only if the agent did not
       // post meanwhile (the earliest such woken turn counts).
       if (this.running.has(key)) {
+        // It began before that turn's Enter: that turn read it and answers from it.
+        if (beforeEnter) return no('a turn of the chat answered after it');
         const was = this.wokenPending.get(key);
         this.wokenPending.set(key, was === undefined ? since : Math.min(was, since));
         return no('a turn of the chat runs: kept for its end');
@@ -3104,8 +3102,6 @@ export class Orchestrator {
   private async replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
     // A progress batch (`held`) never tags: the answer that follows may tag the same member again.
     const mentions = !held;
-    // The agent's words reached the chat: a woken turn's waiting line before them is noise (turnOnce).
-    if (i.surface !== 'app' && text.trim()) this.agentAnsweredAt.set(sessionKey(i), Date.now());
     // An app turn's answer stays with the client; a file line in it is left as text there.
     if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions, plain);
     const { text: rest, media } = extractMediaTags(text);
@@ -3727,15 +3723,20 @@ function quoteBlock(quoted: string | undefined): string {
  *  `[voice note: …]` line) is quoted with ">", so a member cannot pose as the owner in a second
  *  envelope, or hand the agent a file line pointing at a key. The self prompt tells the agent so. */
 export function quoteLookalikes(text: string): string {
-  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|file\s*:|voice note\s*:)/i.test(l) ? `> ${l}` : l)).join('\n');
+  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|desk\s*app|file\s*:|voice note\s*:)/i.test(l) ? `> ${l}` : l)).join('\n');
 }
 
 
+/** The first line of a turn. A chat message's starts with its platform (`[whatsapp group …]`); a turn the
+ *  owner typed in the desk app starts with `[desk app`, so it can never read as a chat message: the
+ *  agent posts the result of work a chat message started, and never of the owner's (ADR 0018). */
 export function envelope(i: Inbound): string {
   const kind = i.isGroup ? 'group' : 'dm';
   const name = i.senderName ? cleanName(i.senderName) : '';
   const who = name ? `${name} (${i.sender})` : i.sender;
-  return `[${i.platform} ${kind} ${i.chat}${i.thread ? ` thread ${i.thread}` : ''} · ${who}]`;
+  const chat = `${i.platform} ${kind} ${i.chat}${i.thread ? ` thread ${i.thread}` : ''}`;
+  if (i.surface === 'app') return `[desk app · the owner (local) · session of ${chat}]`;
+  return `[${chat} · ${who}]`;
 }
 
 /** Where questions keep their work files: under compiled/, which every profile's deny floor closes.

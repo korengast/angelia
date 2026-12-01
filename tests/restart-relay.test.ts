@@ -133,7 +133,7 @@ test('a restart in the middle of a tmux turn: the next daemon adopts it, offers 
   assert.deepEqual(JSON.parse(out).hookSpecificOutput.decision, { behavior: 'allow' }, 'the chat\'s yes reached the request Claude made');
 
   // The turn ends: its answer goes to the chat it came from.
-  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'Updated, and Angelia is back.', at: Date.now(), origin: 'prompt', prompt_key: promptKey('please update and restart'), prompts: 1, prompt_keys: [promptKey('please update and restart')], joins: 0 }));
+  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'Updated, and Angelia is back.', at: Date.now(), origin: 'prompt', prompt_key: promptKey('please update and restart'), prompts: 1, prompt_keys: [promptKey('please update and restart')], joins: 0, opened_by: 'prompt' }));
   await until('the answer', () => two.sent.includes('Updated, and Angelia is back.'));
 });
 
@@ -151,7 +151,7 @@ test('a restart stops the turn\'s reader before the adapters: the answer waits f
 
   o1.cutTurns();
   // The answer comes while the adapters stop: the old daemon does not take it.
-  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'The long task is done.', at: Date.now(), origin: 'prompt', prompt_key: promptKey('a long task'), prompts: 1, prompt_keys: [promptKey('a long task')], joins: 0 }));
+  writeFileSync(join(dir, 'turn.json'), JSON.stringify({ text: 'The long task is done.', at: Date.now(), origin: 'prompt', prompt_key: promptKey('a long task'), prompts: 1, prompt_keys: [promptKey('a long task')], joins: 0, opened_by: 'prompt' }));
   await sleep(1500);
   assert.ok(existsSync(join(dir, 'turn.json')), 'the Stop marker stays for the next daemon');
   assert.ok(!one.sent.includes('The long task is done.'), 'nothing went to a stopping adapter');

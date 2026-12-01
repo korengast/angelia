@@ -4,11 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Config } from '../src/instance/config/schema.js';
-import { drawnPaste, hookMarker, idleWith, ROW } from './tui-stub.js';
+import { Config } from '../../src/instance/config/schema.js';
+import { drawnPaste, hookMarker, idleWith, ROW } from '../tui-stub.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const frame = (name: string) => readFileSync(join(here, 'fixtures', `pane-${name}.txt`), 'utf8');
+const frame = (name: string) => readFileSync(join(here, '..', 'fixtures', `pane-${name}.txt`), 'utf8');
 /** The busy pane with its spinner clock at `n` seconds: a working CLI redraws it every second. */
 const busyAt = (n: number) => frame('busy').replace('✽ Actioning…', `✽ Actioning… (${n}s)`);
 
@@ -16,7 +16,7 @@ const busyAt = (n: number) => frame('busy').replace('✽ Actioning…', `✽ Act
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-tuinottyped-'));
 
 async function brainWith(opts: Record<string, unknown> = {}) {
-  const { TuiBrain } = await import('../src/brain/tui.js');
+  const { TuiBrain } = await import('../../src/brain/tui.js');
   const cwd = mkdtempSync(join(tmpdir(), 'angelia-tuinottyped-cwd-'));
   const profile = Config.parse({ profiles: { x: { cwd, tui: true } }, routes: [] }).profiles.x;
   const brain = new TuiBrain(profile, { id: '12121212-3434-5656-7878-909090909090', started: true }, { bin: '/bin/false', promptTimeoutMs: 1500, ...opts });

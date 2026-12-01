@@ -156,8 +156,8 @@ task, a subagent or a teammate ends or reports after your answer ended and Claud
 scheduled prompt fires, your answer stays in the session. Post the result yourself, once, with
   angelia send "$ANGELIA_SESSION_KEY" "<result>"
 then answer [SILENT], but only when a chat message (with that envelope) started that work. Work that a
-prompt with no envelope (typed in the Claude app or the pane), a desk-app turn or a scheduled prompt the
-owner made started is the owner's: never post it to the chat, answer in the session. When unsure who
+prompt with no envelope (typed in the Claude app or the pane), a desk-app turn (its first line starts
+"[desk app") or a scheduled prompt the owner made started is the owner's: never post it to the chat, answer in the session. When unsure who
 started it, do not post. Never post the answer to a chat message: it reaches the chat by itself, and a
 post would send it twice. A task's end or a teammate's message that arrives while you still answer a
 chat message is part of that answer: do not post it either. Post without --source: a post with a source

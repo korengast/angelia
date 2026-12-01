@@ -194,7 +194,7 @@ export function turnStarters(raw) {
   };
   for (const line of text0.split('\n')) {
     // Most rows are bookkeeping.
-    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes(TURN_OVER) && !line.includes(SCHEDULED) && !line.includes(QUEUED_COMMAND)) continue;
+    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes(TURN_OVER) && !line.includes(SCHEDULED) && !line.includes(QUEUED_COMMAND) && !line.includes('"origin"')) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
@@ -208,6 +208,14 @@ export function turnStarters(raw) {
         starters.push({ kind: 'notification', tag: 'scheduled-prompt', ...(Number.isNaN(at) ? {} : { at }) });
         state = 'open';
       }
+      // A system row of a kind not known here that says where it came from: something put it there to
+      // start or join a turn. Fail closed: a row nobody typed.
+      else if (row.origin !== undefined) {
+        if (state === 'none' || state === 'said' || state === 'error') starters = [];
+        const said = saidOrigin(row);
+        starters.push({ kind: 'other', ...(said ? { said } : {}) });
+        state = 'open';
+      }
       continue;
     }
     if (row.type === 'attachment') {
@@ -217,7 +225,10 @@ export function turnStarters(raw) {
       const a = row.attachment;
       if (!a || typeof a !== 'object' || a.type !== QUEUED_COMMAND) continue;
       const text = userText(a.prompt);
-      const said = saidOrigin(a);
+      // No origin but a command mode other than a prompt (`task-notification`): Claude Code queued it
+      // itself; read it as that kind, never as a person's prompt.
+      const mode = typeof a.commandMode === 'string' && /^[a-z0-9_-]{1,40}$/i.test(a.commandMode) && a.commandMode !== 'prompt' ? a.commandMode : undefined;
+      const said = saidOrigin(a) ?? mode;
       const at = Date.parse(String(a.timestamp ?? row.timestamp ?? ''));
       const when = Number.isNaN(at) ? {} : { at };
       const queued = QUEUED.exec(text);
@@ -337,7 +348,10 @@ export function turnOrigin(raw) {
  *  names. The Stop hook writes them too: the daemon delivers a turn it adopted after a restart only
  *  when every prompt typed into it is the chat's and nothing but its own work joined it. */
 export function turnJoins(raw) {
-  return listsOf(turnStarters(raw));
+  const starters = turnStarters(raw);
+  // `opened_by`: the kind of the row that opened the turn. The daemon delivers only a turn a typed prompt
+  // opened (ADR 0018): a woken turn the chat's message was queued into is not the chat's.
+  return { ...listsOf(starters), ...(starters[0] ? { opened_by: starters[0].kind } : {}) };
 }
 
 /** `prompt_keys` and `joined` of a turn's starters: each distinct key and each distinct row nobody typed

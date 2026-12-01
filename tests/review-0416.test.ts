@@ -110,7 +110,7 @@ describe('review of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
     assert.ok(lstatSync(file).isSymbolicLink());
   });
 
-  test('L1: a woken turn found as the chat\'s next turn is typed: its line comes after that turn only when the turn gave no answer and the agent did not post', { timeout: 18_000 }, async (t) => {
+  test('L1: a woken turn found as the chat\'s next turn is typed: it began before that turn\'s Enter, so it gets no line, whatever that turn said', { timeout: 18_000 }, async (t) => {
     for (const posted of [false, true]) {
       const c = await stubChat(); t.after(() => c.o.shutdown());
       c.onEnter((n, p) => {
@@ -126,9 +126,11 @@ describe('review of 0.4.18', { concurrency: true, timeout: 60_000 }, () => {
       if (posted) await c.o.notify(c.key, 'The build is done.', undefined, { mentions: true, source: null, byChat: true });
       await c.say('and now?');
       await wait(200);
-      await until(() => c.sent.length === 3);
-      await wait(200);
-      assert.deepEqual(c.sent, posted ? ['Started.', 'The build is done.', NO_ANSWER_LINE] : ['Started.', NO_ANSWER_LINE, WOKEN_LINE]);
+      await until(() => c.sent.length === 2 + (posted ? 1 : 0));
+      await wait(300);
+      // The woken turn began before this turn's Enter: this turn read it, so no line (final review L1).
+      assert.deepEqual(c.sent, posted ? ['Started.', 'The build is done.', NO_ANSWER_LINE] : ['Started.', NO_ANSWER_LINE]);
+      assert.ok(!c.sent.includes(WOKEN_LINE));
     }
   });
 

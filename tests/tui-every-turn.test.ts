@@ -62,8 +62,8 @@ describe('every chat turn is held to its keys (no restart)', { concurrency: true
     assert.ok(!held(p), p.logs.join('\n'));
   });
 
-  test('the end of a task the owner started joins the chat\'s turn: held, with and without a Stop marker', { timeout: 30_000 }, async (t) => {
-    for (const marker of [true, false]) {
+  for (const marker of [true, false]) {
+    test(`the end of a task the owner started joins the chat's turn: held${marker ? '' : ', with no Stop marker'}`, { timeout: 18_000 }, async (t) => {
       const { c, p, said } = await working(); t.after(() => c.o.shutdown());
       p.rows(ROW.result('t1'), taskEnd('toolu_owner'), ROW.text('Owner task: SECRET one.'), ROW.call('t2'));
       await wait(1000);
@@ -72,8 +72,8 @@ describe('every chat turn is held to its keys (no restart)', { concurrency: true
       await said;
       assert.deepEqual(secret(c.sent), [], c.sent.join('\n'));
       assert.ok(held(p), p.logs.join('\n'));
-    }
-  });
+    });
+  }
 
   test('a late Stop marker of a turn closed on the quiet path, which another session\'s message joined: not sent', { timeout: 20_000 }, async (t) => {
     const c = await stubChat(); t.after(() => c.o.shutdown());
