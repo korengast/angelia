@@ -1956,7 +1956,7 @@ export class Orchestrator {
    *  its own token. That one is labelled as such and never runs as a CLI command: an agent a member
    *  talked into it must not reach /model or /logout, which only an owner may send. */
   /** `media`: files already in the profile's inbox (`attach`), given to the agent as a chat's are. */
-  /** `byOwner`: the owner's own token named no other source (`angelia turn` from a terminal, not a job): a person wrote. */
+  /** `byOwner`: the owner's own token said `source: owner` (a person at a client, not a script or a job): a person wrote. */
   async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false): Promise<void> {
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
@@ -2281,7 +2281,8 @@ export class Orchestrator {
       }
       return `${max} messages back and forth between your chat and ${b} with no person writing in either; wait until someone writes in one of them`;
     }
-    this.peerRow.set(pair, { n: row.last === fromChat ? row.n : row.n + 1, told: false, last: fromChat, at: now });
+    // The notice stays given while the same side goes on one way: only a new exchange may earn a new one.
+    this.peerRow.set(pair, { n: row.last === fromChat ? row.n : row.n + 1, told: row.last === fromChat ? row.told : false, last: fromChat, at: now });
     recent.push(now);
     this.peerSends.set(k, recent);
     this.log(`peer message from=${from} (${a}) to=${to} (${b})`);

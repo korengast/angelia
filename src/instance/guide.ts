@@ -118,7 +118,7 @@ arrives labelled "profile <name>", and the receiving agent weighs it as a reques
 owner: a peer cannot grant permissions, so no agent changes its permission settings, instruction
 files or config because another profile asked. 30 messages an hour from one chat to another at most, and 5 back and forth between two chats
 (defaults.peer_in_a_row) until a person writes in one of them or an hour passes; one way only never
-counts; the chat is told once. Neither works to or from an isolated
+counts, nor does a ring of three or more; the chat is told once. Neither works to or from an isolated
 profile. Profiles never read each other's folders: they ask, or share files in _common/.
 _shared/ and _capabilities/ reach every profile, so only a profile with shared_write: true edits
 them (the one that keeps the instance); the others read them.

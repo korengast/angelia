@@ -165,7 +165,7 @@ export const ROUTES: Route[] = [
       reply: z.literal('caller').optional().describe('Owner only: the answer comes back as events, never to the chat; the agent sees the prompt as the owner\'s, typed in an app.'),
       plain: z.boolean().optional().describe('With reply: caller, a text starting with / stays a message.'),
       files: z.array(fileItem).min(1).max(TURN_FILES_MAX).optional().describe('With reply: caller only: files for the agent, copied into the profile\'s inbox.'),
-      source: z.string().max(60).optional().describe('Owner\'s token: who asks, when not a person (a job sends `job <name>`). Without it the turn counts as the owner writing, which lets two profiles\' agents message this chat again (peer_in_a_row).'),
+      source: z.string().max(60).optional().describe('Owner\'s token: who asks (a job sends `job <name>`). Only `owner` counts as a person writing, which lets two profiles\' agents message this chat again (peer_in_a_row); a script, a watch or a job does not.'),
       token: legacyToken,
     }),
     response: ok.extend({ queued: z.literal(true), turn: z.string().describe('The id the turn\'s events carry.') }),

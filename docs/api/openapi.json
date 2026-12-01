@@ -382,7 +382,7 @@
                     }
                   },
                   "source": {
-                    "description": "Owner's token: who asks, when not a person (a job sends `job <name>`). Without it the turn counts as the owner writing, which lets two profiles' agents message this chat again (peer_in_a_row).",
+                    "description": "Owner's token: who asks (a job sends `job <name>`). Only `owner` counts as a person writing, which lets two profiles' agents message this chat again (peer_in_a_row); a script, a watch or a job does not.",
                     "type": "string",
                     "maxLength": 60
                   },

@@ -67,12 +67,12 @@ test('a person writing in either chat lets the pair go on, with a fresh count', 
   assert.equal(sent.filter((s) => s.text === peerRowLine(5)).length, 2, 'told again for the new streak');
 });
 
-test('the owner in the desk app or at a terminal is a person writing; a job\'s turn is not', async (t) => {
+test('the owner in the desk app, or an API turn with source owner, is a person writing; a job\'s turn is not', async (t) => {
   const { o } = setup(); t.after(() => o.shutdown());
   back(o, 5);
   await o.injectTurn('telegram:2', 'from a job', false, undefined, 'scheduled', undefined, undefined, [], false, false);
   assert.ok(o.reach('telegram:2', 'telegram:1'), 'a job is no person');
-  await o.injectTurn('telegram:2', 'owner at a terminal', false, undefined, 'scheduled', undefined, undefined, [], false, true);
+  await o.injectTurn('telegram:2', 'owner at a client', false, undefined, 'scheduled', undefined, undefined, [], false, true);
   assert.equal(o.reach('telegram:2', 'telegram:1'), undefined, 'the owner reset it');
   back(o, 4, 0);
   assert.ok(o.reach('telegram:1', 'telegram:2'));
@@ -85,4 +85,16 @@ test('peer_in_a_row: 0 is no limit, and the hourly limit still holds', async (t)
   for (let n = 0; n < 30; n++) assert.equal(o.reach(n % 2 ? 'telegram:2' : 'telegram:1', n % 2 ? 'telegram:1' : 'telegram:2'), undefined);
   for (let n = 0; n < 15; n++) assert.equal(o.reach('telegram:1', 'telegram:2'), undefined);
   assert.match(String(o.reach('telegram:1', 'telegram:2')), /in the last hour/);
+});
+
+test('the line is said once per exchange: one side going on one way does not earn a second', async (t) => {
+  const { o, sent } = setup(); t.after(() => o.shutdown());
+  back(o, 5);
+  assert.ok(o.reach('telegram:2', 'telegram:1'));
+  // Chat 1's agent sent the last one: more from it are one way, and pass.
+  assert.equal(o.reach('telegram:1', 'telegram:2'), undefined);
+  assert.equal(o.reach('telegram:1', 'telegram:2'), undefined);
+  assert.ok(o.reach('telegram:2', 'telegram:1'));
+  await settle();
+  assert.equal(sent.filter((s) => s.text === peerRowLine(5)).length, 1);
 });
