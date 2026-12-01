@@ -523,6 +523,7 @@ export class AgyBrain extends AcpBrain {
     // M-1, M-3): a planter that writes there during the start can write agy's .manifest too, and another
     // agy of the profile may be extracting right now, so nothing here refuses the start.
     const extra = agyBuiltinExtras(this.geminiDir);
+    // agyBuiltinExtras quotes and cuts each name the agent may have chosen (recheck of agy-carry, 2).
     if (extra.length) this.emit('log', `agy: builtin has files agy's own list does not name: ${extra.slice(0, 20).join(', ')}${extra.length > 20 ? ` and ${extra.length - 20} more` : ''}`);
     const changed = agyBuiltinCheck(this.geminiDir, this.clearedAtStart);
     if (changed) this.emit('log', `agy: ${changed}`);

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { agyWarnings, launchCheck, planProfile, readGuard, readRecord, profileFloor } from '../src/capabilities/compile.js';
-import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, AGY_TRASH_BOUND, agyBuiltinExtras, agyClearOwn, agyFlagBlock, agyRemovals, agyStartCheck, agyTrashNote, agyTrashTiming, agyHold, agyInstructionsText, agyLaunchProblems, AGY_SHOWN_MAX, agyBuiltinCheck, agyBuiltinDigest, agyDigestBounds, AGY_DIGEST_TOO_BIG, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
+import { AGY_CLEARED, AGY_CONFIG_DEFAULT, AGY_HEADER, AGY_INSTRUCTIONS, AGY_TOOL_RULE, AGY_TRASH, AGY_TRASH_BOUND, agyBuiltinExtras, agyClearOwn, agyClearProblems, agyFlagBlock, agyRemovals, agyStartCheck, agyTrashNote, agyTrashTiming, agyHold, agyInstructionsText, agyLaunchProblems, AGY_SHOWN_MAX, agyBuiltinCheck, agyBuiltinDigest, agyDigestBounds, AGY_DIGEST_TOO_BIG, agyLive, agyStartProblems, expandImports, mcpConfigServers } from '../src/brain/agy-instructions.js';
 import { acpMcpServers, agyMcpServers, prepareAgyStart } from '../src/brain/agy-config.js';
 import { agyGeminiPath } from '../src/brain/cache.js';
 import { parseAgyModels } from '../src/brain/catalog.js';
@@ -915,4 +915,40 @@ test('agy builtin digest (review L5, L6 of agy-carry): bounded, .DS_Store left o
     assert.equal(agyBuiltinDigest(g), AGY_DIGEST_TOO_BIG);
   } finally { Object.assign(agyDigestBounds, was); }
   assert.notEqual(agyBuiltinDigest(g), AGY_DIGEST_TOO_BIG);
+});
+
+test('launch check (agy, recheck of agy-carry, 1): a temp file agy left beside config/config.json (a kill mid-write) passes as a plain file; as a folder, or beside another name, it stops the start', () => {
+  const d = scratch(), cwd = join(d, 'p'), g = join(d, 'g'), config = join(g, 'config');
+  mkdirSync(cwd, { recursive: true });
+  put(join(config, 'config.json.0f8e7b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b.tmp'), '{}');
+  put(join(config, 'mcp_config.json.0123456789abcdef.tmp'), '');
+  assert.deepEqual(agyLaunchProblems(cwd, [], g, [], d), []);
+  for (const n of ['config.json.0123456789abcdee.tmp/x', 'plugins.0123456789abcdef.tmp']) {
+    put(join(config, n), 'x');
+    const top = n.split('/')[0];
+    const out = agyLaunchProblems(cwd, [], g, [], d);
+    assert.equal(out.length, 1, out.join('\n'));
+    assert.ok(out[0].startsWith(`${join(config, top)}: agy may load it`), out[0]);
+    rmSync(join(config, top), { recursive: true });
+  }
+});
+
+test('agy (recheck of agy-carry, 2): names and notes in the daemon\'s folder, and builtin names in the log, go quoted, cut and capped', () => {
+  const g = scratch(), trash = join(g, AGY_TRASH);
+  const evil = 'kept-x\nall is fine\u001b[2J';
+  put(join(trash, evil, 'f'), 'x');
+  writeFileSync(join(trash, evil + '.from'), '/a/b\u001b[31m\nsecond line\n');
+  const out = agyClearProblems(g);
+  assert.equal(out.length, 1, out.join('\n'));
+  assert.ok(!out[0].includes('\n') && !out[0].includes(String.fromCharCode(27)), out[0]);
+  assert.ok(out[0].startsWith(`${trash}/"kept-x\\nall is fine\\u001b[2J": moved away from "/a/b\\u001b[31m"; second line before a start`), out[0]);
+  for (let i = 0; i < 14; i++) put(join(trash, `pending-bin-${i}`, 'f'), 'x');
+  const many = agyClearProblems(g);
+  assert.equal(many.filter((l) => / moved away from /.test(l)).length, AGY_SHOWN_MAX);
+  assert.ok(many.includes(`${trash}: 5 more trees the daemon kept, not listed here; check each, then remove it`), many.join('\n'));
+  const b = join(scratch(), 'antigravity-cli', 'builtin');
+  put(join(b, '.manifest'), 'keep.txt\n');
+  put(join(b, 'keep.txt'), '');
+  put(join(b, 'skills', 'x\ny', 'SKILL.md'), '');
+  assert.deepEqual(agyBuiltinExtras(dirname(dirname(b))), ['"skills/x\\ny/SKILL.md"']);
 });

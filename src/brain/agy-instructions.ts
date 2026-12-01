@@ -245,6 +245,8 @@ export function agyLaunchProblems(cwd: string, addDirs: string[], geminiDir: str
     if (['mcp_config.json', 'config.json', 'skills', 'GEMINI.md'].some((k) => reaches(config, n, k)) || clearedName(geminiDir, 'config', n)) continue;
     // agy's migration marker (from 1.5.19): an empty file, so nothing can be carried in it.
     if (reaches(config, n, AGY_MIGRATED) && emptyFile(join(config, n))) continue;
+    // agy writes config.json by a temp file and a rename too: a kill leaves one (recheck of agy-carry, 1).
+    if (plainTemp(config, n, ['mcp_config.json', 'config.json', AGY_MIGRATED])) continue;
     unknown.push(`${shown(config, n)}: agy may load it (plugins, hooks, skills) for every session of this profile, and Angelia put none there; remove it`);
   }
   // antigravity-cli/ by an allowlist (review L4): what agy writes there as it works, and nothing else. A
@@ -272,9 +274,22 @@ export const AGY_SHOWN_MAX = 10;
 /** A path whose last part may be a name the agent chose: plain names as they are, any other (a line break,
  *  a terminal escape, a non-ASCII letter, quotes) JSON-quoted with only printable ASCII, cut at 80 chars. */
 export function shown(dir: string, n: string): string {
-  if (n.length <= 80 && /^[A-Za-z0-9._ -]+$/.test(n)) return join(dir, n);
-  const cut = n.length > 80 ? `${n.slice(0, 80)}...` : n;
-  return `${dir}/${JSON.stringify(cut).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}`;
+  const q = quoted(n);
+  return q === n ? join(dir, n) : `${dir}/${q}`;
+}
+
+/** A text the agent may have chosen (a name, a path, a note's line), as it is when plain (letters, digits,
+ *  `._ -`, and `/` when `path`), else JSON-quoted with only printable ASCII; cut at `max` chars. */
+export function quoted(text: string, o: { path?: boolean; max?: number } = {}): string {
+  const max = o.max ?? 80;
+  if (text.length <= max && (o.path ? /^[A-Za-z0-9._ /-]+$/ : /^[A-Za-z0-9._ -]+$/).test(text)) return text;
+  const cut = text.length > max ? `${text.slice(0, max)}...` : text;
+  return JSON.stringify(cut).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/** At most AGY_SHOWN_MAX of `items`, then one note of how many more (review recheck of agy-carry, 2). */
+export function capped(items: string[], more: (n: number) => string, max = AGY_SHOWN_MAX): string[] {
+  return items.length > max ? [...items.slice(0, max), more(items.length - max)] : items;
 }
 
 /** Whether the entry `n` read from `dir` is the one the name `name` reaches: the same name, or, on a file
@@ -312,9 +327,13 @@ const SQLITE = /^conversation_summaries\.db(-shm|-wal|-journal)?$/;
 const TEMP = /^(.+)\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16})\.tmp$/i;
 function agyCliData(cli: string, n: string): boolean {
   if (AGY_CLI_DATA.some((k) => reaches(cli, n, k)) || SQLITE.test(n)) return true;
+  return plainTemp(cli, n, AGY_CLI_DATA) || (TEMP.test(n) && SQLITE.test(TEMP.exec(n)![1]) && !!lst(join(cli, n))?.isFile());
+}
+/** `<one of names>.<uuid or 16 hex>.tmp` in `dir`, only as a plain file: a folder or a link by that name
+ *  could hold or lead to anything. */
+function plainTemp(dir: string, n: string, names: string[]): boolean {
   const m = TEMP.exec(n);
-  // Only as a plain file: a folder or a link by that name could hold or lead to anything.
-  return !!m && (AGY_CLI_DATA.includes(m[1]) || SQLITE.test(m[1])) && !!lst(join(cli, n))?.isFile();
+  return !!m && names.includes(m[1]) && !!lst(join(dir, n))?.isFile();
 }
 
 /** agy's migration marker in config/ (measured 2026-11-29, agy 1.5.20: made empty on the first start). */
@@ -408,8 +427,9 @@ const noteLine = (trash: string, n: number) => `${trash}: ${n} tree${n === 1 ? '
 /** Where the daemon's note says a pending or kept tree came from. */
 function origin(trash: string, n: string): string {
   try {
+    // The note sits in a folder the agent cannot write, but the path in it may hold a name the agent chose.
     const lines = readPlainText(join(trash, n + NOTE), { follow: false, max: 4096 }).split('\n').filter(Boolean);
-    if (lines.length) return lines.join('; ');
+    if (lines.length) return lines.slice(0, 3).map((l) => quoted(l, { path: true, max: 300 })).join('; ');
   } catch { /* no note */ }
   return 'agy\'s folder (no note of the path)';
 }
@@ -430,11 +450,13 @@ export function agyClearProblems(geminiDir: string): string[] {
   const t = lst(trash);
   if (t && !t.isDirectory()) out.push(`${trash}: the daemon's own folder in agy's folder is a link or not a folder; remove it`);
   const names = t?.isDirectory() ? list(trash) : [];
+  const held: string[] = [];
   for (const n of names) {
     if (n.endsWith(NOTE)) continue;
-    if (n.startsWith(KEPT)) out.push(`${join(trash, n)}: moved away from ${origin(trash, n)} before a start while a folder above it changed (a link swapped in?), so the daemon kept it instead of removing it; check what it is, put it back if it is not agy's, then remove it`);
-    else if (n.startsWith(PENDING)) out.push(`${join(trash, n)}: moved away from ${origin(trash, n)} before a start, and the daemon could not check it or mark it (it stopped in between, or a rename failed), so it is kept; check what it is, put it back if it is not agy's, then remove it`);
+    if (n.startsWith(KEPT)) held.push(`${shown(trash, n)}: moved away from ${origin(trash, n)} before a start while a folder above it changed (a link swapped in?), so the daemon kept it instead of removing it; check what it is, put it back if it is not agy's, then remove it`);
+    else if (n.startsWith(PENDING)) held.push(`${shown(trash, n)}: moved away from ${origin(trash, n)} before a start, and the daemon could not check it or mark it (it stopped in between, or a rename failed), so it is kept; check what it is, put it back if it is not agy's, then remove it`);
   }
+  out.push(...capped(held, (m) => `${trash}: ${m} more trees the daemon kept, not listed here; check each, then remove it`));
   const left = leftovers(trash, names);
   if (left > AGY_TRASH_BOUND) out.push(boundLine(trash, left));
   // The Stats are kept from the look (recheck 2, L-5): an entry gone a moment later is not read again.
@@ -729,13 +751,14 @@ export function agyBuiltinExtras(geminiDir: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, rel: string) => {
     let names: string[];
-    try { names = readdirSync(dir); } catch { out.push(`${rel || '.'} (cannot be read)`); return; }
+    try { names = readdirSync(dir); } catch { out.push(`${rel ? quoted(rel, { path: true }) : '.'} (cannot be read)`); return; }
     for (const n of names) {
       if (n === '.DS_Store') continue;
       const f = join(dir, n), r = rel ? `${rel}/${n}` : n, e = lst(f);
       if (e?.isDirectory()) { walk(f, r); continue; }
-      if (!e?.isFile()) out.push(`${r} (a link)`);
-      else if (!listed.has(r)) out.push(r);
+      // Names the agent may have chosen: quoted and cut (recheck of agy-carry, 2).
+      if (!e?.isFile()) out.push(`${quoted(r, { path: true })} (a link)`);
+      else if (!listed.has(r)) out.push(quoted(r, { path: true }));
     }
   };
   walk(b, '');
