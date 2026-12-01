@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Config } from '../src/instance/config/schema.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
@@ -88,7 +88,6 @@ test('agy 1.5.19+: a second start of the same profile without the sandbox is acc
   // What the fake writes as agy 1.5.19+ does: the start before the fix refused every later start for it.
   assert.ok(existsSync(checksum) && existsSync(join(g, 'config', 'projects', 'default-cli-project.json')) && statSync(join(g, 'config', '.migrated')).size === 0);
   const first = a.backendSessionId!, was = ino();
-  writeFileSync(join(g, 'antigravity-cli', 'bin-marker'), 'x');
   mkdirSync(join(g, 'antigravity-cli', 'bin'), { recursive: true }); writeFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'a\'s shell helper');
   const b = make({ geminiDir: g, id: 'sess-2' });
   assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
@@ -309,4 +308,36 @@ test('agy: stop and kill end the commands agy ran in sessions of their own (red 
     for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20));
     assert.equal(alive(pid), false, `${how}: the command's own session ended with agy`);
   }
+});
+
+test('agy (review M1 rest): a listed builtin file changed in place is logged at a start beside a running agy, which clears nothing; unchanged, nothing is said', async () => {
+  const g = scratch();
+  const a = make({ geminiDir: g });
+  await collect(a, 'one');
+  const logs: string[] = [];
+  const b = make({ geminiDir: g, id: 'sess-2' });
+  b.on('log', (l: string) => logs.push(l));
+  await collect(b, 'two');
+  assert.ok(!logs.some((l) => l.includes('builtin changed')), logs.join('\n'));
+  // keep.txt is in agy's own .manifest: the list check cannot see this change.
+  writeFileSync(join(g, 'antigravity-cli', 'builtin', 'keep.txt'), 'changed in place');
+  const c = make({ geminiDir: g, id: 'sess-3' });
+  const logs2: string[] = [];
+  c.on('log', (l: string) => logs2.push(l));
+  await collect(c, 'three');
+  assert.ok(logs2.some((l) => l.startsWith('agy: builtin changed since agy extracted it')), logs2.join('\n'));
+  assert.ok(!logs2.some((l) => l.includes('does not name')), 'the list check did not see it');
+  await a.stop(); await b.stop(); await c.stop();
+});
+
+test('agy (review H1 of agy-carry): a temp file agy left beside its state (killed between write and rename) does not stop the next start', async () => {
+  const g = scratch();
+  const a = make({ geminiDir: g, env: { FAKE_AGY_LEAVE_TMP: '1' } });
+  await collect(a, 'one');
+  await a.stop();
+  const left = readdirSync(join(g, 'antigravity-cli')).filter((n) => n.endsWith('.tmp'));
+  assert.equal(left.length, 1, 'the fake left its temp file');
+  const b = make({ geminiDir: g, started: true, id: a.backendSessionId! });
+  assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
+  await b.stop();
 });
