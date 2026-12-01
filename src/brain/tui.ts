@@ -221,6 +221,12 @@ export const KEY_MISS_LINE = 'tmux: marker dropped, prompt key miss:';
  *  Claude Code ran starts or ends with the typed message (keptOnMiss): the answer is delivered. Counted and
  *  failed on as KEY_MISS_LINE is: the prompt was not what was typed. */
 export const KEY_KEPT_LINE = 'tmux: prompt key miss, answer kept:';
+/** The start of the line a turn adopted after a restart writes when its answer is not proven the chat's
+ *  (its last typed prompt, or its Stop marker's, is not one Angelia typed for this chat): nothing of it
+ *  goes to the chat. Followed by the reason, never the words. */
+export const ADOPT_HELD_LINE = 'tmux: adopted turn held, not proven the chat\'s:';
+/** takeMarker took the marker, and its judge held it: no answer of it goes anywhere. */
+const HELD = Symbol('held');
 
 /** Background tasks remembered as started in a turn of Angelia's: a task's end is delivered by these. */
 const OURS_MAX = 500;
@@ -669,6 +675,12 @@ export class TuiBrain extends EventEmitter implements Brain {
   private tieKey = '';
   /** Every key of an adopted turn that Claude Code ran for several messages (restoreTurnKey). */
   private restoredKeys: string[] = [];
+  /** Set by adopt() (a restarted daemon takes back a running turn), taken by the follow() that reads it:
+   *  that reader delivers only a turn proven the chat's (watch, `adopted`). */
+  private adoptedTurn = false;
+  /** The key (promptKey) of the last typed prompt row read in this transcript, or undefined when none
+   *  was read: the prompt the turn that runs now (or ran last) answers. */
+  private lastPrompt: string | undefined;
   /** Messages an Enter was pressed for in a running turn that was not seen to take them, by message
    *  (the orchestrator's id for it, else its key): its key and text, the transcript and its size at that
    *  Enter, the time of it, the turn it was pressed into, and whether a turn Claude Code ran for it was answered already (followerOf).
@@ -1718,6 +1730,7 @@ export class TuiBrain extends EventEmitter implements Brain {
    */
   backgroundTurn(): AsyncGenerator<BrainEvent> {
     const gen = ++this.gen;
+    this.adoptedTurn = false;
     this.recording = false; // nobody reads it for the chat: what it starts from here is not the chat's
     this.permissions.clear();
     this.stopBeat();
@@ -1750,7 +1763,10 @@ export class TuiBrain extends EventEmitter implements Brain {
     // The hook relays from now on, before the reader's first poll: after a restart a hook that waits for
     // a fresh heartbeat must not wait on the chat's platform opening.
     this.startBeat(gen);
-    return this.watch(this.turnSentAt ?? Date.now(), false, gen);
+    // A turn a restarted daemon took back: its answer goes to the chat only when proven the chat's.
+    const adopted = this.adoptedTurn;
+    this.adoptedTurn = false;
+    return this.watch(this.turnSentAt ?? Date.now(), false, gen, false, { key: this.typedKey, by: this.typedBy, form: this.typedForm }, adopted);
   }
 
   /** Take over a pane that runs already, without starting one: a restarted daemon finds a turn it had
@@ -1761,6 +1777,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.ready = Promise.resolve(null);
     // No launch here: the check a launch makes for another PreToolUse hook is made now.
     this.checkOtherHooks();
+    this.adoptedTurn = true;
     return true;
   }
 
@@ -1785,8 +1802,14 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  itself, so an end with no answer is expected. */
   /** `typed`: what this turn typed, made where it was typed (turn() at its Enter, followAbsorbed for the
    *  messages it follows): the marker is held to it, never to the brain's latest key, which another path
-   *  may set while this reader runs. Without it (follow, backgroundTurn), the latest key as it stands now. */
-  private async *watch(sentAt: number, background: boolean, gen: number, command = false, typed: Typed = { key: this.typedKey, by: this.typedBy, form: this.typedForm }): AsyncGenerator<BrainEvent> {
+   *  may set while this reader runs. Without it (follow, backgroundTurn), the latest key as it stands now.
+   *  `adopted`: a turn a restarted daemon took back (adopt, then follow). Nothing typed it in this
+   *  daemon, and in the restart gap the owner may have run a turn of their own in the Claude app, or cut
+   *  this one with Esc and typed: fail closed. Its progress lines, its marker and its quiet-path answer go
+   *  to the chat only while the last typed prompt row read is one of the chat's own keys (ownKeys, as the
+   *  last daemon left them: restoreTurnKey, restoreMidturn), and the marker only when its own prompt key
+   *  is one too. Else nothing of it goes (ADOPT_HELD_LINE); the chat hears the turn ended with no answer. */
+  private async *watch(sentAt: number, background: boolean, gen: number, command = false, typed: Typed = { key: this.typedKey, by: this.typedBy, form: this.typedForm }, adopted = false): AsyncGenerator<BrainEvent> {
     let pending: string | null = null;
     // Relayed requests by id, and those answered in the pane or the app whose outcome the transcript
     // has yet to show.
@@ -1809,6 +1832,11 @@ export class TuiBrain extends EventEmitter implements Brain {
     const over = (): void => { if (!this.recording) this.settleSpawns(false); this.turnSentAt = undefined; this.recording = false; this.lastUsedAt = Date.now(); this.permissions.clear(); if (!background) { this.stopBeat(); this.startIdle(); } };
     // How the turn ended, for the log: which path, how long it ran and how long its answer is, never the words.
     const ended = (how: string, answer: string): void => { this.emit('log', `tmux: turn ended by ${how} after ${Math.round((Date.now() - sentAt) / 1000)} s, answer ${answer.length} chars pane=${this.name}`); };
+    // Why an adopted turn's rows are not the chat's ('' when they are, or the turn is not adopted).
+    const unproven = (): string => !adopted ? '' : this.lastPrompt === undefined ? 'no typed prompt read'
+      : this.ownKeys().has(this.lastPrompt) ? '' : 'its last typed prompt is not one Angelia typed for this chat';
+    let heldSaid = false;
+    const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${ADOPT_HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
     if (!background) this.startBeat(gen);
     try {
       for (;;) {
@@ -1839,6 +1867,9 @@ export class TuiBrain extends EventEmitter implements Brain {
         // The marker's words are never a progress line too: its own turn's answer carries them, or the
         // reader between turns gives them as another turn's (a follower, a task's end), so a line read in
         // the same poll as that marker would go out twice (midturn final2).
+        // An adopted turn not proven the chat's: none of its words is a progress line, nor its answer.
+        const notOurs = unproven();
+        if (notOurs) { if (lines.length || pending !== null) hold(notOurs); lines.length = 0; pending = null; }
         const mk = background || !lines.length ? null : this.readMarker();
         const marked = mk?.at && mk.at >= sentAt ? String(mk.text ?? '') : '';
         for (const line of lines) if (!marked || !sameAnswer(marked, line)) yield { kind: 'progress', text: line };
@@ -1900,7 +1931,19 @@ export class TuiBrain extends EventEmitter implements Brain {
         // of while they are (a restart): then the marker stays for whoever reads the pane next.
         if (deciding.size) yield* this.decide(deciding, (this.readMarker()?.at ?? 0) >= sentAt);
         if (gen !== this.gen) { this.recording = false; yield { kind: 'result', text: '', isError: true, reason: 'released' }; return; }
-        const done = this.takeMarker(sentAt);
+        // An adopted turn's marker: taken only when its own prompt is one of the chat's keys too.
+        const done = this.takeMarker(sentAt, adopted ? (row) => {
+          const why = unproven() || (typeof row.prompt_key !== 'string' ? 'its Stop marker names no prompt'
+            : this.ownKeys().has(row.prompt_key) ? '' : 'its Stop marker\'s prompt is not one Angelia typed for this chat');
+          if (why) { pending = null; hold(why); }
+          return !why;
+        } : undefined);
+        if (done === HELD) {
+          over();
+          ended('a Stop marker not proven the chat\'s (adopted after a restart)', '');
+          yield { kind: 'result', text: '', isError: false };
+          return;
+        }
         if (done !== null) {
           over();
           // Those this turn took are answered by this answer; those it did not take run as the next turn.
@@ -2008,7 +2051,9 @@ export class TuiBrain extends EventEmitter implements Brain {
               yield { kind: 'result', text: apiFailed, isError: true, reason: apiErrorReason(apiFailed) };
               return;
             }
-            const answer = pending ?? '';
+            const notOurs = unproven();
+            if (notOurs) hold(notOurs);
+            const answer = notOurs ? '' : pending ?? '';
             ended(how, answer);
             // The Stop marker may still come (a failed read of the screen, a slow hook): then it is this
             // turn's answer, late (takeIdle).
@@ -2138,10 +2183,12 @@ export class TuiBrain extends EventEmitter implements Brain {
   /** The Stop hook's file, but only when it belongs to this turn: a session the user drives from
    *  the Claude app writes markers too, and one of those must never be sent as an answer. Between
    *  turns the same file is read by takeIdle, which holds to that rule by what started the turn. */
-  private takeMarker(sentAt: number): string | null {
+  private takeMarker(sentAt: number, accept?: (row: Marker) => boolean): string | typeof HELD | null {
     const row = this.readMarker();
     if (!row?.at || row.at < sentAt) return null;
     rmSync(this.markerPath, { force: true });
+    // Judged on the very row taken: a marker written between a look and the take is never let through.
+    if (accept && !accept(row)) return HELD;
     if (row.transcript_path && row.transcript_path !== this.transcript) {
       const was = this.transcript;
       this.transcript = row.transcript_path;
@@ -2210,7 +2257,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     const before = this.startState;
     if (!line.includes('"user"') && !line.includes('"assistant"')) return;
     this.startState = turnRows(line, before);
-    let row: { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; rowSource?: unknown; origin?: { kind?: unknown }; message?: { content?: unknown } } | null;
+    let row: { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; isCompactSummary?: unknown; rowSource?: unknown; origin?: { kind?: unknown }; message?: { content?: unknown } } | null;
     try { row = JSON.parse(line); } catch { return; }
     if (!row || row.isSidechain === true) return;
     const c = row.message?.content;
@@ -2222,6 +2269,13 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (row.type !== 'user') return;
     const text = typeof c === 'string' ? c : blocks.map((b) => String(b?.text ?? '')).join('\n');
     const kind = row.origin?.kind;
+    // A typed prompt (or a row with no origin that holds text: a cut, an older CLI's prompt): what the
+    // turn from here answers. Not a task's end, a teammate's message, a meta row, a compact summary, a
+    // tool result, or a Stop hook's feedback, which go on with or start the chat's own work.
+    if (row.isMeta !== true && row.isCompactSummary !== true && (kind === 'human' || (kind === undefined && row.rowSource !== 'recorded'))) {
+      const typed = promptText(c);
+      if (typed.trim() && !typed.trimStart().startsWith('Stop hook feedback:')) this.lastPrompt = promptKey(typed);
+    }
     const starter = row.isMeta !== true && (kind === 'human' || kind === 'task-notification'
       || (row.origin === undefined && row.rowSource === 'recorded' && /^\s*Another Claude session sent a message:\s*<teammate-message\b/.test(text)));
     const cut = before === 'open' && !this.startOwed.size && starter;
