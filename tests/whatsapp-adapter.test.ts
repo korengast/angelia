@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WhatsAppAdapter, transientNetError, errorLine, type WhatsAppAdapterOptions } from '../src/adapters/whatsapp/adapter.js';
+import { WhatsAppAdapter, fetchWaVersion, transientNetError, errorLine, type WhatsAppAdapterOptions } from '../src/adapters/whatsapp/adapter.js';
 import type { Inbound } from '../src/core/types.js';
 
 /** The slice of a Baileys socket the adapter's connection handling uses. Nothing here touches the network or pairs. */
@@ -43,10 +43,12 @@ function rig(extra: Partial<WhatsAppAdapterOptions> = {}) {
     onInbound: async () => {},
     log: (l) => log.push(l), say: (l) => said.push(l),
     makeSocket: ((config: Record<string, any>) => { const s = new FakeSocket(config); sockets.push(s); return s; }) as never,
+    // Never ask the network for the WhatsApp Web version.
+    fetchVersion: async () => undefined,
     ...extra,
   });
-  // Never ask the network for the WhatsApp Web version.
-  Object.assign(a as unknown as Record<string, unknown>, { version: Promise.resolve(undefined) });
+  // No version line in the log of tests that do not test it.
+  if (!extra.fetchVersion) Object.assign(a as unknown as Record<string, unknown>, { version: Promise.resolve(undefined) });
   return { a, root, authDir, sockets, log, said };
 }
 
@@ -507,4 +509,108 @@ test('transientNetError: network breaks yes; an HTTP status, an abort or a size 
   assert.equal(transientNetError(new Error('no answer in 60 s')), false);
   assert.equal(transientNetError(undefined), false);
   assert.equal(errorLine(new Error('plain')), 'plain');
+});
+
+/** Baileys' two version sources, answered by a fetch stub: no network. Baileys reads sw.js for the
+ *  client revision and the Defaults file on GitHub for its own version (line 7). */
+function versionFetch(t: TestContext, web: { revision?: number; fail?: boolean }, github: { version?: number[]; fail?: boolean }) {
+  const hits = { web: 0, github: 0 };
+  t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+    const u = String(url);
+    if (u.startsWith('https://web.whatsapp.com/sw.js')) {
+      hits.web++;
+      if (web.fail) throw new TypeError('fetch failed');
+      const body = web.revision === undefined ? 'no revision here' : `self.x={"client_revision":${web.revision}}`;
+      return new Response(body, { status: 200 });
+    }
+    if (u.startsWith('https://raw.githubusercontent.com/WhiskeySockets/Baileys/')) {
+      hits.github++;
+      if (github.fail) return new Response('nope', { status: 500, statusText: 'Server Error' });
+      const v = github.version ?? [2, 3000, 1111111111];
+      return new Response(`// header\n// header\n// header\n// header\n// header\n// header\nconst version = [${v.join(', ')}];\n`, { status: 200 });
+    }
+    throw new Error(`unexpected fetch in a test: ${u}`);
+  });
+  return hits;
+}
+const waVersionOf = (a: WhatsAppAdapter) => (a as unknown as { waVersion(): Promise<[number, number, number] | undefined> }).waVersion();
+
+test('version: WhatsApp Web\'s own version is used when it is the latest (isLatest true)', async (t) => {
+  const hits = versionFetch(t, { revision: 1043857761 }, { version: [2, 3000, 1111111111] });
+  assert.deepEqual(await fetchWaVersion(), { version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  assert.equal(hits.github, 0, 'the Baileys fallback is not asked when WhatsApp Web answers');
+});
+
+test('version: a stale WhatsApp Web answer (isLatest false) falls back to the Baileys version', async (t) => {
+  versionFetch(t, { revision: undefined }, { version: [2, 3000, 1111111111] });
+  assert.deepEqual(await fetchWaVersion(), { version: [2, 3000, 1111111111], source: "Baileys' repository" });
+});
+
+test('version: a WhatsApp Web fetch that fails falls back to the Baileys version', async (t) => {
+  versionFetch(t, { fail: true }, { version: [2, 3000, 1111111111] });
+  assert.deepEqual((await fetchWaVersion())?.version, [2, 3000, 1111111111]);
+});
+
+test('version: both sources failing gives undefined, so Baileys uses its own shipped version', async (t) => {
+  versionFetch(t, { fail: true }, { fail: true });
+  assert.equal(await fetchWaVersion(), undefined);
+});
+
+/** An adapter whose version source is counted, on a clock the test moves. */
+function versionRig(found: { version: [number, number, number]; source: string } | undefined) {
+  const clock = { t: 1_000_000 }, asked = { n: 0 };
+  const r = rig({ now: () => clock.t, fetchVersion: async () => { asked.n++; return found; } });
+  return { ...r, clock, asked };
+}
+
+test('version: asked once per daemon and logged; a reconnect with no 405 does not ask again', async () => {
+  const { a, sockets, asked, log } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  await a.start();
+  assert.deepEqual(sockets[0].config.version, [2, 3000, 1043857761], 'the socket announces the version found');
+  assert.equal(await waVersionOf(a), await waVersionOf(a));
+  assert.equal(asked.n, 1);
+  assert.ok(log.includes('whatsapp: announcing version 2.3000.1043857761 from web.whatsapp.com'), log.join('\n'));
+  sockets[0].close(515, 'restart required');
+  await until(() => sockets.length === 2, 'the reopen');
+  assert.equal(asked.n, 1, 'a reconnect with no 405 keeps the cached version');
+  await a.stop();
+});
+
+test('version: nothing found is logged and the socket announces none', async () => {
+  const { a, sockets, log } = versionRig(undefined);
+  await a.start();
+  assert.equal(sockets[0].config.version, undefined);
+  assert.ok(log.includes("whatsapp: version check failed; announcing Baileys' own"), log.join('\n'));
+  await a.stop();
+});
+
+test('version: a 405 five minutes after the last ask asks again', async () => {
+  const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  await a.start();
+  assert.equal(asked.n, 1);
+  clock.t += 5 * 60_000;
+  sockets[0].close(405, 'Connection Failure');
+  await waVersionOf(a); // what the reopen asks, without waiting for its backoff
+  assert.equal(asked.n, 2);
+  await a.stop();
+});
+
+test('version: a 405 within five minutes of the last ask keeps the version', async () => {
+  const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  await a.start();
+  clock.t += 4 * 60_000;
+  sockets[0].close(405, 'Connection Failure');
+  await waVersionOf(a); // what the reopen asks, without waiting for its backoff
+  assert.equal(asked.n, 1);
+  await a.stop();
+});
+
+test('version: a 428 keeps the version however long ago it was asked', async () => {
+  const { a, sockets, asked, clock } = versionRig({ version: [2, 3000, 1043857761], source: 'web.whatsapp.com' });
+  await a.start();
+  clock.t += 60 * 60_000;
+  sockets[0].close(428, 'Connection Closed');
+  await waVersionOf(a); // what the reopen asks, without waiting for its backoff
+  assert.equal(asked.n, 1);
+  await a.stop();
 });

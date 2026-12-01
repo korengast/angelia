@@ -96,12 +96,14 @@ test('agy 1.5.19+: a second start of the same profile without the sandbox is acc
   assert.equal(readFileSync(join(g, 'antigravity-cli', 'bin', 'helper'), 'utf8'), 'a\'s shell helper', 'and its shell helper');
   assert.deepEqual(await collect(a, 'still'), [{ kind: 'result', text: 'echo: still', isError: false }]);
   await a.stop(); await b.stop();
+  // Marks the old extraction by its content: an inode number can come back on Linux once the old file is removed.
+  writeFileSync(checksum, 'the old extraction');
   // Both stopped: the next start clears, and agy extracts its built-ins again on the resume.
   const c = make({ geminiDir: g, started: true, id: first });
   assert.equal(existsSync(checksum), false, 'cleared before the start');
   assert.deepEqual(await collect(c, 'three'), [{ kind: 'result', text: 'echo: three', isError: false }]);
   assert.equal(c.backendSessionId, first, 'the first session resumed');
-  assert.ok(existsSync(checksum) && ino() !== was, 'a fresh extraction');
+  assert.ok(existsSync(checksum) && readFileSync(checksum, 'utf8') !== 'the old extraction', 'a fresh extraction');
   await c.stop();
 });
 
