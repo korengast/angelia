@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { KEPT_DIR, readKept, writeKept } from './kept-file.js';
 import { redactLog } from '../../daemon/redact.js';
 
 /**
@@ -60,6 +61,14 @@ export function maskRequest(text: string): string {
     .replace(/(--with-token(?:\s+|=))(["']?)[^\s"']+\2/g, '$1<redacted>')
     .replace(/(\bopenssl\b[^;&|\n]*?\s-(?:k|pass)\s+)(["']?)[^\s"']+\2/g, '$1<redacted>')
     .replace(/(\bsshpass\b[^;&|\n]*?\s-p\s+)(["']?)[^\s"']+\2/g, '$1<redacted>')
+    // curl -u glued to its value, --password with a space, docker login -p X.
+    .replace(/(^|\s)-u(["']?)[^\s"':]+:[^\s"']+\2(?=\s|$)/g, '$1-u<redacted>')
+    .replace(/(--password\s+)(["']?)[^\s"']+\2/g, '$1<redacted>')
+    .replace(/(\bdocker\s+login\b[^;&|\n]*?\s-p\s+)(["']?)[^\s"']+\2/g, '$1<redacted>')
+    // Headers and JSON a command carries: Basic credentials, an API key header, a "password" field.
+    .replace(/(Authorization:\s*Basic\s+)[A-Za-z0-9+/=._-]+/gi, '$1<redacted>')
+    .replace(/(X-Api-Key:\s*)[^\s"']+/gi, '$1<redacted>')
+    .replace(/("password"\s*:\s*")(?:[^"\\]|\\.)*"/gi, '$1<redacted>"')
     // NAME=value where the name says secret, however short the value (the daemon log's masks want 8+).
     .replace(/(\b[A-Za-z_]*(?:TOKEN|KEY|PASS|SECRET)[A-Za-z0-9_]*=)(["']?)[^\s"']+\2/gi, '$1<redacted>')
     .replace(/(^|\s)(--password=)(["']?)[^\s"']+\3/g, '$1$2<redacted>')
@@ -201,4 +210,30 @@ export function logLine(e: DecisionEntry, now = Date.now()): string {
     : e.by ? `by ${e.by}` : '';
   const what = [e.tool, e.what].filter(Boolean).join(': ');
   return `${when} ${e.decision}${how ? ` (${how})` : ''}${what ? ` · ${what}` : ''}${e.reason ? ` · reason: ${e.reason}` : ''}`;
+}
+
+/**
+ * The "always allow" offers made, per profile (kept/always-offered.json, 0600, written and read as
+ * kept files are): a small file of its own, so an offer is never made twice even after the decision
+ * log was cut and its older half replaced.
+ */
+export class OfferedFile {
+  private readonly path: string;
+  private data: Record<string, string[]>;
+
+  constructor(stateDir: string, private readonly log: (line: string) => void = () => {}) {
+    this.path = join(stateDir, KEPT_DIR, 'always-offered.json');
+    const raw = readKept(this.path, 256 * 1024, (x) => !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x as object).every((v) => Array.isArray(v) && v.every((k) => typeof k === 'string')), log) as Record<string, string[]> | undefined;
+    this.data = raw ?? {};
+  }
+
+  of(profile: string): Set<string> { return new Set(this.data[profile] ?? []); }
+
+  /** Never throws. */
+  add(profile: string, kind: string): void {
+    const list = this.data[profile] ?? [];
+    if (list.includes(kind)) return;
+    this.data[profile] = [...list, kind].slice(-500);
+    try { writeKept(this.path, this.data); } catch (e) { this.log(`always-offered.json not written: ${(e as Error).message}`); }
+  }
 }

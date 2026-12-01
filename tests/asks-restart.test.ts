@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { denyMessage, LATE_ANSWER_LINE, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
+import { KEPT_NOT_AGAIN_LINE } from '../src/core/orchestrator.js';
 import { AsksFile } from '../src/core/session/asks-file.js';
 import { HOOK_GIVE_UP_MS } from '../src/brain/tui-permissions.js';
 import type { Inbound } from '../src/core/types.js';
@@ -22,6 +23,9 @@ test('deny reasons: "no <id> <reason>", and a bare "no, <reason>" for a reply', 
   assert.deepEqual(parseDenyReason('לא, עוד לא'), { reason: 'עוד לא' });
   assert.equal(parseDenyReason('no abcdef01'), null, 'no reason: the plain answer');
   assert.equal(parseDenyReason('nothing to add'), null);
+  assert.equal(parseDenyReason('No problem go ahead'), null, 'no comma or colon: no refusal');
+  assert.equal(parseDenyReason('no problem, go ahead'), null);
+  assert.deepEqual(parseDenyReason('no: wrong branch'), { reason: 'wrong branch' });
   assert.equal(denyMessage('use\n the  staging db'), 'Denied by the owner, who said: "use the staging db"');
 });
 
@@ -247,4 +251,46 @@ test('the open request times out: the ones joined to it are denied with it, neve
   (r.o as unknown as { answered(k: string, id: string, allow: boolean, by: string): void }).answered('telegram:1', ID(1), false, 'timeout');
   await p;
   assert.deepEqual(r.given, [{ id: ID(2), allow: false }]);
+});
+
+test('"No problem go ahead" as a reply to the request is no answer at all: it goes to the agent as a message', async (t) => {
+  const r = rig([{ id: ID(1), cmd: 'git push' }]); t.after(() => r.o.shutdown());
+  const p = r.o.handle(dm('ship it'));
+  await settle();
+  const msg = r.o.handle(dm('No problem go ahead', { reply: { id: r.asked()[0].id, ours: true } }));
+  await settle();
+  assert.deepEqual(r.given, []);
+  r.pending.clear();
+  await Promise.all([p, msg]);
+});
+
+test('two requests with no input that share a preview are each asked: nothing joins them', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here, permissions: 'ask' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [], logs: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-asks-')), log: (l) => logs.push(l) });
+  t.after(() => o.shutdown());
+  (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', {
+    alive: true, lastUsedAt: 0, pendingPermissionCount: 0, version: '', on() { return this; }, start() {}, kill() {}, async release() {}, async stop() {},
+    hasPendingPermission: () => true, answerPermission: () => true,
+    async *turn() {
+      for (const n of [1, 2]) yield { kind: 'permission', id: ID(n), tool: 'edit', preview: 'a file change' };
+      yield { kind: 'result', text: 'done', isError: false };
+    },
+  });
+  await o.handle(dm('go'));
+  assert.equal(sent.filter((x) => x.includes('🔐')).length, 2, sent.join(' | '));
+  assert.ok(!logs.some((l) => l.startsWith('permission joined')));
+});
+
+test('after a restart, before the pane offers a kept request again: a bare word is not passed on; beside an open one it asks which', async (t) => {
+  const { first } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }]);
+  const cfg = Config.parse({ profiles: { a: { cwd: here, permissions: 'ask' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: first.stateDir, bareAnswerMinMs: 0 });
+  t.after(() => o.shutdown());
+  let typed = false;
+  (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
+  await o.handle(dm('yes'));
+  assert.equal(sent.at(-1), KEPT_NOT_AGAIN_LINE);
+  assert.equal(typed, false);
 });

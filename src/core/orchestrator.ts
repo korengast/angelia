@@ -16,7 +16,7 @@ import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-err
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { OwedStore } from './session/owed.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
-import { DecisionLog, logLine } from './session/decisions.js';
+import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
@@ -185,6 +185,7 @@ const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
 /** A /backend that failed: nothing changed, and the reason is in the daemon log only. */
 export const BACKEND_FAILED_LINE = 'Nothing changed: the backend could not be switched. The daemon log says why; try again in a moment.';
+export const KEPT_NOT_AGAIN_LINE = 'Angelia restarted while a request waited, and the session has not asked it again yet, so your word was not taken. Answer when it asks again, or with its id ("yes <id>").';
 export const ALWAYS_FAILED_LINE = 'Nothing changed: the rule could not be added. The daemon log says why; you can add it under the profile\'s permissions.approve in routing.yaml by hand, then /restart confirm.';
 export const CONNECT_FAILED_LINE = 'Could not connect this chat to its agent. The daemon log says why.';
 /** How far before the arm an add's time may say it was and still use it (see joined). */
@@ -443,6 +444,8 @@ export class Orchestrator {
   private resends = new Map<string, { i: Inbound; name: string; at: number; timer?: NodeJS.Timeout }>();
   /** Every permission decision, per profile, on disk (session/decisions.ts): /log, the daily cap. */
   private readonly decisions: DecisionLog;
+  /** The "always allow" offers made, per profile (session/decisions.ts, OfferedFile): never made twice. */
+  private readonly offered: OfferedFile;
   /** What the decision log needs of an asked request when it ends: its profile, and whether the
    *  profile's default level asked it (no rule), with the kind of approve rule it falls under. */
   private askMeta = new WeakMap<WaitingPermission, AskMeta>();
@@ -475,8 +478,11 @@ export class Orchestrator {
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
+    this.offered = new OfferedFile(dir, (line) => this.log(line));
     this.asksFile = new AsksFile(dir, (line) => this.log(line));
     this.recent = new RecentLog(dir, (line) => this.log(line));
+    // session_brief off: messages kept by an earlier run go too.
+    if (!cfg.defaults.session_brief) this.recent.drop();
     for (const a of this.asksFile.load()) {
       let m = this.restoredAsks.get(a.key);
       if (!m) this.restoredAsks.set(a.key, m = new Map());
@@ -713,6 +719,8 @@ export class Orchestrator {
     const wait = Math.max(0, r.at - Date.now()) + (this.opts.resendSlackMs ?? 60_000);
     r.timer = setTimeout(() => {
       if (this.resends.get(key) !== r) return;
+      // The stop has begun: it stays in the file for the next daemon, which sets it again.
+      if (this.closingDown) { this.log(`resend left for the next daemon key=${key}: the daemon stops`); return; }
       this.resends.delete(key);
       this.saveResends();
       if (this.stopping || !this.profileFor(key)) { this.log(`resend dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'not routed'}`); return; }
@@ -741,7 +749,11 @@ export class Orchestrator {
   async restoreResends(): Promise<void> {
     const data = readKept(join(this.stateDir, KEPT_DIR, RESENDS_FILE), 1024 * 1024, (x) => Array.isArray((x as { resends?: unknown } | null)?.resends), (l) => this.log(l)) as { resends: { key: string; name: string; at: number; i: Inbound }[] } | undefined;
     for (const r of data?.resends ?? []) {
-      if (typeof r?.key !== 'string' || typeof r.at !== 'number' || !r.i || typeof r.i.text !== 'string' || this.profileName(r.key) !== r.name) { this.log(`resend not restored key=${String(r?.key)}: not routed to its profile any more`); continue; }
+      if (typeof r?.key !== 'string' || typeof r.at !== 'number' || !Number.isFinite(r.at) || !r.i || typeof r.i.text !== 'string' || this.profileName(r.key) !== r.name) { this.log(`resend not restored key=${String(r?.key)}: not routed to its profile any more`); continue; }
+      // The message must be of the chat it goes back to, and the time a reset's (at most 7 days ahead).
+      const k = parseSessionKey(r.key);
+      if (r.i.platform !== k.platform || String(r.i.chat) !== k.chat || (r.i.thread ?? undefined) !== (k.thread ?? undefined)) { this.log(`resend not restored key=${r.key}: its message is not of that chat`); continue; }
+      if (r.at > Date.now() + 7 * 86_400_000) { this.log(`resend not restored key=${r.key}: its time is more than 7 days ahead`); continue; }
       if (r.at < Date.now() - RESEND_STALE_MS) {
         this.log(`resend dropped key=${r.key}: its reset passed over an hour ago`);
         await this.notify(r.key, `Angelia was not running when the usage limit reset at ${clockAt(r.at)}, so the message set to go again then was not sent. Send it again if you still need it.`, undefined, { source: null }).catch((e) => this.log(`resend note failed key=${r.key} ${(e as Error).message}`));
@@ -800,9 +812,10 @@ export class Orchestrator {
    */
   private takeBrief(key: string, row: SessionRow, profile: Profile, cold: boolean): string | undefined {
     if (!this.cfg.defaults.session_brief) { this.briefs.delete(key); return undefined; }
+    if (this.briefs.has(key) && !this.recent.of(key).length) { this.briefs.delete(key); return undefined; }
     const why = this.briefs.get(key);
     if (why) {
-      this.briefs.delete(key);
+      // Kept until a turn that carries it answers (runTurn): a turn that fails takes it again next time.
       const set = briefText(this.recent.of(key), why);
       if (set) this.log(`session brief key=${key} reason=set items=${this.recent.of(key).length}`);
       return set || undefined;
@@ -927,9 +940,19 @@ export class Orchestrator {
     }
     const open = () => waiting().filter((a) => this.posted.has(a));
     const recent = () => this.justClosed(key);
-    if (!open().length && !recent()) return false;
+    // Requests kept from before a restart that the session has not offered again yet are open too: a
+    // bare word may be meant for one of them, so it is never passed to the agent, nor taken for another.
+    const kept = [...(this.restoredAsks.get(key)?.values() ?? [])].filter((a) => this.asksFile.fresh(a));
+    if (!open().length && !recent() && !kept.length) return false;
     // In a group a bare word may be said to someone, and is not Angelia's unless it names her.
     if (i.isGroup && !i.mentioned) return false;
+    if (kept.length && !recent()) {
+      const all = [...open(), ...kept];
+      if (all.length > 1) { await this.reply(i, whichOneLine(all)); return true; }
+      this.log(`permission reply ignored key=${key} reason=kept-request-not-offered-again id=${shortId(kept[0].id)}`);
+      await this.reply(i, KEPT_NOT_AGAIN_LINE);
+      return true;
+    }
     const now = open();
     if (recent()) {
       this.log(`permission reply ignored key=${key} reason=a-request-just-ended`);
@@ -1004,6 +1027,7 @@ export class Orchestrator {
       case 'status': return this.statusOf(key, profile, true);
       case 'new': {
         const n = this.queue.drop(key);
+        this.dropResend(key, 'new session from the desk app');
         const said = await this.newSession(key);
         await tell(`${said.slice(0, -1)} from the desk app.${waitingDropped(n)}`);
         return said + waitingDropped(n);
@@ -1011,7 +1035,8 @@ export class Orchestrator {
       case 'stop': {
         const chatTurn = this.running.get(key)?.surface !== 'app' && this.running.has(key);
         const n = this.queue.drop(key);
-        if (!await this.stop(key) && !n) return 'Nothing running.';
+        const r = this.dropResend(key, 'stopped from the desk app');
+        if (!await this.stop(key) && !n && !r) return 'Nothing running.';
         if (chatTurn || n) await tell('Stopped from the desk app.' + waitingDropped(n));
         return 'Stopped.' + waitingDropped(n);
       }
@@ -1866,6 +1891,8 @@ export class Orchestrator {
     // the row takes that id so the next spawn can resume it.
     const id = b.backendSessionId && b.backendSessionId !== row.id ? this.map.rename(key, row.id, b.backendSessionId) : row.id;
     this.map.recordTurn(key, id, i.text, profile.backend);
+    // The brief reached a session that answered: it is spent.
+    if (o.brief) this.briefs.delete(key);
     // Kept for the brief of a later new session (session/recent.ts): the message and what the agent said.
     if (this.cfg.defaults.session_brief && !bare && !follow) {
       const said = result.text?.trim() === '[SILENT]' || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
@@ -2233,9 +2260,12 @@ export class Orchestrator {
   private offerAlways(key: string, name: string, kind: string): void {
     const k = parseSessionKey(key), profile = this.cfg.profiles[name];
     if (!profile || isGroupChat(k.platform, k.chat)) return;
-    const c = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd).find((x) => x.kind === kind);
+    // The chat must be the owner's own: a yes from the desk app in someone else's private chat earns
+    // nothing there.
+    if (!this.instanceOwner(key, k.chat)) return;
+    const c = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd, Date.now(), this.offered.of(name)).find((x) => x.kind === kind);
     if (!c || c.offered) return;
-    this.decisions.add(name, { key, decision: 'offered', kind });
+    this.offered.add(name, kind);
     this.log(`always offered key=${key} rule=${kind} yes=${c.yes} no=${c.no}`);
     void this.notify(key, offerLine(c), undefined, { source: null }).catch((e) => this.log(`always offer not sent key=${key}: ${(e as Error).message}`));
   }
@@ -2247,7 +2277,7 @@ export class Orchestrator {
     // and the rule would act on the owner's profile.
     if (i.surface !== 'app' && !this.instanceOwner(key, i.sender)) { this.log(`/always refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return NOT_OWNER_LINE; }
     const profile = this.cfg.profiles[name];
-    const list = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd);
+    const list = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd, Date.now(), this.offered.of(name));
     if (!value) {
       if (!list.length) return this.cfg.defaults.always_offer_after > 0 ? `No approve rule to offer yet: one is offered after ${this.cfg.defaults.always_offer_after} yeses to the same MCP tool, web domain or web search, with almost no no. Shell commands and file edits are never offered.` : 'Approve rules are not offered here (defaults.always_offer_after is 0).';
       return ['Approve rules you can add (send /always <code>):', ...list.map((c) => `${c.code} ${c.kind}: yes ${c.yes} times${c.no ? `, no ${c.no}` : ''}`)].join('\n');
@@ -3646,12 +3676,13 @@ function byText(by: 'chat' | 'app' | 'timeout' | 'terminal'): string {
 }
 
 /** A request's identity for joining duplicates (Orchestrator.joinDuplicate): its tool and exact input,
- *  keys in order, or its preview where the backend gave no input. */
-function sigOf(e: { tool: string; preview: string; request?: { tool: string; input?: unknown } }): string {
+ *  keys in order. A request with no input is never joined. */
+function sigOf(e: { id: string; tool: string; preview: string; request?: { tool: string; input?: unknown } }): string {
   const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon).join(',')}]`
     : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`).join(',')}}`
     : JSON.stringify(v ?? null);
-  return e.request && e.request.input !== undefined ? `${e.request.tool}\u0000${canon(e.request.input)}` : `${e.tool}\u0000${e.preview}`;
+  // No input: the preview is cut and may hide a difference, so the request is its own (its id) and joins nothing.
+  return e.request && e.request.input !== undefined ? `${e.request.tool}\u0000${canon(e.request.input)}` : `${e.tool}\u0000${e.preview}\u0000${e.id}`;
 }
 
 /** Where /resends the owner said yes to are kept through a restart (Orchestrator.saveResends). */

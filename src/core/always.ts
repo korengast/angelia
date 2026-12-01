@@ -90,16 +90,16 @@ export interface AlwaysCandidate { kind: string; code: string; yes: number; no: 
 /**
  * The kinds the instance's owner (an entry marked `owner`) said yes to at least `after` times in the
  * last ALWAYS_WINDOW_MS, asked by the profile's default level (no rule of its own), with at most
- * MAX_NO_SHARE no, which are offerable and which the levels would not pass already. `offered`: an offer
- * was ever made (the log's whole length), so none is made twice. From the decision log, so a restart
+ * MAX_NO_SHARE no, which are offerable and which the levels would not pass already. `offered`: the kinds
+ * offered before (OfferedFile, which outlives the log's cuts), so none is offered twice. From the decision log, so a restart
  * keeps the count.
  */
-export function alwaysCandidates(profile: string, entries: DecisionEntry[], after: number, policy: PermissionPolicy, cwd: string, now = Date.now()): AlwaysCandidate[] {
+export function alwaysCandidates(profile: string, entries: DecisionEntry[], after: number, policy: PermissionPolicy, cwd: string, now = Date.now(), offered: Set<string> = new Set()): AlwaysCandidate[] {
   if (after <= 0) return [];
   const by = new Map<string, { yes: number; no: number; offered: boolean }>();
   for (const e of entries) {
     if (!e.kind || !offerableRule(e.kind)) continue;
-    const c = by.get(e.kind) ?? { yes: 0, no: 0, offered: false };
+    const c = by.get(e.kind) ?? { yes: 0, no: 0, offered: offered.has(e.kind) };
     by.set(e.kind, c);
     if (e.decision === 'offered') { c.offered = true; continue; }
     if (!e.plain || !e.owner || now - Date.parse(e.at) > ALWAYS_WINDOW_MS) continue;

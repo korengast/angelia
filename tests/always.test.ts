@@ -50,11 +50,11 @@ test('candidates: enough yeses by the owner, almost no no, asked by the default,
   assert.equal(alwaysCandidates('a', [...yes(k, 30), { at: '', key: 'k', decision: 'offered', kind: k }], 30, ask, '/')[0].offered, true);
 });
 
-/** Profile `a` (ask all) on a DM and a group; the brain asks once per turn for a fetch of example.com. */
+/** Profile `a` (ask all) on the owner's DM (chat 1, whose user is an owner), another person's DM (chat 2) and a group; the brain asks once per turn for a fetch of example.com. */
 function rig(always: unknown = []) {
   const cfg = Config.parse({
     profiles: { a: { cwd: here, permissions: 'ask' } },
-    routes: [{ platform: 'telegram', chat: 1, profile: 'a', owners: ['u1'] }, { platform: 'telegram', chat: -100, profile: 'a', owners: ['u1'] }, { platform: 'telegram', chat: 2, profile: 'a' }],
+    routes: [{ platform: 'telegram', chat: 1, profile: 'a', owners: ['u1', '1'] }, { platform: 'telegram', chat: -100, profile: 'a', owners: ['u1'] }, { platform: 'telegram', chat: 2, profile: 'a' }],
     defaults: { max_out_per_min: 1000, always_offer_after: 3 },
   });
   const sent: { chat: string; text: string }[] = [], logs: string[] = [];
@@ -231,4 +231,25 @@ test('addApproveRule: only offerable rules; the check after the edit wants the o
   assert.ok(!samePolicy({ ...p, refuse: [] }, p), 'a refuse rule lost');
   assert.ok(!samePolicy({ ...p, approve: ['WebSearch', 'Bash'] }, p), 'more approved');
   assert.ok(!samePolicy({ ...p, default: 'approve' }, p));
+});
+
+test('the offers made are kept in a file of their own: a cut decision log never brings one back', async () => {
+  const { OfferedFile } = await import('../src/core/session/decisions.js');
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-offered-'));
+  new OfferedFile(dir).add('a', 'WebSearch');
+  const set = new OfferedFile(dir).of('a');
+  assert.deepEqual([...set], ['WebSearch']);
+  assert.equal(statSync(join(dir, 'kept', 'always-offered.json')).mode & 0o777, 0o600);
+  assert.equal(alwaysCandidates('a', yes('WebSearch', 30), 30, ask, '/', Date.now(), set)[0].offered, true);
+});
+
+test('yeses from the desk app in someone else\'s private chat earn no offer there', async (t) => {
+  const r = rig(); t.after(() => r.o.shutdown());
+  for (let k = 0; k < 4; k++) {
+    const p = r.o.handle(msg('2', 'read the page'));
+    await new Promise((res) => setTimeout(res, 60));
+    assert.ok(r.o.answerPermission('telegram:2', `abcdef${String(r.n()).padStart(2, '0')}`, true));
+    await p;
+  }
+  assert.ok(!r.sent.some((s) => s.text.includes('/always')), r.sent.map((s) => s.text).join(' | '));
 });
