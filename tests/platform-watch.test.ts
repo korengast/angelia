@@ -292,3 +292,32 @@ test('an outage that starts while the last one\'s answers are still going out do
   await w.tick();
   assert.equal(told.at(-1), 'WhatsApp is back after 1 h. 3 kept answers sent.');
 });
+
+test('the rounds back off on what a round may try, not on all that is kept: a chat refused for good does not slow the others', async () => {
+  let now = 0, due = 0;
+  const rounds: number[] = [];
+  const w = new PlatformWatch({
+    connected: () => ({ whatsapp: true, telegram: true }),
+    flush: async () => { rounds.push(now); due = 0; return 0; },
+    owed: (p) => (p === 'whatsapp' ? 1 : 0), // one answer of a refused chat, kept for its 24 h
+    due: (p) => (p === 'whatsapp' ? due : 0),
+    sentCount: () => 0, ownerChat: () => undefined, tell: async () => {}, alertAfterMs: 10 * MIN, now: () => now,
+  });
+  await w.tick(); // the first look: a fresh round tries every chat
+  assert.deepEqual(rounds, [0]);
+  for (now = 15_000; now < 2 * 3600_000; now += 15_000) await w.tick();
+  assert.equal(rounds.length, 1, 'nothing due: no rounds');
+  due = 1; // another chat's answer is due
+  now += 15_000; await w.tick();
+  assert.equal(rounds.length, 2, 'at once, with no wait built up');
+});
+
+test('a down line that fails with 428 is tried again, not given up', async () => {
+  let calls = 0;
+  const f = fakeWatch({ tell: async () => { calls++; if (calls === 1) throw Object.assign(new Error('Connection Closed'), { output: { statusCode: 428 } }); } });
+  f.up.whatsapp = false;
+  await f.w.tick();
+  f.at(11 * MIN); await f.w.tick();
+  f.at(12 * MIN); await f.w.tick();
+  assert.equal(calls, 2);
+});

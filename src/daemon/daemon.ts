@@ -331,7 +331,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   // owner hears over another platform when one stays down (platform-watch.ts).
   const watch = new PlatformWatch({
     connected: () => ({ ...(telegram ? { telegram: telegram.state === 'polling' } : {}), ...(waAdapter ? { whatsapp: waAdapter.connected } : {}) }),
-    flush: (p, up) => orch.flushOwedOn(p, { up }), owed: (p) => orch.owedCount(p), due: (p) => orch.owedDue(p), sentCount: (p) => orch.lateSentCount(p),
+    flush: (p, up, fresh) => orch.flushOwedOn(p, { up, fresh }), owed: (p) => orch.owedCount(p), due: (p) => orch.owedDue(p), sentCount: (p) => orch.lateSentCount(p),
     ownerChat: (p) => orch.ownerChat(p), tell: (key, text) => orch.notify(key, text),
     alertAfterMs: cfg.defaults.platform_down_alert_minutes * 60_000, statePath: join(STATE_DIR, KEPT_DIR, 'platforms.json'), log: logLine,
   });

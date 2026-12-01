@@ -32,7 +32,7 @@ export interface PlatformWatchOptions {
   connected: () => Partial<Record<Platform, boolean>>;
   /** Send the kept answers of the platform a round may try now; how many went (Orchestrator.flushOwedOn).
    *  `up` says whether the platform is still connected, so a round stops when it drops again. */
-  flush: (p: Platform, up: () => boolean) => Promise<number>;
+  flush: (p: Platform, up: () => boolean, fresh: boolean) => Promise<number>;
   /** Kept answers waiting for the platform (Orchestrator.owedCount): the down line says how many. */
   owed: (p: Platform) => number;
   /** Chats whose kept answers a round may try now (Orchestrator.owedDue). Default: owed. */
@@ -150,7 +150,7 @@ export class PlatformWatch {
       this.save();
       this.log(`${p}: connected again after ${spanText(now - out.since)}, ${this.o.owed(p)} kept answer(s) to send`);
     }
-    await this.flush(p, st);
+    await this.flush(p, st, true);
     if (!out) return;
     // A down line still on its way: its result decides whether a back line goes.
     await out.alerting;
@@ -161,17 +161,22 @@ export class PlatformWatch {
       (e) => this.log(`${p}: back line failed key=${out.toldIn} ${(e as Error).message}`));
   }
 
-  /** A round of kept answers. Answers a round may still try left after it, with the platform up: the
-   *  next round waits, the wait doubling up to RETRY_MAX_MS; a round that leaves none resets it. */
-  private flush(p: Platform, st: State): Promise<void> {
+  /** A round of kept answers (`fresh`: the platform just connected). Answers a round may still try left
+   *  after it, with the platform up: the next round waits, the wait doubling up to RETRY_MAX_MS; a round
+   *  that leaves none resets it. */
+  private flush(p: Platform, st: State, fresh = false): Promise<void> {
     if (st.flushing) return st.flushing;
-    if (!(this.o.due ?? this.o.owed)(p)) return Promise.resolve();
+    const due = this.o.due ?? this.o.owed;
+    // A new connection tries every chat again, so it goes on owed, not on what the last round left due.
+    if (!(fresh ? this.o.owed : due)(p)) return Promise.resolve();
     const up = () => !!this.o.connected()[p];
-    st.flushing = this.o.flush(p, up)
+    st.flushing = this.o.flush(p, up, fresh)
       .then((n) => { if (n) this.log(`${p}: sent ${n} kept answer(s)`); }, (e) => this.log(`${p}: kept answers failed ${(e as Error).message}`))
       .finally(() => {
         st.flushing = undefined;
-        if (this.o.owed(p) && st.up) {
+        // On what a round may still try, not on all that is kept: a chat refused for good waits for
+        // its next message, and must not keep the rounds of the others backing off for a day.
+        if (due(p) && st.up) {
           st.flushWaitMs = Math.min(Math.max((st.flushWaitMs ?? 0) * 2, RETRY_MS), RETRY_MAX_MS);
           st.flushAt = this.now() + st.flushWaitMs;
         } else { st.flushAt = undefined; st.flushWaitMs = undefined; }
