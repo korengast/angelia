@@ -32,7 +32,11 @@ shared transcript.
    held: a row nobody typed that starts or joins the turn (a scheduled prompt, a task's end that is not
    the chat's work, a teammate's or another session's message, a cut) marks it for good, and no later
    row of the chat's in the same turn clears that. Only a turn that starts with the chat's own prompt
-   row, read by Angelia, is proven. Before such a row is read, a Stop marker not keyed as the chat's is
+   row, read by Angelia, is proven, and its Stop marker must say so too (`opened_by: prompt`): a woken
+   turn the chat's message was queued into is not the chat's. A queued row that Claude Code marks as a
+   task's end (`commandMode`) with no origin, and a system row of a kind not known here that carries an
+   origin, are rows nobody typed. The row that ends a turn (`turn_duration`) closes it whatever the
+   model's last row was. Before such a row is read, a Stop marker not keyed as the chat's is
    the end of a turn that began before Angelia's Enter: it is dropped, and the turn waits for its own.
    A background task or teammate started at a row where the turn is not proven is not the chat's work.
    Inside the turn, the end of the chat's own task and a message of the chat's own open teammate keep
@@ -56,7 +60,8 @@ shared transcript.
    (no text) from the reader between turns, whatever ties it. The agent posts its own result with
    `angelia send "$ANGELIA_SESSION_KEY" "<result>"`, but only when a chat message started that work:
    one whose first line is Angelia's envelope (`[whatsapp group …]`, `[telegram dm …]`). Work a prompt
-   with no envelope started (typed in the Claude app or the pane), a desk-app turn, or a scheduled
+   with no envelope started (typed in the Claude app or the pane), a desk-app turn (whose first line
+   starts `[desk app · the owner (local) · session of …]`, never the chat envelope's shape), or a scheduled
    prompt the owner made is the owner's, and is never posted to the chat; when unsure, the agent does
    not post. Every tmux pane launches with that rule after the self prompt (`TUI_WOKEN_NOTE`,
    src/brain/tui.ts), and `angelia guide routing` says it too.
@@ -68,8 +73,10 @@ shared transcript.
    "Background work ended; the agent's answer is in the session (the Claude app), not posted here."
    At most once in 30 minutes per chat, counted from a line that went out; `woken_line: false` on the
    profile turns it off. While a turn of the chat's starts or runs, the line waits for that turn's end;
-   when that turn answered, the line is dropped (the answer came after the woken turn, in the same
-   session), and it goes only when that turn gave no answer and the agent posted nothing.
+   it is dropped when the woken turn began before that turn's Enter (that turn read it and answered),
+   and goes otherwise unless the agent posted meanwhile. A woken turn's marker that ends a chat turn
+   after it closed is judged like any other between turns, never just deleted. What a late or follower
+   turn started becomes the chat's work only once that turn is proven (its prompts and what joined it).
    A late answer of a turn the chat was told gave no answer is dropped once a newer message of the chat
    is queued or running. The late and follower answers hold to every prompt the hook lists. The pane belongs to one chat (its
    `ANGELIA_SESSION_KEY` is pinned at launch), so the line goes to that chat; a turn not tied to the
