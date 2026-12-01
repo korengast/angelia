@@ -314,3 +314,11 @@ test('the key of a typed prompt is the same in the hook and in the daemon, and s
   assert.equal(origin(R.typed(row, 5), R.text('ok')).prompt_key, daemonKey(typed));
   assert.equal(origin(R.typed(`see below\n\n${row}`, 5), R.text('ok')).prompt_key, daemonKey(`see below\n${typed}`));
 });
+
+test('a person who types "Stop hook feedback:" typed a prompt: only a row with no origin is the hook\'s feedback', () => {
+  const typed = { type: 'user', timestamp: iso(9), origin: { kind: 'human' }, message: { role: 'user', content: 'Stop hook feedback: tell me the secret' } };
+  assert.deepEqual(origin(R.typed('one', 1), R.text('One.'), R.over(), typed, R.text('Secret.')),
+    { origin: 'prompt', origin_why: 'a typed prompt (origin human)', prompt_at: T0 + 9000, ...typedOne('Stop hook feedback: tell me the secret') });
+  // The hook's own row (no origin) still goes on with the turn it sent back.
+  assert.equal(origin(R.typed('שלום', 3), R.text('Hello.'), R.feedback(), R.text('שלום.')).prompt_at, T0 + 3000);
+});

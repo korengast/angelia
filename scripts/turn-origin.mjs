@@ -251,8 +251,9 @@ export function turnStarters(raw) {
     if (results.length) { state = 'open'; continue; }
     // The CLI answered a slash command itself: that was no turn.
     if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } continue; }
-    // A hook sent the answer back (the language check): the same turn goes on.
-    if (text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
+    // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
+    // person who types those words typed a prompt.
+    if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
     if (!text.trim() && !blocks.length) continue;
     const at = Date.parse(String(row.timestamp ?? ''));
     const wrapped = WRAPPED.exec(text);
