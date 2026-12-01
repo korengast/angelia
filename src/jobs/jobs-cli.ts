@@ -13,7 +13,7 @@ import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
 import {
   buildJobPlist, installedJobs, jobChat, jobLabel, jobPin, jobLoaded, jobPlistPath, loadJob, logJob,
-  atDate, jobSandboxed, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  atDate, jobFailing, jobSandboxed, lockJob, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, setJobFailing, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
 import { lastRuns } from './jobs-view.js';
@@ -98,6 +98,9 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
   return out;
 }
 
+/** An ISO time as the owner reads it: local, to the minute. */
+const localTime = (iso: string): string => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('sv-SE').slice(0, 16); };
+
 /** How long a one-time timer waits for a daemon that is down, and how often it tries. */
 const DOWN_WAIT_MS = 2 * 60_000, DOWN_TRY_MS = 5000;
 
@@ -133,29 +136,57 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   };
   let late = 0;
   try { if (once) late = (d.now ?? new Date()).getTime() - atDate(once).getTime(); } catch { /* not a date: the run below says what is wrong */ }
+  // One run of a job at a time: a timer that fires while the last run still works (a slow command, a
+  // run by hand) skips, and says so in the log only.
+  const label = jobLabel(profile, job);
+  const lock = lockJob(d.stateDir, label, (def?.timeout_seconds ?? 600) * 1000 + DOWN_WAIT_MS);
+  if ('heldBy' in lock) {
+    const said = `skipped: the last run still runs${lock.heldBy ? ` (pid ${lock.heldBy})` : ''}`;
+    log(said);
+    d.print?.(said);
+    return said;
+  }
+  // A failure is said once: while the job fails again and again, the chat hears nothing more until a
+  // run works, which is said in one line. A one-time job has no next run, so it keeps no such mark.
+  const failing = once ? undefined : jobFailing(d.stateDir, label);
+  const source = `job ${job}`;
   let line: string;
   try {
     // The timer's own date first, before the file is checked: a year-early fire stays quiet and
     // keeps its timer even when the file changed since.
     if (late < -AT_EARLY_MS) throw new JobEarly(`job ${profile}/${job} is due at ${once}, not before`);
     if (late > AT_GRACE_MS) throw new JobMissed(`job ${profile}/${job} was due at ${once}; its timer fired more than ${AT_GRACE_MS / 3600_000} h after that, so it does not run`);
-    line = await runJob(cfg, profile, job, deliver, { hash, secrets: d.secrets, stateDir: d.stateDir, chatToken: d.chatToken, now: d.now });
+    line = await runJob(cfg, profile, job, deliver, { hash, secrets: d.secrets, stateDir: d.stateDir, chatToken: d.chatToken, now: d.now, quietFailure: !!failing });
   } catch (e) {
+    lock.release();
     const msg = (e as Error).message;
     // A year-early fire is launchd's, not news: logged, and the timer kept for the real date.
     if (hash && e instanceof JobEarly) { log(`early: ${msg}`); d.print?.(`early: ${msg}`); return `early: ${msg}`; }
-    log(`${e instanceof JobMissed ? 'missed' : 'error'}: ${msg}`);
+    log(`${e instanceof JobMissed ? 'missed' : 'error'}: ${msg}${hash && failing ? ` (not said in the chat: failing since ${failing})` : ''}`);
     // A timer has nobody watching its output: say it in the chat, when there is one to say it to.
-    if (hash) {
+    if (hash && !failing) {
       // As the chat, never the owner: the message can echo text the job printed (a daemon error
       // quoting a MEDIA: path), and the owner's token would attach it past the profile's rules.
       const text = e instanceof JobMissed
         ? `Scheduled job ${job} missed its time, ${once ?? def?.at}: the Mac was asleep, off or logged out then, so it does not run.`
         : `Scheduled job ${job} did not run: ${msg}`;
-      try { const to = chat(); if (to) await deliver('send', to, text, true, `job ${job}`); } catch { /* the log line is all we can do */ }
+      try {
+        const to = chat();
+        if (to) { await deliver('send', to, text, true, source); if (!once) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString()); }
+      } catch { /* the log line is all we can do; the next failure tries to say it again */ }
     }
     done();
     throw e;
+  }
+  lock.release();
+  if (line.startsWith('failed ')) {
+    // runJob said it in the chat, unless it was failing already.
+    if (failing) line = `${line} (not said in the chat: failing since ${failing})`;
+    else if (!once) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString());
+  } else if (failing) {
+    setJobFailing(d.stateDir, label, undefined);
+    try { const to = chat(); if (to) await deliver('send', to, `Scheduled job ${job} works again (it had failed since ${localTime(failing)}).`, true, source); }
+    catch { /* the job's own output went; this line is only a courtesy */ }
   }
   log(line);
   // Before the unload, which may end this process: the list says done from this, after the log moves on.

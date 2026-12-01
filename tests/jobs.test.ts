@@ -271,3 +271,10 @@ test('an at: time that a clock change skips is refused, naming the zone used', (
     if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
   }
 });
+
+test('a failed command is not said again while its job is failing (quietFailure)', async () => {
+  const { cfg } = rig('jobs:\n  bad: {every: 1h, run: "echo nope >&2; exit 3"}\n', { shell: true });
+  const r = recorder();
+  assert.equal(await runJob(cfg, 'p', 'bad', r.deliver, { quietFailure: true }), 'failed exit 3');
+  assert.deepEqual(r.calls, []);
+});

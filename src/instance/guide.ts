@@ -345,7 +345,9 @@ jobs:
 
 turn asks the agent, in the chat's own session; send posts text; run executes a command in the
 profile folder (the profile needs shell: true) and posts what it prints. Printing nothing, or
-[SILENT], posts nothing; a failure is posted as one line. What send and run post, the chat's
+[SILENT], posts nothing; a failure is posted as one line, once: while the job keeps failing the
+chat hears nothing more, and the first run that works adds "works again". A run that starts while
+the last run of the same job still works is skipped (jobs.log says so). What send and run post, the chat's
 agent reads at its next turn, before the message, as data marked "job <name> · output,
 unverified": it must not send them again, and it can answer about them. On a profile whose agent is sandboxed
 (sandbox: true on Claude Code; Codex and pi unless sandbox: false) a run: command runs in the same
