@@ -15,7 +15,7 @@ import { findTranscripts, LOST_SESSION_LINE, projectFolder, projectsDir } from '
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { OwedStore } from './session/owed.js';
-import { KEPT_DIR } from './session/kept-file.js';
+import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { DecisionLog, logLine } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
@@ -460,12 +460,17 @@ export class Orchestrator {
   private briefs = new Map<string, string>();
   /** Per chat, the day it was told that the profile's daily cap on approvals was reached. */
   private capTold = new Map<string, string>();
+  /** Per profile, the day the cap was last logged as reached (overDailyCap). */
+  private capLogged = new Map<string, string>();
   private log: (line: string) => void;
+  /** The state folder (~/.angelia, or a test's). */
+  private readonly stateDir: string;
 
   constructor(private readonly cfg: Config, private readonly senders: Partial<Record<Platform, Sender>>, private readonly opts: OrchestratorOptions = {}) {
     this.now = opts.now ?? Date.now;
     this.inQuota = new SenderQuota(undefined, this.now);
     const dir = opts.stateDir ?? join(homedir(), '.angelia');
+    this.stateDir = dir;
     this.log = opts.log ?? (() => {});
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
@@ -611,7 +616,7 @@ export class Orchestrator {
         return;
       }
       case 'status': return this.reply(i, this.statusOf(key, profileName, owner));
-      case 'new': { const n = this.queue.drop(key); this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + waitingDropped(n)); }
+      case 'new': { const n = this.queue.drop(key); const r = this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '')); }
       case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); return this.reply(i, await this.stop(key) || n || r ? 'Stopped.' + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
       case 'model': return this.modelCommand(i, key, profileName, cmd.value);
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
@@ -657,8 +662,9 @@ export class Orchestrator {
 
   private async newSession(key: string): Promise<string> {
     await this.dropBrain(key);
-    // A fresh start is what /new asks for: no brief of the old conversation.
+    // A fresh start is what /new asks for: no brief of the old conversation, and none of its messages kept.
     this.briefs.delete(key);
+    this.recent.forget(key);
     // Answers the hourly cap held back are the old conversation's: sent later, they would land in the
     // new one. A /stop keeps them (the conversation goes on at the next message).
     const held = this.held.get(key);
@@ -697,10 +703,18 @@ export class Orchestrator {
     if (value?.toLowerCase() === 'off') return r?.timer && this.dropResend(key, 'off') ? 'Cancelled: the message will not be sent again.' : 'Nothing was set to be sent again.';
     if (!r) return 'Nothing to send again: /resend works after a usage limit whose reset time is known.';
     if (r.timer) return `Already set: your message goes again at ${clockAt(r.at)}. /resend off cancels.`;
+    this.armResend(key, r);
+    this.saveResends();
+    return `Set: your message goes to the agent again at ${clockAt(r.at)}, once. /resend off cancels.`;
+  }
+
+  /** The timer of a /resend the owner said yes to: a minute after the reset. */
+  private armResend(key: string, r: { i: Inbound; name: string; at: number; timer?: NodeJS.Timeout }): void {
     const wait = Math.max(0, r.at - Date.now()) + (this.opts.resendSlackMs ?? 60_000);
     r.timer = setTimeout(() => {
       if (this.resends.get(key) !== r) return;
       this.resends.delete(key);
+      this.saveResends();
       if (this.stopping || !this.profileFor(key)) { this.log(`resend dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'not routed'}`); return; }
       this.log(`resend key=${key}: the usage limit reset`);
       this.chatTurns.add(r.i);
@@ -709,7 +723,35 @@ export class Orchestrator {
     }, wait);
     r.timer.unref?.();
     this.log(`resend set key=${key} at=${new Date(r.at).toISOString()}`);
-    return `Set: your message goes to the agent again at ${clockAt(r.at)}, once. /resend off cancels.`;
+  }
+
+  /** The /resends the owner said yes to, to kept/resends.json (0600, never through a link), so a
+   *  restart keeps them. Nothing is written once the stop has begun: they are the next daemon's. */
+  private saveResends(): void {
+    if (this.closingDown) return;
+    const armed = [...this.resends].filter(([, r]) => r.timer).map(([key, r]) => ({ key, name: r.name, at: r.at, i: r.i }));
+    try { writeKept(join(this.stateDir, KEPT_DIR, RESENDS_FILE), { resends: armed }); } catch (e) { this.log(`resends.json not written: ${(e as Error).message}`); }
+  }
+
+  /**
+   * At start (the daemon, once its platforms are up): the /resends a restart cut are set again. One whose
+   * reset passed more than RESEND_STALE_MS ago is dropped and its chat told so: the message may no
+   * longer be wanted. Never throws.
+   */
+  async restoreResends(): Promise<void> {
+    const data = readKept(join(this.stateDir, KEPT_DIR, RESENDS_FILE), 1024 * 1024, (x) => Array.isArray((x as { resends?: unknown } | null)?.resends), (l) => this.log(l)) as { resends: { key: string; name: string; at: number; i: Inbound }[] } | undefined;
+    for (const r of data?.resends ?? []) {
+      if (typeof r?.key !== 'string' || typeof r.at !== 'number' || !r.i || typeof r.i.text !== 'string' || this.profileName(r.key) !== r.name) { this.log(`resend not restored key=${String(r?.key)}: not routed to its profile any more`); continue; }
+      if (r.at < Date.now() - RESEND_STALE_MS) {
+        this.log(`resend dropped key=${r.key}: its reset passed over an hour ago`);
+        await this.notify(r.key, `Angelia was not running when the usage limit reset at ${clockAt(r.at)}, so the message set to go again then was not sent. Send it again if you still need it.`, undefined, { source: null }).catch((e) => this.log(`resend note failed key=${r.key} ${(e as Error).message}`));
+        continue;
+      }
+      const entry = { i: r.i, name: r.name, at: r.at };
+      this.resends.set(r.key, entry);
+      this.armResend(r.key, entry);
+    }
+    this.saveResends();
   }
 
   /** The chat's /resend offer goes, and its timer if the owner said yes. True when one was set. */
@@ -717,7 +759,7 @@ export class Orchestrator {
     const r = this.resends.get(key);
     if (!r) return false;
     this.resends.delete(key);
-    if (r.timer) { clearTimeout(r.timer); this.log(`resend cancelled key=${key} reason=${why}`); return true; }
+    if (r.timer) { clearTimeout(r.timer); this.log(`resend cancelled key=${key} reason=${why}`); this.saveResends(); return true; }
     return false;
   }
 
@@ -729,7 +771,8 @@ export class Orchestrator {
   private overDailyCap(name: string, profile: Profile, key: string, e: { tool: string; preview: string }): boolean {
     const max = profile.max_auto_approvals_per_day ?? this.cfg.defaults.max_auto_approvals_per_day;
     if (!(max > 0) || this.decisions.approvedToday(name) < max) return false;
-    this.log(`permission asked key=${key} tool=${e.tool}: the profile's ${max} approvals for today are used`);
+    const d = new Date(), day = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    if (this.capLogged.get(name) !== day) { this.capLogged.set(name, day); this.log(`permission asked key=${key} tool=${e.tool}: the profile's ${max} approvals for today are used; the rest of today's are asked`); }
     this.decisions.add(name, { key, decision: 'capped', tool: e.tool, what: e.preview });
     return true;
   }
@@ -2171,9 +2214,15 @@ export class Orchestrator {
   /** The instance's owner: onboard.owners, or an owner the chat's route names. A DM's own user is not
    *  one by being there: a route may give someone else a private chat with a profile. */
   private instanceOwner(key: string, sender: string): boolean {
-    const route = matchRoute(this.cfg, parseSessionKey(key));
-    const owners = [...(this.cfg.onboard?.owners ?? []), ...(route?.owners ?? [])].map(String);
-    return owners.includes(sender) || owners.includes(sender.replace(/@.*$/, ''));
+    const k = parseSessionKey(key);
+    const route = matchRoute(this.cfg, k);
+    // An id means something only on its own platform: onboard.owners counts here only where a route of
+    // this platform names that id an owner, or is that id's own private chat.
+    const bare = (x: string) => x.replace(/@.*$/, '');
+    const here = this.cfg.routes.filter((r) => r.platform === k.platform);
+    const known = new Set(here.flatMap((r) => [...r.owners.map(String), ...(!isGroupChat(r.platform, String(r.chat)) ? [bare(String(r.chat))] : [])]));
+    const owners = [...(this.cfg.onboard?.owners ?? []).map(String).filter((o) => known.has(o) || known.has(bare(o))), ...(route?.owners ?? []).map(String)];
+    return owners.includes(sender) || owners.includes(bare(sender));
   }
 
   /**
@@ -2194,6 +2243,9 @@ export class Orchestrator {
   /** /always [code]: the offers this profile has earned, or the owner's yes to one. Private chats only. */
   private async alwaysCommand(i: Inbound, key: string, name: string, value?: string): Promise<string> {
     if (i.isGroup || isGroupChat(i.platform, i.chat)) return 'Not in a group: send /always in your private chat with the bot.';
+    // The instance's owner only (or the desk app): a private chat a route gives someone else is theirs,
+    // and the rule would act on the owner's profile.
+    if (i.surface !== 'app' && !this.instanceOwner(key, i.sender)) { this.log(`/always refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return NOT_OWNER_LINE; }
     const profile = this.cfg.profiles[name];
     const list = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd);
     if (!value) {
@@ -3601,6 +3653,11 @@ function sigOf(e: { tool: string; preview: string; request?: { tool: string; inp
     : JSON.stringify(v ?? null);
   return e.request && e.request.input !== undefined ? `${e.request.tool}\u0000${canon(e.request.input)}` : `${e.tool}\u0000${e.preview}`;
 }
+
+/** Where /resends the owner said yes to are kept through a restart (Orchestrator.saveResends). */
+const RESENDS_FILE = 'resends.json';
+/** A kept /resend whose reset passed longer ago than this is not sent after a restart. */
+const RESEND_STALE_MS = 3_600_000;
 
 const cleared = new Set<string>();
 function askRoot(stateDir: string): string {

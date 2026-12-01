@@ -63,6 +63,13 @@ export class RecentLog {
 
   of(key: string): RecentItem[] { return this.data.chats[key] ?? []; }
 
+  /** /new: the chat's messages go, so no later brief carries the old conversation. Never throws. */
+  forget(key: string): void {
+    if (!this.data.chats[key]) return;
+    delete this.data.chats[key];
+    try { writeKept(this.path, this.data); } catch (e) { this.log(`recent.json not written: ${(e as Error).message}`); }
+  }
+
   /** Every chat that has messages kept. */
   keys(): string[] { return Object.keys(this.data.chats); }
 }

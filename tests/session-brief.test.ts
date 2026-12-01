@@ -102,3 +102,14 @@ test('a brief set for the next turn is built when that turn runs: messages kept 
   await r.o.handle(dm('next'));
   assert.match(r.sent.at(-1)!, /because the profile moved \(\/backend\)\.[\s\S]*> first[\s\S]*> said after the switch\n\[End of the earlier messages\.\]/);
 });
+
+test('/new drops the chat\'s kept messages; /resume keeps them', async (t) => {
+  const state = mkdtempSync(join(tmpdir(), 'angelia-brief-')), projects = mkdtempSync(join(tmpdir(), 'angelia-projects-'));
+  const r = rig(state, projects); t.after(() => r.o.shutdown());
+  await r.o.handle(dm('remember this'));
+  assert.equal(new RecentLog(state).of('telegram:1').length, 2);
+  await r.o.handle(dm('/resume 1'));
+  assert.equal(new RecentLog(state).of('telegram:1').length, 2, '/resume keeps them');
+  await r.o.handle(dm('/new'));
+  assert.deepEqual(new RecentLog(state).of('telegram:1'), []);
+});

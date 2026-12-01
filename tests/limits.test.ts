@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +68,7 @@ test('usage: Claude Code rate_limit_event and Codex rateLimits', () => {
   const c = codexUsage({ rateLimits: { primary: { usedPercent: 41, windowDurationMins: 300, resetsAt: Math.floor(NOW / 1000) + 600 }, secondary: { usedPercent: 12, windowDurationMins: 10080 } } }, NOW)!;
   assert.deepEqual(c.windows, [{ name: '5-hour', usedPct: 41, resetsAt: NOW + 600_000 }, { name: '7-day', usedPct: 12 }]);
   assert.equal(codexUsage({}, NOW), undefined);
+  assert.equal(codexUsage({ rateLimits: { primary: { usedPercent: 0.6, windowDurationMins: 300 } } }, NOW)!.windows[0].usedPct, 1, 'Codex gives a percent: 0.6 is under one percent, not 60');
   assert.equal(rejectedReset({ at: NOW, windows: [{ name: '5-hour', status: 'rejected', resetsAt: NOW + 5000 }] }, NOW), NOW + 5000);
 });
 
@@ -213,4 +214,40 @@ test('plan usage and a set /resend show in /status for owners only', async (t) =
   assert.match(sent.at(-1)!, /Plan usage/);
   await o.handle(g('other', '/status'));
   assert.doesNotMatch(sent.at(-1)!, /Plan usage/);
+});
+
+test('a set /resend is kept through a restart and set again; one whose reset passed over an hour ago is dropped and the chat told', async (t) => {
+  const r = scripted([{ text: 'Usage limit reached. Try again in 2 hours.', isError: true }]); t.after(() => r.o.shutdown());
+  const state = (r.o as unknown as { stateDir: string }).stateDir;
+  await r.o.handle(dm('write the report'));
+  await r.o.handle(dm('/resend'));
+  const file = join(state, 'kept', 'resends.json');
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const kept = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(kept.resends.length, 1);
+  assert.equal(kept.resends[0].i.text, 'write the report');
+  await r.o.beforeStop();
+  await r.o.shutdown();
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).resends.length, 1, 'the stop keeps it for the next daemon');
+
+  const next = rig(); t.after(() => next.o.shutdown());
+  const again = new Orchestrator(Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } }), { telegram: { send: async (_c: string, text: string) => { next.sent.push(text); } } }, { stateDir: state, bins: { 'claude-code': FAKE } });
+  t.after(() => again.shutdown());
+  await again.restoreResends();
+  const set = (again as unknown as { resends: Map<string, { timer?: unknown; i: Inbound }> }).resends.get('telegram:1');
+  assert.ok(set?.timer, 'set again');
+  assert.equal(set!.i.text, 'write the report');
+  await again.handle(dm('/status'));
+  assert.match(next.sent.at(-1)!, /Your message goes again at/);
+  await again.handle(dm('/new'));
+  assert.match(next.sent.at(-1)!, /^New session [0-9a-f]{8} started\. The message set to go again at the limit's reset will not\.$/);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).resends, []);
+
+  writeFileSync(file, JSON.stringify({ resends: [{ key: 'telegram:1', name: 'a', at: Date.now() - 2 * 3_600_000, i: dm('old one') }] }));
+  const late = new Orchestrator(Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } }), { telegram: { send: async (_c: string, text: string) => { next.sent.push(text); } } }, { stateDir: state, bins: { 'claude-code': FAKE } });
+  t.after(() => late.shutdown());
+  await late.restoreResends();
+  assert.match(next.sent.at(-1)!, /^Angelia was not running when the usage limit reset at .*, so the message set to go again then was not sent\. Send it again if you still need it\.$/);
+  assert.equal((late as unknown as { resends: Map<string, unknown> }).resends.size, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).resends, []);
 });
