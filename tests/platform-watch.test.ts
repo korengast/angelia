@@ -321,3 +321,23 @@ test('a down line that fails with 428 is tried again, not given up', async () =>
   f.at(12 * MIN); await f.w.tick();
   assert.equal(calls, 2);
 });
+
+test('a reconnect while a round runs gets one fresh round right after it', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const rounds: boolean[] = [];
+  const up: Partial<Record<Platform, boolean>> = { whatsapp: true, telegram: true };
+  let owed = 2;
+  const w = new PlatformWatch({
+    connected: () => ({ ...up }),
+    flush: async (_p, _up, fresh) => { rounds.push(fresh); if (rounds.length === 1) await gate; else owed = 0; return 0; },
+    owed: (p) => (p === 'whatsapp' ? owed : 0), due: () => 0,
+    sentCount: () => 0, ownerChat: () => undefined, tell: async () => {}, alertAfterMs: 10 * MIN, now: () => 0,
+  });
+  const first = w.tick(); // the first look: a fresh round, held in its retry ladder
+  up.whatsapp = false; await w.tick();
+  up.whatsapp = true; const again = w.tick(); // connected anew while that round runs
+  release();
+  await Promise.all([first, again]);
+  assert.deepEqual(rounds, [true, true]);
+});

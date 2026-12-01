@@ -71,6 +71,8 @@ interface State {
   outage?: Outage;
   /** A connect round running: one at a time. */
   flushing?: Promise<void>;
+  /** The platform connected anew while a round ran: a fresh round follows it. */
+  freshPending?: boolean;
   /** Answers were left after a round while the platform stayed up: the next round waits until then. */
   flushAt?: number;
   flushWaitMs?: number;
@@ -165,15 +167,24 @@ export class PlatformWatch {
    *  after it, with the platform up: the next round waits, the wait doubling up to RETRY_MAX_MS; a round
    *  that leaves none resets it. */
   private flush(p: Platform, st: State, fresh = false): Promise<void> {
-    if (st.flushing) return st.flushing;
+    // A reconnect while a round runs (its sends may sit in a retry ladder for minutes): that round may
+    // have skipped refused or waiting chats, so one fresh round more runs right after it.
+    if (st.flushing) { if (fresh) st.freshPending = true; return st.flushing; }
     const due = this.o.due ?? this.o.owed;
     // A new connection tries every chat again, so it goes on owed, not on what the last round left due.
     if (!(fresh ? this.o.owed : due)(p)) return Promise.resolve();
     const up = () => !!this.o.connected()[p];
-    st.flushing = this.o.flush(p, up, fresh)
-      .then((n) => { if (n) this.log(`${p}: sent ${n} kept answer(s)`); }, (e) => this.log(`${p}: kept answers failed ${(e as Error).message}`))
+    st.flushing = (async () => {
+      for (let f = fresh; ; f = true) {
+        try { const n = await this.o.flush(p, up, f); if (n) this.log(`${p}: sent ${n} kept answer(s)`); }
+        catch (e) { this.log(`${p}: kept answers failed ${(e as Error).message}`); }
+        if (!st.freshPending || !st.up || !this.o.owed(p)) return;
+        st.freshPending = false;
+      }
+    })()
       .finally(() => {
         st.flushing = undefined;
+        st.freshPending = false;
         // On what a round may still try, not on all that is kept: a chat refused for good waits for
         // its next message, and must not keep the rounds of the others backing off for a day.
         if (due(p) && st.up) {
