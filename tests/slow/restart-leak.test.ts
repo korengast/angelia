@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ROW, stubChat, until, wait } from './tui-stub.js';
+import { ROW, stubChat, until, wait } from '../tui-stub.js';
 
 // A turn adopted after a restart (restoreTurns) reaches the chat only when it is proven the chat's: the
 // last typed prompt row is the key of what Angelia typed, and so is the Stop marker's. A turn the owner
@@ -11,8 +11,8 @@ import { ROW, stubChat, until, wait } from './tui-stub.js';
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-restart-leak-'));
 process.env.ANGELIA_TMUX_SOCKET = `angelia-test-restart-leak-${process.pid}`;
 
-const { ADOPT_TURNS } = await import('../src/core/cut-turns.js');
-const { promptKey, ADOPT_HELD_LINE } = await import('../src/brain/tui.js');
+const { ADOPT_TURNS } = await import('../../src/core/cut-turns.js');
+const { promptKey, ADOPT_HELD_LINE } = await import('../../src/brain/tui.js');
 
 type P = any;
 const NO_ANSWER = /ended its turn without an answer/;
