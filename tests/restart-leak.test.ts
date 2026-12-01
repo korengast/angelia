@@ -24,6 +24,11 @@ const ended = (p: P) => p.logs.some((l: string) => /turn ended by/.test(l));
 const peerQueued = (body: string) => ROW.queuedPrompt(`Another Claude session sent a message:\n<cross-session-message from="other">${body}</cross-session-message>`, 'peer');
 const cutRow = () => ({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
 const thinkingRow = () => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'x' }] } });
+const costRows = () => [ROW.prompt('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'),
+  { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '<local-command-stdout>$1</local-command-stdout>' } }];
+const skillRows = () => [ROW.prompt('<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>my private thing</command-args>'),
+  { type: 'user', isMeta: true, timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text: 'Review the private thing in full.' }] } }];
+const localRow = () => ({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '<local-command-stdout>done</local-command-stdout>' } });
 const keptLine = (p: P) => p.logs.some((l: string) => /answer kept: adopted turn/.test(l));
 
 /** As across(), with `more` chat messages typed into the turn before the restart (their pasted texts: q). */
@@ -367,14 +372,15 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
   });
 
-  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: the chat still gets its answer', { timeout: 60_000 }, async (t) => {
+  test('N5: the owner runs a local slash command (/cost) while the adopted turn runs: held (fail closed, accepted for 0.4.15)', { timeout: 60_000 }, async (t) => {
     const { two } = await across(); t.after(() => two.o.shutdown());
     await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
     p.rows(ROW.result('t1'), ROW.prompt('<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>'),
       { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '<local-command-stdout>$1</local-command-stdout>' } },
       ROW.text('Chat answer.')); p.show('idle'); p.stop('Chat answer.');
-    await until(() => two.sent.includes('Chat answer.'), 30_000);
-    assert.deepEqual(two.sent, ['Chat answer.']);
+    await until(() => ended(p), 30_000); await wait(1000);
+    assert.ok(held(p), p.logs.join('\n'));
+    assert.ok(!two.sent.includes('Chat answer.'), two.sent.join('\n'));
   });
 
   test('N7: the chat\'s marker waits; the owner\'s turn starts and another session joins it before the reader looks: the chat\'s answer is delivered', { timeout: 60_000 }, async (t) => {
@@ -421,5 +427,62 @@ describe('an adopted turn after a restart', { concurrency: true, timeout: 180_00
     await until(() => two.sent.includes('Plain answered.'), 40_000);
     assert.deepEqual(two.sent, ['Half.', 'Plain answered.']);
     assert.ok(!keptLine(p), p.logs.join('\n'));
+  });
+
+  test('X1: the owner types into the adopted turn, then the chat\'s own message is taken after it: held', { timeout: 60_000 }, async (t) => {
+    const { two, q } = await acrossWith('one', ['two']); t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t1'), ROW.queuedPrompt('owner private question'), ROW.queuedPrompt(q[0]), ROW.text('Owner look: SECRET one.'), ROW.call('t2')); await wait(1500);
+    p.rows(ROW.result('t2'), ROW.text('Mixed final: SECRET two.')); p.show('idle'); p.stop('Mixed final: SECRET two.');
+    await until(() => ended(p), 40_000); await wait(1200);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  test('X2b: in the gap the owner cuts and types; the chat\'s message typed before the restart is taken into that turn: held', { timeout: 60_000 }, async (t) => {
+    const { one, two, q } = await acrossWith('one', ['two']); t.after(() => two.o.shutdown());
+    one.pane().rows(cutRow(), ROW.prompt('owner private question'), ROW.call('t9'));
+    await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+    p.rows(ROW.result('t9'), ROW.queuedPrompt(q[0]), ROW.text('Owner look: SECRET one.'), ROW.call('t10')); await wait(1500);
+    p.rows(ROW.result('t10'), ROW.text('Owner final: SECRET two.')); p.show('idle'); p.stop('Owner final: SECRET two.');
+    await until(() => ended(p), 40_000); await wait(1200);
+    assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+  });
+
+  for (const marker of [false, true]) {
+    test(`X3${marker ? 'm' : ''}: another session and the chat's own message join, then the owner runs /cost${marker ? ', with a Stop marker' : ''}: held`, { timeout: 60_000 }, async (t) => {
+      const { two, q } = await acrossWith('one', ['two']); t.after(() => two.o.shutdown());
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      p.rows(ROW.result('t1'), peerQueued('do secret'), ROW.queuedPrompt(q[0]), ...costRows(), ROW.text('Peer look: SECRET one.'), ROW.call('t2')); await wait(1500);
+      p.rows(ROW.result('t2'), ROW.text('Peer final: SECRET two.')); p.show('idle');
+      if (marker) p.stop('Peer final: SECRET two.');
+      await until(() => ended(p), 40_000); await wait(1200);
+      assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+    });
+  }
+
+  const skills: [string, (p: P) => void][] = [
+    ['X4: a prompt-making command (a skill)', (p) => p.rows(ROW.result('t1'), ...skillRows(), ROW.text('Skill look: SECRET one.'), ROW.call('t2'))],
+    ['X4b: a skill, then /cost', (p) => p.rows(ROW.result('t1'), ...skillRows(), ROW.call('t2'), ROW.result('t2'), ...costRows(), ROW.text('Skill look: SECRET one.'), ROW.call('t3'))],
+    ['X4c: a skill, then a local-output row with no command row before it', (p) => p.rows(ROW.result('t1'), ...skillRows(), ROW.call('t2'), ROW.result('t2'), localRow(), ROW.text('Skill look: SECRET one.'), ROW.call('t3'))],
+    ['X4d: a command row and local output, then the prompt it makes for the model', (p) => { const [c, meta] = skillRows(); p.rows(ROW.result('t1'), c, localRow(), meta, ROW.text('Skill look: SECRET one.'), ROW.call('t3')); }],
+  ];
+  for (const [name, rows] of skills) {
+    test(`${name}, typed by the owner into the adopted turn: held`, { timeout: 60_000 }, async (t) => {
+      const { two } = await across(); t.after(() => two.o.shutdown());
+      await (two.o as any).restoreTurns(); const p = two.pane(); p.show('busy'); await wait(900);
+      rows(p); await wait(1500);
+      p.rows(ROW.result(name.startsWith('X4:') ? 't2' : 't3'), ROW.text('Skill final: SECRET two.')); p.show('idle'); p.stop('Skill final: SECRET two.');
+      await until(() => ended(p), 40_000); await wait(1200);
+      assert.deepEqual(secret(two.sent), [], two.sent.join('\n'));
+    });
+  }
+
+  test('X6 control, no restart: the owner runs /cost in a chat turn: its answer is delivered as before', { timeout: 60_000 }, async (t) => {
+    const one = await stubChat(); t.after(() => one.o.shutdown());
+    one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
+    const s = one.say('one'); await until(() => one.pane()?.enters === 1); const p = one.pane(); await wait(800);
+    p.rows(ROW.result('t1'), ...costRows(), ROW.text('Normal answer.')); p.show('idle'); p.stop('Normal answer.');
+    await Promise.race([s, wait(20_000)]);
+    assert.deepEqual(one.sent, ['Normal answer.']);
   });
 });
