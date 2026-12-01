@@ -53,14 +53,21 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  permission requests are still held to it. `typedKeys`: every key, for a turn Claude Code ran for
  *  several messages, and the key of a slash command's row (TuiBrain.turnKeys). `typedForm`: the message
  *  typed, in promptForm (TuiBrain.turnForm), for the net of keptOnMiss. */
-/** `recoveries`: the stops this turn was carried through, this one included (MAX_RECOVERIES). */
-export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number }
+/** `recoveries`: the stops this turn was carried through close together (RECOVERY_WINDOW_MS), this
+ *  one included (MAX_RECOVERIES); `cutAt`: when this stop cut it. */
+export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number }
 
 /** The restarts one turn is taken back after. A turn cut by one more is ended, and its chat told
  *  (RECOVERY_CAP_LINE): a turn that restarts the daemon again and again may be the cause. */
 export const MAX_RECOVERIES = 3;
-export function recoveryCapLine(n: number): string {
-  return `Angelia restarted ${n} times while working on one message, so it stopped that work instead of taking it up again: the work itself may be what keeps restarting it. Send the message again if you still need it, or /new for a fresh session.`;
+/** A stop further than this from the one before starts the count again: restarts an hour apart (an
+ *  update, a /restart) are not a loop. */
+export const RECOVERY_WINDOW_MS = 30 * 60_000;
+/** `dropped`: the messages typed into that work, which end with it: named, so the chat knows which to send again. */
+export function recoveryCapLine(n: number, dropped: string[] = []): string {
+  const cut = (t: string) => { const c = Array.from(t.replace(/\s+/g, ' ').trim()); return c.length > 40 ? `${c.slice(0, 39).join('')}…` : c.join(''); };
+  const named = dropped.length ? ` It also drops ${dropped.length === 1 ? 'the message' : `${dropped.length} messages`} you sent into that work: ${dropped.slice(0, 3).map((t) => `"${cut(t)}"`).join(', ')}${dropped.length > 3 ? ` and ${dropped.length - 3} more` : ''}.` : '';
+  return `Angelia restarted ${n} times in a short time while working on one message, so it stopped that work instead of taking it up again: the work itself may be what keeps restarting it.${named} Send again what you still need, or /new for a fresh session.`;
 }
 
 /** The most a turns-to-adopt file may hold: the messages of a few chats, never more. A larger one is
@@ -121,5 +128,6 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
       typedKeys: Array.isArray(t.typedKeys) ? t.typedKeys.filter(isKey).slice(0, 50) : undefined,
       typedForm: typeof t.typedForm === 'string' && t.typedForm.length <= FORM_MAX ? t.typedForm : undefined,
       recoveries: Number.isInteger(t.recoveries) && t.recoveries! >= 1 ? Math.min(t.recoveries!, 1000) : undefined,
+      cutAt: typeof t.cutAt === 'number' && Number.isFinite(t.cutAt) ? t.cutAt : undefined,
     }));
 }

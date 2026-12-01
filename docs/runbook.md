@@ -325,9 +325,10 @@ folder instead of the cut list, and leaves the pane's last heartbeat (`tui/<pane
 to grow old. The new daemon logs `restart: turn adopted key=...`, reads the turn again, offers the
 requests that were waiting, and delivers the answer; a pane that is gone logs `restart: turn not
 adopted` and its chat gets the "send it again" line. One turn is taken back after at most 3 restarts
-(the file counts them, `recoveries`): cut by a fourth, its pane's turn is ended as `/stop` would, the log
-says `restart: turn not adopted ... (cut by 4 restarts ...)`, and the chat gets one line that the work
-itself may be what keeps restarting Angelia. Chat messages that waited behind the turn go with it
+close together (the file counts them, `recoveries`; a restart more than 30 minutes after the one before
+starts the count again): cut by a fourth, its pane's turn is ended as `/stop` would, the log says
+`restart: turn not adopted ... (cut by 4 restarts ...)`, and the chat gets one line that the work itself
+may be what keeps restarting Angelia, naming any messages typed into that work, which end with it. Chat messages that waited behind the turn go with it
 and run after it as turns of their own (nothing more is typed into an adopted turn), a message that comes
 in while the daemon stops too; one from the desk app does not. Other turns waiting behind it (`angelia
 turn`, a job's or another profile's turn, a /resume) are dropped, with one log line (`shutdown: ... not

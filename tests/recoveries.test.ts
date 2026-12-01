@@ -65,13 +65,26 @@ test(`a turn cut by more than ${MAX_RECOVERIES} restarts is ended, not taken bac
   const { o, sent, logs } = rig();
   const b = paneBrain();
   o.makeBrain = () => b;
-  writeAdoptTurns(state, [{ key: KEY, session: o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1 }]);
+  writeAdoptTurns(state, [{ key: KEY, session: o.map.getActive(KEY).id, since: 1, inbound: msg('the loop'), recoveries: MAX_RECOVERIES + 1, joined: [{ i: msg('also check the logs'), turn: 't1' }] }]);
   assert.deepEqual(await o.restoreTurns(), [], 'not a lost turn: it gets its own line, not the cut line');
   await sleep(50);
   assert.equal(b.stopped, 1, 'its pane turn ended, as /stop does');
   assert.ok(!o.running.has(KEY));
-  assert.deepEqual(sent, [recoveryCapLine(MAX_RECOVERIES + 1)]);
+  assert.deepEqual(sent, [recoveryCapLine(MAX_RECOVERIES + 1, ['also check the logs'])]);
+  assert.match(sent[0], /It also drops the message you sent into that work: "also check the logs"\./);
   assert.ok(logs.some((l) => /restart: turn not adopted key=whatsapp:g@g.us \(cut by 4 restarts/.test(l)));
+  await o.shutdown();
+});
+
+test('restarts far apart are not a loop: the count starts again', async () => {
+  const { o } = rig();
+  const b = paneBrain();
+  o.makeBrain = () => b;
+  writeAdoptTurns(state, [{ key: KEY, session: o.map.getActive(KEY).id, since: 1, inbound: msg('a long one'), recoveries: 3, cutAt: Date.now() - 2 * 3600_000 }]);
+  await o.restoreTurns();
+  for (let n = 0; n < 50 && !o.running.has(KEY); n++) await sleep(10);
+  o.cutTurns();
+  assert.equal(JSON.parse(readFileSync(join(state, ADOPT_TURNS), 'utf8')).turns[0].recoveries, 1);
   await o.shutdown();
 });
 
