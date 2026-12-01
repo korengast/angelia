@@ -95,11 +95,12 @@ test('an adopted turn carries every key; with none it asks instead of stepping a
   bare.selfBook.clear();
 });
 
-test('more than 20 task ids over a turn\'s starters: tied to nothing', () => {
+test('more than 500 task ids over a turn\'s starters: tied to nothing (the cap was 20 before 0.4.16, review M1)', () => {
   const note = (from: number, n: number) => ({ type: 'user', origin: { kind: 'task-notification' }, message: { content: `<task-notification>${Array.from({ length: n }, (_, i) => `<tool-use-id>toolu_${from + i}</tool-use-id>`).join('')}</task-notification>` } });
-  const of = (a: number, b: number) => requestOrigin([note(0, a), note(100, b)].map(row).join('')) as { origin_ids?: string[] };
-  assert.equal(of(10, 10).origin_ids?.length, 20);
-  assert.equal(of(11, 10).origin_ids, undefined);
+  const of = (a: number, b: number) => requestOrigin([note(0, a), note(1000, b)].map(row).join('')) as { origin_ids?: string[] };
+  assert.equal(of(11, 10).origin_ids?.length, 21);
+  assert.equal(of(250, 250).origin_ids?.length, 500);
+  assert.equal(of(251, 250).origin_ids, undefined);
 });
 
 test('a stop writes the owed cut lines it is given, and the reaper keeps a pane with a teammate open', async () => {
