@@ -254,6 +254,34 @@ because they run in the same process tree), but the work is lost and a wake-up m
   changed in place passes, and another agy of the profile may be writing the folder right then. `config/projects/`
   is not checked. While any agy of the profile runs in the daemon nothing is cleared, so with sessions that overlap
   a plant lives as long as one of them does.
+- **A builtin file changed in place (agy-carry after 0.4.12, M1 rest):** agy's `.checksum` cannot be recomputed, so the
+  list check above misses a listed file changed in place. With `sandbox: true` this is moot: `builtin/` is closed,
+  agy makes none. With `sandbox: false` a start that clears gets a fresh extraction, so the change lives only in the
+  copy a start beside a running agy reuses. The daemon keeps a digest of `builtin/` (every path, its kind and
+  content) after the fresh extraction of a start that cleared, and a start that cleared nothing logs a line when
+  the copy no longer matches. A tripwire like the list check: never a refusal, and blind to a change made between
+  agy's extraction and the digest, which an agent that runs commands as the owner can time.
+- **antigravity-cli/ by an allowlist (agy-carry after 0.4.12, L4):** the launch check named only the folders agy loads
+  from, so a folder a later agy loads from would have passed. Now only what agy writes there as it works passes
+  (AGY_CLI_DATA in `src/brain/agy-instructions.ts`). Measured 2026-12-01 on agy 1.5.20: a fresh gemini dir after
+  initialize and session/new (no sign-in) holds `brain/`, `builtin/`, `conversation_summaries.db`, `conversations/`,
+  `crashes/`, `implicit/`, `installation_id`, `jetski_state.pbtxt` and `log/`; the owner's own agy folder after months
+  of signed-in use adds `annotations/`, `cache/`, `cli.log` (a link into `log/`), `history.jsonl`,
+  `jetbox_summaries_proto.pb`, `last_check.timestamp`, `plugin_data/`, `presence/`,
+  `remote-control-serve-telemetry.json`, `scratch/`, `updater/` and SQLite's `-shm`, `-wal` and `-journal` files.
+  Also on the list: the sign-in copy, `settings.json` (checked on its own) and `.DS_Store`. Any other name refuses the
+  start; a newer agy that writes a new name there needs a newer Angelia. A cost: an agent that writes a new name
+  there stops its own profile until the owner removes it.
+- **Writes before the check (agy-carry after 0.4.12, L3):** before a sandboxed start the daemon makes
+  `config/mcp_config.json`, `config/config.json`, `config/.migrated` and the sign-in copy. Each folder is looked at
+  first (lstat: a plain folder, not a link, the gemini dir too), and each file is created only while its folder is
+  still the one checked, never through a link and never over a name that is there (O_EXCL, O_NOFOLLOW). With a link
+  at any of them the daemon writes nothing and the launch check refuses the start.
+- **The migration marker (agy-carry after 0.4.12, L5):** `config/.migrated` stops agy's one-time migration from
+  `antigravity-cli/` into `config/` (migrate.go). Measured 2026-12-01 on agy 1.5.20 with `config/` read-only, as in the
+  sandbox: without the marker it runs on every start and logs "failed to create .migrated file"; with an empty marker
+  it does not run. agy's other migrations keep their status in `antigravity-cli/` and run once either way. So the
+  daemon makes the empty marker before a sandboxed start, as above; the check accepts it only as an empty plain file.
 - **One daemon (recheck of 0.4.12, L-4; documented, no lock file):** the count of running agy is the daemon's own.
   `angelia export` replays history in the CLI's process, and an agy that outlived a killed daemon is counted by
   nobody, so a chat start in the daemon may clear under either. Neither is a way in: that export's replay may
