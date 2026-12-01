@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { isAlias, isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml';
 import { loadConfigText } from './config/load.js';
 import { permissionPolicy, type Config } from './config/schema.js';
@@ -99,7 +99,6 @@ function writeAtomic(path: string, text: string, mode: number): void {
   const tmp = `${path}.tmp-${process.pid}`;
   try { unlinkSync(tmp); } catch { /* not there */ }
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-  chmodSync(tmp, mode);
+  try { writeSync(fd, text); fchmodSync(fd, mode); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(tmp, path);
 }

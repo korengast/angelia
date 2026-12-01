@@ -161,6 +161,12 @@ test('credentials are masked before the cut: URL userinfo, curl -u, --password=,
   assert.equal(maskRequest('API_KEY=ab1 GH_TOKEN=x DB_PASS="p" MY_SECRET=s run'), 'API_KEY=<redacted> GH_TOKEN=<redacted> DB_PASS=<redacted> MY_SECRET=<redacted> run');
   assert.equal(maskRequest('openssl enc -aes256 -k hunter22 -in f'), 'openssl enc -aes256 -k <redacted> -in f');
   assert.equal(maskRequest('LANG=C ls'), 'LANG=C ls');
+  assert.equal(maskRequest('curl -uadmin:pw https://x'), 'curl -u<redacted> https://x');
+  assert.equal(maskRequest('tool --password hunter2 go'), 'tool --password <redacted> go');
+  assert.equal(maskRequest('docker login -u me -p pw registry.io'), 'docker login -u me -p <redacted> registry.io');
+  assert.equal(maskRequest('curl -H "Authorization: Basic YWJjOmRlZg==" x'), 'curl -H "Authorization: Basic <redacted>" x');
+  assert.equal(maskRequest('curl -H "X-Api-Key: k1" x'), 'curl -H "X-Api-Key: <redacted>" x');
+  assert.equal(maskRequest(`curl -d '{"user":"a","password":"p"}' x`), `curl -d '{"user":"a","password":"<redacted>"}' x`);
   const dir = mkdtempSync(join(tmpdir(), 'angelia-dec-'));
   const log = new DecisionLog(dir);
   // The secret straddles the 160-character cut: masked first, so no half of it is kept.

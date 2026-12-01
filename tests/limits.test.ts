@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -250,4 +250,48 @@ test('a set /resend is kept through a restart and set again; one whose reset pas
   assert.match(next.sent.at(-1)!, /^Angelia was not running when the usage limit reset at .*, so the message set to go again then was not sent\. Send it again if you still need it\.$/);
   assert.equal((late as unknown as { resends: Map<string, unknown> }).resends.size, 0);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).resends, []);
+});
+
+test('the desk app\'s New and Stop cancel a set /resend; a timer that fires during the stop leaves it for the next daemon', async (t) => {
+  const r = scripted([{ text: 'Usage limit reached. Try again in 2 hours.', isError: true }, { text: 'Usage limit reached. Try again in 2 hours.', isError: true }]); t.after(() => r.o.shutdown());
+  const resends = () => (r.o as unknown as { resends: Map<string, { timer?: unknown }> }).resends;
+  await r.o.handle(dm('one'));
+  r.put();
+  await r.o.handle(dm('/resend'));
+  await r.o.appCommand('telegram:1', 'stop');
+  assert.equal(resends().size, 0, 'Stop from the app');
+  r.put();
+  await r.o.handle(dm('two'));
+  r.put();
+  await r.o.handle(dm('/resend'));
+  await r.o.appCommand('telegram:1', 'new');
+  assert.equal(resends().size, 0, 'New from the app');
+});
+
+test('a /resend whose time comes as the daemon stops stays in the file', async (t) => {
+  const r = rig(); t.after(() => r.o.shutdown());
+  const state = (r.o as unknown as { stateDir: string }).stateDir;
+  const file = join(state, 'kept', 'resends.json');
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ resends: [{ key: 'telegram:1', name: 'a', at: Date.now() + 300, i: dm('later') }] }));
+  await r.o.restoreResends();
+  await r.o.beforeStop();
+  await new Promise((res) => setTimeout(res, 700));
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).resends.length, 1);
+  assert.ok(r.logs.some((l) => l === 'resend left for the next daemon key=telegram:1: the daemon stops'), r.logs.join('\n'));
+});
+
+test('a kept /resend of another chat, or more than 7 days ahead, is not set again', async (t) => {
+  const r = rig(); t.after(() => r.o.shutdown());
+  const state = (r.o as unknown as { stateDir: string }).stateDir;
+  const file = join(state, 'kept', 'resends.json');
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ resends: [
+    { key: 'telegram:1', name: 'a', at: Date.now() + 60_000, i: { ...dm('elsewhere'), chat: '2' } },
+    { key: 'telegram:1', name: 'a', at: Date.now() + 8 * 86_400_000, i: dm('far') },
+  ] }));
+  await r.o.restoreResends();
+  assert.equal((r.o as unknown as { resends: Map<string, unknown> }).resends.size, 0);
+  assert.ok(r.logs.some((l) => l === 'resend not restored key=telegram:1: its message is not of that chat'));
+  assert.ok(r.logs.some((l) => l === 'resend not restored key=telegram:1: its time is more than 7 days ahead'));
 });

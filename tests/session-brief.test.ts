@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,4 +112,49 @@ test('/new drops the chat\'s kept messages; /resume keeps them', async (t) => {
   assert.equal(new RecentLog(state).of('telegram:1').length, 2, '/resume keeps them');
   await r.o.handle(dm('/new'));
   assert.deepEqual(new RecentLog(state).of('telegram:1'), []);
+});
+
+test('a brief set for the next turn stays until a turn that carries it answers; a retried turn carries it', async (t) => {
+  const state = mkdtempSync(join(tmpdir(), 'angelia-brief-'));
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, api_retry_minutes: [1] } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: state, apiRetryMs: 10 });
+  t.after(() => o.shutdown());
+  const texts: string[] = [];
+  const answers = [
+    { text: '', isError: true, reason: 'exit' },
+    { text: 'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}', isError: true, reason: 'api-error: API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}' },
+    { text: 'answered', isError: false },
+  ];
+  let n = 0;
+  const brain = {
+    alive: true, lastUsedAt: 0, pendingPermissionCount: 0, version: '', on() { return this; }, start() {}, kill() {}, async release() {}, async stop() {},
+    hasPendingPermission: () => false, answerPermission: () => false,
+    async *turn(text: string) { texts.push(text); yield { kind: 'result', ...(answers[n++] ?? { text: 'later', isError: false }) }; },
+  };
+  const inner = o as unknown as { brains: Map<string, unknown>; briefs: Map<string, string>; recent: RecentLog };
+  inner.recent.add('telegram:1', [{ role: 'user', who: 'Owner', text: 'the earlier word' }]);
+  inner.briefs.set('telegram:1', 'the profile moved (/backend)');
+  inner.brains.set('telegram:1', brain);
+  // A session that has answered before: a failed turn is not retried under a fresh id.
+  const row = o.map.ensureActive('telegram:1', 'x', 'claude-code');
+  o.map.recordTurn('telegram:1', row.id, 'x', 'claude-code');
+  await o.handle(dm('first try'));
+  assert.match(texts[0], /\[Angelia: this is a new session/);
+  assert.ok(inner.briefs.has('telegram:1'), 'a turn that failed leaves it');
+  inner.brains.set('telegram:1', brain);
+  await o.handle(dm('second try'));
+  assert.match(texts[1], /\[Angelia: this is a new session[\s\S]*the earlier word/);
+  assert.match(texts[2], /\[Angelia: this is a new session[\s\S]*the earlier word[\s\S]*second try$/, 'the retry after the API error carries it');
+  assert.ok(sent.includes('answered'));
+  assert.ok(!inner.briefs.has('telegram:1'), 'spent once answered');
+});
+
+test('session_brief: false removes the messages an earlier run kept', () => {
+  const state = mkdtempSync(join(tmpdir(), 'angelia-brief-'));
+  new RecentLog(state).add('telegram:1', [{ role: 'user', text: 'old' }]);
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { session_brief: false } });
+  const o = new Orchestrator(cfg, {}, { stateDir: state });
+  assert.ok(!existsSync(join(state, 'kept', 'recent.json')));
+  void o.shutdown();
 });

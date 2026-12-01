@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanName } from '../types.js';
 import { KEPT_DIR, readKept, writeKept } from './kept-file.js';
@@ -62,6 +63,12 @@ export class RecentLog {
   }
 
   of(key: string): RecentItem[] { return this.data.chats[key] ?? []; }
+
+  /** defaults.session_brief off: nothing kept, the file of an earlier run removed. Never throws. */
+  drop(): void {
+    this.data = { chats: {} };
+    try { rmSync(this.path, { force: true }); } catch (e) { this.log(`recent.json not removed: ${(e as Error).message}`); }
+  }
 
   /** /new: the chat's messages go, so no later brief carries the old conversation. Never throws. */
   forget(key: string): void {

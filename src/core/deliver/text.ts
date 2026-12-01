@@ -105,7 +105,8 @@ export function parsePermissionReply(text: string): { id: string; allow: boolean
 /** "no <id> <reason>": a refusal with words for the agent. `id` is absent for a bare "no, <reason>",
  *  which answers only as a reply to a request's own message (orchestrator.ts). */
 const DENY_WITH_ID_RE = /^\s*(?:n|no)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,:;!-]*\s+(\S[\s\S]*)$/i;
-const DENY_BARE_RE = /^\s*(?:no|לא)(?:[\s,.:;!-]+)(\S[\s\S]*)$/i;
+// A comma or a colon after the bare word: "no, run the tests first". "No problem, go ahead" is no refusal.
+const DENY_BARE_RE = /^\s*(?:no|לא)\s*[,:]\s*(\S[\s\S]*)$/i;
 export const REASON_MAX = 400;
 export function parseDenyReason(text: string): { id?: string; reason: string } | null {
   const t = text.replace(/(^|\s)@\S+/g, ' ');
