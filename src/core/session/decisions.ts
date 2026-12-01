@@ -53,7 +53,15 @@ export interface DecisionEntry {
 export function maskRequest(text: string): string {
   return redactLog(text)
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1<redacted>@')
-    .replace(/(^|\s)(-u|--user)(\s+|=)(["']?)[^\s"':]+:[^\s"']+\4/g, '$1$2$3<redacted>')
+    // curl's user and password, quoted (a space may be in it) or not.
+    .replace(/(^|\s)(-u|--user)(\s+|=)(["'])[^"']*:[^"']*\4/g, '$1$2$3<redacted>')
+    .replace(/(^|\s)(-u|--user)(\s+|=)[^\s"':]+:[^\s"']+/g, '$1$2$3<redacted>')
+    // A token handed on the command line: gh auth login --with-token X, openssl -k X, sshpass -p X.
+    .replace(/(--with-token(?:\s+|=))(["']?)[^\s"']+\2/g, '$1<redacted>')
+    .replace(/(\bopenssl\b[^;&|\n]*?\s-(?:k|pass)\s+)(["']?)[^\s"']+\2/g, '$1<redacted>')
+    .replace(/(\bsshpass\b[^;&|\n]*?\s-p\s+)(["']?)[^\s"']+\2/g, '$1<redacted>')
+    // NAME=value where the name says secret, however short the value (the daemon log's masks want 8+).
+    .replace(/(\b[A-Za-z_]*(?:TOKEN|KEY|PASS|SECRET)[A-Za-z0-9_]*=)(["']?)[^\s"']+\2/gi, '$1<redacted>')
     .replace(/(^|\s)(--password=)(["']?)[^\s"']+\3/g, '$1$2<redacted>')
     // `-p<secret>` only where a password tool reads it so: elsewhere -p is a port, a path flag, -print.
     .replace(PASSWORD_TOOLS, (m) => m.replace(/(^|\s)-p(?=[^\s-])(["']?)[^\s"']+\2/g, '$1-p<redacted>'));

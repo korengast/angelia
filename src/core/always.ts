@@ -117,5 +117,6 @@ export function alwaysCandidates(profile: string, entries: DecisionEntry[], afte
 
 /** The one message that offers a rule. */
 export function offerLine(c: AlwaysCandidate): string {
-  return `You said yes to ${c.kind} ${c.yes} times here${c.no ? ` (no ${c.no} times)` : ''}. Send /always ${c.code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml. This is offered once; /always lists the offers.`;
+  const mcp = c.kind.startsWith('mcp__') ? ' The rule passes any input to that tool, not only what you said yes to.' : '';
+  return `You said yes to ${c.kind} ${c.yes} times in this profile${c.no ? ` (no ${c.no} times)` : ''}. Send /always ${c.code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml.${mcp} This is offered once; /always lists the offers.`;
 }

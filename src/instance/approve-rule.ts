@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { isAlias, isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml';
 import { loadConfigText } from './config/load.js';
 import { permissionPolicy, type Config } from './config/schema.js';
@@ -40,7 +40,9 @@ export function addApproveRule(o: ApproveRuleOpts): boolean {
 
 function addLocked(o: ApproveRuleOpts): boolean {
   const state = o.instance ?? INSTANCE_DIR;
-  const text = readFileSync(o.table, 'utf8');
+  // A table kept behind a link is written where it is: a rename onto the link would replace the link.
+  const table = realpathSync(o.table);
+  const text = readFileSync(table, 'utf8');
   const live = loadConfigText(text, o.table);
   const pending = pendingRefusal(live, state);
   if (pending) throw new Error(`not adding the rule: ${pending}`);
@@ -77,10 +79,10 @@ function addLocked(o: ApproveRuleOpts): boolean {
   const extra = beyond(state, fresh, [tablePath('profiles', o.profile, 'permissions')]);
   if (extra.length) throw new Error(`not adding the rule: the routing table changed while it was read (${extra.join('; ')})`);
   const stamp = (o.now ?? new Date()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const mode = statSync(o.table).mode & 0o777;
-  writeAtomic(`${o.table}.${stamp}.bak`, text, 0o600);
-  writeAtomic(o.table, next, mode);
-  try { writeAccepted(fresh, state); } catch (e) { writeAtomic(o.table, text, mode); throw e; }
+  const mode = statSync(table).mode & 0o777;
+  writeAtomic(`${table}.${stamp}.bak`, text, 0o600);
+  writeAtomic(table, next, mode);
+  try { writeAccepted(fresh, state); } catch (e) { writeAtomic(table, text, mode); throw e; }
   o.cfg.profiles[o.profile] = fresh.profiles[o.profile];
   return true;
 }

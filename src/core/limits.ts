@@ -172,7 +172,10 @@ export function codexUsage(params: unknown, now = Date.now()): PlanUsage | undef
     if (!w || typeof w !== 'object') continue;
     const mins = typeof w.windowDurationMins === 'number' ? w.windowDurationMins : undefined;
     const name = mins === undefined ? k : mins % 1440 === 0 ? `${mins / 1440}-day` : mins % 60 === 0 ? `${mins / 60}-hour` : `${mins}-minute`;
-    const used = percent(w.usedPercent ?? w.used_percent);
+    // Codex's RateLimitWindow.usedPercent is a percent (0-100), never a fraction: 0.5 is half a percent.
+    const raw = w.usedPercent ?? w.used_percent;
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+    const used = Number.isFinite(n) && n >= 0 ? Math.round(Math.min(n, 100)) : undefined;
     const resets = epochMs(w.resetsAt ?? w.resets_at);
     windows.push({ name, ...(used !== undefined ? { usedPct: used } : {}), ...(resets !== undefined ? { resetsAt: resets } : {}) });
   }

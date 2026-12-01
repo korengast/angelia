@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,7 +99,7 @@ test('after enough yeses in a private chat the rule is offered once; /always <co
   const offers = r.sent.filter((s) => s.text.includes('/always '));
   assert.equal(offers.length, 1);
   const code = alwaysCode('a', 'WebFetch(domain:example.com)');
-  assert.equal(offers[0].text, `You said yes to WebFetch(domain:example.com) 3 times here. Send /always ${code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml. This is offered once; /always lists the offers.`);
+  assert.equal(offers[0].text, `You said yes to WebFetch(domain:example.com) 3 times in this profile. Send /always ${code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml. This is offered once; /always lists the offers.`);
   await yesOnce(r, '1');
   assert.equal(r.sent.filter((s) => s.text.includes('/always ')).length, 1, 'once');
   await r.o.handle(msg('1', '/always'));
@@ -119,10 +119,50 @@ test('never offered in a group, and /always there is refused', async (t) => {
   assert.equal(r.sent.at(-1)!.text, 'Not in a group: send /always in your private chat with the bot.');
 });
 
-test('another person\'s private chat with the profile: their yeses never earn an offer', async (t) => {
+test('another person\'s private chat with the profile: their yeses never earn an offer, and /always is not theirs', async (t) => {
   const r = rig(); t.after(() => r.o.shutdown());
   for (let k = 0; k < 4; k++) await yesOnce(r, '2');
   assert.ok(!r.sent.some((s) => s.text.includes('/always')), r.sent.map((s) => s.text).join(' | '));
+  // The owner earned one in their own chat; the other person can neither list nor add it.
+  for (let k = 0; k < 3; k++) await yesOnce(r, '1');
+  const code = alwaysCode('a', 'WebFetch(domain:example.com)');
+  await r.o.handle(msg('2', '/always'));
+  assert.equal(r.sent.at(-1)!.text, 'Only an owner of this chat can do that.');
+  await r.o.handle(msg('2', `/always ${code}`));
+  assert.equal(r.sent.at(-1)!.text, 'Only an owner of this chat can do that.');
+  assert.deepEqual(r.added, []);
+});
+
+test('an MCP rule\'s offer says it passes any input to that tool', async () => {
+  const { offerLine } = await import('../src/core/always.js');
+  assert.match(offerLine({ kind: 'mcp__gmail__send', code: 'abc123', yes: 30, no: 0, offered: false }), /The rule passes any input to that tool, not only what you said yes to\./);
+  assert.doesNotMatch(offerLine({ kind: 'WebSearch', code: 'abc123', yes: 30, no: 0, offered: false }), /any input/);
+});
+
+test('an onboard owner counts only on a platform where the table knows that id', () => {
+  const cfg = Config.parse({
+    profiles: { a: { cwd: here } },
+    routes: [{ platform: 'telegram', chat: 555, profile: 'a' }, { platform: 'whatsapp', chat: 'g@g.us', profile: 'a', owners: ['972500@s.whatsapp.net'] }],
+    onboard: { owners: ['555', '972500'] },
+  });
+  const o = new Orchestrator(cfg, {}, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-always-')) });
+  const owner = (key: string, sender: string) => (o as unknown as { instanceOwner(k: string, s: string): boolean }).instanceOwner(key, sender);
+  assert.equal(owner('telegram:555', '555'), true, 'its own private chat on Telegram');
+  assert.equal(owner('whatsapp:g@g.us', '555@s.whatsapp.net'), false, 'a Telegram id means nothing on WhatsApp');
+  assert.equal(owner('whatsapp:g@g.us', '972500@s.whatsapp.net'), true);
+  assert.equal(owner('telegram:555', '972500'), false, 'a WhatsApp number means nothing on Telegram');
+});
+
+test('addApproveRule: a table behind a link is written where it is, the link kept', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-approve-'));
+  const cwd = join(dir, 'p'); mkdirSync(cwd);
+  const real = join(dir, 'real.yaml'), table = join(dir, 'routing.yaml');
+  writeFileSync(real, `telegram: { token_env: QA_TG }\nprofiles:\n  a:\n    cwd: ${cwd}\nroutes:\n  - { platform: telegram, chat: 1, profile: a }\n`);
+  symlinkSync(real, table);
+  const cfg = Config.parse({ profiles: { a: { cwd } }, routes: [] });
+  assert.equal(addApproveRule({ table, cfg, profile: 'a', rule: 'WebSearch', instance: dir }), true);
+  assert.ok(lstatSync(table).isSymbolicLink());
+  assert.match(readFileSync(real, 'utf8'), /- WebSearch/);
 });
 
 test('a table that cannot take the rule: nothing changes, the chat hears why', async (t) => {

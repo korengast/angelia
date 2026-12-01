@@ -121,6 +121,7 @@ test('daily cap: past max_auto_approvals_per_day the levels ask instead, the cha
   // Both asked: git log is still open from the first turn, but a request joins only one of its own turn.
   assert.equal(more.length, 2);
   assert.ok(!r.logs.some((l) => l.startsWith('permission joined')), r.logs.join('\n'));
+  assert.equal(r.logs.filter((l) => /approvals for today are used/.test(l)).length, 1, 'the cap is logged once a day');
   assert.ok(more.every((s) => !s.startsWith('Profile a has had')), more.join(' | '));
 });
 
@@ -153,6 +154,13 @@ test('credentials are masked before the cut: URL userinfo, curl -u, --password=,
   assert.equal(maskRequest('tool --password=hunter22 run'), 'tool --password=<redacted> run');
   assert.equal(maskRequest('mysql -uroot -phunter22 db'), 'mysql -uroot -p<redacted> db');
   assert.equal(maskRequest('find . -print && mkdir -p a'), 'find . -print && mkdir -p a');
+  assert.equal(maskRequest('sshpass -p hunter22 ssh host'), 'sshpass -p <redacted> ssh host');
+  assert.equal(maskRequest('echo x | gh auth login --with-token ghp_short'), 'echo x | gh auth login --with-token <redacted>');
+  assert.equal(maskRequest('curl --user "admin:pass word" https://x'), 'curl --user <redacted> https://x');
+  assert.equal(maskRequest("curl -u 'admin:pw' https://x"), 'curl -u <redacted> https://x');
+  assert.equal(maskRequest('API_KEY=ab1 GH_TOKEN=x DB_PASS="p" MY_SECRET=s run'), 'API_KEY=<redacted> GH_TOKEN=<redacted> DB_PASS=<redacted> MY_SECRET=<redacted> run');
+  assert.equal(maskRequest('openssl enc -aes256 -k hunter22 -in f'), 'openssl enc -aes256 -k <redacted> -in f');
+  assert.equal(maskRequest('LANG=C ls'), 'LANG=C ls');
   const dir = mkdtempSync(join(tmpdir(), 'angelia-dec-'));
   const log = new DecisionLog(dir);
   // The secret straddles the 160-character cut: masked first, so no half of it is kept.
