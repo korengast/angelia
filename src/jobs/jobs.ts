@@ -398,7 +398,8 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   const chat = jobChat(cfg, profile, name, j);
   const source = `job ${name}`;
   if (j.send) { await deliver('send', chat, j.send, undefined, source); return `sent to ${chat}`; }
-  if (j.turn) { await deliver('turn', chat, j.turn); return `turn queued in ${chat}`; }
+  // Named as the job's, so the daemon does not take it for the owner writing (peer_in_a_row).
+  if (j.turn) { await deliver('turn', chat, j.turn, undefined, source); return `turn queued in ${chat}`; }
   // What the profile's agent gets: no bot token, no billing variable, and only its own secrets.
   const env = profileEnv(opts.env ?? process.env, opts.secrets ?? {}, tableSecrets(cfg), capabilityEnv(cfg, profile)).env;
   const sandbox = jobSandboxed(cfg.profiles[profile]) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;

@@ -248,9 +248,11 @@ const LONG_ANSWER_PARTS = 4;
 const PEER_PER_HOUR = 30;
 /** Two chats as one key, either way round. */
 const peerPair = (a: string, b: string): string => [a, b].sort().join('\n');
+/** Quiet this long between two chats' agents, and their back-and-forth count starts again. */
+const PEER_ROW_QUIET_MS = 3600_000;
 /** Said once in the chat whose agent reached defaults.peer_in_a_row. */
 export function peerRowLine(max: number): string {
-  return `This chat's agent and another profile's agent sent each other ${max} messages in a row with no person writing, so Angelia stopped their messages. Write here, or in the other chat, and they can go on.`;
+  return `This chat's agent and another profile's agent sent each other ${max} messages back and forth with no person writing, so Angelia stopped their messages. Write here, or in the other chat, and they can go on.`;
 }
 /** How long a replayed grok conversation is served from memory when no turn of its chat ended. */
 const GROK_HISTORY_TTL_MS = 10 * 60_000;
@@ -302,7 +304,7 @@ export class Orchestrator {
   private retryWaiting = new Set<string>();
   /** Messages in a row between two chats with no person writing in either, by the pair (peerPair); `told`:
    *  the chat whose agent was refused at the limit heard so (defaults.peer_in_a_row). */
-  private peerRow = new Map<string, { n: number; told: boolean }>();
+  private peerRow = new Map<string, { n: number; told: boolean; last: string; at: number }>();
   /** Chats told their queue is full, until one message gets in again. */
   private busyTold = new Set<string>();
   /** Messages in for each profile and non-owner sender in the last hour (max_in_per_hour). */
@@ -1954,9 +1956,12 @@ export class Orchestrator {
    *  its own token. That one is labelled as such and never runs as a CLI command: an agent a member
    *  talked into it must not reach /model or /logout, which only an owner may send. */
   /** `media`: files already in the profile's inbox (`attach`), given to the agent as a chat's are. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false): Promise<void> {
+  /** `byOwner`: the owner's own token named no other source (`angelia turn` from a terminal, not a job): a person wrote. */
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false): Promise<void> {
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
+    // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
+    if (!fromAgent && !fromKey && (app || byOwner)) this.personWrote(key);
     const senderName = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : fromAgent ? 'this chat\'s agent' : app ? 'the owner, in the desk app' : label;
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
     const route = matchRoute(this.cfg, i);
@@ -2259,11 +2264,14 @@ export class Orchestrator {
     const k = `${this.chatKey(from) ?? from}>${this.chatKey(to) ?? to}`;
     const recent = (this.peerSends.get(k) ?? []).filter((t) => t > now - 3600_000);
     if (recent.length >= PEER_PER_HOUR) { this.log(`peer message refused from=${from} to=${to} reason=hourly-limit`); return `${PEER_PER_HOUR} messages to ${b} in the last hour; wait`; }
-    // Two agents that answer each other: at most peer_in_a_row messages between their chats, both ways,
-    // until a person writes in one of them. The hourly count alone lets a loop run 30 rounds an hour.
+    // Two agents that answer each other: at most peer_in_a_row turns of the conversation between their
+    // chats (a message the other way from the last), until a person writes in one of them or it is quiet
+    // for PEER_ROW_QUIET_MS. One way only (a job reporting to another profile) is no loop and never counts.
+    // The hourly count alone lets a loop run 30 rounds an hour.
     const max = this.cfg.defaults.peer_in_a_row, fromChat = this.chatKey(from) ?? from, pair = peerPair(fromChat, this.chatKey(to) ?? to);
-    const row = this.peerRow.get(pair) ?? { n: 0, told: false };
-    if (max > 0 && row.n >= max) {
+    const old = this.peerRow.get(pair);
+    const row = old && now - old.at < PEER_ROW_QUIET_MS ? old : { n: 0, told: false, last: '', at: now };
+    if (max > 0 && row.n >= max && row.last !== fromChat) {
       this.log(`peer message refused from=${from} to=${to} reason=in-a-row (${row.n})`);
       if (!row.told) {
         row.told = true;
@@ -2271,9 +2279,9 @@ export class Orchestrator {
         // Plain words, and no name of the other profile: a group must not learn another chat's topics.
         void this.notify(fromChat, peerRowLine(max)).catch((e) => this.log(`peer limit line failed key=${fromChat} ${(e as Error).message}`));
       }
-      return `${max} messages in a row between your chat and ${b} with no person writing in either; wait until someone writes in one of them`;
+      return `${max} messages back and forth between your chat and ${b} with no person writing in either; wait until someone writes in one of them`;
     }
-    this.peerRow.set(pair, { n: row.n + 1, told: false });
+    this.peerRow.set(pair, { n: row.last === fromChat ? row.n : row.n + 1, told: false, last: fromChat, at: now });
     recent.push(now);
     this.peerSends.set(k, recent);
     this.log(`peer message from=${from} (${a}) to=${to} (${b})`);

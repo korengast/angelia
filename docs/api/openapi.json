@@ -381,6 +381,11 @@
                       ]
                     }
                   },
+                  "source": {
+                    "description": "Owner's token: who asks, when not a person (a job sends `job <name>`). Without it the turn counts as the owner writing, which lets two profiles' agents message this chat again (peer_in_a_row).",
+                    "type": "string",
+                    "maxLength": 60
+                  },
                   "token": {
                     "deprecated": true,
                     "description": "The token, for clients that predate the Authorization header. Prefer the header.",

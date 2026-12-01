@@ -17,7 +17,8 @@ export interface ApiDeps {
   send(key: string, text: string, fromKey?: string, source?: string | null): Promise<void>;
   /** Type a prompt into a chat's session. `fromAgent`: an agent asked, with its own chat's token, so
    *  the prompt is plain text and never a CLI command; otherwise it runs as if an owner had sent it. */
-  turn(key: string, text: string, fromAgent: boolean, fromKey?: string, surface?: 'app', turnId?: string, media?: string[]): Promise<void>;
+  /** `source`: who the owner's token says it is (a job names itself, `job <name>`); none for a person. */
+  turn(key: string, text: string, fromAgent: boolean, fromKey?: string, surface?: 'app', turnId?: string, media?: string[], source?: string): Promise<void>;
   /** Copy files the owner dropped in the app into the chat's inbox; returns the copies. Rejects with a
    *  MediaError whose message is safe to show. */
   attach?(key: string, files: AttachFile[]): Promise<string[]>;
@@ -245,7 +246,7 @@ export class ApiServer {
     }
     // The id the turn's events carry, so a client can tell its turns apart in the stream.
     const turn = randomUUID();
-    void this.d.turn(key, text, who !== 'owner', who === 'peer' ? from : undefined, app ? 'app' : undefined, turn, media);
+    void this.d.turn(key, text, who !== 'owner', who === 'peer' ? from : undefined, app ? 'app' : undefined, turn, media, who === 'owner' ? label : undefined);
     return json(res, { ok: true, queued: true, turn });
   }
 
