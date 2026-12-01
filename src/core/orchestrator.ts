@@ -92,8 +92,9 @@ export interface OrchestratorOptions {
   sendRetryMs?: number[];
   /** The wait between two chats' kept answers when a platform is back (flushOwedOn; default 1 s). */
   owedGapMs?: number;
-  /** Tests: the wait before a turn whose answer was an API error runs once more (default API_RETRY_MS). */
-  apiRetryMs?: number;
+  /** Tests: the waits before a turn whose answer was an API error runs again (default
+   *  defaults.api_retry_minutes). One number: that wait before each try the table allows. */
+  apiRetryMs?: number | number[];
   /** Tests: the random gap between the chunks of one long answer (default 1.5 to 4 s). */
   chunkGapMs?: [number, number];
   /** Tests: how long a permission request must have been in the chat before a bare "yes" or "no", or
@@ -155,8 +156,8 @@ export interface OrchestratorOptions {
  *  notes, so a retry carries them again. */
 /** `midturnFollow`: the turn is the one Claude Code runs by itself for chat messages typed into the turn
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
-/** `apiRetried`: this is the one retry after an API error (API_RETRY_MS); `retried`: the one under a fresh id. */
-type TurnOptions = { bare?: boolean; preface?: string; retried?: boolean; apiRetried?: boolean; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
+/** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
+type TurnOptions = { bare?: boolean; preface?: string; retried?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
 
 /** The backends /backend offers. */
 const SWITCHABLE: BackendName[] = ['claude-code', 'grok', 'codex', 'pi', 'agy'];
@@ -181,9 +182,14 @@ export const ONBOARD_FAILED_LINE = 'Could not set up an agent for this chat. The
 const QUEUE_MAX = 10;
 /** The waits between attempts at a failed send: about two minutes in all, enough for a reconnect. */
 const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
-/** The wait before a turn the API failed runs again: long enough for a token refresh or a short outage
- *  to pass, short enough that the chat is not left wondering. */
-const API_RETRY_MS = 60_000;
+/** The line in front of a turn typed again after an API error: the first try may have done part of
+ *  the work (a message sent, a file written, a commit) before the call failed. */
+export const RETRY_PREFACE = '[Angelia: this message is typed again, because an API call failed on the try before. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
+/** Said in the chat when the first retry after an API error failed too, before the longer waits. */
+export function apiRetryLine(waits: number[]): string {
+  const words = waits.map((m) => (m < 1 ? 'under a minute' : `${Math.round(m)} minute${Math.round(m) === 1 ? '' : 's'}`));
+  return `The AI service failed again. Angelia tries your message again in ${words.length > 1 ? `${words.slice(0, -1).join(', ')}, then ${words.at(-1)}` : words[0]}. Messages you send now wait until then; /stop cancels.`;
+}
 /** The wait before a connect round tries again a chat whose kept answers failed; it doubles with
  *  each failed round, up to OWED_RETRY_MAX_MS. */
 const OWED_RETRY_MS = 60_000;
@@ -1245,6 +1251,14 @@ export class Orchestrator {
     return failed;
   }
 
+  /** The waits before each retry of a turn the API failed, in ms. */
+  private apiRetryWaits(): number[] {
+    const t = this.opts.apiRetryMs;
+    const minutes = this.cfg.defaults.api_retry_minutes;
+    if (Array.isArray(t)) return t;
+    return t !== undefined ? minutes.map(() => t) : minutes.map((m) => Math.round(m * 60_000));
+  }
+
   private msgId(i: Inbound): string {
     let id = this.msgIds.get(i);
     if (!id) this.msgIds.set(i, id = randomUUID());
@@ -1457,18 +1471,29 @@ export class Orchestrator {
         await this.told(i, notDeliveredLine(result.reason));
         return result.reason ?? 'not delivered';
       }
-      if (!o.apiRetried && retryableApiError(result?.reason)) {
+      const tries = o.apiRetries ?? 0, waits = this.apiRetryWaits();
+      if (tries < waits.length && retryableApiError(result?.reason)) {
         // The CLI wrote a failed API call as its answer (not logged in, a 5xx): never post it as the
         // agent's words. Only one a wait may answer is tried again (retryableApiError).
-        // Once more in the same session after a minute, which a refreshed token or a
-        // passing outage answers; the session keeps the conversation, a fresh one would lose it.
+        // Again in the same session after each wait of the ladder (1, 5, 15 minutes by default), which a
+        // refreshed token or a passing outage answers; the session keeps the conversation, a fresh one
+        // would lose it.
         if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        const wait = this.opts.apiRetryMs ?? API_RETRY_MS;
-        this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s`);
-        await new Promise((r) => setTimeout(r, wait));
+        const wait = waits[tries];
+        // Logged first: angelia health pairs this line with the `turn failed` just before it (RETRY_PAIR_MS).
+        this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s (try ${tries + 1} of ${waits.length})`);
+        // The first wait is short and quiet; before a longer one the chat hears what happens, once.
+        if (tries === 1) await this.told(i, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1))).catch(() => {});
+        // Looked at each second: /stop, /new or a shutdown in a 15-minute wait must not hold the chat's queue.
+        for (const until = Date.now() + wait; Date.now() < until && (this.era.get(key) ?? 0) === era && !this.stopping;) {
+          await new Promise((r) => setTimeout(r, Math.min(1000, until - Date.now())));
+        }
         // /stop or /new in the wait: the chat moved on, and the turn is not typed again. Nor at a shutdown.
         if ((this.era.get(key) ?? 0) !== era || this.stopping) { this.log(`api retry dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'stopped by the user'}`); return 'stopped'; }
-        return this.runTurn(i, key, name, { ...o, follow: undefined, midturnFollow: false, apiRetried: true });
+        // A message for the model gets one fixed line in front: check what the try before did, then go on.
+        // A CLI command typed as is (bare) gets none.
+        const again = bare || preface?.includes(RETRY_PREFACE) ? preface : [RETRY_PREFACE, preface].filter(Boolean).join('\n\n');
+        return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, apiRetries: tries + 1 });
       }
       if (!retried && !row.started && freshRetry(result?.reason)) {
         // First turn of a brand-new session died: retry exactly once with a fresh id, per plan E.

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
-import { Orchestrator } from '../src/core/orchestrator.js';
+import { Orchestrator, RETRY_PREFACE, apiRetryLine } from '../src/core/orchestrator.js';
 import { LOGIN_LOST_LINE } from '../src/core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorReason, isApiErrorRow, loginLost, retryableApiError } from '../src/brain/api-error.js';
 import type { Inbound } from '../src/core/types.js';
@@ -13,8 +13,8 @@ import type { Inbound } from '../src/core/types.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-claude.mjs');
 
-function setup(apiRetryMs = 50) {
-  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+function setup(apiRetryMs: number | number[] = 50, defaults: Record<string, unknown> = {}) {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, ...defaults } });
   const sent: string[] = [];
   const logs: string[] = [];
   const sender = { send: async (_chat: string, text: string) => { sent.push(text); } };
@@ -82,11 +82,12 @@ test('an API error is never posted as the answer: the same turn runs again a min
 test('a login still lost after the retry is one plain line on what to do; another API error keeps the failure line', async (t) => {
   const { o, sent } = setup(); t.after(() => o.shutdown());
   await o.handle(dm('NOLOGIN hello'));
-  assert.deepEqual(sent, [LOGIN_LOST_LINE]);
+  assert.deepEqual(sent, [apiRetryLine([5, 15]), LOGIN_LOST_LINE]);
   sent.length = 0;
   await o.handle(dm('APIERR hello'));
-  assert.equal(sent.length, 1);
-  assert.match(sent[0], /^Something broke on my side \(api-error: API Error: 500 .*\)\. Try again, or \/new\.$/);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], apiRetryLine([5, 15]));
+  assert.match(sent[1], /^Something broke on my side \(api-error: API Error: 500 .*\)\. Try again, or \/new\.$/);
   sent.length = 0;
   await o.handle(dm('back'));
   assert.match(sent[0], /^echo:/, 'the chat answers again');
@@ -99,5 +100,41 @@ test('/stop during the wait cancels the retry: nothing is typed again and nothin
   await o.handle(dm('/stop'));
   await turn;
   assert.deepEqual(sent, ['Stopped.']);
+  assert.ok(logs.some((l) => /api retry dropped key=telegram:1/.test(l)));
+});
+
+test('the ladder: tried again after each wait of api_retry_minutes, told once before the long waits, and the retry is told to check what is done', async (t) => {
+  const { o, sent, logs } = setup(30); t.after(() => o.shutdown());
+  await o.handle(dm('APIERR again'));
+  const tries = logs.filter((l) => l.startsWith('api error key=telegram:1'));
+  assert.deepEqual(tries.map((l) => /\(try (\d) of 3\)/.exec(l)?.[1]), ['1', '2', '3']);
+  assert.equal(sent.filter((s) => s === apiRetryLine([5, 15])).length, 1, 'one line, before the second wait');
+  assert.equal(sent.length, 2);
+  // The retry typed the line in front, once, however many tries.
+  sent.length = 0;
+  await o.handle(dm('NOLOGINONCE carry on'));
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].includes(RETRY_PREFACE), 'the retried text carries the check line');
+  assert.equal(sent[0].split(RETRY_PREFACE).length, 2, 'once');
+  assert.match(apiRetryLine([5, 15]), /^The AI service failed again\. Angelia tries your message again in 5 minutes, then 15 minutes\./);
+  assert.match(apiRetryLine([1]), /again in 1 minute\./);
+});
+
+test('api_retry_minutes: [] tries nothing again', async (t) => {
+  const { o, sent, logs } = setup(undefined as unknown as number, { api_retry_minutes: [] }); t.after(() => o.shutdown());
+  await o.handle(dm('NOLOGINONCE once'));
+  assert.deepEqual(sent, [LOGIN_LOST_LINE]);
+  assert.ok(!logs.some((l) => l.startsWith('api error')));
+});
+
+test('/stop in a long wait of the ladder frees the chat within a second', async (t) => {
+  const { o, sent, logs } = setup([20, 60_000]); t.after(() => o.shutdown());
+  const turn = o.handle(dm('NOLOGIN hello'));
+  for (let n = 0; n < 50 && !logs.some((l) => /try 2 of 2/.test(l)); n++) await new Promise((r) => setTimeout(r, 50));
+  const at = Date.now();
+  await o.handle(dm('/stop'));
+  await turn;
+  assert.ok(Date.now() - at < 2500, 'the wait ended at the stop');
+  assert.ok(sent.includes('Stopped.'));
   assert.ok(logs.some((l) => /api retry dropped key=telegram:1/.test(l)));
 });

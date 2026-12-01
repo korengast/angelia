@@ -240,6 +240,10 @@ export const Config = z.object({
       /** A platform (WhatsApp, Telegram) not connected this long: the owner is told once, in a direct
        *  chat on another platform that is connected, and again when it is back. 0: never. */
       platform_down_alert_minutes: z.number().nonnegative().max(35_000).default(10),
+      /** A turn whose CLI failed an API call that a wait may answer (a 5xx, an overload, the network, a
+       *  lost login) runs again in the same session after each of these waits, in minutes. The chat is
+       *  told before the second wait. []: never tried again. */
+      api_retry_minutes: z.array(z.number().positive().max(1440)).max(5).default([1, 5, 15]),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
       /** Denied to every profile, unless it lists them under its own capabilities. */
