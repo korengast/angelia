@@ -114,7 +114,9 @@ test('daily cap: past max_auto_approvals_per_day the levels ask instead, the cha
   const before = r.sent.length;
   await r.o.handle(dm('again'));
   const more = r.sent.slice(before).filter((s) => s.includes('🔐'));
-  assert.equal(more.length, 2);
+  // git status is asked; git log is still open from the first turn, so the new one joins it (no line).
+  assert.equal(more.length, 1);
+  assert.ok(r.logs.some((l) => l.startsWith('permission joined key=telegram:1 id=abcdef04 to=abcdef02')), r.logs.join('\n'));
   assert.ok(more.every((s) => !s.startsWith('Profile a has had')), more.join(' | '));
 });
 

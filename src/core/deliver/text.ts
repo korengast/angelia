@@ -102,6 +102,27 @@ export function parsePermissionReply(text: string): { id: string; allow: boolean
   return { id: m[2], allow: /^y/i.test(m[1]) };
 }
 
+/** "no <id> <reason>": a refusal with words for the agent. `id` is absent for a bare "no, <reason>",
+ *  which answers only as a reply to a request's own message (orchestrator.ts). */
+const DENY_WITH_ID_RE = /^\s*(?:n|no)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,:;!-]*\s+(\S[\s\S]*)$/i;
+const DENY_BARE_RE = /^\s*(?:no|לא)(?:[\s,.:;!-]+)(\S[\s\S]*)$/i;
+export const REASON_MAX = 400;
+export function parseDenyReason(text: string): { id?: string; reason: string } | null {
+  const t = text.replace(/(^|\s)@\S+/g, ' ');
+  if (PERMISSION_REPLY_RE.test(t)) return null;
+  const m = DENY_WITH_ID_RE.exec(t);
+  if (m) return { id: m[1], reason: m[2].trim().slice(0, REASON_MAX) };
+  const b = DENY_BARE_RE.exec(t);
+  return b ? { reason: b[1].trim().slice(0, REASON_MAX) } : null;
+}
+/** What the agent hears with a refusal the owner gave a reason for. */
+export function denyMessage(reason: string): string {
+  return `Denied by the owner, who said: "${reason.replace(/\s+/g, ' ').trim()}"`;
+}
+/** Above a request that was open when Angelia restarted, offered again by the session: a reply to its
+ *  first message still answers it. */
+export const STILL_WAITING_LINE = 'Angelia restarted while this request waited. It still waits; a reply to its first message works too:';
+
 /**
  * yes / no / y / n / כן / לא and nothing else: true to allow, false to deny, null for any other text.
  * Only the bot's own mention may stand beside the word (`botMentions`: the tokens the adapter read as
