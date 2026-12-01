@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ADOPT_TURNS, takeAdoptTurns, writeAdoptTurns } from '../src/core/cut-turns.js';
+import { ADOPT_TURNS, CUT_TURNS, takeAdoptTurns, writeAdoptTurns } from '../src/core/cut-turns.js';
+import { STATE_PRIVATE } from '../src/instance/instance.js';
 
 // The turns a stop leaves for the next daemon (adopt-turns.json): what it says decides where an adopted
 // turn's answer goes and which keys hold it, so only a plain file of a sane size, never through a link.
@@ -83,5 +84,9 @@ describe('the turns-to-adopt file', () => {
     const [t] = takeAdoptTurns(dir);
     assert.equal(t?.typedKey, undefined);
     assert.deepEqual(t?.typedKeys, ['b'.repeat(32)]);
+  });
+
+  test('closed to every agent: the files a restart carries are in the state folder\'s private list', () => {
+    for (const f of [ADOPT_TURNS, `${ADOPT_TURNS}.tmp`, CUT_TURNS]) assert.ok(STATE_PRIVATE.files.includes(f), f);
   });
 });
