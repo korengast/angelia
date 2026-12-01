@@ -1,17 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
-import { Orchestrator } from '../src/core/orchestrator.js';
-import { alwaysCandidates, alwaysCode, alwaysKind } from '../src/core/always.js';
-import { addApproveRule } from '../src/instance/approve-rule.js';
+import { ALWAYS_FAILED_LINE, Orchestrator } from '../src/core/orchestrator.js';
+import { ALWAYS_WINDOW_MS, alwaysCandidates, alwaysCode, alwaysKind, offerableRule, ruleHost } from '../src/core/always.js';
+import { addApproveRule, samePolicy } from '../src/instance/approve-rule.js';
 import type { DecisionEntry } from '../src/core/session/decisions.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+test('offerable rules: one MCP tool, one domain that is a name, WebSearch; nothing else', () => {
+  for (const r of ['WebSearch', 'mcp__gmail__search_threads', 'WebFetch(domain:docs.example.com)', 'WebFetch(domain:example.co.uk)']) assert.ok(offerableRule(r), r);
+  for (const r of ['Bash(ls)', 'Bash', 'Edit', 'Read(~/x)', 'mcp__gmail', 'mcp__gmail__*', 'WebFetch', 'WebFetch(domain:1.2.3.4)', 'WebFetch(domain:co.uk)', 'WebFetch(domain:github.io)', 'WebFetch(domain:com)', 'WebFetch(domain:co.il)', 'WebFetch(domain:[::1])', 'Agent']) assert.ok(!offerableRule(r), r);
+  assert.ok(!ruleHost('192.168.1.10') && !ruleHost('10.0.0.1') && !ruleHost('pages.dev') && ruleHost('me.github.io'));
+  assert.equal(alwaysKind({ tool: 'WebFetch', input: { url: 'http://127.0.0.1:8080/' } }), undefined);
+});
 
 test('kinds: one MCP tool, one web domain, web search; never shell, files or subagents', () => {
   assert.equal(alwaysKind({ tool: 'mcp__gmail__search_threads', input: { q: 'x' } }), 'mcp__gmail__search_threads');
@@ -24,7 +31,7 @@ test('kinds: one MCP tool, one web domain, web search; never shell, files or sub
 });
 
 const ask = { default: 'ask' as const, refuse: [], ask: [], approve: [] };
-const yes = (kind: string, n: number, extra: Partial<DecisionEntry> = {}): DecisionEntry[] => Array.from({ length: n }, () => ({ at: new Date().toISOString(), key: 'k', decision: 'allowed' as const, by: 'the owner in the chat', kind, plain: true as const, ...extra }));
+const yes = (kind: string, n: number, extra: Partial<DecisionEntry> = {}): DecisionEntry[] => Array.from({ length: n }, () => ({ at: new Date().toISOString(), key: 'k', decision: 'allowed' as const, by: 'the owner in the chat', kind, plain: true as const, owner: true as const, ...extra }));
 
 test('candidates: enough yeses by the owner, almost no no, asked by the default, not passed already', () => {
   const k = 'WebFetch(domain:example.com)';
@@ -32,7 +39,11 @@ test('candidates: enough yeses by the owner, almost no no, asked by the default,
   assert.deepEqual(alwaysCandidates('a', yes(k, 29), 30, ask, '/'), []);
   assert.deepEqual(alwaysCandidates('a', [...yes(k, 30), ...yes(k, 2, { decision: 'denied' })], 30, ask, '/'), [], 'more than 5% no');
   assert.equal(alwaysCandidates('a', [...yes(k, 40), ...yes(k, 2, { decision: 'denied' })], 30, ask, '/').length, 1);
-  assert.deepEqual(alwaysCandidates('a', yes(k, 30, { by: 'the Claude app or the pane' }), 30, ask, '/'), [], 'only the owner\'s answers in the chat or the desk app count');
+  assert.deepEqual(alwaysCandidates('a', yes(k, 30, { owner: undefined }), 30, ask, '/'), [], 'only the instance owner\'s answers count');
+  const old = new Date(Date.now() - ALWAYS_WINDOW_MS - 60_000).toISOString();
+  assert.deepEqual(alwaysCandidates('a', [...yes(k, 20, { at: old }), ...yes(k, 20)], 30, ask, '/'), [], 'only the last 30 days');
+  assert.equal(alwaysCandidates('a', [{ at: old, key: 'k', decision: 'offered', kind: k }, ...yes(k, 30)], 30, ask, '/')[0].offered, true, 'an offer of any age is not made again');
+  assert.deepEqual(alwaysCandidates('a', yes('Bash(ls)', 40), 30, ask, '/'), [], 'a kind that is not offerable is never listed');
   assert.deepEqual(alwaysCandidates('a', yes(k, 30, { plain: undefined }), 30, ask, '/'), [], 'asked by a rule of its own: an approve rule would not pass it');
   assert.deepEqual(alwaysCandidates('a', yes(k, 30), 30, { ...ask, approve: [k] }, '/'), [], 'approved already');
   assert.deepEqual(alwaysCandidates('a', yes(k, 30), 0, ask, '/'), [], '0: never');
@@ -43,7 +54,7 @@ test('candidates: enough yeses by the owner, almost no no, asked by the default,
 function rig(always: unknown = []) {
   const cfg = Config.parse({
     profiles: { a: { cwd: here, permissions: 'ask' } },
-    routes: [{ platform: 'telegram', chat: 1, profile: 'a' }, { platform: 'telegram', chat: -100, profile: 'a', owners: ['u1'] }],
+    routes: [{ platform: 'telegram', chat: 1, profile: 'a', owners: ['u1'] }, { platform: 'telegram', chat: -100, profile: 'a', owners: ['u1'] }, { platform: 'telegram', chat: 2, profile: 'a' }],
     defaults: { max_out_per_min: 1000, always_offer_after: 3 },
   });
   const sent: { chat: string; text: string }[] = [], logs: string[] = [];
@@ -67,10 +78,11 @@ function rig(always: unknown = []) {
   const brains = (o as unknown as { brains: Map<string, unknown> }).brains;
   brains.set('telegram:1', brain);
   brains.set('telegram:-100', brain);
+  brains.set('telegram:2', brain);
   return { o, sent, logs, added, n: () => n };
 }
 
-const msg = (chat: string, text: string): Inbound => ({ platform: 'telegram', chat, sender: 'u1', senderName: 'Owner', text, isGroup: chat.startsWith('-'), mentioned: true, media: [], at: Date.now() });
+const msg = (chat: string, text: string): Inbound => ({ platform: 'telegram', chat, sender: chat === '2' ? 'u2' : 'u1', senderName: 'Owner', text, isGroup: chat.startsWith('-'), mentioned: true, media: [], at: Date.now() });
 
 async function yesOnce(r: ReturnType<typeof rig>, chat: string): Promise<void> {
   const p = r.o.handle(msg(chat, 'read the page'));
@@ -107,11 +119,18 @@ test('never offered in a group, and /always there is refused', async (t) => {
   assert.equal(r.sent.at(-1)!.text, 'Not in a group: send /always in your private chat with the bot.');
 });
 
+test('another person\'s private chat with the profile: their yeses never earn an offer', async (t) => {
+  const r = rig(); t.after(() => r.o.shutdown());
+  for (let k = 0; k < 4; k++) await yesOnce(r, '2');
+  assert.ok(!r.sent.some((s) => s.text.includes('/always')), r.sent.map((s) => s.text).join(' | '));
+});
+
 test('a table that cannot take the rule: nothing changes, the chat hears why', async (t) => {
   const r = rig('throw'); t.after(() => r.o.shutdown());
   for (let k = 0; k < 3; k++) await yesOnce(r, '1');
   await r.o.handle(msg('1', `/always ${alwaysCode('a', 'WebFetch(domain:example.com)')}`));
-  assert.equal(r.sent.at(-1)!.text, 'Nothing changed: the rule could not be added (the table is being written).');
+  assert.equal(r.sent.at(-1)!.text, ALWAYS_FAILED_LINE);
+  assert.ok(r.logs.some((l) => l.endsWith('the table is being written')), 'the detail is in the log');
 });
 
 test('addApproveRule: the rule goes under permissions.approve, the layout stays, the change is accepted', () => {
@@ -143,4 +162,33 @@ test('addApproveRule: a load that refuses the rule (a group others talk in) puts
   const cfg = Config.parse({ profiles: { a: { cwd } }, routes: [] });
   assert.throws(() => addApproveRule({ table, cfg, profile: 'a', rule: 'WebSearch', instance: dir }), /people other than the owners/);
   assert.equal(readFileSync(table, 'utf8'), text);
+});
+
+test('addApproveRule: permissions through a YAML alias are copied, with their refuse and ask rules; the anchor stays', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-approve-'));
+  const cwd = join(dir, 'p'); mkdirSync(cwd);
+  const table = join(dir, 'routing.yaml');
+  writeFileSync(table, `telegram: { token_env: QA_TG }\nprofiles:\n  b:\n    cwd: ${cwd}\n    permissions: &strict\n      default: ask\n      refuse: [Bash(rm *)]\n      ask: [Bash(git push *)]\n  a:\n    cwd: ${cwd}\n    permissions: *strict\nroutes:\n  - { platform: telegram, chat: 1, profile: a }\n`);
+  chmodSync(table, 0o644);
+  const cfg = Config.parse({ profiles: { a: { cwd }, b: { cwd } }, routes: [] });
+  assert.equal(addApproveRule({ table, cfg, profile: 'a', rule: 'WebSearch', instance: dir }), true);
+  assert.deepEqual(cfg.profiles.a.permissions, { default: 'ask', refuse: ['Bash(rm *)'], ask: ['Bash(git push *)'], approve: ['WebSearch'] });
+  const now = readFileSync(table, 'utf8');
+  assert.match(now, /permissions: &strict\n {6}default: ask\n {6}refuse: \[ ?Bash\(rm \*\) ?\]\n {6}ask: \[ ?Bash\(git push \*\) ?\]\n {2}a:/, 'the anchor as it was');
+  assert.equal(statSync(table).mode & 0o777, 0o644, 'the table keeps its mode');
+});
+
+test('addApproveRule: only offerable rules; the check after the edit wants the old levels plus the one rule', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-approve-'));
+  const cwd = join(dir, 'p'); mkdirSync(cwd);
+  const table = join(dir, 'routing.yaml');
+  writeFileSync(table, `telegram: { token_env: QA_TG }\nprofiles:\n  a:\n    cwd: ${cwd}\nroutes:\n  - { platform: telegram, chat: 1, profile: a }\n`);
+  const cfg = Config.parse({ profiles: { a: { cwd } }, routes: [] });
+  assert.throws(() => addApproveRule({ table, cfg, profile: 'a', rule: 'Bash(ls)', instance: dir }), /not a rule \/always may add/);
+  assert.throws(() => addApproveRule({ table, cfg, profile: 'a', rule: 'WebFetch(domain:10.0.0.1)', instance: dir }), /not a rule \/always may add/);
+  const p = { default: 'ask' as const, refuse: ['Bash(rm *)'], ask: [], approve: ['WebSearch'] };
+  assert.ok(samePolicy(p, { ...p, approve: ['WebSearch'] }));
+  assert.ok(!samePolicy({ ...p, refuse: [] }, p), 'a refuse rule lost');
+  assert.ok(!samePolicy({ ...p, approve: ['WebSearch', 'Bash'] }, p), 'more approved');
+  assert.ok(!samePolicy({ ...p, default: 'approve' }, p));
 });

@@ -47,7 +47,7 @@ import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import type { Switched } from '../instance/switch-backend.js';
-import { clockAt, readReset, rejectedReset, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
+import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
 /** `mentions`: the text is the agent's own (an answer, `angelia send`): WhatsApp turns `@<number>` of a
  *  group member into a tag. Off for everything Angelia writes itself and for progress lines. A late
@@ -185,6 +185,7 @@ const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
 /** A /backend that failed: nothing changed, and the reason is in the daemon log only. */
 export const BACKEND_FAILED_LINE = 'Nothing changed: the backend could not be switched. The daemon log says why; try again in a moment.';
+export const ALWAYS_FAILED_LINE = 'Nothing changed: the rule could not be added. The daemon log says why; you can add it under the profile\'s permissions.approve in routing.yaml by hand, then /restart confirm.';
 export const CONNECT_FAILED_LINE = 'Could not connect this chat to its agent. The daemon log says why.';
 /** How far before the arm an add's time may say it was and still use it (see joined). */
 const JOIN_CLOCK_SLACK_MS = 60_000;
@@ -444,16 +445,18 @@ export class Orchestrator {
   private readonly decisions: DecisionLog;
   /** What the decision log needs of an asked request when it ends: its profile, and whether the
    *  profile's default level asked it (no rule), with the kind of approve rule it falls under. */
-  private askMeta = new WeakMap<WaitingPermission, { name: string; plain: boolean; kind?: string; sig?: string }>();
+  private askMeta = new WeakMap<WaitingPermission, AskMeta>();
   /** Open requests on disk (session/asks-file.ts), and the ones read back at the start that no session
    *  has offered again yet, per chat and id. */
   private readonly asksFile: AsksFile;
   private restoredAsks = new Map<string, Map<string, StoredAsk>>();
   /** Per chat, the requests that ask exactly what an open one asks, by that one's id: answered with it. */
-  private joins = new Map<string, Map<string, { id: string; tool: string; preview: string }[]>>();
+  private joins = new Map<string, Map<string, Joined[]>>();
   /** The chats' last messages (session/recent.ts), for the brief of a new session; and per chat, the
    *  brief its next turn starts with (/backend, a lost conversation found after the turn began). */
   private readonly recent: RecentLog;
+  /** Per chat, why its next turn starts a new session that gets a brief; the brief itself is built from
+   *  the messages kept when that turn runs, so messages in between are in it too. */
   private briefs = new Map<string, string>();
   /** Per chat, the day it was told that the profile's daily cap on approvals was reached. */
   private capTold = new Map<string, string>();
@@ -473,6 +476,8 @@ export class Orchestrator {
       let m = this.restoredAsks.get(a.key);
       if (!m) this.restoredAsks.set(a.key, m = new Map());
       m.set(a.id, a);
+      // A reply to its line before the pane offers it again is not a message for the agent.
+      this.keepLines(a.key, a.id, a.lines.map((id) => ({ id })));
     }
     this.owed = new OwedStore(join(dir, KEPT_DIR, 'answers.json'), { log: (line) => this.log(line), now: this.now, routed: (key) => !!this.profileFor(key) });
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
@@ -526,7 +531,7 @@ export class Orchestrator {
       if (b?.hasPendingPermission(perm.id)) {
         if (!isOwner(i, route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return this.reply(i, NOT_OWNER_LINE); }
         const full = this.askId(key, perm.id);
-        if (b.answerPermission(perm.id, perm.allow)) this.answered(key, full ?? perm.id, perm.allow, 'chat');
+        if (b.answerPermission(perm.id, perm.allow)) this.answered(key, full ?? perm.id, perm.allow, 'chat', undefined, i.sender);
         else return this.reply(i, LATE_ANSWER_LINE);
         return;
       }
@@ -644,8 +649,9 @@ export class Orchestrator {
     const off = this.brains.get(key)?.midturnOff;
     const b = this.brains.get(key);
     const backend = row?.backend ?? p?.backend;
-    const usage = (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`);
-    const resend = this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
+    // The plan's usage and a set resend are the owner's to see: /status is open to a group's members.
+    const usage = owner ? (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`) : undefined;
+    const resend = owner && this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
     return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend;
   }
 
@@ -665,14 +671,18 @@ export class Orchestrator {
    * events marked refused), how to switch model now, and, for a chat's own message with a known reset,
    * the offer of /resend (defaults.limit_resend). The offer replaces any earlier one of the chat.
    */
-  private limitLines(i: Inbound, key: string, name: string, profile: Profile, text: string, b: Brain): string[] {
-    const reset = readReset(text) ?? rejectedReset(b.usage);
+  private limitLines(i: Inbound, key: string, name: string, profile: Profile, text: string, b: Brain, isError: boolean): string[] {
+    const rejected = rejectedReset(b.usage);
+    const reset = readReset(text) ?? rejected;
     const lines: string[] = [];
     if (reset !== undefined) lines.push(resetLine(reset));
     lines.push(limitHint(profile.backend));
     const own = this.chatTurns.has(i) && i.sender !== 'local' && i.sender !== 'profile';
-    if (reset !== undefined && own && this.cfg.defaults.limit_resend && reset - Date.now() <= 8 * 86_400_000) {
-      this.dropResend(key, 'a newer limit');
+    // Only for a real limit: the CLI ended the turn as an error, or its events marked the window refused
+    // (an answer that merely reads like a limit line is no reason to send a message again). An armed
+    // /resend is kept: a second limit never takes the owner's yes away or moves it.
+    const real = isError || rejected !== undefined;
+    if (reset !== undefined && real && own && this.cfg.defaults.limit_resend && reset >= Date.now() - RESET_GRACE_MS && reset - Date.now() <= 8 * 86_400_000 && !this.resends.get(key)?.timer) {
       this.resends.set(key, { i, name, at: reset });
       lines.push(resendOfferLine(reset));
     }
@@ -747,8 +757,13 @@ export class Orchestrator {
    */
   private takeBrief(key: string, row: SessionRow, profile: Profile, cold: boolean): string | undefined {
     if (!this.cfg.defaults.session_brief) { this.briefs.delete(key); return undefined; }
-    const set = this.briefs.get(key);
-    if (set) { this.briefs.delete(key); this.log(`session brief key=${key} reason=set`); return set; }
+    const why = this.briefs.get(key);
+    if (why) {
+      this.briefs.delete(key);
+      const set = briefText(this.recent.of(key), why);
+      if (set) this.log(`session brief key=${key} reason=set items=${this.recent.of(key).length}`);
+      return set || undefined;
+    }
     if (!cold || !row.started || (row.backend ?? profile.backend) !== 'claude-code' || !this.opts.transcripts) return undefined;
     const root = this.opts.transcripts === true ? projectsDir() : this.opts.transcripts;
     if (findTranscripts(row.id, root).length) return undefined;
@@ -855,7 +870,7 @@ export class Orchestrator {
     if (!isOwner(i, route)) return false;
     const waiting = () => { const b = this.brains.get(key); return [...(this.asks.get(key)?.values() ?? [])].filter((a) => b?.hasPendingPermission(a.id)); };
     const take = async (ask: WaitingPermission) => {
-      if (this.brains.get(key)?.answerPermission(ask.id, allow)) { this.answered(key, ask.id, allow, 'chat'); return true; }
+      if (this.brains.get(key)?.answerPermission(ask.id, allow)) { this.answered(key, ask.id, allow, 'chat', undefined, i.sender); return true; }
       await this.reply(i, LATE_ANSWER_LINE);
       return false;
     };
@@ -922,7 +937,10 @@ export class Orchestrator {
     const full = this.askId(key, id) ?? id;
     if (b?.hasPendingPermission(id) && b.answerPermission(id, false, { message: denyMessage(why.reason) })) {
       this.log(`permission denied with a reason key=${key} id=${shortId(full)} chars=${why.reason.length}`);
-      this.answered(key, full, false, 'chat', why.reason);
+      this.answered(key, full, false, 'chat', why.reason, i.sender);
+      // pi, grok and agy take no words with a no: the agent hears a plain denial.
+      const backend = this.map.getActive(key)?.backend ?? this.cfg.profiles[route.profile]?.backend;
+      if (backend && backend !== 'claude-code' && backend !== 'codex') await this.reply(i, `Denied. The reason was not passed on: ${LABELS[backend as BackendName] ?? backend} takes no words with a no, so the agent heard a plain denial.`).catch(() => {});
       return true;
     }
     await this.reply(i, LATE_ANSWER_LINE);
@@ -1214,8 +1232,7 @@ export class Orchestrator {
       for (const k of this.recent.keys()) {
         const s = parseSessionKey(k);
         if (!chats.has(`${s.platform}:${s.chat}`)) continue;
-        const brief = briefText(this.recent.of(k), `the profile moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
-        if (brief) this.briefs.set(k, brief);
+        if (this.recent.of(k).length) this.briefs.set(k, `the profile moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
       }
     }
     return this.reply(i, [
@@ -1365,14 +1382,15 @@ export class Orchestrator {
       else this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead (between turns)`);
     }
     if (e.work === 'chat' || d.level === 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
-    if (this.joinDuplicate(key, e)) return;
+    const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `self ${e.turn}` };
+    if (await this.joinDuplicate(key, e, meta, chat)) return;
     let open = this.asks.get(key);
     if (!open) this.asks.set(key, open = new Map());
     const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
     open.set(e.id, ask);
-    this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request) });
+    this.askMeta.set(ask, meta);
     this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
-    const was = this.takeRestored(key, e.id);
+    const was = this.takeRestored(key, e);
     try {
       this.shown.add(ask);
       const detail = e.detail && !was ? await this.post(chat, e.detail) : [];
@@ -1380,7 +1398,7 @@ export class Orchestrator {
       const lead = was ? STILL_WAITING_LINE : `${cap ? `${cap}\n` : ''}${e.work === 'none' ? SELF_ASK_UNTIED_LINE : SELF_ASK_LINE}`;
       const line = await this.post(chat, `${lead}\n${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
       const platform = line.at(-1)?.at;
-      this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
       this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
     } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
     this.saveAsks();
@@ -1611,7 +1629,7 @@ export class Orchestrator {
           if (text === LOST_SESSION_LINE && this.cfg.defaults.session_brief) {
             const n = this.recent.of(key).length;
             if (brief) text += ' The new session got the last messages of this chat as a brief.';
-            else if (n && !bare) { this.briefs.set(key, briefText(this.recent.of(key), 'the earlier conversation was not found on disk')); text += ' Your next message takes the last messages of this chat to it as a brief.'; }
+            else if (n && !bare) { this.briefs.set(key, 'the earlier conversation was not found on disk'); text += ' Your next message takes the last messages of this chat to it as a brief.'; }
           }
           await this.reply(i, text).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
         }
@@ -1660,17 +1678,18 @@ export class Orchestrator {
               this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead`);
             }
           } else if (d.rule) this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
-          // The same request as one open in the chat: answered with that one, no line of its own.
-          if (this.joinDuplicate(key, e)) continue;
+          const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `chat ${this.turnIds.get(key) ?? ''}` };
+          // The same request as one open in this turn: answered with that one, no line of its own.
+          if (await this.joinDuplicate(key, e, meta, app ? undefined : i)) continue;
           let open = this.asks.get(key);
           if (!open) this.asks.set(key, open = new Map());
           const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
           open.set(e.id, ask);
-          this.askMeta.set(ask, { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request) });
+          this.askMeta.set(ask, meta);
           this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
           if (app) continue;
           // Asked before a restart, and offered again by the pane: its first line still answers it.
-          const was = this.takeRestored(key, e.id);
+          const was = this.takeRestored(key, e);
           try {
             this.shown.add(ask);
             const detail = e.detail && !was ? await this.post(i, e.detail) : [];
@@ -1678,7 +1697,7 @@ export class Orchestrator {
             const lead = was ? STILL_WAITING_LINE : cap;
             const line = await this.post(i, `${lead ? `${lead}\n` : ''}${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
             const platform = line.at(-1)?.at;
-            this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+            this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
             this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
           } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
           this.saveAsks();
@@ -1794,7 +1813,7 @@ export class Orchestrator {
       await this.forget(key);
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile);
       // Out of usage: say so, when it resets, and how to switch model, instead of "something broke".
-      if (result?.text && isLimitText(result.text)) await this.told(i, [result.text, ...this.limitLines(i, key, name, profile, result.text, b)].join('\n'));
+      if (result?.text && isLimitText(result.text)) await this.told(i, [result.text, ...this.limitLines(i, key, name, profile, result.text, b, true)].join('\n'));
       // The retry failed the same way: what to do about it, not the CLI's own words.
       else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.told(i, LOGIN_LOST_LINE);
       else await this.told(i, failureLine(result?.reason, homedir(), i.isGroup));
@@ -1807,7 +1826,7 @@ export class Orchestrator {
     // Kept for the brief of a later new session (session/recent.ts): the message and what the agent said.
     if (this.cfg.defaults.session_brief && !bare && !follow) {
       const said = result.text?.trim() === '[SILENT]' || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
-      const who = i.sender === 'local' ? 'A scheduled turn' : i.sender === 'profile' ? 'Another profile' : i.senderName ?? i.sender;
+      const who = i.sender === 'local' ? 'A scheduled turn' : i.sender === 'profile' ? 'Another profile' : cleanName(i.senderName ?? i.sender);
       this.recent.add(key, [{ role: 'user', who, text: i.text }, { role: 'agent', text: said }]);
     }
     // Delivery can fail on its own - a platform hiccup, a chat that no longer exists. That must not
@@ -1832,7 +1851,7 @@ export class Orchestrator {
         if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
         own = true; // the limit is the CLI's line, not the agent's answer
         if (fresh) await this.reply(i, result.text);
-        await status(this.limitLines(i, key, name, profile, result.text, b).join('\n'));
+        await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
       } else if (result.text && fresh) await this.replyFromAgent(i, [...tail, result.text].join('\n\n'), profile);
       else if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
       else if (!result.text && !progress.lastSent && bare) await status(`${i.text.trim().split(/\s/)[0]} done.`);
@@ -2118,19 +2137,20 @@ export class Orchestrator {
       return { text: READ_FIRST_LINE, over: false };
     }
     if (!b.answerPermission(id, allow)) return { text: LATE_ANSWER_LINE, over: true };
-    this.answered(key, id, allow, 'chat');
+    this.answered(key, id, allow, 'chat', undefined, i.sender);
     return { text: pressedText(allow, ask), over: true };
   }
 
-  private answered(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string): void {
+  /** `sender`: who answered in the chat; the desk app is the owner's own. */
+  private answered(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string, sender?: string): void {
     const ask = this.asks.get(key)?.get(id);
     this.asks.get(key)?.delete(id);
     const meta = ask && this.askMeta.get(ask);
+    const owner = by === 'app' || (by === 'chat' && sender !== undefined && this.instanceOwner(key, sender));
     if (ask && meta) {
       this.decisions.add(meta.name, {
-        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview,
-        by: by === 'chat' ? 'the owner in the chat' : by === 'app' ? 'the owner in the desk app' : by === 'terminal' ? 'the Claude app or the pane' : 'the clock',
-        ...(reason ? { reason } : {}), ...(meta.kind ? { kind: meta.kind } : {}), ...(meta.plain ? { plain: true as const } : {}),
+        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview, by: byText(by),
+        ...(reason ? { reason } : {}), ...(meta.kind ? { kind: meta.kind } : {}), ...(meta.plain ? { plain: true as const } : {}), ...(owner ? { owner: true as const } : {}),
       });
     }
     this.askOver(key, ask);
@@ -2142,8 +2162,18 @@ export class Orchestrator {
     }
     if (!allow) this.denied.add(key);
     this.emit(key, { type: 'permission-answered', id, allow, by });
-    this.answerJoined(key, id, allow, by, reason);
-    if (allow && (by === 'chat' || by === 'app') && meta?.kind && meta.plain) this.offerAlways(key, meta.name, meta.kind);
+    const joined = this.answerJoined(key, id, allow, by, reason, meta || undefined);
+    // The receipt says how many requests the one answer answered.
+    if (joined && (by === 'chat' || by === 'app')) void this.notify(key, `${allow ? 'Allowed' : 'Denied'} with request ${shortId(id)}: ${joined} identical request${joined === 1 ? '' : 's'} joined to it (${joined + 1} in all).`, undefined, { source: null }).catch((e) => this.log(`join receipt failed key=${key} ${(e as Error).message}`));
+    if (allow && owner && meta?.kind && meta.plain) this.offerAlways(key, meta.name, meta.kind);
+  }
+
+  /** The instance's owner: onboard.owners, or an owner the chat's route names. A DM's own user is not
+   *  one by being there: a route may give someone else a private chat with a profile. */
+  private instanceOwner(key: string, sender: string): boolean {
+    const route = matchRoute(this.cfg, parseSessionKey(key));
+    const owners = [...(this.cfg.onboard?.owners ?? []), ...(route?.owners ?? [])].map(String);
+    return owners.includes(sender) || owners.includes(sender.replace(/@.*$/, ''));
   }
 
   /**
@@ -2179,7 +2209,7 @@ export class Orchestrator {
       return added ? `Added to profile ${name}: approve ${c.kind}. Such requests run from now on without being asked; /log still lists them. To take it back, remove the rule from routing.yaml and /restart confirm.` : `Profile ${name} already approves ${c.kind}.`;
     } catch (e) {
       this.log(`always rule failed key=${key} profile=${name} rule=${c.kind} ${(e as Error).message}`);
-      return `Nothing changed: the rule could not be added (${(e as Error).message.split(homedir()).join('~').slice(0, 300)}).`;
+      return ALWAYS_FAILED_LINE;
     }
   }
 
@@ -2187,45 +2217,81 @@ export class Orchestrator {
    * A request that asks exactly what one open in the chat asks (two subagents, a retry): no line of its
    * own; it is answered with the open one (answerJoined). True when it was joined.
    */
-  private joinDuplicate(key: string, e: { id: string; tool: string; preview: string; request?: { tool: string; input?: unknown } }): boolean {
+  /**
+   * Only within one turn (`turn`), and at most JOIN_MAX to one request: past that, or from another turn,
+   * it is asked on its own, so one yes never runs an open-ended number of commands. The chat is told
+   * each time how many the open request now stands for (`to`: the chat, or none for an app turn).
+   */
+  private async joinDuplicate(key: string, e: { id: string; tool: string; preview: string; request?: { tool: string; input?: unknown } }, meta: AskMeta, to?: Inbound): Promise<boolean> {
     const sig = sigOf(e), b = this.brains.get(key);
-    const first = [...(this.asks.get(key)?.values() ?? [])].find((a) => a.id !== e.id && this.askMeta.get(a)?.sig === sig && b?.hasPendingPermission(a.id));
+    const first = [...(this.asks.get(key)?.values() ?? [])].find((a) => a.id !== e.id && this.askMeta.get(a)?.sig === sig && this.askMeta.get(a)?.turn === meta.turn && b?.hasPendingPermission(a.id));
     if (!first) return false;
     let m = this.joins.get(key);
+    const list = m?.get(first.id) ?? [];
+    if (list.length >= JOIN_MAX) { this.log(`permission not joined key=${key} id=${shortId(e.id)} to=${shortId(first.id)}: ${JOIN_MAX} joined already, asked on its own`); return false; }
     if (!m) this.joins.set(key, m = new Map());
-    const list = m.get(first.id) ?? [];
-    list.push({ id: e.id, tool: e.tool, preview: e.preview });
+    list.push({ id: e.id, tool: e.tool, preview: e.preview, meta });
     m.set(first.id, list);
     this.log(`permission joined key=${key} id=${shortId(e.id)} to=${shortId(first.id)}: the same request is open`);
+    if (to) await this.post(to, `The agent asked the same again: request ${shortId(first.id)} now stands for ${list.length + 1} identical requests, and one answer answers all of them.`).catch((err) => this.log(`join line failed key=${key} ${(err as Error).message}`));
     return true;
   }
 
   /** The requests joined to one that ended get its answer: the owner's (chat, app) or the clock's no.
    *  One answered in the pane or the app's own dialog answered only itself: the others are asked. */
-  private answerJoined(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string): void {
+  /** Returns how many joined requests the answer reached. Each gets its own line in the decision log. */
+  private answerJoined(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string, first?: AskMeta): number {
     const list = this.joins.get(key)?.get(id);
-    if (!list) return;
+    if (!list) return 0;
     this.joins.get(key)!.delete(id);
     if (!this.joins.get(key)!.size) this.joins.delete(key);
     const b = this.brains.get(key);
+    let n = 0;
     for (const j of list) {
       if (by === 'terminal') {
         this.log(`permission joined key=${key} id=${shortId(j.id)}: its first was answered in the pane, so it is asked`);
-        void this.notify(key, permissionLine(j.id, j.tool, j.preview), undefined, { source: null, ask: j.id }).catch(() => {});
+        void this.askAlone(key, j);
         continue;
       }
       const ok = b?.answerPermission(j.id, allow, !allow && reason ? { message: denyMessage(reason) } : {}) ?? false;
       this.log(`permission joined key=${key} id=${shortId(j.id)} ${ok ? (allow ? 'allowed' : 'denied') : 'not answered (no longer waiting)'} with ${shortId(id)}`);
+      if (!ok) continue;
+      n++;
+      this.decisions.add((first ?? j.meta).name, { key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: j.tool, what: j.preview, by: `${byText(by)}, joined to request ${shortId(id)}`, ...(reason ? { reason } : {}) });
     }
+    return n;
+  }
+
+  /** A joined request whose first was answered in the pane: asked in the chat as a request of its own,
+   *  answered and logged like any other. */
+  private async askAlone(key: string, j: Joined): Promise<void> {
+    if (!this.brains.get(key)?.hasPendingPermission(j.id)) return;
+    let open = this.asks.get(key);
+    if (!open) this.asks.set(key, open = new Map());
+    const ask: WaitingPermission = { key, at: new Date().toISOString(), id: j.id, tool: j.tool, preview: j.preview };
+    open.set(j.id, ask);
+    this.askMeta.set(ask, j.meta);
+    this.emit(key, { type: 'permission', id: j.id, tool: j.tool, preview: j.preview });
+    try {
+      this.shown.add(ask);
+      const line = await this.post(this.chatOf(key), permissionLine(j.id, j.tool, j.preview), false, false, j.id);
+      const platform = line.at(-1)?.at;
+      this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.keepLines(key, j.id, line);
+    } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
+    this.saveAsks();
   }
 
   /** The request kept from before a restart under this id, if the pane offers it again now. */
-  private takeRestored(key: string, id: string): StoredAsk | undefined {
+  private takeRestored(key: string, e: { id: string; tool: string; preview: string }): StoredAsk | undefined {
+    const id = e.id;
     const m = this.restoredAsks.get(key), a = m?.get(id);
     if (!a) return undefined;
     m!.delete(id);
     if (!m!.size) this.restoredAsks.delete(key);
     if (!this.asksFile.fresh(a)) return undefined;
+    // The same id must ask the same thing: anything else is a new request, never joined to that line.
+    if (a.tool !== e.tool || a.preview !== e.preview) { this.log(`permission under a kept id asks something else key=${key} id=${shortId(id)}: asked as new`); this.lines.get(key)?.forEach((v, k2) => { if (v === id) this.lines.get(key)!.delete(k2); }); return undefined; }
     this.log(`permission offered again after a restart key=${key} id=${shortId(id)}: joined to its first line`);
     return a;
   }
@@ -2242,7 +2308,7 @@ export class Orchestrator {
       for (const a of open.values()) {
         const p = this.posted.get(a);
         if (!p) continue;
-        out.push({ key, id: a.id, tool: a.tool, preview: a.preview, at: a.at, local: p.local, ...(p.platform !== undefined ? { platform: p.platform } : {}), lines: lines.filter(([, id]) => id === a.id).map(([m]) => m) });
+        out.push({ key, id: a.id, tool: a.tool, preview: a.preview, at: a.at, local: p.local, ...(p.platform !== undefined ? { platform: p.platform } : {}), ...(p.noBare ? { noBare: true as const } : {}), lines: lines.filter(([, id]) => id === a.id).map(([m]) => m) });
       }
     }
     for (const m of this.restoredAsks.values()) out.push(...m.values());
@@ -3517,6 +3583,16 @@ export function envelope(i: Inbound): string {
 
 /** Where questions keep their work files: under compiled/, which every profile's deny floor closes.
  *  Emptied on first use in a process, so a daemon that died mid-question leaves nothing behind. */
+/** At most this many requests join one open request (joinDuplicate). */
+const JOIN_MAX = 3;
+/** What the decision log and the joins need of an asked request: its profile, whether the default level
+ *  asked it (no rule), the approve rule it falls under, its identity, and the turn that asked it. */
+interface AskMeta { name: string; plain: boolean; kind?: string; sig: string; turn: string }
+interface Joined { id: string; tool: string; preview: string; meta: AskMeta }
+function byText(by: 'chat' | 'app' | 'timeout' | 'terminal'): string {
+  return by === 'chat' ? 'the owner in the chat' : by === 'app' ? 'the owner in the desk app' : by === 'terminal' ? 'the Claude app or the pane' : 'the clock';
+}
+
 /** A request's identity for joining duplicates (Orchestrator.joinDuplicate): its tool and exact input,
  *  keys in order, or its preview where the backend gave no input. */
 function sigOf(e: { tool: string; preview: string; request?: { tool: string; input?: unknown } }): string {

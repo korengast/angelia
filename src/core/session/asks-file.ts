@@ -20,6 +20,8 @@ export interface StoredAsk {
   /** When its line reached the chat: this machine's clock, and the platform's where the send gave it. */
   local: number;
   platform?: number;
+  /** It takes no bare word (orchestrator.ts, BARE_AFTER_CLOSE_MS): kept, so a restart does not lift that. */
+  noBare?: true;
   /** The message ids its line went out as. */
   lines: string[];
 }

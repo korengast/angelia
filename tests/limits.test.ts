@@ -155,3 +155,62 @@ test('/resend is the owner\'s', async (t) => {
   await o.handle({ platform: 'whatsapp', chat: 'g@g.us', sender: 'other', text: '/resend', isGroup: true, mentioned: true, media: [] });
   assert.equal(sent.at(-1), 'Only an owner of this chat can do that.');
 });
+
+test('reset: a few minutes of clock difference allowed; further back, or a date that does not exist, is no reset', () => {
+  assert.equal(readReset(`limit reached|${Math.floor((NOW - 3 * 60_000) / 1000)}`, NOW), NOW - 3 * 60_000);
+  assert.equal(readReset(`limit reached|${Math.floor((NOW - 30 * 60_000) / 1000)}`, NOW), undefined);
+  assert.equal(readReset('limit · resets 9:58am', NOW), new Date(2026, 11, 1, 9, 58).getTime(), 'two minutes ago: today, not tomorrow');
+  assert.equal(readReset('limit · resets Feb 30, 9am', NOW), undefined);
+  assert.equal(readReset('try again at Dec 1st, 2025 9:15 AM', NOW), undefined, 'a year ago');
+});
+
+/** A chat on a fake brain whose turns answer `script` in order (text, isError), then "done". */
+function scripted(script: { text: string; isError: boolean }[], defaults: Record<string, unknown> = {}) {
+  const r = rig(defaults);
+  let n = 0;
+  const brain = {
+    alive: true, lastUsedAt: 0, pendingPermissionCount: 0, version: '', profile: {}, session: { id: 'x', started: true },
+    on() { return this; }, start() {}, kill() {}, async release() {}, async stop() {},
+    hasPendingPermission: () => false, answerPermission: () => false,
+    async *turn() { yield { kind: 'result', ...(script[n++] ?? { text: 'done', isError: false }) }; },
+  };
+  const put = () => (r.o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', brain);
+  put();
+  return { ...r, put };
+}
+
+test('an answer that only reads like a limit (no error, no refused window) gets the reset time but no /resend', async (t) => {
+  const r = scripted([{ text: 'Usage limit reached. Try again in 2 hours.', isError: false }]); t.after(() => r.o.shutdown());
+  await r.o.handle(dm('hi'));
+  assert.match(r.sent.at(-1)!, /The limit resets at/);
+  assert.doesNotMatch(r.sent.at(-1)!, /\/resend/);
+});
+
+test('a /resend already set is kept through a second limit, and no new offer is made', async (t) => {
+  const r = scripted([{ text: 'Usage limit reached. Try again in 2 hours.', isError: true }, { text: 'Usage limit reached. Try again in 5 hours.', isError: true }]); t.after(() => r.o.shutdown());
+  await r.o.handle(dm('first'));
+  r.put();
+  await r.o.handle(dm('/resend'));
+  assert.match(r.sent.at(-1)!, /^Set: /);
+  const at = (r.o as unknown as { resends: Map<string, { at: number; i: Inbound }> }).resends.get('telegram:1')!;
+  await r.o.handle(dm('second'));
+  r.put();
+  assert.doesNotMatch(r.sent.at(-1)!, /\/resend/, 'no new offer');
+  const still = (r.o as unknown as { resends: Map<string, { at: number; i: Inbound; timer?: unknown }> }).resends.get('telegram:1')!;
+  assert.equal(still.at, at.at);
+  assert.equal(still.i.text, 'first');
+  assert.ok(still.timer);
+});
+
+test('plan usage and a set /resend show in /status for owners only', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'whatsapp', chat: 'g@g.us', profile: 'a', owners: ['u1'], allow_from: ['*'] }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { whatsapp: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-limits-')), bins: { 'claude-code': FAKE } });
+  t.after(() => o.shutdown());
+  const g = (sender: string, text: string): Inbound => ({ platform: 'whatsapp', chat: 'g@g.us', sender, text, isGroup: true, mentioned: true, media: [] });
+  await o.handle(g('u1', 'LIMITRESET'));
+  await o.handle(g('u1', '/status'));
+  assert.match(sent.at(-1)!, /Plan usage/);
+  await o.handle(g('other', '/status'));
+  assert.doesNotMatch(sent.at(-1)!, /Plan usage/);
+});

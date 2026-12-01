@@ -4,6 +4,10 @@
  * owner's own computer (a server sets its zone, docs/linux-server.md).
  */
 
+/** A reset this far in the past still counts (the CLI's clock and this one differ a little); one further
+ *  back is no reset of this limit. */
+export const RESET_GRACE_MS = 5 * 60_000;
+
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 /** The UTC epoch of a wall-clock time in an IANA zone (undefined: this host's zone). Two passes of the
@@ -62,7 +66,7 @@ export function readReset(text: string, now = Date.now()): number | undefined {
   if (epoch) {
     const n = Number(epoch[1]);
     const ms = epoch[1].length === 10 ? n * 1000 : n;
-    if (ms > now - 3_600_000) return ms;
+    if (ms >= now - RESET_GRACE_MS) return ms;
   }
   const zone = validZone(/\(([A-Za-z_]+(?:\/[A-Za-z_+-]+){1,2}|UTC)\)/.exec(text)?.[1]);
   // A date and time: "Dec 3, 9am", "Dec 3rd, 2026 9:15 AM", "Oct 9 at 10am".
@@ -70,12 +74,16 @@ export function readReset(text: string, now = Date.now()): number | undefined {
   if (dated && MONTHS.includes(dated[1].toLowerCase())) {
     const mo = MONTHS.indexOf(dated[1].toLowerCase());
     const h = hour(Number(dated[4]), dated[6]), mi = Number(dated[5] ?? 0);
-    if (h < 24 && mi < 60) {
+    const day = Number(dated[2]);
+    if (h < 24 && mi < 60 && day >= 1) {
       const today = partsIn(now, zone);
       let y = dated[3] ? Number(dated[3]) : today.y;
-      let at = zonedEpoch(y, mo, Number(dated[2]), h, mi, zone);
-      if (!dated[3] && at < now - 86_400_000) at = zonedEpoch(++y, mo, Number(dated[2]), h, mi, zone);
-      return at;
+      let at = zonedEpoch(y, mo, day, h, mi, zone);
+      if (!dated[3] && at < now - 86_400_000) at = zonedEpoch(++y, mo, day, h, mi, zone);
+      // A date that does not exist (Feb 30) rolls over into another: no reset was read.
+      const got = partsIn(at, zone);
+      if (got.mo !== mo || got.d !== day) return undefined;
+      return at >= now - RESET_GRACE_MS ? at : undefined;
     }
   }
   // A time of day: "resets 3pm", "resets at 15:30", "try again at 3:15 PM".
@@ -85,7 +93,7 @@ export function readReset(text: string, now = Date.now()): number | undefined {
     if (h < 24 && mi < 60) {
       const t = partsIn(now, zone);
       let at = zonedEpoch(t.y, t.mo, t.d, h, mi, zone);
-      if (at <= now) at = zonedEpoch(t.y, t.mo, t.d + 1, h, mi, zone);
+      if (at < now - RESET_GRACE_MS) at = zonedEpoch(t.y, t.mo, t.d + 1, h, mi, zone);
       return at;
     }
   }

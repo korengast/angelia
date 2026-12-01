@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { cleanName } from '../types.js';
 import { KEPT_DIR, readKept, writeKept } from './kept-file.js';
 
 /**
@@ -13,6 +14,9 @@ export interface RecentItem { role: 'user' | 'agent'; who?: string; text: string
 const FILE = 'recent.json';
 const ITEMS = 16;
 const TEXT_MAX = 500;
+const WHO_MAX = 40;
+/** Every way a text can start a new line: \r\n, \r, \n, and Unicode's line and paragraph separators. */
+const LINE_BREAK = /\r\n?|\n|\u2028|\u2029/;
 const CHATS_MAX = 300;
 const MAX_BYTES = 4 * 1024 * 1024;
 /** The brief as a whole, past which the oldest items go. */
@@ -31,7 +35,8 @@ export class RecentLog {
   private readonly path: string;
   private data: Data;
 
-  constructor(stateDir: string, private readonly log: (line: string) => void = () => {}) {
+  /** `maxBytes`: the file's cap (tests). */
+  constructor(stateDir: string, private readonly log: (line: string) => void = () => {}, private readonly maxBytes?: number) {
     this.path = join(stateDir, KEPT_DIR, FILE);
     this.data = (readKept(this.path, MAX_BYTES, valid, log) as Data | undefined) ?? { chats: {} };
   }
@@ -42,11 +47,17 @@ export class RecentLog {
     if (!keep.length) return;
     const at = new Date().toISOString();
     // Most recently used last: the oldest chat goes first past CHATS_MAX.
-    const list = [...(this.data.chats[key] ?? []), ...keep.map((x) => ({ ...x, text: cut(x.text, TEXT_MAX), at }))].slice(-ITEMS);
+    const list = [...(this.data.chats[key] ?? []), ...keep.map((x) => ({ ...x, ...(x.who !== undefined ? { who: cleanName(x.who, WHO_MAX) } : {}), text: cut(x.text, TEXT_MAX), at }))].slice(-ITEMS);
     delete this.data.chats[key];
     this.data.chats[key] = list;
     const keys = Object.keys(this.data.chats);
     for (const k of keys.slice(0, Math.max(0, keys.length - CHATS_MAX))) delete this.data.chats[k];
+    // Within the size a read accepts: the chats used longest ago go first.
+    while (Buffer.byteLength(JSON.stringify(this.data)) > (this.maxBytes ?? MAX_BYTES) && Object.keys(this.data.chats).length > 1) {
+      const oldest = Object.keys(this.data.chats)[0];
+      delete this.data.chats[oldest];
+      this.log(`recent.json over its size: the messages of ${oldest} dropped`);
+    }
     try { writeKept(this.path, this.data); } catch (e) { this.log(`recent.json not written: ${(e as Error).message}`); }
   }
 
@@ -65,7 +76,7 @@ const stamp = (iso: string) => { const d = new Date(iso); return `${String(d.get
  */
 export function briefText(items: RecentItem[], why: string): string {
   if (!items.length) return '';
-  const lines = items.map((x) => [`${x.role === 'agent' ? 'You (the agent)' : x.who || 'Someone in the chat'}, ${stamp(x.at)}:`, ...x.text.split('\n')].map((l) => `> ${l}`).join('\n'));
+  const lines = items.map((x) => [`${x.role === 'agent' ? 'You (the agent)' : cleanName(x.who ?? '', WHO_MAX) || 'Someone in the chat'}, ${stamp(x.at)}:`, ...x.text.split(LINE_BREAK)].map((l) => `> ${l}`).join('\n'));
   let from = 0, size = lines.reduce((s, l) => s + l.length + 1, 0);
   while (from < lines.length - 1 && size > BRIEF_MAX) size -= lines[from++].length + 1;
   return [

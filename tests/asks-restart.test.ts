@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { denyMessage, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
+import { denyMessage, LATE_ANSWER_LINE, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
 import { AsksFile } from '../src/core/session/asks-file.js';
 import { HOOK_GIVE_UP_MS } from '../src/brain/tui-permissions.js';
 import type { Inbound } from '../src/core/types.js';
@@ -25,16 +25,24 @@ test('deny reasons: "no <id> <reason>", and a bare "no, <reason>" for a reply', 
   assert.equal(denyMessage('use\n the  staging db'), 'Denied by the owner, who said: "use the staging db"');
 });
 
-/** Profile `a` (ask all) on a DM. The brain asks for `requests` (each an id and a command), then waits
- *  until each is answered before it ends the turn. Every send gets a message id m1, m2... */
-function rig(requests: { id: string; cmd: string }[], stateDir = mkdtempSync(join(tmpdir(), 'angelia-asks-'))) {
-  const cfg = Config.parse({ profiles: { a: { cwd: here, permissions: 'ask' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+/** Profile `a` (ask all) on a DM, or on a group (`group`: chat -100, owner u1, everyone may talk). The
+ *  brain asks for `requests` (an id, a command, a tool) in its first turn only, then waits until each is
+ *  answered before it ends the turn. Every send gets a message id <rig>-m1, <rig>-m2... */
+function rig(requests: { id: string; cmd: string; tool?: string }[], stateDir = mkdtempSync(join(tmpdir(), 'angelia-asks-')), o2: { backend?: string; group?: boolean } = {}) {
+  const chat = o2.group ? '-100' : '1';
+  const cfg = Config.parse({
+    profiles: { a: { cwd: here, permissions: 'ask', ...(o2.backend ? { backend: o2.backend } : {}) } },
+    routes: [o2.group ? { platform: 'telegram', chat: -100, profile: 'a', owners: ['u1'], allow_from: ['*'], mention: 'any' } : { platform: 'telegram', chat: 1, profile: 'a' }],
+    defaults: { max_out_per_min: 1000 },
+  });
   const sent: { id: string; text: string }[] = [], logs: string[] = [];
   let m = 0;
-  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { const id = `m${++m}`; sent.push({ id, text }); return { id, at: Date.now() }; } } },
+  const tag = Math.random().toString(36).slice(2, 7);
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { const id = `${tag}-m${++m}`; sent.push({ id, text }); return { id, at: Date.now() }; } } },
     { stateDir, log: (l: string) => logs.push(l), bareAnswerMinMs: 0 });
   const given: { id: string; allow: boolean; message?: string }[] = [];
   const pending = new Set<string>();
+  let turns = 0;
   const brain = {
     alive: true, lastUsedAt: 0, pendingPermissionCount: 0, version: '', on() { return this; }, start() {}, kill() {}, async release() {}, async stop() {},
     hasPendingPermission: (id: string) => [...pending].some((p) => p.startsWith(id)),
@@ -46,14 +54,14 @@ function rig(requests: { id: string; cmd: string }[], stateDir = mkdtempSync(joi
       return true;
     },
     async *turn() {
-      for (const r of requests) { pending.add(r.id); yield { kind: 'permission', id: r.id, tool: 'Bash', preview: r.cmd, request: { tool: 'Bash', input: { command: r.cmd } } }; }
+      if (turns++ === 0) for (const r of requests) { pending.add(r.id); yield { kind: 'permission', id: r.id, tool: r.tool ?? 'Bash', preview: r.cmd, request: { tool: r.tool ?? 'Bash', input: { command: r.cmd } } }; }
       while (pending.size) await new Promise((res) => setTimeout(res, 20));
       yield { kind: 'result', text: 'done', isError: false };
     },
   };
-  (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', brain);
+  (o as unknown as { brains: Map<string, unknown> }).brains.set(`telegram:${chat}`, brain);
   const asked = () => sent.filter((s) => s.text.includes('🔐'));
-  return { o, sent, logs, given, asked, stateDir, pending };
+  return { o, sent, logs, given, asked, stateDir, pending, chat };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 120));
@@ -93,33 +101,73 @@ test('a reason from someone who is not an owner answers nothing', async (t) => {
   assert.equal(sent.at(-1), 'Only an owner of this chat can do that.');
 });
 
-test('the same request twice: one line, and one answer answers both', async (t) => {
-  const r = rig([{ id: ID(1), cmd: 'npm publish' }, { id: ID(2), cmd: 'npm publish' }, { id: ID(3), cmd: 'npm test' }]); t.after(() => r.o.shutdown());
+test('the same request in one turn: joined to the open one, at most 3, the count said on a line and in the receipt, each logged', async (t) => {
+  const reqs = [1, 2, 3, 4, 5].map((n) => ({ id: ID(n), cmd: 'npm publish' }));
+  const r = rig([...reqs, { id: ID(6), cmd: 'npm test' }]); t.after(() => r.o.shutdown());
   const p = r.o.handle(dm('release'));
   await settle();
-  assert.equal(r.asked().length, 2, r.asked().map((s) => s.text).join(' | '));
-  assert.ok(r.logs.some((l) => l === 'permission joined key=telegram:1 id=abcdef02 to=abcdef01: the same request is open'), r.logs.join('\n'));
+  // 01 asked; 02-04 joined to it; 05 past the cap, asked on its own; 06 another command.
+  assert.deepEqual(r.asked().map((x) => /request (\w+)/.exec(x.text)![1]), ['abcdef01', 'abcdef05', 'abcdef06']);
+  const counts = r.sent.filter((x) => x.text.startsWith('The agent asked the same again')).map((x) => /stands for (\d) /.exec(x.text)![1]);
+  assert.deepEqual(counts, ['2', '3', '4']);
+  assert.ok(r.logs.some((l) => l === 'permission not joined key=telegram:1 id=abcdef05 to=abcdef01: 3 joined already, asked on its own'), r.logs.join('\n'));
   await r.o.handle(dm('yes abcdef01'));
-  await r.o.handle(dm('no abcdef03'));
+  await settle();
+  assert.ok(r.sent.some((x) => x.text === 'Allowed with request abcdef01: 3 identical requests joined to it (4 in all).'), r.sent.map((x) => x.text).join(' | '));
+  await r.o.handle(dm('no abcdef05'));
+  await r.o.handle(dm('no abcdef06'));
   await p;
-  assert.deepEqual(r.given.map((g) => [g.id, g.allow]), [[ID(1), true], [ID(2), true], [ID(3), false]]);
+  assert.deepEqual(r.given.map((g) => [g.id.slice(0, 8), g.allow]), [['abcdef01', true], ['abcdef02', true], ['abcdef03', true], ['abcdef04', true], ['abcdef05', false], ['abcdef06', false]]);
+  await r.o.handle(dm('/log 20'));
+  const log = r.sent.at(-1)!.text;
+  assert.equal((log.match(/allowed \(by the owner in the chat, joined to request abcdef01\)/g) ?? []).length, 3, log);
 });
 
-test('a request open at a restart: kept on disk, offered again by the pane, its first line still answers it', async (t) => {
-  const first = rig([{ id: ID(1), cmd: 'deploy' }]);
-  const p = first.o.handle(dm('deploy it'));
+test('the open request answered in the pane: the ones joined to it are asked on their own, and answer like any other', async (t) => {
+  const r = rig([{ id: ID(1), cmd: 'npm publish' }, { id: ID(2), cmd: 'npm publish' }]); t.after(() => r.o.shutdown());
+  const p = r.o.handle(dm('release'));
+  await settle();
+  r.pending.delete(ID(1));
+  (r.o as unknown as { answered(k: string, id: string, allow: boolean, by: string): void }).answered('telegram:1', ID(1), true, 'terminal');
+  await settle();
+  assert.match(r.asked().at(-1)!.text, /request abcdef02/);
+  await r.o.handle(dm('yes abcdef02'));
+  await p;
+  assert.deepEqual(r.given, [{ id: ID(2), allow: true }]);
+});
+
+test('a reason on pi, grok or agy: the denial goes, and the chat hears the reason did not', async (t) => {
+  const r = rig([{ id: ID(1), cmd: 'rm -rf build' }], undefined, { backend: 'pi' }); t.after(() => r.o.shutdown());
+  const p = r.o.handle(dm('clean'));
+  await settle();
+  await r.o.handle(dm('no abcdef01 keep build'));
+  await p;
+  assert.equal(r.given[0].allow, false);
+  assert.ok(r.sent.some((x) => x.text === 'Denied. The reason was not passed on: pi takes no words with a no, so the agent heard a plain denial.'), r.sent.map((x) => x.text).join(' | '));
+});
+
+/** A request open at a stop: the daemon's own stop (beforeStop, then shutdown) with the brain kept. */
+async function stopWithOpen(reqs: { id: string; cmd: string }[], o2: { group?: boolean } = {}) {
+  const first = rig(reqs, undefined, o2);
+  const p = first.o.handle(dm('deploy it', o2.group ? { chat: '-100', isGroup: true, mentioned: true } : {}));
   await settle();
   const line = first.asked()[0];
+  await first.o.beforeStop();
+  await first.o.shutdown();
   const file = join(first.stateDir, 'kept', 'asks.json');
-  assert.equal(statSync(file).mode & 0o777, 0o600);
   const kept = JSON.parse(readFileSync(file, 'utf8'));
+  // The turn the stop let go of ends now: nothing it does is written any more.
+  first.pending.clear();
+  await p.catch(() => {});
+  return { first, line, file, kept };
+}
+
+test('a request open at a restart: kept on disk through the stop, offered again by the pane, its first line still answers it', async (t) => {
+  const { first, line, file, kept } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }]);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(kept.asks.length, 1);
   assert.deepEqual(kept.asks[0].lines, [line.id]);
-  // The daemon goes; the pane's hook still waits. A new daemon reads the file.
-  (first.o as unknown as { brains: Map<string, unknown> }).brains.delete('telegram:1');
-  first.pending.clear();
-  await first.o.shutdown();
-  await p.catch(() => {});
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), kept, 'the turn that ended after the stop changed nothing');
 
   const again = rig([{ id: ID(1), cmd: 'deploy' }], first.stateDir); t.after(() => again.o.shutdown());
   const q = again.o.handle(dm('(adopted turn)'));
@@ -128,11 +176,59 @@ test('a request open at a restart: kept on disk, offered again by the pane, its 
   assert.equal(said.length, 1);
   assert.ok(said[0].text.startsWith(STILL_WAITING_LINE), said[0].text);
   assert.ok(again.logs.some((l) => l === 'permission offered again after a restart key=telegram:1 id=abcdef01: joined to its first line'), again.logs.join('\n'));
-  // A swipe-reply "yes" to the line sent before the restart.
   await again.o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
   await q;
   assert.deepEqual(again.given, [{ id: ID(1), allow: true }]);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).asks, [], 'answered: gone from the file');
+});
+
+test('after a restart, before the pane offers it again: a reply to its line is told too late, not passed to the agent', async (t) => {
+  const { first, line } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }]);
+  const cfg = Config.parse({ profiles: { a: { cwd: here, permissions: 'ask' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: first.stateDir });
+  t.after(() => o.shutdown());
+  let typed = false;
+  (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
+  await o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
+  assert.equal(sent.at(-1), LATE_ANSWER_LINE);
+  assert.equal(typed, false);
+});
+
+test('a kept id that now asks for something else is asked as new, never joined to the old line', async (t) => {
+  const { first, line } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }]);
+  const again = rig([{ id: ID(1), cmd: 'rm -rf /', tool: 'Bash' }], first.stateDir); t.after(() => again.o.shutdown());
+  const q = again.o.handle(dm('(adopted turn)'));
+  await settle();
+  assert.ok(!again.asked()[0].text.startsWith(STILL_WAITING_LINE), again.asked()[0].text);
+  assert.ok(again.logs.some((l) => l === 'permission under a kept id asks something else key=telegram:1 id=abcdef01: asked as new'), again.logs.join('\n'));
+  // A reply to the old line answers nothing now: it is a message, queued behind the running turn.
+  const msg = again.o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
+  await settle();
+  assert.deepEqual(again.given, []);
+  again.pending.clear();
+  await Promise.all([q, msg]);
+});
+
+test('a kept request in a group: a non-owner\'s reply to its line answers nothing; a no-bare-word mark is kept', async (t) => {
+  const { first, kept } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }], { group: true });
+  // Mark it as taking no bare word, as a request beside one that ended unanswered is.
+  kept.asks[0].noBare = true;
+  writeFileSync(join(first.stateDir, 'kept', 'asks.json'), JSON.stringify(kept));
+  const again = rig([{ id: ID(1), cmd: 'deploy' }], first.stateDir, { group: true }); t.after(() => again.o.shutdown());
+  const q = again.o.handle(dm('(adopted turn)', { chat: '-100', isGroup: true, mentioned: true }));
+  await settle();
+  const old = kept.asks[0].lines[0];
+  // A non-owner's word is a message: queued behind the running turn, never an answer.
+  const msg = again.o.handle(dm('yes', { chat: '-100', isGroup: true, mentioned: true, sender: 'x', reply: { id: old, ours: true } }));
+  await settle();
+  assert.deepEqual(again.given, [], 'a non-owner');
+  await again.o.handle(dm('yes', { chat: '-100', isGroup: true, mentioned: true }));
+  assert.deepEqual(again.given, [], 'a bare word: the mark held through the restart');
+  assert.ok(JSON.parse(readFileSync(join(first.stateDir, 'kept', 'asks.json'), 'utf8')).asks[0].noBare);
+  await again.o.handle(dm('yes abcdef01', { chat: '-100', isGroup: true, mentioned: true }));
+  await Promise.all([q, msg]);
+  assert.deepEqual(again.given, [{ id: ID(1), allow: true }]);
 });
 
 test('kept requests older than the hook\'s wait are dropped at the start', () => {
