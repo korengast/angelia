@@ -243,6 +243,10 @@ export const Config = z.object({
       /** A turn whose CLI failed an API call that a wait may answer (a 5xx, an overload, the network, a
        *  lost login) runs again in the same session after each of these waits, in minutes. The chat is
        *  told before the second wait. []: never tried again. */
+      /** Messages two profiles' chats may send each other in a row (`angelia send`, `turn` and `ask`
+       *  between them, both ways) with no person writing in either chat. Past it they are refused, and
+       *  the chat whose agent sent is told once, until a person writes there or in the other chat. 0: no limit. */
+      peer_in_a_row: z.number().int().nonnegative().max(1000).default(5),
       api_retry_minutes: z.array(z.number().positive().max(1440)).max(5).default([1, 5, 15]),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
