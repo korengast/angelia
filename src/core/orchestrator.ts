@@ -40,7 +40,7 @@ import { API_SOCKET } from '../instance/instance.js';
 import { guardMcpLaunch, launchSettingsFile, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
-import { takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
+import { MAX_RECOVERIES, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import type { Switched } from '../instance/switch-backend.js';
 
@@ -296,6 +296,8 @@ export class Orchestrator {
   private stopping = false;
   /** When each chat last messaged each other chat (reach). */
   private peerSends = new Map<string, number[]>();
+  /** The restarts each adopted turn's message was carried through so far (cut-turns.ts, MAX_RECOVERIES). */
+  private recovered = new WeakMap<Inbound, number>();
   /** Messages in a row between two chats with no person writing in either, by the pair (peerPair); `told`:
    *  the chat whose agent was refused at the limit heard so (defaults.peer_in_a_row). */
   private peerRow = new Map<string, { n: number; told: boolean }>();
@@ -2808,7 +2810,7 @@ export class Orchestrator {
       this.intoTurnTaken.delete(key);
       const absorbed = b.midturnState?.();
       const typedKey = b.turnKey?.(), typedKeys = b.turnKeys?.(), typedForm = b.turnForm?.();
-      adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting,
+      adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries: (this.recovered.get(inbound) ?? 0) + 1,
         ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
       this.era.set(key, (this.era.get(key) ?? 0) + 1);
@@ -2902,6 +2904,20 @@ export class Orchestrator {
       // The message must be the chat's own, and the chat still routed: the file is data, never trusted blind.
       if (!name || sessionKey(t.inbound) !== t.key) { this.pendingAdopt.delete(t.key); this.log(`restart: turn not adopted key=${t.key} (not a routed chat, or not its message)`); lost.push(t.key); continue; }
       const b = await this.adoptWithin(t.key, t.session, t.since);
+      if ((t.recoveries ?? 1) > MAX_RECOVERIES) {
+        // Cut by one restart more than a turn is taken back after: it may be what restarts the daemon.
+        // Its pane's turn is ended (as /stop does), the chat told once, and what waited behind it runs.
+        this.pendingAdopt.delete(t.key);
+        if (b !== 'timeout' && b) { this.brains.set(t.key, b); await this.dropBrain(t.key); }
+        this.log(`restart: turn not adopted key=${t.key} (cut by ${t.recoveries} restarts; more than ${MAX_RECOVERIES} are not taken back), its turn ended`);
+        const up = new Promise<void>((r) => whenUp(t.key, r));
+        void up.then(() => this.notify(t.key, recoveryCapLine(t.recoveries!))).catch((e) => this.log(`recovery line failed key=${t.key} ${(e as Error).message}`));
+        for (const w of t.waiting ?? []) {
+          if (sessionKey(w.inbound) !== t.key) continue;
+          void this.queue.enqueue(t.key, async () => { await up; return this.turn(w.inbound, t.key, name, { bare: w.bare }); }, w);
+        }
+        continue;
+      }
       if (b === 'timeout' || !b?.follow) this.pendingAdopt.delete(t.key);
       if (b === 'timeout') { this.log(`restart: turn not adopted key=${t.key} (tmux did not answer within ${ADOPT_TIMEOUT_MS / 1000} s)`); lost.push(t.key); continue; }
       if (!b?.follow) { this.log(`restart: turn not adopted key=${t.key} (pane or session gone)`); lost.push(t.key); continue; }
@@ -2911,6 +2927,7 @@ export class Orchestrator {
       b.restoreMidturn?.(t.absorbed ?? []);
       b.restoreTurnKey?.(t.typedKey, t.typedKeys, t.typedForm);
       if (t.joined?.length) this.intoTurnTaken.set(t.key, t.joined);
+      this.recovered.set(t.inbound, t.recoveries ?? 1);
       // Read as a turn adopted after a restart: only what is proven the chat's goes to it.
       const follow = b.follow({ adopted: true });
       this.log(`restart: turn adopted key=${t.key} session=${t.session.slice(0, 8)}${t.waiting?.length ? ` with ${t.waiting.length} waiting` : ''}`);
