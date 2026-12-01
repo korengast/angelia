@@ -38,7 +38,7 @@ function paneBrain() {
   const b = {
     name: 'angelia-rec-pane', alive: true, turnSentAt: Date.now(), stopped: 0, released: 0,
     adopt: async () => true,
-    follow: () => (async function* () { await new Promise<void>((r) => { let_go = r; }); })(),
+    follow: () => (async function* () { await new Promise<void>((r) => { let_go = r; }); yield* []; })(),
     restoreMidturn: () => {}, midturnState: () => [], hasPendingPermission: () => false, answerPermission: () => false,
     release: async () => { b.released++; b.alive = false; let_go(); },
     stop: async () => { b.stopped++; b.alive = false; let_go(); },

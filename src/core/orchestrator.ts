@@ -2213,7 +2213,7 @@ export class Orchestrator {
   private personWrote(key: string): void {
     if (!this.peerRow.size) return;
     const chat = this.chatKey(key) ?? key;
-    for (const pair of [...this.peerRow.keys()]) if (pair.split('\n').includes(chat)) this.peerRow.delete(pair);
+    for (const pair of this.peerRow.keys()) if (pair.split('\n').includes(chat)) this.peerRow.delete(pair);
   }
 
   private profileName(key: string): string | undefined {
