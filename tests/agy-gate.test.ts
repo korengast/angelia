@@ -2,10 +2,10 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { lstatSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { AgyBrain, AGY_LOST_SUBAGENT_LINE, AGY_PTY, AGY_TOKEN, agyGate, agySeedLogin, agyMcpName, agyMode, agyPolicy, agySandboxProfile, mcpDenied } from '../src/brain/agy.js';
+import { AgyBrain, AGY_LOST_SUBAGENT_LINE, AGY_PTY, AGY_TOKEN, agyGate, agyPlainSubdir, createIn, agySeedLogin, agyMcpName, agyMode, agyPolicy, agySandboxProfile, mcpDenied } from '../src/brain/agy.js';
 import { agyRequest } from '../src/brain/tool-request.js';
 import { checkable } from '../src/core/permission-rules.js';
 import { SANDBOX_EXEC, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
@@ -487,4 +487,37 @@ test('fake agy: a subagent whose conversation is on disk before its invoke_subag
   assert.deepEqual(await next, { answer: 'self', text: 'subagent: refused' });
   assert.equal(b.children.size, 1, 'the subagent is attached');
   await b.stop();
+});
+
+test('agy (review L3): before a sandboxed start the daemon writes nothing through a link at config/, antigravity-cli/ or the gemini dir; the start is refused', (t) => {
+  const was = AgyBrain.readLogin;
+  AgyBrain.readLogin = () => JSON.stringify({ token: { refresh_token: 'r1' } });
+  t.after(() => { AgyBrain.readLogin = was; });
+  for (const at of ['config', 'antigravity-cli', '.']) {
+    const root = scratch(), elsewhere = join(root, 'elsewhere'), g = join(root, 'g');
+    mkdirSync(elsewhere);
+    if (at === '.') symlinkSync(elsewhere, g);
+    else { mkdirSync(g); symlinkSync(elsewhere, join(g, at)); }
+    const p = { cwd: ws(), add_dirs: [], unsafe_ok: false, shell: false, shell_timeout_seconds: 60, chrome: false, backend: 'agy', permission_mode: 'default', sandbox: true } as unknown as Profile;
+    const b = new AgyBrain(p, { id: 's', started: false }, { bin: FAKE_AGY, geminiDir: g, stateDir: scratch() });
+    assert.throws(() => (b as any).beforeSpawn(), /a link or not a folder/, at);
+    const left = spawnSync('/usr/bin/find', [elsewhere, '-type', 'f'], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(left, '', `${at}: nothing written into the link's target`);
+  }
+});
+
+test('agy (review L3): createIn writes only into the folder that was checked', () => {
+  const g = scratch();
+  const d = agyPlainSubdir(g, 'config')!;
+  assert.ok(d);
+  assert.equal(createIn(d, 'a.json', 'x', 0o600), 'made');
+  assert.equal(createIn(d, 'a.json', 'y', 0o600), 'there', 'never over a file');
+  assert.equal(readFileSync(join(g, 'config', 'a.json'), 'utf8'), 'x');
+  // The folder swapped for a link to another one: nothing is written there.
+  const other = join(g, 'other'); mkdirSync(other);
+  renameSync(join(g, 'config'), join(g, 'config-old'));
+  symlinkSync(other, join(g, 'config'));
+  assert.equal(createIn(d, 'b.json', 'x', 0o600), 'there');
+  assert.equal(existsSync(join(other, 'b.json')), false);
+  assert.equal(agyPlainSubdir(g, 'config'), undefined, 'a link is not a plain folder');
 });

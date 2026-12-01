@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { open, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -107,6 +107,33 @@ export function createOnly(path: string, text: string, mode: number): boolean {
   try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode); } catch { return false; }
   try { writeSync(fd, text, 0); } finally { closeSync(fd); }
   return true;
+}
+
+/** A folder in the gemini dir as the daemon checked it: its path and its device and inode. */
+export interface PlainDir { dir: string; st: Stats }
+
+/** `<geminiDir>/<sub>`, made when missing (the gemini dir too), as a plain folder: undefined when the
+ *  gemini dir or the folder is a link or not a folder (review L3). Nothing is made through a link. */
+export function agyPlainSubdir(geminiDir: string, sub: string): PlainDir | undefined {
+  if (!lstatOf(geminiDir)) { try { mkdirSync(geminiDir, { recursive: true, mode: 0o700 }); } catch { return undefined; } }
+  if (!lstatOf(geminiDir)?.isDirectory()) return undefined;
+  const dir = join(geminiDir, sub);
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return undefined; }
+  const st = lstatOf(dir);
+  // A gemini dir swapped for a link meanwhile is caught here too: the folder is then reached through it.
+  return st?.isDirectory() && lstatOf(geminiDir)?.isDirectory() ? { dir, st } : undefined;
+}
+
+const lstatOf = (p: string): Stats | undefined => { try { return lstatSync(p); } catch { return undefined; } };
+const sameDir = (p: string, st: Stats): boolean => { const now = lstatOf(p); return !!now && now.isDirectory() && now.dev === st.dev && now.ino === st.ino; };
+
+/** createOnly in a folder the daemon checked (agyPlainSubdir), only while it is still that folder: 'made',
+ *  'there' (the name is taken, or the folder changed before the write) or 'moved' (it changed during the
+ *  write, so the file may sit elsewhere; the launch check then refuses the link). */
+export function createIn(d: PlainDir, name: string, text: string, mode: number): 'made' | 'there' | 'moved' {
+  if (!sameDir(d.dir, d.st)) return 'there';
+  if (!createOnly(join(d.dir, name), text, mode)) return 'there';
+  return sameDir(d.dir, d.st) ? 'made' : 'moved';
 }
 
 /** Every process below `root`, whatever its process group or session: agy runs each command in a
@@ -288,13 +315,17 @@ export class AgyBrain extends AcpBrain {
     if (sandboxed) {
       // The folders above the closed files cannot be made from inside, and agy makes an empty MCP
       // config on its first start if there is none (compile makes it for a profile's own dir).
-      for (const d of ['config', 'antigravity-cli']) mkdirSync(join(this.geminiDir, d), { recursive: true, mode: 0o700 });
-      const mcp = join(this.geminiDir, 'config', 'mcp_config.json');
-      // Created only where nothing is, a dangling link included (existsSync follows one).
-      createOnly(mcp, '', 0o600);
-      const conf = join(this.geminiDir, 'config', 'config.json');
-      createOnly(conf, AGY_CONFIG_DEFAULT, 0o600);
-      if (!agySeedLogin(this.geminiDir, AgyBrain.readLogin)) this.emit('log', 'agy: no sign-in copied into its folder; inside the sandbox agy cannot reach the keychain, so it will say it is not signed in');
+      // Each folder is looked at first (review L3): through a link at the gemini dir, config/ or
+      // antigravity-cli/ the daemon writes nothing, and the launch check below refuses the start.
+      const config = agyPlainSubdir(this.geminiDir, 'config');
+      const cli = agyPlainSubdir(this.geminiDir, 'antigravity-cli');
+      if (config && cli) {
+        // Created only where nothing is, a dangling link included; never through a link.
+        for (const [name, text] of [['mcp_config.json', ''], ['config.json', AGY_CONFIG_DEFAULT]] as const) {
+          if (createIn(config, name, text, 0o600) === 'moved') this.emit('log', `agy: ${config.dir} changed while the daemon wrote ${name} there (a link swapped in?)`);
+        }
+        if (!agySeedLogin(this.geminiDir, AgyBrain.readLogin)) this.emit('log', 'agy: no sign-in copied into its folder; inside the sandbox agy cannot reach the keychain, so it will say it is not signed in');
+      }
     }
     this.writeInstructions();
   }
