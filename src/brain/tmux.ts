@@ -430,8 +430,11 @@ export function pasteLanded(pane: string, text: string, rows?: number): boolean 
   const box = inputBox(pane);
   // A chip of another paste is not this one: an Enter on it would send that paste (review-keymiss).
   if (box.includes(PASTED_MARKER) && (loneChipOf(pane, text, rows) || chipOf(box, text))) return true;
-  const head = text.split(/\s+/).join(' ').slice(0, 24);
-  return head.length > 0 && box.split(/\s+/).join(' ').includes(head);
+  // The box draws no format character (Unicode Cf: a bidi mark in a name, a zero-width space), and
+  // Claude Code takes them out of the box at Enter (keymiss-2011): neither side has them here.
+  const flat = (s: string) => s.replace(/\p{Cf}/gu, '').split(/\s+/).join(' ');
+  const head = flat(text).slice(0, 24);
+  return head.length > 0 && flat(box).includes(head);
 }
 
 /** Dim after one SGR run (`ESC [ params m`): 2 sets it, 22 and 0 (or no params) end it. The values of

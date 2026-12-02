@@ -139,7 +139,7 @@ const PASTED_TAG = /<\/?pasted_content id="[0-9a-f]{4}">/g;
 
 /**
  * The key of a typed prompt, compared with the one the daemon computes for what it typed
- * (src/brain/tui.ts, promptKey): the paste tags left out (PASTED_TAG), the text in Unicode NFC, every run of white space one space, trimmed,
+ * (src/brain/tui.ts, promptKey): the invisible characters (INVISIBLE) and the paste tags (PASTED_TAG) left out, the text in Unicode NFC, every run of white space one space, trimmed,
  * then SHA-256, the first 32 hex digits. Never the words.
  */
 export function promptKey(text) {
@@ -149,8 +149,13 @@ export function promptKey(text) {
 /** A prompt as promptKey hashes it (src/brain/tui.ts, promptForm). Its length is `prompt_len`: when
  *  the keys differ, the daemon logs both lengths, never the words. */
 export function promptForm(text) {
-  return String(text ?? '').replace(PASTED_TAG, ' ').normalize('NFC').replace(/\s+/g, ' ').trim();
+  return String(text ?? '').replace(INVISIBLE, '').replace(PASTED_TAG, ' ').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
+
+/** What Claude Code takes out of a typed prompt before it writes the prompt row: every format
+ *  character (Unicode Cf), so the daemon's form of what it typed leaves them out too (src/brain/tui.ts,
+ *  INVISIBLE, where the measurement is told). keymiss-2011. */
+const INVISIBLE = /\p{Cf}/gu;
 
 function userText(content) {
   if (typeof content === 'string') return content;

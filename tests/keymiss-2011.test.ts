@@ -1,0 +1,138 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// keymiss-2011 (2026-12-02, a customer's 0.4.13 server on Claude Code 2.1.329): two answers in a row were
+// dropped as a prompt key miss, the typed form one character longer than the hook's. Both messages held a
+// phone number pasted from WhatsApp. Measured on Claude Code 2.1.334 by pasting into a real pane as the
+// daemon does (load-buffer, paste-buffer -p, Enter) and reading the prompt row: the non-breaking hyphen
+// U+2011 is kept, and every format character (Unicode Cf) is taken out. Bidi marks, embeddings, overrides
+// and isolates (U+200E, U+200F, U+061C, U+202A-U+202E, U+2066-U+2069): the first Enter removes them and
+// leaves the rest in the box ("Removed 1 invisible character · review and press Enter to send"),
+// submitPasted's second Enter sends it. The others (U+FEFF, U+2060-U+2064, U+200B-U+200D, U+00AD,
+// U+180E, U+206A-U+206F, U+FFF9-U+FFFB, U+E0001, U+E0020-U+E007F, U+1D173-U+1D17A, U+13430...): removed,
+// and sent at the first Enter ("Removed 1 invisible character from your prompt"). The fix: both promptForms
+// leave out every Cf character, before NFC. Own state dir and socket before the brain modules load.
+process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-keymiss2011-'));
+process.env.ANGELIA_TMUX_SOCKET = `angelia-test-keymiss2011-${process.pid}`;
+const { KEY_KEPT_LINE, KEY_MISS_LINE, promptForm, promptKey } = await import('../src/brain/tui.js');
+const { promptForm: hookForm, promptKey: hookKey } = await import('../scripts/turn-origin.mjs');
+const { pasteLanded } = await import('../src/brain/tmux.js');
+const { ROW, idleWith, stubChat, until } = await import('./tui-stub.js');
+
+/** What Claude Code 2.1.334 does to a typed prompt before it writes the row (measured, see above). */
+const claudeCode = (s: string): string => s.replace(/\p{Cf}/gu, '');
+const hex = (c: number): string => `U+${c.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/** Every character found taken out, one per measurement in the real pane. */
+const REMOVED = [
+  0x200E, 0x200F, 0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
+  0xFEFF, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x200B, 0x200C, 0x200D, 0x00AD, 0x180E, 0x206A, 0x206F,
+  0xFFF9, 0xFFFB, 0xE0001, 0xE0041, 0x1D173, 0x13430,
+];
+const phone = '+972 50‑959‑9932';
+const env = '[whatsapp group 120363000000000000@g.us · Malki (972500000000@s.whatsapp.net)]';
+
+describe('a character Claude Code takes out of a typed prompt does not make a key miss', () => {
+  for (const c of REMOVED) {
+    test(`${hex(c)}: the daemon's key of what it typed is the hook's key of the row Claude Code wrote`, () => {
+      const ch = String.fromCodePoint(c);
+      assert.match(ch, /\p{Cf}/u, 'a format character, as measured');
+      for (const typed of [`the number is ${ch}${phone}`, `${env}\n\nthe number is ${phone}${ch}\n\nthanks`, `${ch}a`, `a ${ch} b`, `a${ch}́`]) {
+        const row = claudeCode(typed);
+        assert.notEqual(row, typed);
+        assert.equal(promptKey(typed), hookKey(row), JSON.stringify(typed));
+        assert.equal(promptForm(typed), hookForm(row));
+        assert.equal(promptForm(typed).length, hookForm(row).length, 'prompt_len and the typed length the miss line logs agree');
+      }
+    });
+  }
+
+  test('U+2011 (non-breaking hyphen) is kept by Claude Code, and the key still tells it from a hyphen', () => {
+    const typed = `reply ok: ${phone}`;
+    assert.equal(claudeCode(typed), typed);
+    assert.equal(promptKey(typed), hookKey(typed));
+    assert.ok(promptForm(typed).includes('‑'));
+    assert.notEqual(promptKey(typed), hookKey(typed.replace(/‑/g, '-')));
+  });
+
+  test('the customer\'s two messages: a number with marks, and a WhatsApp reply quoting it', () => {
+    const one = `${env}\n\n‏המספר: ‪${phone}‬`;
+    const two = `${env}\nReplying to (quoted by the sender's app; author not verified):\n> ‏המספר: ⁦${phone}⁩\n\n‏תודה!`;
+    for (const typed of [one, two]) {
+      assert.equal(promptKey(typed), hookKey(claudeCode(typed)));
+      // As a paste of several lines is written (tags around it): still the same key.
+      assert.equal(promptKey(typed), hookKey(`<pasted_content id="3f0a">\n${claudeCode(typed)}\n</pasted_content id="3f0a">\n`));
+    }
+  });
+
+  test('the key stays strict on what a person can see', () => {
+    for (const [a, b] of [['a b', 'ab'], ['a-b', 'a‑b'], ['ok', 'ok.'], ['שלום', 'שלוס'], ['\u{1F468}‍\u{1F469}', '\u{1F468}\u{1F469}x']]) {
+      assert.notEqual(promptKey(a), hookKey(b), `${a} / ${b}`);
+    }
+    // White space Claude Code keeps stays white space: U+00A0, U+202F, U+2007, U+3000 are not Cf.
+    for (const c of [0x00A0, 0x202F, 0x2007, 0x3000, 0x2028]) assert.equal(promptForm(`a${String.fromCodePoint(c)}b`), 'a b', hex(c));
+  });
+
+  test('a paste tag broken by an invisible character is read as a tag on both sides', () => {
+    const typed = '<pasted_content​ id="3f0a">x</pasted_content id="3f0a">';
+    assert.equal(promptKey(typed), hookKey(claudeCode(typed)));
+    assert.equal(promptForm(typed), 'x');
+  });
+});
+
+describe('the two promptForms agree', () => {
+  // A small fixed PRNG: the same strings each run, so a failure is the same failure again.
+  let seed = 0x2011;
+  const rand = (n: number): number => { seed = (seed * 1103515245 + 12345) >>> 0; return seed % n; };
+  const ALPHABET = [
+    ...'abc XYZ019+-.:>', '\n', '\t', '\r\n', '  ', ' ', ' ', '　', ' ', '‑', '‐', '–',
+    'ש', 'ל', 'ו', 'ם', 'ָ', 'ׁ', 'e', '́', 'é', '\u{1F468}', '\u{1F3FB}', '️', '\u{1F1EE}', '\u{1F1F1}',
+    ...REMOVED.map((c) => String.fromCodePoint(c)), '­', '⁩',
+    '<pasted_content id="3f0a">', '</pasted_content id="3f0a">', '<pasted_content id="zz">',
+  ];
+  const sample = (): string => Array.from({ length: 1 + rand(40) }, () => ALPHABET[rand(ALPHABET.length)]).join('');
+
+  test('on a fuzz of 5000 strings: the same form of the same text, and of the text Claude Code wrote', () => {
+    for (let i = 0; i < 5000; i++) {
+      const s = sample();
+      assert.equal(promptForm(s), hookForm(s), JSON.stringify(s));
+      assert.equal(promptForm(s), hookForm(claudeCode(s)), JSON.stringify(s));
+      assert.equal(promptKey(s), hookKey(claudeCode(s)), JSON.stringify(s));
+      assert.doesNotMatch(promptForm(s), /\p{Cf}/u);
+    }
+  });
+
+  test('the hook\'s form of a non-string is the empty string\'s', () => {
+    assert.equal(hookForm(undefined), '');
+    assert.equal(hookForm('‎ ﻿'), '');
+    assert.equal(promptForm('‎ ﻿'), '');
+  });
+});
+
+describe('a paste whose head has an invisible character', () => {
+  test('lands: the box draws it without the character (measured: "a\\u200Eb" shows as "ab")', () => {
+    const text = '[telegram dm 1 · ‏מלכי] the number is +972';
+    assert.ok(pasteLanded(idleWith(claudeCode(text)), text));
+    assert.ok(!pasteLanded(idleWith(''), text));
+    assert.ok(!pasteLanded(idleWith('[telegram dm 1 · something else entirely'), text));
+  });
+});
+
+describe('a chat message with invisible characters, through the orchestrator', () => {
+  test('Claude Code writes the prompt without them: the turn is the chat\'s, its answer delivered, no key miss', { timeout: 30_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((_n, p) => {
+      p.rows(ROW.prompt(claudeCode(p.typed)), ROW.text('Saved the number.'));
+      p.stop('Saved the number.');
+      p.rows(ROW.over());
+    });
+    await c.say(`save this: ‪${phone}‬ ‏תודה﻿`);
+    await until(() => c.sent.includes('Saved the number.'), 10_000).catch(() => {});
+    const p = c.pane();
+    assert.ok(c.sent.includes('Saved the number.'), `${JSON.stringify(c.sent)}\n${p.logs.join('\n')}`);
+    assert.ok(!p.logs.some((l) => l.startsWith(KEY_MISS_LINE) || l.startsWith(KEY_KEPT_LINE)), p.logs.join('\n'));
+  });
+});

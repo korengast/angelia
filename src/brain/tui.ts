@@ -199,15 +199,25 @@ interface Marker {
 }
 
 /** The key of a typed prompt, as scripts/turn-origin.mjs (promptKey) computes it from the transcript:
- *  the paste tags left out, NFC, every run of white space one space, trimmed, SHA-256, 32 hex digits. */
+ *  the invisible characters and the paste tags left out, NFC, every run of white space one space,
+ *  trimmed, SHA-256, 32 hex digits. */
 export function promptKey(text: string): string {
   return createHash('sha256').update(promptForm(text)).digest('hex').slice(0, 32);
 }
-/** A prompt as promptKey hashes it: the paste tags left out, NFC, every run of white space one space,
- *  trimmed. Its length is the `prompt_len` the hook writes (turn-origin.mjs). */
+/** A prompt as promptKey hashes it: the invisible characters (INVISIBLE) and the paste tags left out,
+ *  NFC, every run of white space one space, trimmed. Its length is the `prompt_len` the hook writes
+ *  (turn-origin.mjs). The same steps in the same order as there: a test holds the two to each other. */
 export function promptForm(text: string): string {
-  return text.replace(PASTED_TAG, ' ').normalize('NFC').replace(/\s+/g, ' ').trim();
+  return text.replace(INVISIBLE, '').replace(PASTED_TAG, ' ').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
+/** What Claude Code takes out of a typed prompt before it writes the prompt row, so what the daemon
+ *  typed and what the hook reads differ by them (keymiss-2011: a number pasted from WhatsApp, with a
+ *  bidi mark in it, lost its answer). Every format character (Unicode Cf): bidi marks, embeddings,
+ *  overrides and isolates, zero-width space and joiners, word joiner, BOM, soft hyphen. Measured on
+ *  Claude Code 2.1.334 by pasting each into a real pane (tests/live-invisible.mts). Taken out on
+ *  both sides, and before NFC: a mark between a letter and its accent kept them apart. The key stays
+ *  strict on everything a person can see. Same as turn-origin.mjs (INVISIBLE). */
+export const INVISIBLE = /\p{Cf}/gu;
 /** The tags Claude Code wraps a pasted text of several lines in, in the transcript (turn-origin.mjs). */
 const PASTED_TAG = /<\/?pasted_content id="[0-9a-f]{4}">/g;
 
