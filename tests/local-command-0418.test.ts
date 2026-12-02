@@ -69,8 +69,13 @@ describe('the Stop hook: a local command proves nothing', () => {
   // The chat's key is never alone in the turn (the owner's /model closed by its output is put back by the
   // skill's prompt too: more held, never less).
   for (const [name, rows] of Object.entries(probe)) test(`still fails closed: ${name}`, () => { const k = keysOf(rows); assert.equal(k.at(-1), 'CHAT'); assert.ok(k.length >= 2 && k.slice(0, -1).every((x: string) => x === 'other'), k.join()); });
-  test('a local command typed into the chat\'s running turn (meta output) leaves it the chat\'s', () => {
-    assert.deepEqual(keysOf([ROW.text('E'), ROW.over(), ROW.prompt('?'), ROW.call('a'), caveat(), ROW.prompt(cmd('status')), out(true), ROW.result('a'), ROW.text('x')]), ['CHAT']);
+  // Step 8: a meta output row inside a running turn settles nothing, as 0.4.17 read it (fail closed). Only a
+  // plain output row there shows the CLI ran the command.
+  test('a local command typed into the chat\'s running turn (meta output): held, as 0.4.17', () => {
+    assert.deepEqual(keysOf([ROW.text('E'), ROW.over(), ROW.prompt('?'), ROW.call('a'), caveat(), ROW.prompt(cmd('status')), out(true), ROW.result('a'), ROW.text('x')]), ['CHAT', 'other']);
+  });
+  test('a local command typed into the chat\'s running turn (plain output) leaves it the chat\'s', () => {
+    assert.deepEqual(keysOf([ROW.text('E'), ROW.over(), ROW.prompt('?'), ROW.call('a'), caveat(), ROW.prompt(cmd('status')), out(false), ROW.result('a'), ROW.text('x')]), ['CHAT']);
   });
   // Recheck 1 (rv7 p1): a command closed by its output row, whose prompt for the model comes late (after
   // the chat's prompt), and a command whose own prompt opens with an output tag (no caveat before it).
@@ -323,5 +328,63 @@ describe('rv9 live', { concurrency: true, timeout: 120_000 }, () => {
     await c.say('what is the status?'); await wait(1500);
     assert.deepEqual(c.sent, [JOINED_OTHER_LINE, JOINED_OTHER_LINE]);
     assert.ok(!existsSync(join(c.stateDir, 'kept', 'joined-told.json')));
+  });
+});
+
+// Step 8 (the targeted verify of 845fd7f, probes A1-A3): a local command's output puts the turn back as it
+// stood before the command's row; the gap closes only a command the caveat came before (a local one); a
+// command's prompt later than the gap opens a turn nobody typed for the chat. Each case leaked an owner's
+// turn to the chat on 845fd7f.
+describe('step 8: an owner\'s turn split by a command is never the chat\'s', () => {
+  const n = Date.now();
+  const metaAt = (text: string, at: number) => ({ ...meta(text), timestamp: iso(at) });
+  const outAt = (isMeta: boolean, at: number) => ({ ...out(isMeta, '<local-command-stdout>done</local-command-stdout>'), timestamp: iso(at) });
+  const caveatAt = (at: number) => ({ ...caveat(), timestamp: iso(at) });
+  const said = (text: string, at: number, id: string) => ({ type: 'assistant', timestamp: iso(at), message: { id, role: 'assistant', content: [{ type: 'text', text }] } });
+  const callIn = (tool: string, at: number, id: string) => [{ type: 'assistant', timestamp: iso(at), message: { id, role: 'assistant', content: [{ type: 'tool_use', id: tool, name: 'Bash', input: {} }] } }, ROW.result(tool)];
+  const verdict = (rows: object[], chat: string[]) => {
+    const raw = jsonl(rows); const j = turnJoins(raw); const o = turnOrigin(raw); const C = new Set(chat.map(promptKey));
+    return o.origin === 'prompt' && j.opened_by === 'prompt' && j.prompt_keys.length > 0 && j.prompt_keys.every((k: string) => C.has(k)) && C.has(o.prompt_key) && j.joins === 0 ? 'delivered' : 'held';
+  };
+  const cases: Record<string, object[]> = {
+    // A1: the owner's command that queries the model (plain output, then its prompt), the model works, the chat's message queued in a minute later.
+    'A1: the owner\'s querying command, its prompt 1 s after its row': [ROW.text('E', n - 99000), ROW.over(), ROW.prompt(cmd('foo'), n - 90000), outAt(false, n - 89000), metaAt('Do owner things.', n - 89000), ROW.call('a', n - 80000), ROW.result('a'), ROW.queuedPrompt('?', 'human', n - 20000), ROW.text('SECRET', n)],
+    'A1: the same, its prompt 4 s after its row (later than the gap)': [ROW.text('E', n - 99000), ROW.over(), ROW.prompt(cmd('foo'), n - 90000), outAt(false, n - 86000), metaAt('Do owner things.', n - 86000), ROW.call('a', n - 80000), ROW.result('a'), ROW.queuedPrompt('?', 'human', n - 20000), ROW.text('SECRET', n)],
+    // A2: a skill command (no caveat), the chat's prompt row before the skill's prompt.
+    'A2: the owner\'s skill row, the chat\'s prompt 1 s later, then the skill\'s prompt': [ROW.text('E', n - 9000), ROW.over(), ROW.prompt(cmd('review'), n - 5000), ROW.prompt('?', n - 4000), metaAt('Review all.', n - 4000), ROW.text('SECRET', n)],
+    'A2b: the same, 5 s between the skill\'s row and the chat\'s prompt': [ROW.text('E', n - 19000), ROW.over(), ROW.prompt(cmd('review'), n - 9000), ROW.prompt('?', n - 4000), metaAt('Review all.', n - 4000), ROW.text('SECRET', n)],
+    // A3: the owner's turn, its text, the owner's /status (meta output) inside the same model message, a tool call, the chat's message queued in.
+    'A3: the owner\'s turn split by the owner\'s /status (meta output)': [ROW.text('E', n - 99000), ROW.over(), ROW.prompt('owner asks', n - 90000), said('Reading.', n - 88000, 'm1'), caveatAt(n - 87000), ROW.prompt(cmd('status'), n - 87000), outAt(true, n - 87000), ...callIn('a', n - 84000, 'm1'), ROW.queuedPrompt('?', 'human', n - 30000), ROW.text('SECRET', n)],
+    'A3: the same, plain output': [ROW.text('E', n - 99000), ROW.over(), ROW.prompt('owner asks', n - 90000), said('Reading.', n - 88000, 'm1'), caveatAt(n - 87000), ROW.prompt(cmd('status'), n - 87000), outAt(false, n - 87000), ...callIn('a', n - 84000, 'm1'), ROW.queuedPrompt('?', 'human', n - 30000), ROW.text('SECRET', n)],
+    // The fuzz's last leak: the owner's command, its prompt late; the chat's local command (no output) in that turn; the chat's message queued in.
+    'the owner\'s command with a late prompt, then the chat\'s /cost (no output), the chat\'s message queued': [ROW.text('E', n - 99000), ROW.over(), ROW.prompt(cmd('foo'), n - 90000), outAt(false, n - 90000), metaAt('Do owner things.', n - 86000), caveatAt(n - 85000), ROW.prompt(cmd('cost'), n - 85000), ROW.call('a', n - 80000), ROW.result('a'), ROW.queuedPrompt('?', 'human', n - 20000), ROW.text('SECRET', n)],
+  };
+  for (const [name, rows] of Object.entries(cases)) test(`${name}: held`, () => { assert.equal(verdict(rows, ['?', cmd('cost')]), 'held'); });
+  // What stays delivered: the chat's own turn after the owner's local commands.
+  const ok: Record<string, object[]> = {
+    'the owner\'s /restart (no output, caveat), the chat\'s prompt 5 s later': [ROW.text('E', n - 19000), ROW.over(), caveatAt(n - 9000), ROW.prompt(cmd('restart'), n - 9000), ROW.prompt('?', n - 4000), ROW.text('Yes.', n)],
+    'the owner\'s /status (plain output) inside the chat\'s turn': [ROW.text('E', n - 19000), ROW.over(), ROW.prompt('?', n - 9000), said('Reading.', n - 8000, 'm1'), caveatAt(n - 7000), ROW.prompt(cmd('status'), n - 7000), outAt(false, n - 7000), ...callIn('a', n - 6000, 'm1'), ROW.text('Yes.', n)],
+  };
+  for (const [name, rows] of Object.entries(ok)) test(`${name}: delivered`, () => { assert.equal(verdict(rows, ['?']), 'delivered'); });
+  test('a skill row with no caveat and nothing after it for 5 s: still the turn (the gap is a local command\'s only)', () => {
+    assert.deepEqual(keysOf([ROW.text('E', n - 19000), ROW.over(), ROW.prompt(cmd('review'), n - 9000), ROW.prompt('?', n - 4000), ROW.text('x', n)]), ['other', 'CHAT']);
+  });
+});
+
+describe('step 8 live: the daemon never posts the owner\'s split turn', { concurrency: true, timeout: 120_000 }, () => {
+  const metaAt = (text: string, at: number) => ({ ...meta(text), timestamp: iso(at) });
+  const outAt = (isMeta: boolean, at: number) => ({ ...out(isMeta, '<local-command-stdout>done</local-command-stdout>'), timestamp: iso(at) });
+  const caveatAt = (at: number) => ({ ...caveat(), timestamp: iso(at) });
+  const said = (text: string, at: number, id: string) => ({ type: 'assistant', timestamp: iso(at), message: { id, role: 'assistant', content: [{ type: 'text', text }] } });
+  const callIn = (tool: string, at: number, id: string) => [{ type: 'assistant', timestamp: iso(at), message: { id, role: 'assistant', content: [{ type: 'tool_use', id: tool, name: 'Bash', input: {} }] } }, ROW.result(tool)];
+  const live: Record<string, (pane: P, n: number) => object[]> = {
+    'A1: the chat\'s message queued into the owner\'s command whose prompt came 4 s after its row': (pane, n) => [ROW.over(), ROW.prompt(cmd('foo'), n - 9000), outAt(false, n - 5000), metaAt('Do owner things.', n - 5000), ROW.call('t1', n - 3000), ROW.result('t1'), ROW.queuedPrompt(pane.typed), ROW.text('Owner: SECRET.')],
+    'A2b: the owner\'s skill row 5 s before the chat\'s prompt, its prompt after': (pane, n) => [ROW.over(), ROW.prompt(cmd('review'), n - 9000), pane.prompt(n - 4000), metaAt('Review everything of the owner.', n - 4000), ROW.text('Owner review: SECRET.')],
+    'A3: the chat\'s message queued into the owner\'s turn split by /status': (pane, n) => [ROW.over(), ROW.prompt('owner asks', n - 9000), said('Reading.', n - 8000, 'm1'), caveatAt(n - 7000), ROW.prompt(cmd('status'), n - 7000), outAt(true, n - 7000), ...callIn('t1', n - 6000, 'm1'), ROW.queuedPrompt(pane.typed), ROW.text('Owner: SECRET.')],
+  };
+  for (const [name, rows] of Object.entries(live)) test(`${name}: nothing of it reaches the chat`, { timeout: 30_000 }, async (t) => {
+    const { c, sent } = await chatAfter([], (pane) => { pane.rows(...rows(pane, Date.now())); pane.show('idle'); pane.stop('Owner: SECRET.'); });
+    t.after(() => c.o.shutdown());
+    assert.ok(!sent.some((x) => x.includes('SECRET')), sent.join('\n'));
   });
 });

@@ -746,7 +746,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   private sentAny = false;
   /** While startState is `command`: the CLI's output row of the command came (`local`), and when the
    *  command's row was written (noteStart). */
-  private startCmd: { at?: number; caveat?: boolean } = {};
+  private startCmd: { at?: number; caveat?: boolean; prev?: TurnRows } = {};
   /** A command its output row closed (when its row was written), for the next row (noteStart). */
   private closedCmd?: { at?: number };
   /** A command's prompt for the model opened the turn after its output (noteStart): no cut until the model writes. */
@@ -2663,7 +2663,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     const caveatRow = /^\s*<local-command-caveat>/.test(text);
     if (row.isMeta === true && !queued && !(said && said !== 'human')) {
       // A meta output row is the CLI's only after a command the caveat came before (as in noteStart).
-      if (this.pendingCmd && !caveatRow) { if (LOCAL_ROW_RE.test(text) && this.pendingCmd.caveat) this.pendingCmd.local = true; else this.pendingCmd.made = true; }
+      // Inside a running turn a meta output row settles nothing (as 0.4.17 and turn-origin.mjs read it): the
+      // command stays in the turn. Any other meta row is a prompt it made.
+      if (this.pendingCmd && !caveatRow && !LOCAL_ROW_RE.test(text)) this.pendingCmd.made = true;
       return;
     }
     if (text.trimStart().startsWith('[Request interrupted by user')) { this.settleCmd(); this.notChat(false); this.cutSeen = true; return; }
@@ -2814,11 +2816,14 @@ export class TuiBrain extends EventEmitter implements Brain {
     // Remembered (closedCmd): a meta prompt right after, within CMD_GAP_MS of the command's row, is a prompt
     // the command made for the model, and the command opens that turn after all.
     if (before === 'command' && LOCAL_ROW_RE.test(text) && !caveatRow && (row.isMeta !== true || cmdBefore.caveat === true)) {
-      this.startState = 'none';
+      // As the turn stood before the command's row (a turn of the owner's that runs on stays open).
+      this.startState = cmdBefore.prev ?? 'none';
       this.closedCmd = cmdBefore.at !== undefined ? { at: cmdBefore.at } : {};
-    } else if (before === 'none' && justClosed && row.isMeta === true && !caveatRow && !LOCAL_ROW_RE.test(text)) {
+    } else if (before !== 'command' && justClosed && row.isMeta === true && !caveatRow && !LOCAL_ROW_RE.test(text)) {
       const metaAt = Date.parse(String(row.timestamp ?? ''));
       if (Number.isNaN(metaAt) || justClosed.at === undefined || metaAt - justClosed.at <= CMD_GAP_MS) { this.startState = 'open'; this.cmdOpened = true; }
+      // Later, with no turn open: a prompt tied to no row opens a turn nobody typed for the chat (turn-origin.mjs).
+      else if (before === 'none') { this.startState = 'open'; this.cmdOpened = true; }
     }
     const kind = row.origin?.kind;
     const starter = row.isMeta !== true && (kind === 'human' || kind === 'task-notification'
@@ -2830,12 +2835,13 @@ export class TuiBrain extends EventEmitter implements Brain {
     // that says so. A slash command's row after text, which turnRows keeps as it was, is one too.
     // A slash command's row with nothing for the model after it is no turn when the CLI shows it ran it by
     // itself: its output row came, or this row was written CMD_GAP_MS or more after the command's (its
-    // output row not written at all). What follows then begins a turn.
+    // output row not written at all). What follows then begins a turn. The gap counts only for a command the
+    // CLI's caveat came before (a local command): a skill's prompt may come later (turn-origin.mjs).
     const rowAt = Date.parse(String(row.timestamp ?? ''));
-    const ranItself = before === 'command' && !Number.isNaN(rowAt) && cmdBefore.at !== undefined && rowAt - cmdBefore.at >= CMD_GAP_MS;
+    const ranItself = before === 'command' && cmdBefore.caveat === true && !Number.isNaN(rowAt) && cmdBefore.at !== undefined && rowAt - cmdBefore.at >= CMD_GAP_MS;
     const closedBefore = before === 'none' || before === 'said' || before === 'error' || ranItself;
     // The command's row: when it was written, for the gap above.
-    if (this.startState === 'command' && before !== 'command' && COMMAND_ROW_RE.test(text)) this.startCmd = { caveat: this.rowAfterCaveat, ...(Number.isNaN(rowAt) ? {} : { at: rowAt }) };
+    if (this.startState === 'command' && before !== 'command' && COMMAND_ROW_RE.test(text)) this.startCmd = { caveat: this.rowAfterCaveat, prev: ranItself ? 'none' : before, ...(Number.isNaN(rowAt) ? {} : { at: rowAt }) };
     // Another command while one waits: whether output is the CLI's is the newest one's (turn-origin.mjs).
     else if (this.startState === 'command' && before === 'command' && COMMAND_ROW_RE.test(text)) this.startCmd = { ...this.startCmd, caveat: this.rowAfterCaveat };
     if (row.isMeta !== true && !blocks.some((b) => b?.type === 'tool_result') && (starter || row.origin === undefined)) this.rowStart = cut ? 'cut' : closedBefore ? 'closed' : undefined;

@@ -7,7 +7,10 @@ import { turnJoins, turnOrigin, promptKey } from '../scripts/turn-origin.mjs';
 // prompts, slash commands (local, with output, that query the model) and queued messages. A "leak" is a
 // turn the owner had a hand in that the hook proves the chat's; a "loss" is a chat-only turn it holds.
 // Fixed seeds, short runs. Base 0.4.17 (0584207) gave, for these seeds and sizes: 22 leak shapes and 261
-// loss shapes (no split), 104 and 360 (split). The counts here may only go down.
+// loss shapes (no split), 104 and 360 (split). The counts here may only go down. Step 8 (a command's output
+// puts the turn back as it stood; meta output in a running turn settles nothing, as 0.4.17) took the leaks
+// to 0 and the losses from 139 to 197 (no split: the owner's meta-output command in the chat's running
+// turn is held again, as 0.4.17) and from 315 to 214 (split).
 function fuzz(seed0: number, N: number, split: boolean) {
   let seed = seed0;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
@@ -70,13 +73,13 @@ function fuzz(seed0: number, N: number, split: boolean) {
 test('the Stop hook fuzz (rv9), seed 7, 3000 runs: never worse than this build measured', () => {
   const r = fuzz(7, 3000, false);
   assert.equal(r.ends, 3901);
-  assert.ok(r.leaks <= 10, JSON.stringify(r));
-  assert.ok(r.losses <= 139, JSON.stringify(r));
+  assert.ok(r.leaks === 0, JSON.stringify(r));
+  assert.ok(r.losses <= 197, JSON.stringify(r));
 });
 
 test('the Stop hook fuzz (rv9), seed 7, 3000 runs, commands inside a model message: never worse than this build measured', () => {
   const r = fuzz(7, 3000, true);
   assert.equal(r.ends, 3293);
-  assert.ok(r.leaks <= 71, JSON.stringify(r));
-  assert.ok(r.losses <= 315, JSON.stringify(r));
+  assert.ok(r.leaks === 0, JSON.stringify(r));
+  assert.ok(r.losses <= 214, JSON.stringify(r));
 });

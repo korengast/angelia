@@ -194,21 +194,27 @@ export function turnStarters(raw) {
    *  that counts: a meta prompt right after the output, within CMD_GAP_MS of the command's row, is a prompt
    *  the command made for the model (it also queries the model), and the command opens that turn after all. */
   let closedCmd;
+  /** The state and starters that stood before the command row of state `command`. */
+  let cmdPrev = { state: 'none', starters: [] };
   /** The last row of the session's was the CLI's `<local-command-caveat>` meta row (caveatLast); the row
    *  read now came right after one (rowAfterCaveat); the command of state `command` did (cmdCaveat). A
    *  meta row that opens with an output tag is the CLI's output only after such a command: a command's
    *  own prompt for the model may open with that tag too. */
   let caveatLast = false, rowAfterCaveat = false, cmdCaveat = false;
-  /** The command of state `command` was run by the CLI (its output row): no turn, as base read it. */
-  const ranByCli = () => { closedCmd = { starters, at: cmdAt }; state = 'none'; starters = []; };
+  /** The command of state `command` was run by the CLI (its output row): it was no turn, so the turn stands
+   *  as it stood before the command's row (a turn of the owner's that runs on keeps its starters). */
+  const ranByCli = () => { closedCmd = { starters, at: cmdAt }; state = cmdPrev.state; starters = cmdPrev.starters; };
   /** One row that may start a turn, pushed where the turn stands. */
   const push = (starter, command = false) => {
     // `command`, a slash command's row with no prompt made of it for the model yet, counts as closed only
     // when it shows the CLI ran it by itself: its output row came, or the new row was written CMD_GAP_MS
     // or more after it (its output row not written at all). A prompt the command makes (a meta row) may
-    // still come right after its row: until then the command opened the turn (fail closed).
-    const ranItself = state === 'command' && starter.at !== undefined && cmdAt !== undefined && starter.at - cmdAt >= CMD_GAP_MS;
+    // still come right after its row: until then the command opened the turn (fail closed). The gap counts
+    // only for a command the CLI's caveat came before (a local command): a skill's prompt may come later
+    // than the gap, even after the chat's prompt, and is then still the command's.
+    const ranItself = state === 'command' && cmdCaveat && starter.at !== undefined && cmdAt !== undefined && starter.at - cmdAt >= CMD_GAP_MS;
     const closed = state === 'none' || state === 'said' || state === 'error' || ranItself;
+    if (command && closed) cmdPrev = ranItself ? { state: 'none', starters: [] } : { state, starters };
     if (closed) starters = [];
     starters.push(starter);
     pendingCmd = command && !closed ? starter : undefined;
@@ -281,6 +287,12 @@ export function turnStarters(raw) {
       // (the output limit's continuation, a new message with no row that starts a turn): the model goes on.
       const goesOn = starters[0]?.kind === 'prompt' && noteSince;
       if (id && lastMessage && id !== lastMessage && (state === 'said' || state === 'error') && !goesOn) starters = [{ kind: 'other', unseen: true }];
+      // The model writes while a command waits with no prompt made of it (no output, no meta row): the turn
+      // that stood before the command's row goes on, and the command may be in it too (fail closed).
+      else if (state === 'command') starters = [...cmdPrev.starters, ...starters];
+      // The model writes with no turn open and nothing that started one (a command's prompt that came too
+      // late to be tied to it, a row of a kind not seen here): a turn nobody typed for the chat.
+      else if (state === 'none' && !starters.length && (Array.isArray(content) ? content : []).length) starters = [{ kind: 'other', unseen: true }];
       if (id) lastMessage = id;
       noteSince = false;
       pendingCmd = undefined;
@@ -304,11 +316,16 @@ export function turnStarters(raw) {
       if (CAVEAT.test(text)) { caveatLast = true; continue; }
       // Meta output counts only after a command the caveat came before: a command's own prompt may open
       // with the same tag.
-      const output = LOCAL_ROW.test(text) && (state === 'command' ? cmdCaveat : pendingCmd?.caveat === true);
-      if (output) { if (state === 'command') ranByCli(); else if (pendingCmd) pendingCmd.local = true; continue; }
+      // A meta output row inside a running turn (a command typed into it) settles nothing, as 0.4.17 read it:
+      // the command stays in the turn (fail closed). Only a plain output row there shows the CLI ran it.
+      const output = LOCAL_ROW.test(text) && state === 'command' && cmdCaveat;
+      if (output) { ranByCli(); continue; }
       // The prompt a command made right after its output (within CMD_GAP_MS of its row): it opens the turn.
       const at = Date.parse(String(row.timestamp ?? ''));
       if (justClosed && (Number.isNaN(at) || justClosed.at === undefined || at - justClosed.at <= CMD_GAP_MS)) { starters = justClosed.starters; state = 'open'; noteSince = true; continue; }
+      // Later than that, right after the output with no turn open: a prompt for the model that is tied to no
+      // row (the command's, written late, or another's). It opens a turn nobody typed for the chat (fail closed).
+      if (justClosed && state === 'none') { starters = [{ kind: 'other', unseen: true }]; state = 'open'; noteSince = true; continue; }
       if (state === 'command') state = 'open';
       if (pendingCmd) pendingCmd.made = true;
       noteSince = true;
