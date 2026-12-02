@@ -52,6 +52,8 @@ export interface WhatsAppAdapterOptions {
   watchEveryMs?: number;
   /** Asks for the WhatsApp Web version to announce, unless given (tests pass a fake: no network). */
   fetchVersion?: () => Promise<WaVersionFound | undefined>;
+  /** How long a connect waits for that version (VERSION_WAIT_MS; tests pass a short one). */
+  versionWaitMs?: number;
 }
 
 type WaVersion = [number, number, number];
@@ -74,6 +76,9 @@ const CLIENT_VERSION_REFUSED = 405;
 /** During a run of 405s the version is asked again at most this often, so a source that keeps
  *  failing is not asked at every reconnect. */
 const VERSION_RETRY_MS = 5 * 60_000;
+/** How long a connect waits for the version. web.whatsapp.com took 4.5-10.5 s on 2026-12-02, when a
+ *  5 s wait announced Baileys' stale version and every reconnect closed with a 405 for 10+ minutes. */
+const VERSION_WAIT_MS = 15_000;
 
 const MAX_MEDIA = MAX_INBOUND;
 /** How a note to the agent names a kind of file: "a photo", "a voice note", never "a image". */
@@ -257,18 +262,30 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   private version?: Promise<WaVersion | undefined>;
   private versionAt = -Infinity;
 
-  /** The WhatsApp Web version to announce (fetchWaVersion), waited on for five seconds at most. Asked
+  /** The WhatsApp Web version to announce (fetchWaVersion), waited on for VERSION_WAIT_MS at most (a late answer is kept for the next connect). Asked
    *  once per daemon, and again after a 405 at most every VERSION_RETRY_MS. Logged each time it is asked. */
   private waVersion(): Promise<WaVersion | undefined> {
     if (this.version) return this.version;
     this.versionAt = this.now();
     const ask = (this.opts.fetchVersion ?? fetchWaVersion)().catch(() => undefined);
-    this.version = Promise.race([ask, sleep(5000, 'timeout' as const, { ref: false })]).then((r) => {
-      if (r === 'timeout') this.log("whatsapp: version check took over 5 s; announcing Baileys' own");
-      else if (r) this.log(`whatsapp: announcing version ${r.version.join('.')} from ${r.source}`);
+    const wait = this.opts.versionWaitMs ?? VERSION_WAIT_MS;
+    const asked: Promise<WaVersion | undefined> = Promise.race([ask, sleep(wait, 'timeout' as const, { ref: false })]).then((r) => {
+      if (r === 'timeout') {
+        this.log(`whatsapp: version check took over ${Math.round(wait / 1000)} s; announcing Baileys' own`);
+        // A late answer is kept for the next connect: a slow source must not leave a run of 405s
+        // until the next ask, VERSION_RETRY_MS later.
+        void ask.then((late) => {
+          if (!late || this.version !== asked) return;
+          this.version = Promise.resolve(late.version);
+          this.log(`whatsapp: announcing version ${late.version.join('.')} from ${late.source} (late answer, next connect)`);
+        });
+        return undefined;
+      }
+      if (r) this.log(`whatsapp: announcing version ${r.version.join('.')} from ${r.source}`);
       else this.log("whatsapp: version check failed; announcing Baileys' own");
-      return r === 'timeout' ? undefined : r?.version;
+      return r?.version;
     });
+    this.version = asked;
     return this.version;
   }
 

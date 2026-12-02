@@ -614,3 +614,19 @@ test('version: a 428 keeps the version however long ago it was asked', async () 
   assert.equal(asked.n, 1);
   await a.stop();
 });
+
+test('version: an answer that comes after the wait is announced on the next connect', async () => {
+  const clock = { t: 1_000_000 };
+  let answer!: (v: { version: [number, number, number]; source: string }) => void;
+  const r = rig({ now: () => clock.t, versionWaitMs: 20, fetchVersion: () => new Promise((res) => { answer = res; }) });
+  const { a, sockets, log } = r;
+  await a.start();
+  assert.equal(sockets[0].config.version, undefined, 'the first connect does not wait past the limit');
+  assert.ok(log.includes("whatsapp: version check took over 0 s; announcing Baileys' own"), log.join('\n'));
+  answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
+  await until(() => log.some((l) => l.includes('late answer')), 'the late answer');
+  sockets[0].close(405, 'Connection Failure');
+  // What the reopen announces, without waiting for its backoff.
+  assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the reconnect announces the late version');
+  await a.stop();
+});
