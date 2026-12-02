@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NO_ANSWER_LINE, WOKEN_LINE } from '../src/core/deliver/text.js';
+import { JOINED_OTHER_LINE, NO_ANSWER_LINE, WOKEN_LINE } from '../src/core/deliver/text.js';
 import { jsonl, ROW, stubChat, until, wait } from './tui-stub.js';
 
 // The final review of ADR 0018 (probes A, B, D, E and F, and the Lows): each finding, as a test. Own
@@ -74,7 +74,8 @@ describe('final review of 0.4.17', { concurrency: true, timeout: 60_000 }, () =>
     await wait(900);
     p.rows(ROW.result('w2'), ROW.text('Build done and tests fine.')); p.show('idle'); p.stop('Build done and tests fine.');
     await said2;
-    assert.deepEqual(c.sent, ['Started.', NO_ANSWER_LINE]);
+    // Held, not failed (0.4.18): the chat is told its message joined other work, never the no-answer line.
+    assert.deepEqual(c.sent, ['Started.', JOINED_OTHER_LINE]);
     assert.ok(p.logs.some((l) => l.includes('turn ended by a Stop marker not proven the chat\'s')), p.logs.join('\n'));
   });
 

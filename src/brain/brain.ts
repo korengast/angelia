@@ -157,7 +157,9 @@ export interface Brain extends EventEmitter {
   backgroundTurn?(): AsyncGenerator<BrainEvent>;
   /** `/resume` of a session sent to the background: read its running turn in the foreground again.
    *  The brain is alive again from the call on, before the first event is read. */
-  follow?(o?: { adopted?: boolean }): AsyncGenerator<BrainEvent>;
+  follow?(o?: { adopted?: boolean; deliveredAt?: number; sent?: boolean }): AsyncGenerator<BrainEvent>;
+  /** tmux mode: what the running turn gave the chat (TuiBrain.handoff), carried through a restart. */
+  handoff?(): { deliveredAt?: number; sent: boolean };
   /** Type a chat message into the turn that runs now, where the CLI queues it into that turn (a tui
    *  pane). True once the CLI took it; false when nothing was submitted, and the message is queued as a
    *  turn of its own. `msg`: the id turn() gets for the same message (TurnFlags.msg). */

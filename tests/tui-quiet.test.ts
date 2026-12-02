@@ -9,7 +9,7 @@ import { drawnPaste, hookMarker, idleWith } from './tui-stub.js';
 
 // Own state dir before tui.js reads it at import, so nothing here can touch a live Angelia.
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-tuiquiet-'));
-const { promptKey, HELD_LINE } = await import('../src/brain/tui.js');
+const { promptKey, HELD_LINE, HELD_REASON } = await import('../src/brain/tui.js');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frame = (name: string) => readFileSync(join(here, 'fixtures', `pane-${name}.txt`), 'utf8');
@@ -246,7 +246,8 @@ describe('tmux mode: an idle-looking pane and the turn\'s transcript', { concurr
     const { events, logs } = await turnWith('', [
       { when: 'held', rows: [R.result('t1'), R.text('The owner\'s check passed.')], marker: 'The owner\'s check passed.' },
     ], { follow: true, before: [R.prompt('run my own check'), R.text('Starting.'), R.call('t1')] });
-    assert.deepEqual(events, [{ kind: 'result', text: '', isError: false }]);
+    // `held`: the orchestrator posts no "without an answer" line for it (HELD_REASON).
+    assert.deepEqual(events, [{ kind: 'result', text: '', isError: false, reason: HELD_REASON }]);
     assert.ok(logs.some((l) => l.startsWith(HELD_LINE)), logs.join('\n'));
   });
 

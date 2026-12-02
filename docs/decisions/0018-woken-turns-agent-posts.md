@@ -127,3 +127,40 @@ there costs a line or a question, never words.
   as that person's turn, not as one the hook cannot place: its permission requests go to Claude's own
   dialog instead of the chat; neither approves them at once.
 - The hourly caps (`self_per_hour`, 30 for teammates) now apply to agy only (ADR 0017 H).
+
+## Amendment, 0.4.18 (2026-12-02): local commands, and held turns
+
+A slash command the CLI runs by itself (`/restart`, `/status`, `/model`, `/cost`, typed in the pane or
+over Remote Control) proves nothing either way. Its output row ends it: the command is no starter, and
+the turn stands as it stood before the command's row (none between turns; a turn that runs on, such as
+the owner's turn the command was typed into between two rows of one model message, keeps its
+starters). A meta row counts as that output only when the CLI's `<local-command-caveat>` row came just
+before the command's row (of the newest command, when several wait), since a command's own prompt may
+open with the same tag. Inside a running turn (a command typed into it) a meta output row settles
+nothing, as 0.4.17 read it: the command stays in the turn (fail closed); a plain output row there
+still shows the CLI ran it. With no output row at all, the next row 3 s or more after the command's row
+(CMD_GAP_MS) ends it the same way, but only for a command the caveat came before: a skill (no caveat)
+may write its prompt later, even after the chat's prompt, so its row stays in the turn until the model
+writes. Sooner, the command stays in the turn (fail closed). The chat's next prompt then opens its own
+turn, in the Stop hook and in the reader alike.
+
+A command that also queries the model writes its prompt as a meta row right after its output. Only that
+shape opens the turn with the command: the very next row after the output, a meta row that is no
+output, within CMD_GAP_MS of the command's row. Accepted limits (rare, and never worse than 0.4.17,
+checked by a fixed-seed fuzz of the hook in tests/turn-origin-fuzz.test.ts): a command's prompt written
+after another row (the chat's prompt, another command) is not tied to the command. A prompt written
+later than CMD_GAP_MS, right after the output with no turn open, is tied to no row: it opens a turn
+nobody typed for the chat (held), and so does the model's text with no turn open and no row that
+started one.
+
+The "ended its turn without an answer" line is for a chat turn proven the chat's that ended with no
+text and gave the chat nothing. A turn that ends held or adopted posts other lines or none:
+- held, a live turn the daemon typed the chat's message into: "Your message joined other work of the
+  agent, so its answer is not shown here. Send it again." (`held-joined`), once per message (kept in
+  the state folder, so a restart never repeats it), never for a follow;
+- adopted after a restart, ending empty, whose model wrote text that no daemon gave the chat (after
+  the last words a reader gave it, `deliveredAt`, carried through each restart): "An answer from
+  before the restart may not have reached you. If it did not, send your message again." (`held-lost`);
+- adopted, proven the chat's, ending empty, with nothing given to the chat by any daemon (`sent`,
+  carried through each restart): the no-answer line;
+- any other held or adopted empty end: no line (`held`).

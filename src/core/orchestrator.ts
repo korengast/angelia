@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, basename } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
@@ -20,7 +20,7 @@ import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
-import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS } from '../brain/tui.js';
+import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
 import { grokPage, grokReplay } from '../brain/grok-history.js';
 import { agyReplay } from '../brain/agy-history.js';
@@ -32,7 +32,7 @@ import { profileCacheDir } from '../brain/cache.js';
 import { chunk, LIMITS } from './deliver/chunk.js';
 import { assertOrigin, extractMediaTags, resolveMedia, snapshotMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { finalSendError, ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
@@ -287,6 +287,15 @@ function withOverrides(p: Profile, row: SessionRow): Profile {
   return { ...p, ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort as Profile['effort'] } : {}) };
 }
 
+/** The file and size of the messages told their turn joined other work (Orchestrator.joinedTold). */
+const JOINED_TOLD_FILE = 'joined-told.json';
+const JOINED_TOLD_MAX = 500;
+/** One message, the same through a restart (no platform id is kept for every message): a hash of its chat,
+ *  sender, time and text. */
+function joinedId(i: Inbound): string {
+  return createHash('sha256').update(JSON.stringify([i.platform, i.chat, i.thread ?? '', i.sender, i.at ?? 0, i.text])).digest('hex').slice(0, 32);
+}
+
 export class Orchestrator {
   readonly map: SessionMap;
   /** The lines posted into each chat past its agent (session/notes.ts). */
@@ -409,6 +418,29 @@ export class Orchestrator {
   /** Chats whose running turn had a permission request denied (from the chat, the app, the pane, or by
    *  the timeout): a turn that then ends with nothing to say is told so, not left silent. */
   private denied = new Set<string>();
+  /** Messages told their turn joined other work (JOINED_OTHER_LINE), by joinedId: once per message, kept in
+   *  the state folder (joined-told.json) so a restart never tells one again. The last JOINED_TOLD_MAX. */
+  private joinedToldSet?: Set<string>;
+  private get joinedTold(): Set<string> {
+    if (!this.joinedToldSet) {
+      const data = readKept(join(this.stateDir, KEPT_DIR, JOINED_TOLD_FILE), 256 * 1024, (x) => Array.isArray((x as { ids?: unknown } | null)?.ids), (l) => this.log(l)) as { ids: unknown[] } | undefined;
+      this.joinedToldSet = new Set((data?.ids ?? []).filter((x): x is string => typeof x === 'string'));
+    }
+    return this.joinedToldSet;
+  }
+  /** Messages with no time told the joined line: by object only, never kept (their id is not unique). */
+  private joinedToldHere = new WeakSet<Inbound>();
+  private wasToldJoined(i: Inbound): boolean {
+    return i.at === undefined ? this.joinedToldHere.has(i) : this.joinedTold.has(joinedId(i));
+  }
+  private tellJoined(i: Inbound): void {
+    if (i.at === undefined) { this.joinedToldHere.add(i); return; }
+    const id = joinedId(i);
+    const told = this.joinedTold;
+    told.add(id);
+    while (told.size > JOINED_TOLD_MAX) told.delete(told.values().next().value!);
+    try { writeKept(join(this.stateDir, KEPT_DIR, JOINED_TOLD_FILE), { ids: [...told] }); } catch (e) { this.log(`joined-told.json not written: ${(e as Error).message}`); }
+  }
   /** The message each chat's last turn answered: where a late answer of that turn goes (unasked). */
   private lastTurn = new Map<string, Inbound>();
   /** When each chat got an answer to a turn its agent started by itself, in the last hour, and when it
@@ -1943,6 +1975,16 @@ export class Orchestrator {
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
       } else if (result.text && fresh) await this.replyFromAgent(i, [...tail, result.text].join('\n\n'), profile);
       else if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
+      // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, so
+      // never the no-answer line, nor a bare command's "done" line. One adopted whose model wrote after the
+      // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,
+      // once per message (joinedTold, carried through a restart).
+      else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
+      // After a denial, the denied line first (as before): the turn stopped there.
+      else if (!result.text && result.reason?.startsWith('held') && !bare && this.denied.has(key)) await status(DENIED_LINE);
+      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.wasToldJoined(i)) { this.tellJoined(i); await status(JOINED_OTHER_LINE); }
+      else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
+      else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
       else if (!result.text && !progress.lastSent && bare) await status(`${i.text.trim().split(/\s/)[0]} done.`);
       // Nothing new for the chat at all. After a denial the chat is told whatever was said before it; with
       // no denial, only when nothing at all reached the chat this turn (a progress line is an answer of
@@ -3423,7 +3465,10 @@ export class Orchestrator {
       const recoveries = !counted ? prev?.n ?? 0 : prev && now - prev.at < RECOVERY_WINDOW_MS ? prev.n + 1 : 1, cutAt = counted ? now : prev?.at ?? now;
       // The chat's own background work: a task's end that joins the adopted turn is still the chat's (ADR 0018).
       const work = b.ownWork?.();
+      // What the turn gave the chat so far (an adopted one: with what the daemons before gave it).
+      const given = b.handoff?.();
       adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries, cutAt,
+        ...(given?.deliveredAt !== undefined ? { deliveredAt: given.deliveredAt } : {}), ...(given?.sent ? { sent: true } : {}),
         ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}),
         ...(work && (work.ids.length || work.teammates.length) ? { work } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
@@ -3578,7 +3623,7 @@ export class Orchestrator {
       if (t.joined?.length) this.intoTurnTaken.set(t.key, t.joined);
       this.recovered.set(t.inbound, { n: t.recoveries ?? 1, at: t.cutAt ?? Date.now() });
       // Read as a turn adopted after a restart: only what is proven the chat's goes to it.
-      const follow = b.follow({ adopted: true });
+      const follow = b.follow({ adopted: true, ...(t.deliveredAt !== undefined ? { deliveredAt: t.deliveredAt } : {}), sent: t.sent === true });
       this.log(`restart: turn adopted key=${t.key} session=${t.session.slice(0, 8)}${t.waiting?.length ? ` with ${t.waiting.length} waiting` : ''}`);
       const up = new Promise<void>((r) => whenUp(t.key, r));
       void this.queue.enqueue(t.key, async () => {
