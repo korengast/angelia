@@ -91,8 +91,9 @@ and the length of both keys (`typed=` and `hook=`) and which path typed (`by=tur
 for messages Claude Code ran after the turn they were typed into), never the words. Text left in the
 input box before a paste is cleared from any cursor position, and the message is sent only when the
 box holds it alone. When the prompt stored after Angelia's Enter still starts or ends with the whole
-message typed, or is that message with only a few characters left out (at most 3, or 2% of a long
-message; nothing added or changed: a character Claude Code takes out that Angelia does not know yet),
+message typed, or is that message with only a few invisible characters left out (spaces, format or
+private-use characters; at most 3, or 2% of a long message; no letter, digit, mark, punctuation or
+symbol left out, nothing added or changed: a character Claude Code takes out that Angelia does not know yet),
 the answer is delivered with the `answer kept` line instead of being dropped. Not for a message
 shorter than 24 characters, and not for a peer's turn.
 

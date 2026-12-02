@@ -25,7 +25,8 @@ process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-keymiss2011-
 process.env.ANGELIA_TMUX_SOCKET = `angelia-test-keymiss2011-${process.pid}`;
 const { KEY_KEPT_LINE, KEY_MISS_LINE, promptForm, promptKey } = await import('../src/brain/tui.js');
 const { promptForm: hookForm, promptKey: hookKey } = await import('../scripts/turn-origin.mjs');
-const { pasteLanded } = await import('../src/brain/tmux.js');
+const { boxHoldsOnly, INVISIBLE_CLASS, pasteLanded } = await import('../src/brain/tmux.js');
+const { INVISIBLE_CLASS: HOOK_CLASS } = await import('../scripts/turn-origin.mjs');
 const { ROW, idleWith, stubChat, until } = await import('./tui-stub.js');
 
 /** What Claude Code 2.1.334 does to a typed prompt before it writes the row (measured, see above), apart
@@ -138,6 +139,34 @@ describe('the two promptForms agree', () => {
     assert.equal(hookForm(undefined), '');
     assert.equal(hookForm('\u200E \uFEFF'), '');
     assert.equal(promptForm('\u200E \uFEFF'), '');
+  });
+});
+
+describe('one set of invisible characters everywhere (review L5)', () => {
+  test('the hook script holds the same class string as tmux.ts, the one source of tui.ts and tmux.ts', () => {
+    assert.equal(HOOK_CLASS, INVISIBLE_CLASS);
+    assert.equal(INVISIBLE_CLASS, '\\p{Cf}\\p{Default_Ignorable_Code_Point}');
+  });
+
+  test('pasteLanded and boxHoldsOnly leave out every character found taken out, and only those of the set', () => {
+    const set = new RegExp(`[${INVISIBLE_CLASS}]`, 'u');
+    for (const c of REMOVED) {
+      const ch = String.fromCodePoint(c);
+      assert.match(ch, set, hex(c));
+      const text = `[telegram dm 1 \u00B7 Dana] the ${ch}number is ${phone}${ch} ok`;
+      assert.ok(pasteLanded(idleWith(claudeCode(text)), text), `pasteLanded ${hex(c)}`);
+      assert.ok(boxHoldsOnly(idleWith(claudeCode(text)), text), `boxHoldsOnly ${hex(c)}`);
+    }
+    for (const c of KEPT) assert.doesNotMatch(String.fromCodePoint(c), set, hex(c));
+  });
+
+  test('promptForm leaves out the same set as the class string, on the fuzz alphabet', () => {
+    const set = new RegExp(`[${INVISIBLE_CLASS}]`, 'gu');
+    for (const c of [...REMOVED, ...KEPT, 0x41, 0x05D0, 0x0301, 0x1F600]) {
+      const typed = `x${String.fromCodePoint(c)}y`;
+      assert.equal(promptForm(typed), typed.replace(set, '').normalize('NFC').replace(/\s+/g, ' '), hex(c));
+      assert.equal(hookForm(typed), promptForm(typed), hex(c));
+    }
   });
 });
 

@@ -630,3 +630,36 @@ test('version: an answer that comes after the wait is announced on the next conn
   assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the reconnect announces the late version');
   await a.stop();
 });
+
+test('version: stop() during the version wait makes no socket, and a late answer after it is not logged', async () => {
+  let answer!: (v: { version: [number, number, number]; source: string }) => void;
+  const asked = { n: 0 };
+  const { a, sockets, log } = rig({ versionWaitMs: 100, fetchVersion: () => { asked.n++; return new Promise((res) => { answer = res; }); } });
+  const started = a.start();
+  await until(() => asked.n === 1, 'the version ask');
+  await a.stop();
+  await started;
+  assert.equal(sockets.length, 0, 'no socket after stop()');
+  const lines = log.length;
+  answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
+  await settle();
+  assert.equal(sockets.length, 0);
+  assert.equal(log.length, lines, `nothing logged after stop(): ${log.slice(lines).join('\n')}`);
+});
+
+test('version: a late answer that comes after a 405 cleared the version is still kept for the next connect', async () => {
+  const clock = { t: 1_000_000 };
+  let answer!: (v: { version: [number, number, number]; source: string }) => void;
+  const asked = { n: 0 };
+  const { a, sockets, log } = rig({ now: () => clock.t, versionWaitMs: 20, fetchVersion: () => { asked.n++; return new Promise((res) => { answer = res; }); } });
+  await a.start();
+  assert.equal(sockets[0].config.version, undefined);
+  clock.t += 5 * 60_000;
+  sockets[0].close(405, 'Connection Failure'); // clears the version; the reopen waits for its backoff
+  assert.equal((a as unknown as { version?: unknown }).version, undefined, 'the 405 cleared the version');
+  answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
+  await until(() => log.some((l) => l.includes('late answer')), 'the late answer');
+  assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the next connect announces it without asking again');
+  assert.equal(asked.n, 1);
+  await a.stop();
+});

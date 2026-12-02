@@ -11,7 +11,7 @@ import { isLimitText, NOT_RUN, TMUX_STALLED } from '../core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorRow } from './api-error.js';
 import { childEnv, CLAUDE_ENV, claudeTuiArgv, MIN_CLAUDE_VERSION, remoteControlName, STRIP_ENV, tuiSettings, versionAtLeast } from './argv.js';
 import { blockedShort, deniedConnectorCount, PermissionBook, type Brain, type BrainOptions, type BrainSession, type OwnWork, type PermissionAnswer, type TurnFlags } from './brain.js';
-import { addDirAccepted, addDirDialog, boxHoldsOnly, boxText, boxTyped, exact, importsAccepted, importsDialogOpen, loadBuffer, paneAboveFoot, paneBusy, paneHasBox, paneIdle, paneMidTurn, pasteLanded, permissionDialog, resumeDialog, submitPasted, tmux, TMUX_SOCKET, trustAccepted, trustDialogOpen } from './tmux.js';
+import { addDirAccepted, addDirDialog, boxHoldsOnly, boxText, boxTyped, exact, importsAccepted, INVISIBLE_CLASS, importsDialogOpen, loadBuffer, paneAboveFoot, paneBusy, paneHasBox, paneIdle, paneMidTurn, pasteLanded, permissionDialog, resumeDialog, submitPasted, tmux, TMUX_SOCKET, trustAccepted, trustDialogOpen } from './tmux.js';
 import { HOOK_GIVE_UP_MS, originOf, paneVerdict, PermissionRelay, REJECTED, RELAY_BEAT_MS, relayedPermission, ScreenDialogs, type RelayedRequest, type RequestOrigin } from './tui-permissions.js';
 import { LOST_SESSION_LINE, placeTranscript, transcriptPath } from './transcripts.js';
 import { mcpLaunch, readRecord } from '../capabilities/compile.js';
@@ -210,33 +210,44 @@ export function promptKey(text: string): string {
 export function promptForm(text: string): string {
   return text.replace(INVISIBLE, '').replace(PASTED_TAG, ' ').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
-/** What Claude Code takes out of a typed prompt before it writes the prompt row, so what the daemon
- *  typed and what the hook reads differ by them (keymiss-2011: a number pasted from WhatsApp, with a
- *  bidi mark in it, lost its answer). Every format character (Unicode Cf: bidi marks, embeddings,
- *  overrides and isolates, zero-width space and joiners, word joiner, BOM, soft hyphen) and every
- *  default-ignorable one (Default_Ignorable_Code_Point: also the variation selectors, the combining
- *  grapheme joiner, the Hangul fillers). Measured on Claude Code 2.1.334 by pasting each into a real
- *  pane and reading the row (tests/keymiss-2011.test.ts lists them; tests/live-invisible.mts). Taken
- *  out on both sides, and before NFC: a mark between a letter and its accent kept them apart. The
- *  key stays strict on everything a person can see. Same as turn-origin.mjs (INVISIBLE). */
-export const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/** What Claude Code takes out of a typed prompt before it writes the prompt row (tmux.ts INVISIBLE_CLASS,
+ *  where the measurement is told), so what the daemon typed and what the hook reads differ by them
+ *  (keymiss-2011: a number pasted from WhatsApp, with a bidi mark in it, lost its answer). Taken out on
+ *  both sides, and before NFC: a mark between a letter and its accent kept them apart. The key stays
+ *  strict on everything a person can see. Same as turn-origin.mjs (INVISIBLE). Not exported: a `g`
+ *  regex keeps state between `.test()` calls. */
+const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, 'gu');
+/** What fewLeftOut lets Claude Code leave out of a message: nothing a person reads. Space and every
+ *  other separator (Z), every control, format, private-use, unassigned or lone surrogate code point (C),
+ *  and every default-ignorable one. Never a letter, digit, mark, punctuation or symbol: "1000" to "100"
+ *  or "unsafe" to "safe" is another message (review M1). U+2011 is not here: Claude Code keeps it
+ *  (measured, tests/keymiss-2011.test.ts KEPT). */
+const LEFT_OUT_OK = new RegExp(`^[\\p{C}\\p{Z}${INVISIBLE_CLASS}]$`, 'u');
 /** The second rule of keptOnMiss's net: `form` (the prompt row, in promptForm) is `typed` (the message,
- *  in promptForm) with only characters deleted, in the same order, and at most max(3, 2 %) of `typed`'s
- *  code points deleted. For a character Claude Code takes out that INVISIBLE does not know yet
- *  (keymiss-2011: a new one would lose the answer until a release learns it). Never for a character
- *  added or changed: a person's own prompt is not the chat's message with a few letters left out. */
+ *  in promptForm) with only characters deleted, in the same order, each one a character no person reads
+ *  (LEFT_OUT_OK), and at most max(3, 2 %) of `typed`'s code points deleted. For a character Claude Code
+ *  takes out that INVISIBLE does not know yet (keymiss-2011: a new one would lose the answer until a
+ *  release learns it). Never for a character added or changed, nor for a visible one left out: a
+ *  person's own prompt is not the chat's message with a few letters left out. */
 export function fewLeftOut(form: string, typed: string): boolean {
+  // A deletion never makes a text longer, in code units too: the cheap check before any array.
+  if (form.length > typed.length) return false;
   const t = Array.from(typed), f = Array.from(form);
   const out = t.length - f.length;
-  if (out < 0 || out > Math.max(3, Math.floor(t.length * 0.02))) return false;
-  // Greedy: each character of the row taken at the first place it can be in the message.
+  if (out > Math.max(3, Math.floor(t.length * 0.02))) return false;
+  // Greedy: each character of the row taken at the first place it can be in the message. Which
+  // characters are left out does not depend on the places chosen (the message's characters less the
+  // row's), so each one passed over is checked as it is passed.
   let i = 0;
-  for (const c of t) if (i < f.length && f[i] === c) i++;
+  for (const c of t) {
+    if (i < f.length && f[i] === c) i++;
+    else if (!LEFT_OUT_OK.test(c)) return false;
+  }
   return i === f.length;
 }
 
 /** The net of keptOnMiss on a prompt row: it starts or ends with the message typed (leftover text went
- *  before or after the paste), or it is the message with a few characters left out (fewLeftOut). */
+ *  before or after the paste), or it is the message with a few invisible characters left out (fewLeftOut). */
 export function keptForm(form: string, typed: string): boolean {
   return form.startsWith(typed) || form.endsWith(typed) || fewLeftOut(form, typed);
 }
@@ -1870,7 +1881,8 @@ export class TuiBrain extends EventEmitter implements Brain {
    * turn's Enter (within KEPT_WINDOW_MS), and the transcript, from this turn's Enter on, has that
    * prompt (the row whose key is the marker's), and it starts or ends with the whole message typed, in
    * promptForm: leftover text went before or after the paste; or it is the message with a few characters
-   * left out and nothing added or changed (fewLeftOut: a character Claude Code takes out, not known yet). A prompt typed in the app before
+   * left out, each one a character no person reads, and nothing added or changed (fewLeftOut: a character
+   * Claude Code takes out, not known yet). A prompt typed in the app before
    * Angelia's Enter (the gap the miss check is for) is written before it and is not read here, and
    * text typed into the box with ours does not get past the check before Enter (boxHoldsOnly). Never
    * for a turn Claude Code ran for several untaken messages (follow): its keys are the check there.
@@ -3322,7 +3334,10 @@ export class TuiBrain extends EventEmitter implements Brain {
     const good = (k: unknown): k is string => typeof k === 'string' && /^[0-9a-f]{32}$/.test(k);
     if (good(key)) this.tieKey = key;
     this.restoredKeys = Array.isArray(keys) ? keys.filter(good).slice(0, 50) : [];
-    this.adoptForm = typeof form === 'string' && form.length >= KEPT_MIN_CHARS && form.length <= TURN_FORM_MAX ? promptForm(form) : '';
+    // In promptForm before the length checks: a form an older daemon saved may still hold characters
+    // INVISIBLE takes out, and its length after is the one KEPT_MIN_CHARS is about (review L3).
+    const adopt = typeof form === 'string' && form.length <= TURN_FORM_MAX ? promptForm(form) : '';
+    this.adoptForm = adopt.length >= KEPT_MIN_CHARS ? adopt : '';
     this.adoptKept.clear();
     this.cutSeen = false;
     this.liveForm = ''; this.cmdName = ''; this.cmdKey = '';

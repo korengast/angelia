@@ -219,6 +219,19 @@ export function paneMidTurn(pane: string, text?: string, rows?: number): boolean
   return text === undefined ? boxText(pane) === '' : boxHoldsOnly(pane, text, rows);
 }
 
+/** What Claude Code takes out of a typed prompt before it writes the prompt row, as a regex class body
+ *  (keymiss-2011): every format character (Unicode Cf: bidi marks, embeddings, overrides and isolates,
+ *  zero-width space and joiners, word joiner, BOM, soft hyphen) and every default-ignorable one
+ *  (Default_Ignorable_Code_Point: also the variation selectors, the combining grapheme joiner, the Hangul
+ *  fillers). Measured on Claude Code 2.1.334 by pasting each into a real pane and reading the row
+ *  (tests/keymiss-2011.test.ts lists them; tests/live-invisible.mts). The one source of every regex
+ *  that leaves them out here and in tui.ts; scripts/turn-origin.mjs, a script on its own, holds the same
+ *  string (INVISIBLE_CLASS), and a test holds the two equal. */
+export const INVISIBLE_CLASS = '\\p{Cf}\\p{Default_Ignorable_Code_Point}';
+/** boxHoldsOnly's leave-outs: space, `>`, a combining mark, INVISIBLE_CLASS, a skin tone. */
+const BOX_FLAT = new RegExp(`[\\s>\\p{M}${INVISIBLE_CLASS}\\u{1F3FB}-\\u{1F3FF}]+`, 'gu');
+/** pasteLanded's leave-outs: INVISIBLE_CLASS. */
+const LANDED_FLAT = new RegExp(`[${INVISIBLE_CLASS}]`, 'gu');
 /** The box holds `text` and nothing else: its collapsed chip (one paste, of its shape: chipFits), or the
  *  text itself, as the box wraps it. Not text someone typed before or after it, and not a second chip
  *  or another paste's: Claude Code sends all of the box, so text left in it goes with the paste and the
@@ -232,7 +245,7 @@ export function boxHoldsOnly(pane: string, text: string, rows?: number): boolean
   const lone = loneChipOf(pane, text, rows);
   if (lone !== null) return lone;
   const shown = boxText(pane);
-  const flat = (s: string) => s.normalize('NFC').replace(/[\s>\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}\u{1F3FB}-\u{1F3FF}]+/gu, '');
+  const flat = (s: string) => s.normalize('NFC').replace(BOX_FLAT, '');
   const want = flat(text);
   if (!want) return false;
   // A long text drawn with its middle cut (`[...Truncated text #2 +40 lines...]`): the parts shown are
@@ -431,8 +444,8 @@ export function pasteLanded(pane: string, text: string, rows?: number): boolean 
   // A chip of another paste is not this one: an Enter on it would send that paste (review-keymiss).
   if (box.includes(PASTED_MARKER) && (loneChipOf(pane, text, rows) || chipOf(box, text))) return true;
   // The box draws no invisible character (a bidi mark in a name, a zero-width space), and Claude Code
-  // takes them out of the box at Enter (keymiss-2011, tui.ts INVISIBLE): neither side has them here.
-  const flat = (s: string) => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').split(/\s+/).join(' ');
+  // takes them out of the box at Enter (keymiss-2011, INVISIBLE_CLASS): neither side has them here.
+  const flat = (s: string) => s.replace(LANDED_FLAT, '').split(/\s+/).join(' ');
   const head = flat(text).slice(0, 24);
   return head.length > 0 && flat(box).includes(head);
 }

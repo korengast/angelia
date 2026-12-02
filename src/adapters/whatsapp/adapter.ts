@@ -216,6 +216,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     // its reconnects behind at every retry of the start.
     if (!(state.creds.registered || state.creds.me) && this.opts.pairing === 'code' && !(this.opts.phone ?? '').replace(/\D/g, '')) throw new Error('whatsapp: pairing by code needs whatsapp.phone in routing.yaml (E.164, e.g. +15551234567)');
     const version = await this.waVersion();
+    // stop() may have come during either wait: no socket after it (nothing would retire it, and its
+    // messages.upsert would still reach onMessage).
+    if (this.stopping) return;
     // ANGELIA_WA_DEBUG=<file>: full Baileys debug log to that file (pairing diagnostics). Never on by default: it contains message payloads.
     const debugFile = process.env.ANGELIA_WA_DEBUG;
     const logger = debugFile ? pino({ level: 'trace' }, pino.destination({ dest: debugFile, sync: true })) : pino({ level: 'silent' });
@@ -275,7 +278,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
         // A late answer is kept for the next connect: a slow source must not leave a run of 405s
         // until the next ask, VERSION_RETRY_MS later.
         void ask.then((late) => {
-          if (!late || this.version !== asked) return;
+          // Kept while this ask is the current one, or none is (a 405 cleared it: the answer is still
+          // newer than Baileys' own). Not after stop(), nor over a newer ask.
+          if (!late || this.stopping || (this.version !== asked && this.version !== undefined)) return;
           this.version = Promise.resolve(late.version);
           this.log(`whatsapp: announcing version ${late.version.join('.')} from ${late.source} (late answer, next connect)`);
         });

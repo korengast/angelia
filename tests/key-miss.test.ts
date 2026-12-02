@@ -259,27 +259,64 @@ describe('a key miss: the line says what differs, and the net keeps an answer th
 });
 
 // keymiss-2011 step 3: a character Claude Code takes out that INVISIBLE does not know yet. The prompt row is the
-// message with a few characters deleted (none added, none changed): the answer is kept, with the same line.
+// message with a few characters deleted (none added, none changed), each one a character no person reads (a
+// space, a private-use or other C character): the answer is kept, with the same line. A visible one left out
+// ("1000" to "100") is another message: never kept (review M1). U+E000 (private use, not in INVISIBLE) stands
+// for the character not known yet; U+2011 is in the message and stays (Claude Code keeps it, measured).
 describe('the net\'s second rule: the prompt is the message with a few characters left out', { concurrency: true }, () => {
-  const msg = 'please call me back on +1 555 010\u20110000 when you can, thanks';
+  const msg = 'please call me back on +1 555 010‑0000 when you can, thanks';
   /** `s` with the code points at `at` deleted. */
   const cut = (s: string, ...at: number[]): string => Array.from(s).filter((_, i) => !at.includes(i)).join('');
+  /** The code points of `s` that are `c`, by place. */
+  const where = (s: string, c: string): number[] => Array.from(s).flatMap((x, i) => (x === c ? [i] : []));
+  const spaces = where(msg, ' ');
 
-  test('fewLeftOut: deletions only, in order, at most max(3, 2%) of the message', () => {
+  test('fewLeftOut: deletions only, in order, of characters no person reads, at most max(3, 2%) of the message', () => {
     assert.equal(fewLeftOut(msg, msg), true, 'nothing left out');
-    assert.equal(fewLeftOut(msg.replace(/\u2011/g, ''), msg), true, 'the non-breaking hyphen out');
-    assert.equal(fewLeftOut(cut(msg, 0, 10, 40), msg), true, 'three anywhere');
-    assert.equal(fewLeftOut(cut(msg, 0, 10, 40, 50), msg), false, 'four of a short message');
-    const long = 'x'.repeat(10) + 'abcdefghij'.repeat(30); // 310 code points: 2% is 6
-    assert.equal(fewLeftOut(cut(long, 1, 50, 100, 150, 200, 300), long), true, 'six of 310');
-    assert.equal(fewLeftOut(cut(long, 1, 50, 100, 150, 200, 250, 300), long), false, 'seven of 310');
-    assert.equal(fewLeftOut(cut(`a\u{1F600}${msg}`, 1), `a\u{1F600}${msg}`), true, 'an astral character is one deletion');
+    assert.equal(fewLeftOut(msg.replace('', ''), msg), true, 'a private-use character out');
+    assert.equal(fewLeftOut(cut(msg, 0, spaces[3], spaces[5]), msg), true, 'three anywhere');
+    assert.equal(fewLeftOut(cut(msg, 0, spaces[1], spaces[3], spaces[5]), msg), false, 'four of a short message');
+    const long = 'abcdefghi '.repeat(31); // 310 code points: 2% is 6
+    const ls = where(long, ' ');
+    assert.equal(fewLeftOut(cut(long, ...ls.slice(0, 6)), long), true, 'six of 310');
+    assert.equal(fewLeftOut(cut(long, ...ls.slice(0, 7)), long), false, 'seven of 310');
+    assert.equal(fewLeftOut(cut(`a\u{F0000}${msg}`, 1), `a\u{F0000}${msg}`), true, 'an astral private-use character is one deletion');
     assert.equal(fewLeftOut(`${msg}!`, msg), false, 'a character added');
     assert.equal(fewLeftOut(msg.replace('call', 'cell'), msg), false, 'a character changed');
-    assert.equal(fewLeftOut(msg.replace('call', 'cal').replace('back', 'backk'), msg), false, 'one left out and one added');
+    assert.equal(fewLeftOut(msg.replace('', '').replace('back', 'backk'), msg), false, 'one left out and one added');
     assert.equal(fewLeftOut(msg.replace('call me', 'me call'), msg), false, 'the same characters in another order');
-    assert.equal(fewLeftOut('', 'abc'), true, 'empty from three: the length rule alone');
-    assert.equal(fewLeftOut('', 'abcd'), false);
+    assert.equal(fewLeftOut(msg.replace('call me', 'callme '), msg), false, 'a space moved');
+    assert.equal(fewLeftOut('', ' '), true, 'empty from three: the length rule alone');
+    assert.equal(fewLeftOut('', ' '), false);
+    assert.equal(fewLeftOut('ab', 'ab'), true);
+    assert.equal(fewLeftOut('ab', 'ab'), false, 'longer than the message');
+  });
+
+  test('fewLeftOut: a visible character left out within the limit is never kept (review M1)', () => {
+    const pairs: [string, string][] = [
+      ['Transfer 1000 to the savings account', 'Transfer 100 to the savings account'],
+      ['Yes, send the report to Dana now', 'Yes, send the report to Dan now'],
+      ['Is it unsafe to push to main now?', 'Is it safe to push to main now?'],
+      [msg, msg.replace(/‑/g, '')],
+      [msg, msg.replace('call', 'cal')],
+      [msg, msg.replace('+1 ', '1 ')],
+      [msg, msg.replace(', thanks', ' thanks')],
+      [`a\u{1F600}${msg}`, `a${msg}`],
+      [`café ${msg}`, `cafe ${msg}`],
+      [`שָׁלוֹם ${msg}`, `שלום ${msg}`],
+    ];
+    for (const [typed, row] of pairs) {
+      const t = promptForm(typed), f = promptForm(row);
+      assert.ok(t.length >= 24 && Array.from(t).length - Array.from(f).length <= 3, JSON.stringify(row));
+      assert.equal(fewLeftOut(f, t), false, JSON.stringify(row));
+      assert.equal(keptForm(f, t), false, JSON.stringify(row));
+    }
+    // Every visible kind (letter, digit, mark, punctuation, symbol) one at a time, at every place of the message.
+    const typed = promptForm(`${msg} é́ א \u{1F600} © €`);
+    for (const [i, c] of Array.from(typed).entries()) {
+      if (/[\p{C}\p{Z}]/u.test(c)) continue;
+      assert.equal(fewLeftOut(cut(typed, i), typed), false, `${c} at ${i}`);
+    }
   });
 
   test('keptForm: an owner\'s own prompt is never taken for a chat message of KEPT_MIN_CHARS or more', () => {
@@ -306,22 +343,22 @@ describe('the net\'s second rule: the prompt is the message with a few character
     }
   });
 
-  test('kept: Claude Code takes out a character the key does not know (U+2011 here): the answer is delivered, with the line', { timeout: 15_000 }, async (t) => {
+  test('kept: Claude Code takes out a character the key does not know (U+E000 here): the answer is delivered, with the line', { timeout: 15_000 }, async (t) => {
     const s = rig(t);
-    s.turn = (p) => { const row = p.replace(/\u2011/g, ''); s.rows(ROW.prompt(row), ROW.text('The answer.')); s.stop('The answer.'); };
+    s.turn = (p) => { const row = p.replace(/\uE000/g, ''); s.rows(ROW.prompt(row), ROW.text('The answer.')); s.stop('The answer.'); };
     const r = await s.say(msg);
     assert.equal(r?.isError, false, JSON.stringify(r));
     assert.equal(r?.text, 'The answer.', s.logs.join('\n'));
     const line = s.logs.find((l) => l.startsWith(KEY_KEPT_LINE));
     assert.ok(line, s.logs.join('\n'));
-    assert.match(line!, new RegExp(`typed=${promptKey(msg).slice(0, 8)}/${promptForm(msg).length} hook=${hookKey(msg.replace(/\u2011/g, '')).slice(0, 8)}/${promptForm(msg).length - 1} by=turn: `));
+    assert.match(line!, new RegExp(`typed=${promptKey(msg).slice(0, 8)}/${promptForm(msg).length} hook=${hookKey(msg.replace(/\uE000/g, '')).slice(0, 8)}/${promptForm(msg).length - 1} by=turn: `));
     assert.ok(!line!.includes('555'), 'no words in the line');
     assert.ok(!s.logs.some((l) => l.startsWith(KEY_MISS_LINE) || l.startsWith(HELD_LINE)), s.logs.join('\n'));
   });
 
   test('kept: three characters left out, one at the start, one inside, one at the end', { timeout: 15_000 }, async (t) => {
     const s = rig(t);
-    s.turn = (p) => { const n = Array.from(p).length; const row = cut(p, 0, 20, n - 1); s.rows(ROW.prompt(row), ROW.text('The answer.')); s.stop('The answer.'); };
+    s.turn = (p) => { const row = p.replace('\uE000', '').replace('call me', 'callme').replace('\uE001', ''); s.rows(ROW.prompt(row), ROW.text('The answer.')); s.stop('The answer.'); };
     const r = await s.say(msg);
     assert.equal(r?.text, 'The answer.', s.logs.join('\n'));
     assert.ok(s.logs.some((l) => l.startsWith(KEY_KEPT_LINE)), s.logs.join('\n'));
@@ -339,10 +376,13 @@ describe('the net\'s second rule: the prompt is the message with a few character
   const refused: [string, string, (p: string) => string, { peer?: boolean }?][] = [
     ['a character added', msg, (p) => p.replace('call', 'calll')],
     ['a character changed', msg, (p) => p.replace('call', 'cell')],
-    ['one left out and one added', msg, (p) => p.replace('call', 'cal').replace('back', 'backk')],
-    ['four left out of a short message', msg, (p) => cut(p, 0, 10, 20, 30)],
-    ['a short message with one left out', 'please call me back', (p) => p.replace('call', 'cal')],
-    ['a peer\'s turn with one left out', msg, (p) => p.replace('call', 'cal'), { peer: true }],
+    ['one left out and one added', msg, (p) => p.replace('\uE000', '').replace('back', 'backk')],
+    ['four left out of a short message', msg, (p) => p.replace('\uE000', '').replace('call me', 'callme').replace('back on', 'backon').replace('\uE001', '')],
+    ['a digit left out', 'Transfer 1000 to the savings account', (p) => p.replace('1000', '100')],
+    ['a letter left out', msg, (p) => p.replace('call', 'cal')],
+    ['the non-breaking hyphen left out', msg, (p) => p.replace(/\u2011/g, '')],
+    ['a short message with one left out', 'please call\uE000 me back', (p) => p.replace('\uE000', '')],
+    ['a peer\'s turn with one left out', msg, (p) => p.replace('\uE000', ''), { peer: true }],
   ];
   for (const [name, text, other, flags] of refused) {
     test(`not delivered: ${name}`, { timeout: 15_000 }, async (t) => {
@@ -359,7 +399,7 @@ describe('the net\'s second rule: the prompt is the message with a few character
     const s = rig({ after: () => {} });
     const b = s.brain as any;
     const sentAt = Date.now();
-    const row = msg.replace('call', 'cal');
+    const row = msg.replace('\uE000', '');
     const typed = { key: promptKey(msg), by: 'turn', form: promptForm(msg) };
     b.from = 0;
     s.rows(ROW.prompt(row, sentAt + 100));
@@ -369,8 +409,59 @@ describe('the net\'s second rule: the prompt is the message with a few character
     assert.equal(b.keptOnMiss({ ...m, prompt_at: sentAt + 31_000 }, sentAt, typed), false, 'written past the window');
     assert.equal(b.keptOnMiss(m, sentAt, { ...typed, by: 'follow' }), false, 'never for a follow');
     assert.equal(b.keptOnMiss(m, sentAt, { ...typed, form: promptForm('please call me back') }), false, 'never for a short message');
+    const visible = msg.replace('call', 'cal');
+    s.rows(ROW.prompt(visible, sentAt + 200));
+    assert.equal(b.keptOnMiss({ ...m, prompt_key: hookKey(visible), prompt_at: sentAt + 200 }, sentAt, typed), false, 'never for a visible character left out');
     b.turnPeer = true;
     assert.equal(b.keptOnMiss(m, sentAt, typed), false, 'never for a peer');
+    await b.stop();
+  });
+
+  /** A brain whose turn was sent now, its net `live` (this daemon's message) or `adopt` (the last daemon's,
+   *  through restoreTurnKey); notePrompt reads `row`. Whether the row's key became the turn's own. */
+  const noted = (b: any, row: string, net: { live?: string; adopt?: string }): boolean => {
+    const sentAt = Date.now();
+    if (net.adopt !== undefined) b.restoreTurnKey(promptKey(net.adopt), [promptKey(net.adopt)], promptForm(net.adopt));
+    else { b.restoreTurnKey(undefined, [], undefined); b.liveForm = promptForm(net.live ?? ''); }
+    b.turnSentAt = sentAt;
+    b.notePrompt(JSON.stringify(ROW.prompt(row, sentAt + 100)));
+    return b.adoptKept.has(hookKey(row));
+  };
+
+  test('notePrompt, a live turn: a row with an invisible character left out is the turn\'s; a visible one left out is not', async () => {
+    const s = rig({ after: () => {} });
+    const b = s.brain as any;
+    assert.equal(noted(b, msg.replace('\uE000', ''), { live: msg }), true, 'U+E000 left out');
+    assert.equal(noted(b, msg.replace('call me', 'callme'), { live: msg }), true, 'a space left out');
+    assert.equal(noted(b, msg.replace('call', 'cal'), { live: msg }), false, 'a letter left out');
+    assert.equal(noted(b, 'Transfer 100 to the savings account', { live: 'Transfer 1000 to the savings account' }), false, 'a digit left out');
+    assert.equal(noted(b, msg.replace(/\u2011/g, ''), { live: msg }), false, 'U+2011 left out');
+    assert.ok(!s.logs.some((l) => l.startsWith(KEY_KEPT_LINE)), 'a live turn logs where its marker is taken, not here');
+    await b.stop();
+  });
+
+  test('notePrompt, an adopted turn: the same, and the kept line names the adopted turn', async () => {
+    const s = rig({ after: () => {} });
+    const b = s.brain as any;
+    assert.equal(noted(b, msg.replace('\uE000', ''), { adopt: msg }), true, 'U+E000 left out');
+    assert.equal(s.logs.filter((l) => l.startsWith(`${KEY_KEPT_LINE} adopted turn`)).length, 1, s.logs.join('\n'));
+    assert.equal(noted(b, msg.replace('call', 'cal'), { adopt: msg }), false, 'a letter left out');
+    assert.equal(noted(b, 'Transfer 100 to the savings account', { adopt: 'Transfer 1000 to the savings account' }), false, 'a digit left out');
+    assert.equal(s.logs.filter((l) => l.startsWith(KEY_KEPT_LINE)).length, 1, s.logs.join('\n'));
+    await b.stop();
+  });
+
+  test('restoreTurnKey: the saved form\'s length counts after promptForm (review L3)', async () => {
+    const s = rig({ after: () => {} });
+    const b = s.brain as any;
+    // 24 code units saved by an older daemon, 3 of them bidi marks: 21 in promptForm, below KEPT_MIN_CHARS.
+    const old = '\u200Ecall me back\u200F today ok\u200E';
+    assert.equal(old.length, 24);
+    b.restoreTurnKey(promptKey(old), [promptKey(old)], old);
+    assert.equal(b.adoptForm, '', 'no net for a form short in promptForm');
+    const long = `\u200E${msg}`;
+    b.restoreTurnKey(promptKey(long), [promptKey(long)], long);
+    assert.equal(b.adoptForm, promptForm(msg));
     await b.stop();
   });
 });
