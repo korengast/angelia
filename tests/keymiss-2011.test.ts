@@ -45,7 +45,7 @@ const REMOVED = [
 /** Kept by Claude Code, as measured. */
 const KEPT = [0x2011, 0x00A0, 0x202F, 0x2007, 0x3000, 0x2800, 0xFFFC];
 const phone = '+972 50\u2011000\u20110000';
-const env = '[whatsapp group 120363000000000000@g.us \u00B7 Member (972500000000@s.whatsapp.net)]';
+const env = '[whatsapp group 120363000000000000@g.us \u00B7 Member (15550000000@s.whatsapp.net)]';
 
 describe('a character Claude Code takes out of a typed prompt does not make a key miss', () => {
   for (const c of REMOVED) {

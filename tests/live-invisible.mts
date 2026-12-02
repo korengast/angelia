@@ -42,7 +42,7 @@ const seen: Record<string, unknown>[] = [];
 const read = bb.readMarker.bind(bb);
 bb.readMarker = () => { const m = read(); if (m && !seen.some((x) => x.at === m.at)) seen.push({ at: m.at, prompt_key: m.prompt_key, prompt_len: m.prompt_len }); return m; };
 
-const env = '[whatsapp group 120363000000000000@g.us \u00B7 Member (972500000000@s.whatsapp.net)]';
+const env = '[whatsapp group 120363000000000000@g.us \u00B7 Member (15550000000@s.whatsapp.net)]';
 const ask = 'Reply with exactly: ok';
 const phone = '+972 50\u2011000\u20110000';
 const msgs: [string, string][] = [
