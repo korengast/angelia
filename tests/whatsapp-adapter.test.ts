@@ -59,6 +59,9 @@ async function until(cond: () => boolean, what = 'condition', ms = 5000): Promis
 }
 /** Let pending work run for a while, for checks that something did NOT happen. */
 const settle = (ms = 50) => until(() => false, '', ms).catch(() => {});
+/** The adapter's version wait uses a timer that does not hold the process open. A test that leaves the version ask
+ *  pending must hold the event loop itself, or a quiet runner ends it ("event loop has already resolved"). Call the result to release. */
+const holdLoop = () => { const t = setInterval(() => {}, 1000); return () => clearInterval(t); };
 
 test('a close reconnects on one timer, and a socket the adapter replaced is ended and no longer heard', async () => {
   const { a, sockets, log } = rig();
@@ -616,50 +619,59 @@ test('version: a 428 keeps the version however long ago it was asked', async () 
 });
 
 test('version: an answer that comes after the wait is announced on the next connect', async () => {
-  const clock = { t: 1_000_000 };
-  let answer!: (v: { version: [number, number, number]; source: string }) => void;
-  const r = rig({ now: () => clock.t, versionWaitMs: 20, fetchVersion: () => new Promise((res) => { answer = res; }) });
-  const { a, sockets, log } = r;
-  await a.start();
-  assert.equal(sockets[0].config.version, undefined, 'the first connect does not wait past the limit');
-  assert.ok(log.includes("whatsapp: version check took over 0 s; announcing Baileys' own"), log.join('\n'));
-  answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
-  await until(() => log.some((l) => l.includes('late answer')), 'the late answer');
-  sockets[0].close(405, 'Connection Failure');
-  // What the reopen announces, without waiting for its backoff.
-  assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the reconnect announces the late version');
-  await a.stop();
+  const release = holdLoop();
+  try {
+    const clock = { t: 1_000_000 };
+    let answer!: (v: { version: [number, number, number]; source: string }) => void;
+    const r = rig({ now: () => clock.t, versionWaitMs: 20, fetchVersion: () => new Promise((res) => { answer = res; }) });
+    const { a, sockets, log } = r;
+    await a.start();
+    assert.equal(sockets[0].config.version, undefined, 'the first connect does not wait past the limit');
+    assert.ok(log.includes("whatsapp: version check took over 0 s; announcing Baileys' own"), log.join('\n'));
+    answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
+    await until(() => log.some((l) => l.includes('late answer')), 'the late answer');
+    sockets[0].close(405, 'Connection Failure');
+    // What the reopen announces, without waiting for its backoff.
+    assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the reconnect announces the late version');
+    await a.stop();
+  } finally { release(); }
 });
 
 test('version: stop() during the version wait makes no socket, and a late answer after it is not logged', async () => {
-  let answer!: (v: { version: [number, number, number]; source: string }) => void;
-  const asked = { n: 0 };
-  const { a, sockets, log } = rig({ versionWaitMs: 100, fetchVersion: () => { asked.n++; return new Promise((res) => { answer = res; }); } });
-  const started = a.start();
-  await until(() => asked.n === 1, 'the version ask');
-  await a.stop();
-  await started;
-  assert.equal(sockets.length, 0, 'no socket after stop()');
-  const lines = log.length;
-  answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
-  await settle();
-  assert.equal(sockets.length, 0);
-  assert.equal(log.length, lines, `nothing logged after stop(): ${log.slice(lines).join('\n')}`);
+  const release = holdLoop();
+  try {
+    let answer!: (v: { version: [number, number, number]; source: string }) => void;
+    const asked = { n: 0 };
+    const { a, sockets, log } = rig({ versionWaitMs: 100, fetchVersion: () => { asked.n++; return new Promise((res) => { answer = res; }); } });
+    const started = a.start();
+    await until(() => asked.n === 1, 'the version ask');
+    await a.stop();
+    await started;
+    assert.equal(sockets.length, 0, 'no socket after stop()');
+    const lines = log.length;
+    answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
+    await settle();
+    assert.equal(sockets.length, 0);
+    assert.equal(log.length, lines, `nothing logged after stop(): ${log.slice(lines).join('\n')}`);
+  } finally { release(); }
 });
 
 test('version: a late answer that comes after a 405 cleared the version is still kept for the next connect', async () => {
-  const clock = { t: 1_000_000 };
-  let answer!: (v: { version: [number, number, number]; source: string }) => void;
-  const asked = { n: 0 };
-  const { a, sockets, log } = rig({ now: () => clock.t, versionWaitMs: 20, fetchVersion: () => { asked.n++; return new Promise((res) => { answer = res; }); } });
-  await a.start();
-  assert.equal(sockets[0].config.version, undefined);
-  clock.t += 5 * 60_000;
-  sockets[0].close(405, 'Connection Failure'); // clears the version; the reopen waits for its backoff
-  assert.equal((a as unknown as { version?: unknown }).version, undefined, 'the 405 cleared the version');
-  answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
-  await until(() => log.some((l) => l.includes('late answer')), 'the late answer');
-  assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the next connect announces it without asking again');
-  assert.equal(asked.n, 1);
-  await a.stop();
+  const release = holdLoop();
+  try {
+    const clock = { t: 1_000_000 };
+    let answer!: (v: { version: [number, number, number]; source: string }) => void;
+    const asked = { n: 0 };
+    const { a, sockets, log } = rig({ now: () => clock.t, versionWaitMs: 20, fetchVersion: () => { asked.n++; return new Promise((res) => { answer = res; }); } });
+    await a.start();
+    assert.equal(sockets[0].config.version, undefined);
+    clock.t += 5 * 60_000;
+    sockets[0].close(405, 'Connection Failure'); // clears the version; the reopen waits for its backoff
+    assert.equal((a as unknown as { version?: unknown }).version, undefined, 'the 405 cleared the version');
+    answer({ version: [2, 3000, 1056918234], source: 'web.whatsapp.com' });
+    await until(() => log.some((l) => l.includes('late answer')), 'the late answer');
+    assert.deepEqual(await waVersionOf(a), [2, 3000, 1056918234], 'the next connect announces it without asking again');
+    assert.equal(asked.n, 1);
+    await a.stop();
+  } finally { release(); }
 });
