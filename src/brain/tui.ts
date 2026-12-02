@@ -212,12 +212,14 @@ export function promptForm(text: string): string {
 }
 /** What Claude Code takes out of a typed prompt before it writes the prompt row, so what the daemon
  *  typed and what the hook reads differ by them (keymiss-2011: a number pasted from WhatsApp, with a
- *  bidi mark in it, lost its answer). Every format character (Unicode Cf): bidi marks, embeddings,
- *  overrides and isolates, zero-width space and joiners, word joiner, BOM, soft hyphen. Measured on
- *  Claude Code 2.1.334 by pasting each into a real pane (tests/live-invisible.mts). Taken out on
- *  both sides, and before NFC: a mark between a letter and its accent kept them apart. The key stays
- *  strict on everything a person can see. Same as turn-origin.mjs (INVISIBLE). */
-export const INVISIBLE = /\p{Cf}/gu;
+ *  bidi mark in it, lost its answer). Every format character (Unicode Cf: bidi marks, embeddings,
+ *  overrides and isolates, zero-width space and joiners, word joiner, BOM, soft hyphen) and every
+ *  default-ignorable one (Default_Ignorable_Code_Point: also the variation selectors, the combining
+ *  grapheme joiner, the Hangul fillers). Measured on Claude Code 2.1.334 by pasting each into a real
+ *  pane and reading the row (tests/keymiss-2011.test.ts lists them; tests/live-invisible.mts). Taken
+ *  out on both sides, and before NFC: a mark between a letter and its accent kept them apart. The
+ *  key stays strict on everything a person can see. Same as turn-origin.mjs (INVISIBLE). */
+export const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 /** The tags Claude Code wraps a pasted text of several lines in, in the transcript (turn-origin.mjs). */
 const PASTED_TAG = /<\/?pasted_content id="[0-9a-f]{4}">/g;
 

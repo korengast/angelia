@@ -232,7 +232,7 @@ export function boxHoldsOnly(pane: string, text: string, rows?: number): boolean
   const lone = loneChipOf(pane, text, rows);
   if (lone !== null) return lone;
   const shown = boxText(pane);
-  const flat = (s: string) => s.normalize('NFC').replace(/[\s>\p{M}\p{Cf}\u{1F3FB}-\u{1F3FF}]+/gu, '');
+  const flat = (s: string) => s.normalize('NFC').replace(/[\s>\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}\u{1F3FB}-\u{1F3FF}]+/gu, '');
   const want = flat(text);
   if (!want) return false;
   // A long text drawn with its middle cut (`[...Truncated text #2 +40 lines...]`): the parts shown are
@@ -430,9 +430,9 @@ export function pasteLanded(pane: string, text: string, rows?: number): boolean 
   const box = inputBox(pane);
   // A chip of another paste is not this one: an Enter on it would send that paste (review-keymiss).
   if (box.includes(PASTED_MARKER) && (loneChipOf(pane, text, rows) || chipOf(box, text))) return true;
-  // The box draws no format character (Unicode Cf: a bidi mark in a name, a zero-width space), and
-  // Claude Code takes them out of the box at Enter (keymiss-2011): neither side has them here.
-  const flat = (s: string) => s.replace(/\p{Cf}/gu, '').split(/\s+/).join(' ');
+  // The box draws no invisible character (a bidi mark in a name, a zero-width space), and Claude Code
+  // takes them out of the box at Enter (keymiss-2011, tui.ts INVISIBLE): neither side has them here.
+  const flat = (s: string) => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').split(/\s+/).join(' ');
   const head = flat(text).slice(0, 24);
   return head.length > 0 && flat(box).includes(head);
 }

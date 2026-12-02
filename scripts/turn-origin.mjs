@@ -153,9 +153,9 @@ export function promptForm(text) {
 }
 
 /** What Claude Code takes out of a typed prompt before it writes the prompt row: every format
- *  character (Unicode Cf), so the daemon's form of what it typed leaves them out too (src/brain/tui.ts,
- *  INVISIBLE, where the measurement is told). keymiss-2011. */
-const INVISIBLE = /\p{Cf}/gu;
+ *  character (Unicode Cf) and every default-ignorable one, so the daemon's form of what it typed
+ *  leaves them out too (src/brain/tui.ts, INVISIBLE, where the measurement is told). keymiss-2011. */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 function userText(content) {
   if (typeof content === 'string') return content;

@@ -7,14 +7,20 @@ import { join } from 'node:path';
 // keymiss-2011 (2026-12-02, a customer's 0.4.13 server on Claude Code 2.1.329): two answers in a row were
 // dropped as a prompt key miss, the typed form one character longer than the hook's. Both messages held a
 // phone number pasted from WhatsApp. Measured on Claude Code 2.1.334 by pasting into a real pane as the
-// daemon does (load-buffer, paste-buffer -p, Enter) and reading the prompt row: the non-breaking hyphen
-// U+2011 is kept, and every format character (Unicode Cf) is taken out. Bidi marks, embeddings, overrides
-// and isolates (U+200E, U+200F, U+061C, U+202A-U+202E, U+2066-U+2069): the first Enter removes them and
-// leaves the rest in the box ("Removed 1 invisible character · review and press Enter to send"),
-// submitPasted's second Enter sends it. The others (U+FEFF, U+2060-U+2064, U+200B-U+200D, U+00AD,
-// U+180E, U+206A-U+206F, U+FFF9-U+FFFB, U+E0001, U+E0020-U+E007F, U+1D173-U+1D17A, U+13430...): removed,
-// and sent at the first Enter ("Removed 1 invisible character from your prompt"). The fix: both promptForms
-// leave out every Cf character, before NFC. Own state dir and socket before the brain modules load.
+// daemon does (load-buffer, paste-buffer -p, Enter) and reading the prompt row, one character at a time:
+// - kept: U+2011 (non-breaking hyphen), U+00A0, U+202F, U+2007, U+3000, U+2800, U+FFFC, and the joiners
+//   and variation selectors inside an emoji (a ZWJ family, a heart with U+FE0F, a flag).
+// - taken out: every format character (Cf) and every default-ignorable one (Default_Ignorable_Code_Point)
+//   tried. Bidi marks, embeddings, overrides and isolates (U+200E, U+200F, U+061C, U+202A-U+202E,
+//   U+2066-U+2069): the first Enter removes them and leaves the rest in the box ("Removed 1 invisible
+//   character · review and press Enter to send"), submitPasted's second Enter sends it; typed into a running
+//   turn, the same, and the enqueue row has them out too. The others: removed and sent at the first Enter
+//   ("Removed 1 invisible character from your prompt").
+// - changed: U+2028 and U+2029 to a line feed; a text in NFD to NFC (é, Hebrew points reordered).
+// On 0.4.18 the daemon's own turn (tests/live-invisible.mts) logged the customer's line for each message
+// with a bidi mark or U+FEFF: "prompt key miss: prompts=1 chars=2 typed=ec5fab1f/133 hook=633d5e5e/132
+// by=turn", and the answer was held. The fix: both promptForms leave out the set (INVISIBLE), before NFC.
+// Own state dir and socket before the brain modules load.
 process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-keymiss2011-'));
 process.env.ANGELIA_TMUX_SOCKET = `angelia-test-keymiss2011-${process.pid}`;
 const { KEY_KEPT_LINE, KEY_MISS_LINE, promptForm, promptKey } = await import('../src/brain/tui.js');
@@ -22,8 +28,11 @@ const { promptForm: hookForm, promptKey: hookKey } = await import('../scripts/tu
 const { pasteLanded } = await import('../src/brain/tmux.js');
 const { ROW, idleWith, stubChat, until } = await import('./tui-stub.js');
 
-/** What Claude Code 2.1.334 does to a typed prompt before it writes the row (measured, see above). */
-const claudeCode = (s: string): string => s.replace(/\p{Cf}/gu, '');
+/** What Claude Code 2.1.334 does to a typed prompt before it writes the row (measured, see above), apart
+ *  from keeping the joiners inside an emoji: the set out, NFC, a line or paragraph separator a line feed. */
+const claudeCode = (s: string): string => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').normalize('NFC').replace(/[\u2028\u2029]/g, '\n');
+/** The same with NFC first: the order Claude Code takes them in is not known, and the key must not care. */
+const nfcFirst = (s: string): string => s.normalize('NFC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/[\u2028\u2029]/g, '\n');
 const hex = (c: number): string => `U+${c.toString(16).toUpperCase().padStart(4, '0')}`;
 
 /** Every character found taken out, one per measurement in the real pane. */
@@ -31,7 +40,10 @@ const REMOVED = [
   0x200E, 0x200F, 0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
   0xFEFF, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x200B, 0x200C, 0x200D, 0x00AD, 0x180E, 0x206A, 0x206F,
   0xFFF9, 0xFFFB, 0xE0001, 0xE0041, 0x1D173, 0x13430,
+  0x034F, 0xFE00, 0xFE0F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x17B4,
 ];
+/** Kept by Claude Code, as measured. */
+const KEPT = [0x2011, 0x00A0, 0x202F, 0x2007, 0x3000, 0x2800, 0xFFFC];
 const phone = '+972 50‑959‑9932';
 const env = '[whatsapp group 120363000000000000@g.us · Malki (972500000000@s.whatsapp.net)]';
 
@@ -39,7 +51,7 @@ describe('a character Claude Code takes out of a typed prompt does not make a ke
   for (const c of REMOVED) {
     test(`${hex(c)}: the daemon's key of what it typed is the hook's key of the row Claude Code wrote`, () => {
       const ch = String.fromCodePoint(c);
-      assert.match(ch, /\p{Cf}/u, 'a format character, as measured');
+      assert.match(ch, /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u);
       for (const typed of [`the number is ${ch}${phone}`, `${env}\n\nthe number is ${phone}${ch}\n\nthanks`, `${ch}a`, `a ${ch} b`, `a${ch}́`]) {
         const row = claudeCode(typed);
         assert.notEqual(row, typed);
@@ -49,6 +61,22 @@ describe('a character Claude Code takes out of a typed prompt does not make a ke
       }
     });
   }
+
+  test('what Claude Code keeps is in the key', () => {
+    for (const c of KEPT) {
+      const typed = `a${String.fromCodePoint(c)}b`;
+      assert.equal(claudeCode(typed), typed, hex(c));
+      assert.equal(promptKey(typed), hookKey(typed), hex(c));
+      assert.notEqual(promptKey(typed), hookKey('ab'), hex(c));
+    }
+  });
+
+  test('a line separator, a text in NFD, an emoji Claude Code keeps whole: the same key', () => {
+    for (const typed of ['a\u2028b\u2029c', 'cafe\u0301', '\u05E9\u05C1\u05B8\u05DC\u05D5\u05B9\u05DD', '\u{1F468}\u200D\u{1F469}\u200D\u{1F467} and \u2764\uFE0F', '\u{1F1EE}\u{1F1F1}']) {
+      assert.equal(promptKey(typed), hookKey(claudeCode(typed)), JSON.stringify(typed));
+      assert.equal(promptKey(typed), hookKey(typed), JSON.stringify(typed));
+    }
+  });
 
   test('U+2011 (non-breaking hyphen) is kept by Claude Code, and the key still tells it from a hyphen', () => {
     const typed = `reply ok: ${phone}`;
@@ -101,7 +129,8 @@ describe('the two promptForms agree', () => {
       assert.equal(promptForm(s), hookForm(s), JSON.stringify(s));
       assert.equal(promptForm(s), hookForm(claudeCode(s)), JSON.stringify(s));
       assert.equal(promptKey(s), hookKey(claudeCode(s)), JSON.stringify(s));
-      assert.doesNotMatch(promptForm(s), /\p{Cf}/u);
+      assert.equal(promptKey(s), hookKey(nfcFirst(s)), JSON.stringify(s));
+      assert.doesNotMatch(promptForm(s), /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u);
     }
   });
 
