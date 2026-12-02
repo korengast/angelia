@@ -220,6 +220,26 @@ export function promptForm(text: string): string {
  *  out on both sides, and before NFC: a mark between a letter and its accent kept them apart. The
  *  key stays strict on everything a person can see. Same as turn-origin.mjs (INVISIBLE). */
 export const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/** The second rule of keptOnMiss's net: `form` (the prompt row, in promptForm) is `typed` (the message,
+ *  in promptForm) with only characters deleted, in the same order, and at most max(3, 2 %) of `typed`'s
+ *  code points deleted. For a character Claude Code takes out that INVISIBLE does not know yet
+ *  (keymiss-2011: a new one would lose the answer until a release learns it). Never for a character
+ *  added or changed: a person's own prompt is not the chat's message with a few letters left out. */
+export function fewLeftOut(form: string, typed: string): boolean {
+  const t = Array.from(typed), f = Array.from(form);
+  const out = t.length - f.length;
+  if (out < 0 || out > Math.max(3, Math.floor(t.length * 0.02))) return false;
+  // Greedy: each character of the row taken at the first place it can be in the message.
+  let i = 0;
+  for (const c of t) if (i < f.length && f[i] === c) i++;
+  return i === f.length;
+}
+
+/** The net of keptOnMiss on a prompt row: it starts or ends with the message typed (leftover text went
+ *  before or after the paste), or it is the message with a few characters left out (fewLeftOut). */
+export function keptForm(form: string, typed: string): boolean {
+  return form.startsWith(typed) || form.endsWith(typed) || fewLeftOut(form, typed);
+}
 /** The tags Claude Code wraps a pasted text of several lines in, in the transcript (turn-origin.mjs). */
 const PASTED_TAG = /<\/?pasted_content id="[0-9a-f]{4}">/g;
 
@@ -235,7 +255,8 @@ export function sameAnswer(a: string, b: string): boolean {
  *  typed (daemon/health.ts counts it, brain/canary.ts fails on it). */
 export const KEY_MISS_LINE = 'tmux: marker dropped, prompt key miss:';
 /** The start of the line a turn writes when its marker's key is not the one it typed, but the prompt
- *  Claude Code ran starts or ends with the typed message (keptOnMiss): the answer is delivered. Counted and
+ *  Claude Code ran starts or ends with the typed message, or is it with a few characters left out
+ *  (keptOnMiss): the answer is delivered. Counted and
  *  failed on as KEY_MISS_LINE is: the prompt was not what was typed. */
 export const KEY_KEPT_LINE = 'tmux: prompt key miss, answer kept:';
 /** The start of the line a turn adopted after a restart writes when its answer is not proven the chat's
@@ -803,7 +824,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   private mergedKeys: string[] = [];
   private adoptForm = '';
   /** The message the turn read now typed (turn()), in promptForm, when it is long enough for the net of
-   *  keptOnMiss: a prompt that starts or ends with it is the turn's own from its row on (notePrompt). */
+   *  keptOnMiss: a prompt that passes keptForm with it is the turn's own from its row on (notePrompt). */
   private liveForm = '';
   /** The command name the turn read now typed (`/review`), and the key of its row once read: Claude Code
    *  writes a slash command as its own row, not as the text typed (notePrompt). */
@@ -1848,7 +1869,8 @@ export class TuiBrain extends EventEmitter implements Brain {
    * the peer), the hook says the turn was started by one typed prompt, written (`prompt_at`) after this
    * turn's Enter (within KEPT_WINDOW_MS), and the transcript, from this turn's Enter on, has that
    * prompt (the row whose key is the marker's), and it starts or ends with the whole message typed, in
-   * promptForm: leftover text went before or after the paste. A prompt typed in the app before
+   * promptForm: leftover text went before or after the paste; or it is the message with a few characters
+   * left out and nothing added or changed (fewLeftOut: a character Claude Code takes out, not known yet). A prompt typed in the app before
    * Angelia's Enter (the gap the miss check is for) is written before it and is not read here, and
    * text typed into the box with ours does not get past the check before Enter (boxHoldsOnly). Never
    * for a turn Claude Code ran for several untaken messages (follow): its keys are the check there.
@@ -1864,8 +1886,7 @@ export class TuiBrain extends EventEmitter implements Brain {
       if (!row || row.type !== 'user' || row.isSidechain === true || row.isMeta === true) continue;
       const text = promptText(row.message?.content);
       if (text && promptKey(text) === m.prompt_key) {
-        const form = promptForm(text);
-        return form.startsWith(typed.form) || form.endsWith(typed.form);
+        return keptForm(promptForm(text), typed.form);
       }
     }
     return false;
@@ -2094,7 +2115,8 @@ export class TuiBrain extends EventEmitter implements Brain {
       : heldSaid && !background && (typed.key || command) ? HELD_JOINED_REASON : HELD_REASON;
     const reasonOf = (proven = false): { reason?: string } => { const r = heldReason(proven); return r ? { reason: r } : {}; };
     const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${adopted ? ADOPT_HELD_LINE : HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
-    // A key the net of keptOnMiss proved this turn's (its prompt starts or ends with the message typed).
+    // A key the net of keptOnMiss proved this turn's (keptForm: its prompt holds the message typed, or is it
+    // with a few characters left out).
     const kept = new Set<string>();
     if (!background) this.startBeat(gen);
     try {
@@ -2217,10 +2239,10 @@ export class TuiBrain extends EventEmitter implements Brain {
             // Both keys' heads and lengths, and which path typed: what differs, never the words.
             const keys = `typed=${typed.key.slice(0, 8)}/${typed.form ? typed.form.length : '?'} hook=${m.prompt_key.slice(0, 8)}/${typeof m.prompt_len === 'number' ? m.prompt_len : '?'} by=${typed.by || '?'}`;
             if (this.keptOnMiss(m, sentAt, typed)) {
-              // The prompt Claude Code ran starts or ends with the message typed, after this turn's Enter: the
-              // turn is this message's, with something more in its prompt. Its answer goes to the chat.
+              // The prompt Claude Code ran starts or ends with the message typed, or is it with a few characters
+              // left out, after this turn's Enter: the turn is this message's. Its answer goes to the chat.
               kept.add(m.prompt_key);
-              this.emit('log', `${KEY_KEPT_LINE} prompts=1 chars=${text.length} ${keys}: the turn's one typed prompt starts or ends with the typed message, so its answer is delivered pane=${this.name}`);
+              this.emit('log', `${KEY_KEPT_LINE} prompts=1 chars=${text.length} ${keys}: the turn's one typed prompt starts or ends with the typed message, or is it with a few characters left out, so its answer is delivered pane=${this.name}`);
             } else {
               rmSync(this.markerPath, { force: true });
               pending = null;
@@ -2711,17 +2733,18 @@ export class TuiBrain extends EventEmitter implements Brain {
     const lastBefore = this.lastPrompt;
     this.lastPrompt = key;
     // The net of keptOnMiss: the prompt starts or ends with the message typed (by this daemon, or by the
-    // last one for an adopted turn), and was written within KEPT_WINDOW_MS of its Enter.
+    // last one for an adopted turn), or is it with a few characters left out (keptForm), and was written
+    // within KEPT_WINDOW_MS of its Enter.
     const at = Date.parse(String(row.timestamp ?? ''));
     const sentAt = this.turnSentAt;
     const net = this.adoptForm || this.liveForm;
     // Not for a key that is the chat's already (nothing was missed: no line), nor after a cut.
     if (net && !this.cutSeen && sentAt !== undefined && !Number.isNaN(at) && !this.ownKeys().has(key) && at >= sentAt - 1000 && at <= sentAt + KEPT_WINDOW_MS && !COMMAND_ROW_RE.test(text)) {
       const form = promptForm(text);
-      if ((form.startsWith(net) || form.endsWith(net)) && !this.adoptKept.has(key)) {
+      if (keptForm(form, net) && !this.adoptKept.has(key)) {
         this.adoptKept.add(key);
         // A live turn's is logged where its marker is taken (keptOnMiss).
-        if (this.adoptForm) this.emit('log', `${KEY_KEPT_LINE} adopted turn chars=${form.length} typed=${this.adoptForm.length}: its prompt starts or ends with the message typed before the restart pane=${this.name}`);
+        if (this.adoptForm) this.emit('log', `${KEY_KEPT_LINE} adopted turn chars=${form.length} typed=${this.adoptForm.length}: its prompt starts or ends with the message typed before the restart, or is it with a few characters left out pane=${this.name}`);
       }
     }
     // A turn begins here: the chat's when it is the chat's prompt. A prompt that joins a turn never clears
