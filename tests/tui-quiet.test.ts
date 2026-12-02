@@ -246,7 +246,8 @@ describe('tmux mode: an idle-looking pane and the turn\'s transcript', { concurr
     const { events, logs } = await turnWith('', [
       { when: 'held', rows: [R.result('t1'), R.text('The owner\'s check passed.')], marker: 'The owner\'s check passed.' },
     ], { follow: true, before: [R.prompt('run my own check'), R.text('Starting.'), R.call('t1')] });
-    assert.deepEqual(events, [{ kind: 'result', text: '', isError: false }]);
+    // `held`: the orchestrator posts no "without an answer" line for it (HELD_REASON).
+    assert.deepEqual(events, [{ kind: 'result', text: '', isError: false, reason: 'held' }]);
     assert.ok(logs.some((l) => l.startsWith(HELD_LINE)), logs.join('\n'));
   });
 

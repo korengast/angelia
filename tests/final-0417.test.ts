@@ -74,7 +74,9 @@ describe('final review of 0.4.17', { concurrency: true, timeout: 60_000 }, () =>
     await wait(900);
     p.rows(ROW.result('w2'), ROW.text('Build done and tests fine.')); p.show('idle'); p.stop('Build done and tests fine.');
     await said2;
-    assert.deepEqual(c.sent, ['Started.', NO_ANSWER_LINE]);
+    // Held, not failed (0.4.18, the owner's rule): no "without an answer" line.
+    assert.deepEqual(c.sent, ['Started.']);
+    assert.ok(!c.sent.includes(NO_ANSWER_LINE));
     assert.ok(p.logs.some((l) => l.includes('turn ended by a Stop marker not proven the chat\'s')), p.logs.join('\n'));
   });
 

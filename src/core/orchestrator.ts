@@ -1948,6 +1948,8 @@ export class Orchestrator {
       // no denial, only when nothing at all reached the chat this turn (a progress line is an answer of
       // sorts).
       else if (!result.text && !bare && this.denied.has(key)) await status(DENIED_LINE);
+      // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, no line.
+      else if (!result.text && result.reason === 'held') this.log(`held, no answer line key=${key}`);
       else if (!result.text && !bare && !progress.lastSent && !o.midturnFollow) {
         // Counted in the log: the line means a turn ended with nothing for the chat, which is either an
         // agent that said nothing or a turn whose end was read wrong (tmux mode logs how it ended).

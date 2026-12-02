@@ -127,3 +127,12 @@ there costs a line or a question, never words.
   as that person's turn, not as one the hook cannot place: its permission requests go to Claude's own
   dialog instead of the chat; neither approves them at once.
 - The hourly caps (`self_per_hour`, 30 for teammates) now apply to agy only (ADR 0017 H).
+
+## Amendment, 0.4.18 (2026-12-02): local commands, and held turns
+
+A slash command the CLI runs by itself (`/restart`, `/status`, `/model`, typed in the pane or over
+Remote Control) proves nothing either way: its row, with its output as a plain row, a meta row or no
+row at all, and no prompt made of it for the model, neither opens nor joins the turn. The chat's next
+prompt opens its own turn (Stop hook and reader alike). A turn held as not proven the chat's, or a turn
+adopted after a restart that ends empty, ends with `reason: held`: the chat gets no "ended its turn
+without an answer" line. That line is for a proven chat turn that ended with no text.

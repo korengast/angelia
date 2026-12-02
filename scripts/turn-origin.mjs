@@ -185,7 +185,9 @@ export function turnStarters(raw) {
   const stamped = STAMPED.test(text0);
   /** One row that may start a turn, pushed where the turn stands. */
   const push = (starter, command = false) => {
-    const closed = state === 'none' || state === 'said' || state === 'error';
+    // `command`: a slash command's row with nothing for the model after it (no prompt made, no answer;
+    // its output row missing): the CLI ran it itself, so it started nothing and the new row opens the turn.
+    const closed = state === 'none' || state === 'said' || state === 'error' || state === 'command';
     if (closed) starters = [];
     starters.push(starter);
     pendingCmd = command && !closed ? starter : undefined;
@@ -267,6 +269,9 @@ export function turnStarters(raw) {
     // made (a skill's text): the command's row already counts as what started the turn. A note that
     // says of itself that something other than a person sent it is read on, as a row that may start a turn.
     if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
+      // The CLI's own output of a command it ran by itself, written as a meta row (over Remote Control):
+      // that was no turn, as with the plain output row below. The caveat before it says nothing.
+      if (LOCAL_ROW.test(text) && !/^\s*<local-command-caveat>/.test(text)) { if (state === 'command') { state = 'none'; starters = []; } else if (pendingCmd) pendingCmd.local = true; continue; }
       if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; noteSince = true; }
       continue;
     }

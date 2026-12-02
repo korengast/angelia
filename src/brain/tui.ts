@@ -232,6 +232,10 @@ export const KEY_KEPT_LINE = 'tmux: prompt key miss, answer kept:';
 export const ADOPT_HELD_LINE = 'tmux: adopted turn held, not proven the chat\'s:';
 /** The same for a turn this daemon typed (ADR 0018: every turn is held to its keys). */
 export const HELD_LINE = 'tmux: turn held, not proven the chat\'s:';
+/** The `reason` of an empty, non-error result of a turn that was held (not proven the chat's) or adopted
+ *  after a restart: the orchestrator posts no "without an answer" line for it (NO_ANSWER_LINE is for a
+ *  proven chat turn that ended with no text). */
+export const HELD_REASON = 'held';
 /** takeMarker took the marker, and its judge held it: no answer of it goes anywhere. */
 const HELD = Symbol('held');
 /** lastPrompt after a row nobody typed that starts a turn: never one of the chat's keys. */
@@ -1932,7 +1936,7 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  this one with Esc and typed: fail closed. Its progress lines, its marker and its quiet-path answer go
    *  to the chat only while the last typed prompt row read is one of the chat's own keys (ownKeys, as the
    *  last daemon left them: restoreTurnKey, restoreMidturn), and the marker only when its own prompt key
-   *  is one too. Else nothing of it goes (ADOPT_HELD_LINE); the chat hears the turn ended with no answer. */
+   *  is one too. Else nothing of it goes (ADOPT_HELD_LINE), and no line says it ended with no answer (HELD_REASON). */
   private async *watch(sentAt: number, background: boolean, gen: number, command = false, typed: Typed = { key: this.typedKey, by: this.typedBy, form: this.typedForm }, adopted = false): AsyncGenerator<BrainEvent> {
     let pending: string | null = null;
     // Relayed requests by id, and those answered in the pane or the app whose outcome the transcript
@@ -2131,7 +2135,8 @@ export class TuiBrain extends EventEmitter implements Brain {
         if (done === HELD) {
           over();
           ended(`a Stop marker not proven the chat's${adopted ? ' (adopted after a restart)' : ''}`, '');
-          yield { kind: 'result', text: '', isError: false };
+          // Held, not failed: the chat is not told the agent gave no answer (HELD_REASON).
+          yield { kind: 'result', text: '', isError: false, reason: HELD_REASON };
           return;
         }
         if (done !== null) {
@@ -2255,7 +2260,9 @@ export class TuiBrain extends EventEmitter implements Brain {
             // No answer at all, and not to a slash command: the chat may be told the agent gave none, so
             // keep the screen that read as idle.
             if (!answer && (!command || this.rows === 'open')) this.keepScreen('quiet-empty.txt', `the turn ended by ${how} with no answer`);
-            yield { kind: 'result', text: answer, isError: false };
+            // No answer from a turn held as not proven the chat's (its words were read and held), or from one
+            // adopted after a restart (its answer may have gone out before it): held, not failed; no line.
+            yield { kind: 'result', text: answer, isError: false, ...(!answer && (heldSaid || adopted) ? { reason: HELD_REASON } : {}) };
             return;
           }
         } else quietSince = 0;
@@ -2531,7 +2538,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     const text = promptText(c);
     const said = kindOf(row.origin);
     const queued = QUEUED_TAG.test(text);
-    if (row.isMeta === true && !queued && !(said && said !== 'human')) { if (this.pendingCmd && !LOCAL_ROW_RE.test(text)) this.pendingCmd.made = true; return; }
+    // A meta row: the prompt a command made, or the CLI's own output of it (meta over Remote Control).
+    if (row.isMeta === true && !queued && !(said && said !== 'human')) { if (this.pendingCmd) { if (!LOCAL_ROW_RE.test(text)) this.pendingCmd.made = true; else if (!/^\s*<local-command-caveat>/.test(text)) this.pendingCmd.local = true; } return; }
     if (text.trimStart().startsWith('[Request interrupted by user')) { this.settleCmd(); this.notChat(false); this.cutSeen = true; return; }
     if (blocks.some((b) => b?.type === 'tool_result')) return;
     if (LOCAL_ROW_RE.test(text)) { if (this.pendingCmd) this.pendingCmd.local = true; return; }
@@ -2669,7 +2677,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     // For notePrompt: a row someone or something put there begins a turn after a closed one (the
     // assistant's text, the CLI's error row, or nothing was last), or after an open one cut with no row
     // that says so. A slash command's row after text, which turnRows keeps as it was, is one too.
-    const closedBefore = before === 'none' || before === 'said' || before === 'error';
+    // A slash command's row with nothing for the model after it (`command`: the CLI ran it itself, its output
+    // row missing or written as meta) is no turn: what follows begins one.
+    const closedBefore = before === 'none' || before === 'said' || before === 'error' || before === 'command';
     if (row.isMeta !== true && !blocks.some((b) => b?.type === 'tool_result') && (starter || row.origin === undefined)) this.rowStart = cut ? 'cut' : closedBefore ? 'closed' : undefined;
     if (!cut) {
       if (before !== 'none' && before !== 'said' && before !== 'error') return;
@@ -3405,7 +3415,9 @@ export function turnRows(chunk: string, state: TurnRows = 'none'): TurnRows {
     } else if (row.type === 'user') {
       if (row.isCompactSummary === true || row.isVisibleInTranscriptOnly === true) continue;
       const text = blocks.map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('\n').trim();
-      if (row.isMeta === true) { if (state === 'command' && !LOCAL_ROW.test(text)) state = 'open'; continue; }
+      // A meta row after a command: the prompt it made (open), or the CLI's own output (local-command,
+      // written as meta over Remote Control): the CLI ran it, no turn.
+      if (row.isMeta === true) { if (state === 'command') state = LOCAL_ROW.test(text) && !text.startsWith('<local-command-caveat>') ? 'none' : LOCAL_ROW.test(text) ? state : 'open'; continue; }
       const results = blocks.filter((b) => b?.type === 'tool_result');
       if (text.startsWith(INTERRUPTED) || results.some((b) => refused(row, b))) state = 'none';
       else if (results.length) state = 'open';
