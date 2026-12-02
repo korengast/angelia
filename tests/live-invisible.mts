@@ -17,12 +17,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { RECORD } from '../src/capabilities/compile.js';
 import { Config } from '../src/instance/config/schema.js';
 import { canaryModel } from '../src/brain/canary.js';
 import { DEFAULT_BIN, locateBin } from '../src/brain/locate.js';
-import { tmux } from '../src/brain/tmux.js';
+import { tmux, tmuxSocketPath } from '../src/brain/tmux.js';
 import { promptKey, TuiBrain } from '../src/brain/tui.js';
 import { cleanText } from '../src/core/types.js';
 
@@ -42,16 +42,16 @@ const seen: Record<string, unknown>[] = [];
 const read = bb.readMarker.bind(bb);
 bb.readMarker = () => { const m = read(); if (m && !seen.some((x) => x.at === m.at)) seen.push({ at: m.at, prompt_key: m.prompt_key, prompt_len: m.prompt_len }); return m; };
 
-const env = '[whatsapp group 120363000000000000@g.us · Malki (972500000000@s.whatsapp.net)]';
+const env = '[whatsapp group 120363000000000000@g.us \u00B7 Member (972500000000@s.whatsapp.net)]';
 const ask = 'Reply with exactly: ok';
-const phone = '+972 50‑959‑9932';
+const phone = '+972 50\u2011000\u20110000';
 const msgs: [string, string][] = [
   ['a U+2011 alone', `${env}\n\nthe number is ${phone}\n\n${ask}`],
-  ['b U+200E (LRM) in the number', `${env}\n\nthe number is ‎${phone}\n\n${ask}`],
-  ['c U+202A..U+202C (LRE, PDF) around it', `${env}\n\nthe number is ‪${phone}‬\n\n${ask}`],
-  ['d U+2066..U+2069 (LRI, PDI) around it', `${env}\n\nthe number is ⁦${phone}⁩\n\n${ask}`],
-  ['e U+FEFF and U+2060 in it', `${env}\n\nthe number is ﻿${phone}⁠\n\n${ask}`],
-  ['f a WhatsApp reply quoting it', `${env}\nReplying to (quoted by the sender's app; author not verified):\n> ‏המספר שלי: ‪${phone}‬‏\n\n‏תודה! ${ask}`],
+  ['b U+200E (LRM) in the number', `${env}\n\nthe number is \u200E${phone}\n\n${ask}`],
+  ['c U+202A..U+202C (LRE, PDF) around it', `${env}\n\nthe number is \u202A${phone}\u202C\n\n${ask}`],
+  ['d U+2066..U+2069 (LRI, PDI) around it', `${env}\n\nthe number is \u2066${phone}\u2069\n\n${ask}`],
+  ['e U+FEFF and U+2060 in it', `${env}\n\nthe number is \uFEFF${phone}\u2060\n\n${ask}`],
+  ['f a WhatsApp reply quoting it', `${env}\nReplying to (quoted by the sender's app; author not verified):\n> \u200F\u05D4\u05DE\u05E1\u05E4\u05E8 \u05E9\u05DC\u05D9: \u202A${phone}\u202C\u200F\n\n\u200F\u05EA\u05D5\u05D3\u05D4! ${ask}`],
 ];
 
 let failed = 0;
@@ -74,6 +74,7 @@ try {
   await b.stop().catch(() => {});
   // Only this run's own: its tmux server, its temp folder, its session's transcript folder.
   await tmux(['kill-server'], { socket });
+  rmSync(join(dirname(tmuxSocketPath()), socket), { force: true });
   rmSync(root, { recursive: true, force: true });
   rmSync(join(homedir(), '.claude', 'projects', join(root, 'canary').replace(/[^A-Za-z0-9]/g, '-')), { recursive: true, force: true });
   const priv = join('/private', root);

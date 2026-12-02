@@ -44,15 +44,15 @@ const REMOVED = [
 ];
 /** Kept by Claude Code, as measured. */
 const KEPT = [0x2011, 0x00A0, 0x202F, 0x2007, 0x3000, 0x2800, 0xFFFC];
-const phone = '+972 50‑959‑9932';
-const env = '[whatsapp group 120363000000000000@g.us · Malki (972500000000@s.whatsapp.net)]';
+const phone = '+972 50\u2011000\u20110000';
+const env = '[whatsapp group 120363000000000000@g.us \u00B7 Member (972500000000@s.whatsapp.net)]';
 
 describe('a character Claude Code takes out of a typed prompt does not make a key miss', () => {
   for (const c of REMOVED) {
     test(`${hex(c)}: the daemon's key of what it typed is the hook's key of the row Claude Code wrote`, () => {
       const ch = String.fromCodePoint(c);
       assert.match(ch, /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u);
-      for (const typed of [`the number is ${ch}${phone}`, `${env}\n\nthe number is ${phone}${ch}\n\nthanks`, `${ch}a`, `a ${ch} b`, `a${ch}́`]) {
+      for (const typed of [`the number is ${ch}${phone}`, `${env}\n\nthe number is ${phone}${ch}\n\nthanks`, `${ch}a`, `a ${ch} b`, `a${ch}\u0301`]) {
         const row = claudeCode(typed);
         assert.notEqual(row, typed);
         assert.equal(promptKey(typed), hookKey(row), JSON.stringify(typed));
@@ -82,13 +82,13 @@ describe('a character Claude Code takes out of a typed prompt does not make a ke
     const typed = `reply ok: ${phone}`;
     assert.equal(claudeCode(typed), typed);
     assert.equal(promptKey(typed), hookKey(typed));
-    assert.ok(promptForm(typed).includes('‑'));
-    assert.notEqual(promptKey(typed), hookKey(typed.replace(/‑/g, '-')));
+    assert.ok(promptForm(typed).includes('\u2011'));
+    assert.notEqual(promptKey(typed), hookKey(typed.replace(/\u2011/g, '-')));
   });
 
   test('the customer\'s two messages: a number with marks, and a WhatsApp reply quoting it', () => {
-    const one = `${env}\n\n‏המספר: ‪${phone}‬`;
-    const two = `${env}\nReplying to (quoted by the sender's app; author not verified):\n> ‏המספר: ⁦${phone}⁩\n\n‏תודה!`;
+    const one = `${env}\n\n\u200F\u05D4\u05DE\u05E1\u05E4\u05E8: \u202A${phone}\u202C`;
+    const two = `${env}\nReplying to (quoted by the sender's app; author not verified):\n> \u200F\u05D4\u05DE\u05E1\u05E4\u05E8: \u2066${phone}\u2069\n\n\u200F\u05EA\u05D5\u05D3\u05D4!`;
     for (const typed of [one, two]) {
       assert.equal(promptKey(typed), hookKey(claudeCode(typed)));
       // As a paste of several lines is written (tags around it): still the same key.
@@ -97,7 +97,7 @@ describe('a character Claude Code takes out of a typed prompt does not make a ke
   });
 
   test('the key stays strict on what a person can see', () => {
-    for (const [a, b] of [['a b', 'ab'], ['a-b', 'a‑b'], ['ok', 'ok.'], ['שלום', 'שלוס'], ['\u{1F468}‍\u{1F469}', '\u{1F468}\u{1F469}x']]) {
+    for (const [a, b] of [['a b', 'ab'], ['a-b', 'a\u2011b'], ['ok', 'ok.'], ['\u05E9\u05DC\u05D5\u05DD', '\u05E9\u05DC\u05D5\u05E1'], ['\u{1F468}\u200D\u{1F469}', '\u{1F468}\u{1F469}x']]) {
       assert.notEqual(promptKey(a), hookKey(b), `${a} / ${b}`);
     }
     // White space Claude Code keeps stays white space: U+00A0, U+202F, U+2007, U+3000 are not Cf.
@@ -105,7 +105,7 @@ describe('a character Claude Code takes out of a typed prompt does not make a ke
   });
 
   test('a paste tag broken by an invisible character is read as a tag on both sides', () => {
-    const typed = '<pasted_content​ id="3f0a">x</pasted_content id="3f0a">';
+    const typed = '<pasted_content\u200B id="3f0a">x</pasted_content id="3f0a">';
     assert.equal(promptKey(typed), hookKey(claudeCode(typed)));
     assert.equal(promptForm(typed), 'x');
   });
@@ -116,9 +116,9 @@ describe('the two promptForms agree', () => {
   let seed = 0x2011;
   const rand = (n: number): number => { seed = (seed * 1103515245 + 12345) >>> 0; return seed % n; };
   const ALPHABET = [
-    ...'abc XYZ019+-.:>', '\n', '\t', '\r\n', '  ', ' ', ' ', '　', ' ', '‑', '‐', '–',
-    'ש', 'ל', 'ו', 'ם', 'ָ', 'ׁ', 'e', '́', 'é', '\u{1F468}', '\u{1F3FB}', '️', '\u{1F1EE}', '\u{1F1F1}',
-    ...REMOVED.map((c) => String.fromCodePoint(c)), '­', '⁩',
+    ...'abc XYZ019+-.:>'.split(''), '\n', '\t', '\r\n', '  ', '\u00A0', '\u202F', '\u3000', '\u2028', '\u2011', '\u2010', '\u2013',
+    '\u05E9', '\u05DC', '\u05D5', '\u05DD', '\u05B8', '\u05C1', 'e', '\u0301', '\u00E9', '\u{1F468}', '\u{1F3FB}', '\uFE0F', '\u{1F1EE}', '\u{1F1F1}',
+    ...REMOVED.map((c) => String.fromCodePoint(c)), ...KEPT.map((c) => String.fromCodePoint(c)), '\u2029', '\u0308', 'a\u0308',
     '<pasted_content id="3f0a">', '</pasted_content id="3f0a">', '<pasted_content id="zz">',
   ];
   const sample = (): string => Array.from({ length: 1 + rand(40) }, () => ALPHABET[rand(ALPHABET.length)]).join('');
@@ -136,17 +136,17 @@ describe('the two promptForms agree', () => {
 
   test('the hook\'s form of a non-string is the empty string\'s', () => {
     assert.equal(hookForm(undefined), '');
-    assert.equal(hookForm('‎ ﻿'), '');
-    assert.equal(promptForm('‎ ﻿'), '');
+    assert.equal(hookForm('\u200E \uFEFF'), '');
+    assert.equal(promptForm('\u200E \uFEFF'), '');
   });
 });
 
 describe('a paste whose head has an invisible character', () => {
   test('lands: the box draws it without the character (measured: "a\\u200Eb" shows as "ab")', () => {
-    const text = '[telegram dm 1 · ‏מלכי] the number is +972';
+    const text = '[telegram dm 1 \u00B7 \u200F\u05D3\u05E0\u05D4] the number is +972';
     assert.ok(pasteLanded(idleWith(claudeCode(text)), text));
     assert.ok(!pasteLanded(idleWith(''), text));
-    assert.ok(!pasteLanded(idleWith('[telegram dm 1 · something else entirely'), text));
+    assert.ok(!pasteLanded(idleWith('[telegram dm 1 \u00B7 something else entirely'), text));
   });
 });
 
@@ -158,7 +158,7 @@ describe('a chat message with invisible characters, through the orchestrator', (
       p.stop('Saved the number.');
       p.rows(ROW.over());
     });
-    await c.say(`save this: ‪${phone}‬ ‏תודה﻿`);
+    await c.say(`save this: \u202A${phone}\u202C \u200F\u05EA\u05D5\u05D3\u05D4\uFEFF`);
     await until(() => c.sent.includes('Saved the number.'), 10_000).catch(() => {});
     const p = c.pane();
     assert.ok(c.sent.includes('Saved the number.'), `${JSON.stringify(c.sent)}\n${p.logs.join('\n')}`);
