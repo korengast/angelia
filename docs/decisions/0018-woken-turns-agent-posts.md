@@ -130,19 +130,19 @@ there costs a line or a question, never words.
 
 ## Amendment, 0.4.18 (2026-12-02): local commands, and held turns
 
-A slash command the CLI runs by itself (`/restart`, `/status`, `/model`, typed in the pane or over
-Remote Control) proves nothing either way. The CLI shows it ran the command by itself when the
-command's output row comes with no prompt for the model after it, or when the next row is written
-3 s or more after the command's row (no output row at all). A meta row counts as that output only when
-the CLI's `<local-command-caveat>` row came just before the command's row: a command's own prompt for
-the model may open with the same tag. Then the chat's next prompt opens its own turn, in the Stop hook
-and in the reader alike. A command that also queries the model (its output, then a meta prompt) opens
-the turn as before, and that turn is not the chat's. A prompt the command makes after the chat's
-prompt (before the model's next row) puts the command back into the turn (fail closed). When the row
-after the closed command is itself a command (the chat's `/tdd` after the owner's `/status` or its own
-`/cost`), the first meta row after it is that command's own prompt; a second one before the model's
-first row still puts the old command back. A command with no output row less than 3 s before the
-chat's prompt is not taken as run by the CLI: that turn is held (fail closed).
+A slash command the CLI runs by itself (`/restart`, `/status`, `/model`, `/cost`, typed in the pane or
+over Remote Control) proves nothing either way. Its output row ends it, as 0.4.17 read it: no turn, no
+starter. A meta row counts as that output only when the CLI's `<local-command-caveat>` row came just
+before the command's row (of the newest command, when several wait), since a command's own prompt may
+open with the same tag. With no output row at all, the next row 3 s or more after the command's row
+(CMD_GAP_MS) ends it the same way; sooner, the command stays in the turn (fail closed). The chat's next
+prompt then opens its own turn, in the Stop hook and in the reader alike.
+
+A command that also queries the model writes its prompt as a meta row right after its output. Only that
+shape opens the turn with the command: the very next row after the output, a meta row that is no
+output, within CMD_GAP_MS of the command's row. Accepted limits (rare, and never worse than 0.4.17,
+checked by a fixed-seed fuzz of the hook in tests/turn-origin-fuzz.test.ts): a command's prompt written
+later than that, or after another row (the chat's prompt, another command), is not tied to the command.
 
 The "ended its turn without an answer" line is for a chat turn proven the chat's that ended with no
 text and gave the chat nothing. A turn that ends held or adopted posts other lines or none:

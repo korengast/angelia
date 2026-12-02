@@ -428,7 +428,14 @@ export class Orchestrator {
     }
     return this.joinedToldSet;
   }
-  private tellJoined(id: string): void {
+  /** Messages with no time told the joined line: by object only, never kept (their id is not unique). */
+  private joinedToldHere = new WeakSet<Inbound>();
+  private wasToldJoined(i: Inbound): boolean {
+    return i.at === undefined ? this.joinedToldHere.has(i) : this.joinedTold.has(joinedId(i));
+  }
+  private tellJoined(i: Inbound): void {
+    if (i.at === undefined) { this.joinedToldHere.add(i); return; }
+    const id = joinedId(i);
     const told = this.joinedTold;
     told.add(id);
     while (told.size > JOINED_TOLD_MAX) told.delete(told.values().next().value!);
@@ -1973,7 +1980,9 @@ export class Orchestrator {
       // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,
       // once per message (joinedTold, carried through a restart).
       else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
-      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.joinedTold.has(joinedId(i))) { this.tellJoined(joinedId(i)); await status(JOINED_OTHER_LINE); }
+      // After a denial, the denied line first (as before): the turn stopped there.
+      else if (!result.text && result.reason?.startsWith('held') && !bare && this.denied.has(key)) await status(DENIED_LINE);
+      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.wasToldJoined(i)) { this.tellJoined(i); await status(JOINED_OTHER_LINE); }
       else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
       else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
       else if (!result.text && !progress.lastSent && bare) await status(`${i.text.trim().split(/\s/)[0]} done.`);

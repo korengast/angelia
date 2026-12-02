@@ -90,6 +90,8 @@ const LOCAL_ROW = /^\s*<local-command-[a-z]+>/;
 /** A row written this long after a slash command's row, with nothing for the model between: the CLI ran
  *  the command by itself (its output row may not be written at all). */
 const CMD_GAP_MS = 3000;
+/** The CLI's caveat meta row before the rows of a command it runs by itself. */
+const CAVEAT = /^\s*<local-command-caveat>/;
 const INTERRUPTED = '[Request interrupted by user';
 const HOOK_FEEDBACK = 'Stop hook feedback:';
 /** `origin.kind` of a row a person typed. */
@@ -186,37 +188,34 @@ export function turnStarters(raw) {
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
-  /** In state `command`: the CLI's own output row of the command came (plain or meta), and when the
-   *  command's row was written (ms). */
-  let cmdLocal = false, cmdAt;
-  /** The starters of a command taken as run by the CLI only by the time gap (no output row): a prompt it
-   *  made that comes after all (a meta row before the model's next row) puts it back (fail closed). */
-  let gapCmd, gapOwn = false;
+  /** When the command row of state `command` was written (ms). */
+  let cmdAt;
+  /** A command the CLI's output row closed (its starters and when its row was written), until the next row
+   *  that counts: a meta prompt right after the output, within CMD_GAP_MS of the command's row, is a prompt
+   *  the command made for the model (it also queries the model), and the command opens that turn after all. */
+  let closedCmd;
   /** The last row of the session's was the CLI's `<local-command-caveat>` meta row (caveatLast); the row
    *  read now came right after one (rowAfterCaveat); the command of state `command` did (cmdCaveat). A
    *  meta row that opens with an output tag is the CLI's output only after such a command: a command's
    *  own prompt for the model may open with that tag too. */
   let caveatLast = false, rowAfterCaveat = false, cmdCaveat = false;
+  /** The command of state `command` was run by the CLI (its output row): no turn, as base read it. */
+  const ranByCli = () => { closedCmd = { starters, at: cmdAt }; state = 'none'; starters = []; };
   /** One row that may start a turn, pushed where the turn stands. */
   const push = (starter, command = false) => {
     // `command`, a slash command's row with no prompt made of it for the model yet, counts as closed only
     // when it shows the CLI ran it by itself: its output row came, or the new row was written CMD_GAP_MS
     // or more after it (its output row not written at all). A prompt the command makes (a meta row) may
     // still come right after its row: until then the command opened the turn (fail closed).
-    const ranItself = state === 'command' && (cmdLocal || (starter.at !== undefined && cmdAt !== undefined && starter.at - cmdAt >= CMD_GAP_MS));
+    const ranItself = state === 'command' && starter.at !== undefined && cmdAt !== undefined && starter.at - cmdAt >= CMD_GAP_MS;
     const closed = state === 'none' || state === 'said' || state === 'error' || ranItself;
-    // Every command closed this way is put back by a prompt it makes after all (a meta row before the
-    // model's next row): its output row and the gap alike only suggest that the CLI ran it by itself.
-    gapCmd = ranItself ? starters : undefined;
-    // The row that closed it is itself a command (the chat's /tdd after the owner's /status): the first
-    // meta row after it is that command's own prompt, not the old one's. The put-back stays armed: a second
-    // meta row before the model's first row still puts the old command back.
-    gapOwn = ranItself && command;
     if (closed) starters = [];
     starters.push(starter);
     pendingCmd = command && !closed ? starter : undefined;
     if (pendingCmd) pendingCmd.caveat = rowAfterCaveat;
-    if (command && closed) { cmdLocal = false; cmdAt = starter.at; cmdCaveat = rowAfterCaveat; }
+    if (command && closed) { cmdAt = starter.at; cmdCaveat = rowAfterCaveat; }
+    // Another command while one waits in state `command`: whether output is the CLI's is the newest one's.
+    else if (command && state === 'command') cmdCaveat = rowAfterCaveat;
     // A command typed while a turn runs does not close it.
     state = command && closed ? 'command' : command ? state : 'open';
   };
@@ -228,6 +227,9 @@ export function turnStarters(raw) {
     if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
     rowAfterCaveat = caveatLast;
     if (row.type === 'user' || row.type === 'assistant') caveatLast = false;
+    // A closed command is the next row's to restore, or no one's (the caveat row before a command says nothing).
+    const justClosed = closedCmd;
+    if (!(row.type === 'user' && row.isMeta === true && CAVEAT.test(userText(row.message?.content)))) closedCmd = undefined;
     if (row.type === 'system') {
       // The turn is over. What comes next starts a new one; with no row that starts one, nothing
       // here says what did (the rows of the turn that ended must not speak for it).
@@ -282,7 +284,6 @@ export function turnStarters(raw) {
       if (id) lastMessage = id;
       noteSince = false;
       pendingCmd = undefined;
-      gapCmd = undefined; gapOwn = false;
       for (const b of Array.isArray(content) ? content : []) {
         if (b?.type === 'text') { if (String(b.text ?? '').trim()) state = 'said'; }
         else if (b?.type === 'tool_use' || b?.type === 'thinking' || b?.type === 'redacted_thinking') state = 'open';
@@ -300,11 +301,17 @@ export function turnStarters(raw) {
     if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
       // The CLI's own output of a command it ran by itself, written as a meta row (over Remote Control):
       // that was no turn, as with the plain output row below. The caveat before it says nothing.
-      const caveat = /^\s*<local-command-caveat>/.test(text);
-      if (caveat) { caveatLast = true; continue; }
+      if (CAVEAT.test(text)) { caveatLast = true; continue; }
+      // Meta output counts only after a command the caveat came before: a command's own prompt may open
+      // with the same tag.
       const output = LOCAL_ROW.test(text) && (state === 'command' ? cmdCaveat : pendingCmd?.caveat === true);
-      if (output) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
-      if (!LOCAL_ROW.test(text) || !output) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; if (gapCmd) { if (gapOwn) gapOwn = false; else { starters = [...gapCmd, ...starters]; gapCmd = undefined; } } noteSince = true; }
+      if (output) { if (state === 'command') ranByCli(); else if (pendingCmd) pendingCmd.local = true; continue; }
+      // The prompt a command made right after its output (within CMD_GAP_MS of its row): it opens the turn.
+      const at = Date.parse(String(row.timestamp ?? ''));
+      if (justClosed && (Number.isNaN(at) || justClosed.at === undefined || at - justClosed.at <= CMD_GAP_MS)) { starters = justClosed.starters; state = 'open'; noteSince = true; continue; }
+      if (state === 'command') state = 'open';
+      if (pendingCmd) pendingCmd.made = true;
+      noteSince = true;
       continue;
     }
     const results = blocks.filter((b) => b?.type === 'tool_result');
@@ -314,9 +321,9 @@ export function turnStarters(raw) {
     // A refusal with no such row after it is a "No" with words for the model (or a tool's error that
     // reads like one, which a model can shape): the turn goes on, and what started it still did.
     if (results.length) { state = 'open'; continue; }
-    // The CLI answered a slash command itself: that was no turn, unless a prompt for the model follows its
-    // output (a command that also queries the model): the state stays `command` until the next row says.
-    if (LOCAL_ROW.test(text)) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
+    // The CLI answered a slash command itself: that was no turn (a prompt it makes right after may yet
+    // open one: closedCmd).
+    if (LOCAL_ROW.test(text)) { if (state === 'command') ranByCli(); else if (pendingCmd) pendingCmd.local = true; continue; }
     // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
     // person who types those words typed a prompt.
     if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }
