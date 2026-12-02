@@ -87,6 +87,9 @@ const IDS_MAX = 500;
 const STAMPED = /"origin":\s*\{\s*"kind"/;
 const COMMAND_ROW = /^\s*<command-(name|message|args)>/;
 const LOCAL_ROW = /^\s*<local-command-[a-z]+>/;
+/** A row written this long after a slash command's row, with nothing for the model between: the CLI ran
+ *  the command by itself (its output row may not be written at all). */
+const CMD_GAP_MS = 3000;
 const INTERRUPTED = '[Request interrupted by user';
 const HOOK_FEEDBACK = 'Stop hook feedback:';
 /** `origin.kind` of a row a person typed. */
@@ -183,14 +186,25 @@ export function turnStarters(raw) {
   const text0 = String(raw ?? '');
   // This CLI says where its rows come from: a row that says nothing is not taken for a task's end by its tag.
   const stamped = STAMPED.test(text0);
+  /** In state `command`: the CLI's own output row of the command came (plain or meta), and when the
+   *  command's row was written (ms). */
+  let cmdLocal = false, cmdAt;
+  /** The starters of a command taken as run by the CLI only by the time gap (no output row): a prompt it
+   *  made that comes after all (a meta row before the model's next row) puts it back (fail closed). */
+  let gapCmd;
   /** One row that may start a turn, pushed where the turn stands. */
   const push = (starter, command = false) => {
-    // `command`: a slash command's row with nothing for the model after it (no prompt made, no answer;
-    // its output row missing): the CLI ran it itself, so it started nothing and the new row opens the turn.
-    const closed = state === 'none' || state === 'said' || state === 'error' || state === 'command';
+    // `command`, a slash command's row with no prompt made of it for the model yet, counts as closed only
+    // when it shows the CLI ran it by itself: its output row came, or the new row was written CMD_GAP_MS
+    // or more after it (its output row not written at all). A prompt the command makes (a meta row) may
+    // still come right after its row: until then the command opened the turn (fail closed).
+    const ranItself = state === 'command' && (cmdLocal || (starter.at !== undefined && cmdAt !== undefined && starter.at - cmdAt >= CMD_GAP_MS));
+    const closed = state === 'none' || state === 'said' || state === 'error' || ranItself;
+    gapCmd = ranItself && !cmdLocal ? starters : undefined;
     if (closed) starters = [];
     starters.push(starter);
     pendingCmd = command && !closed ? starter : undefined;
+    if (command && closed) { cmdLocal = false; cmdAt = starter.at; }
     // A command typed while a turn runs does not close it.
     state = command && closed ? 'command' : command ? state : 'open';
   };
@@ -254,6 +268,7 @@ export function turnStarters(raw) {
       if (id) lastMessage = id;
       noteSince = false;
       pendingCmd = undefined;
+      gapCmd = undefined;
       for (const b of Array.isArray(content) ? content : []) {
         if (b?.type === 'text') { if (String(b.text ?? '').trim()) state = 'said'; }
         else if (b?.type === 'tool_use' || b?.type === 'thinking' || b?.type === 'redacted_thinking') state = 'open';
@@ -271,8 +286,8 @@ export function turnStarters(raw) {
     if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
       // The CLI's own output of a command it ran by itself, written as a meta row (over Remote Control):
       // that was no turn, as with the plain output row below. The caveat before it says nothing.
-      if (LOCAL_ROW.test(text) && !/^\s*<local-command-caveat>/.test(text)) { if (state === 'command') { state = 'none'; starters = []; } else if (pendingCmd) pendingCmd.local = true; continue; }
-      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; noteSince = true; }
+      if (LOCAL_ROW.test(text) && !/^\s*<local-command-caveat>/.test(text)) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
+      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; if (gapCmd) { starters = [...gapCmd, ...starters]; gapCmd = undefined; } noteSince = true; }
       continue;
     }
     const results = blocks.filter((b) => b?.type === 'tool_result');
@@ -282,8 +297,9 @@ export function turnStarters(raw) {
     // A refusal with no such row after it is a "No" with words for the model (or a tool's error that
     // reads like one, which a model can shape): the turn goes on, and what started it still did.
     if (results.length) { state = 'open'; continue; }
-    // The CLI answered a slash command itself: that was no turn.
-    if (LOCAL_ROW.test(text)) { if (state === 'command') { state = 'none'; starters = []; } else if (pendingCmd) pendingCmd.local = true; continue; }
+    // The CLI answered a slash command itself: that was no turn, unless a prompt for the model follows its
+    // output (a command that also queries the model): the state stays `command` until the next row says.
+    if (LOCAL_ROW.test(text)) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
     // A hook sent the answer back (the language check, a row with no origin): the same turn goes on. A
     // person who types those words typed a prompt.
     if (said !== HUMAN && text.trimStart().startsWith(HOOK_FEEDBACK)) { if (!starters.length) starters = closedTurn; state = 'open'; continue; }

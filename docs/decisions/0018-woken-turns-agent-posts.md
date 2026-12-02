@@ -131,8 +131,19 @@ there costs a line or a question, never words.
 ## Amendment, 0.4.18 (2026-12-02): local commands, and held turns
 
 A slash command the CLI runs by itself (`/restart`, `/status`, `/model`, typed in the pane or over
-Remote Control) proves nothing either way: its row, with its output as a plain row, a meta row or no
-row at all, and no prompt made of it for the model, neither opens nor joins the turn. The chat's next
-prompt opens its own turn (Stop hook and reader alike). A turn held as not proven the chat's, or a turn
-adopted after a restart that ends empty, ends with `reason: held`: the chat gets no "ended its turn
-without an answer" line. That line is for a proven chat turn that ended with no text.
+Remote Control) proves nothing either way. The CLI shows it ran the command by itself when the
+command's output row comes (plain or meta) with no prompt for the model after it, or when the next
+row is written 3 s or more after the command's row (no output row at all). Then the chat's next
+prompt opens its own turn, in the Stop hook and in the reader alike. A command that also queries the
+model (its output, then a meta prompt) opens the turn as before, and that turn is not the chat's; a
+prompt a command makes after the 3 s gap puts the command back (fail closed).
+
+The "ended its turn without an answer" line is for a proven chat turn that ended with no text. A turn
+that ends held or adopted posts other lines or none:
+- held, a live turn the daemon typed the chat's message into: "Your message joined other work of the
+  agent, so its answer is not shown here. Send it again." (`held-joined`);
+- adopted after a restart, ending empty, whose model wrote text after the cut (`cutAt`) that no answer
+  carried: "An answer from before the restart may not have reached you. If it did not, send your
+  message again." (`held-lost`);
+- any other held or adopted empty end (a `/resume`, an adopted turn with no text after the cut): no
+  line (`held`).

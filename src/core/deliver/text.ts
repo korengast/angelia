@@ -36,6 +36,10 @@ export const PERMISSION_TIMEOUT_LINE = 'No answer to the permission request in t
  *  (measured 2026-10-27), so the chat saw its own "no" and then nothing; Claude Code in print mode, Codex
  *  and pi can all end a turn with an empty final too. One line, so the chat knows the turn is over. */
 export const DENIED_LINE = 'Denied; the agent stopped.';
+/** An adopted turn ended empty, but its model wrote after the restart cut it (tmux, HELD_LOST_REASON). */
+export const RESTART_LOST_LINE = 'An answer from before the restart may not have reached you. If it did not, send your message again.';
+/** A live turn the chat's message joined was held: other work of the agent ran in it (HELD_JOINED_REASON). */
+export const JOINED_OTHER_LINE = 'Your message joined other work of the agent, so its answer is not shown here. Send it again.';
 export const NO_ANSWER_LINE = 'The agent ended its turn without an answer. Send your message again, or /new for a fresh session.';
 /** tmux mode: the agent's answers to turns it started by itself (the end of a background task), past
  *  the hourly cap for one chat. Said at most once an hour; the answers past the cap are held and sent
