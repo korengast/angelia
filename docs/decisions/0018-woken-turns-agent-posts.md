@@ -132,18 +132,22 @@ there costs a line or a question, never words.
 
 A slash command the CLI runs by itself (`/restart`, `/status`, `/model`, typed in the pane or over
 Remote Control) proves nothing either way. The CLI shows it ran the command by itself when the
-command's output row comes (plain or meta) with no prompt for the model after it, or when the next
-row is written 3 s or more after the command's row (no output row at all). Then the chat's next
-prompt opens its own turn, in the Stop hook and in the reader alike. A command that also queries the
-model (its output, then a meta prompt) opens the turn as before, and that turn is not the chat's; a
-prompt a command makes after the 3 s gap puts the command back (fail closed).
+command's output row comes with no prompt for the model after it, or when the next row is written
+3 s or more after the command's row (no output row at all). A meta row counts as that output only when
+the CLI's `<local-command-caveat>` row came just before the command's row: a command's own prompt for
+the model may open with the same tag. Then the chat's next prompt opens its own turn, in the Stop hook
+and in the reader alike. A command that also queries the model (its output, then a meta prompt) opens
+the turn as before, and that turn is not the chat's. A prompt the command makes after the chat's
+prompt (before the model's next row) puts the command back into the turn (fail closed).
 
-The "ended its turn without an answer" line is for a proven chat turn that ended with no text. A turn
-that ends held or adopted posts other lines or none:
+The "ended its turn without an answer" line is for a chat turn proven the chat's that ended with no
+text and gave the chat nothing. A turn that ends held or adopted posts other lines or none:
 - held, a live turn the daemon typed the chat's message into: "Your message joined other work of the
-  agent, so its answer is not shown here. Send it again." (`held-joined`);
-- adopted after a restart, ending empty, whose model wrote text after the cut (`cutAt`) that no answer
-  carried: "An answer from before the restart may not have reached you. If it did not, send your
-  message again." (`held-lost`);
-- any other held or adopted empty end (a `/resume`, an adopted turn with no text after the cut): no
-  line (`held`).
+  agent, so its answer is not shown here. Send it again." (`held-joined`), once per message, never
+  for a follow;
+- adopted after a restart, ending empty, whose model wrote text that no daemon gave the chat (after
+  the last words a reader gave it, `deliveredAt`, carried through each restart): "An answer from
+  before the restart may not have reached you. If it did not, send your message again." (`held-lost`);
+- adopted, proven the chat's, ending empty, with nothing given to the chat by any daemon (`sent`,
+  carried through each restart): the no-answer line;
+- any other held or adopted empty end: no line (`held`).

@@ -243,28 +243,35 @@ export const HELD_LOST_REASON = 'held-lost';
  *  person's prompt, a row nobody typed): the chat is told its message joined other work. */
 export const HELD_JOINED_REASON = 'held-joined';
 
-/** Whether `chunk` holds model text of the transcript's last turn written at or after `cutAt` (ms): an
- *  assistant text row after the last prompt a person typed (a slash command and its output rows do not
- *  count), whose timestamp is `cutAt` or later, or missing (not known: taken as after). */
-export function textAfterCut(chunk: string, cutAt: number): boolean {
-  let found = false;
+/** Whether `chunk` holds model text of the transcript's last turn a person typed, written after `since`
+ *  (ms; when the reader last gave the chat words, `undefined` when it never did): an assistant text row
+ *  after the last prompt row that opens a turn (a typed prompt; not a slash command or its output rows,
+ *  not a prompt queued into a running turn), whose timestamp is after `since`, or missing (not known:
+ *  taken as after). From a row nobody typed (a task's end, a teammate's or another session's message) on,
+ *  the text is a woken turn's, never this one's, until a typed prompt opens a turn again. */
+export function textAfterCut(chunk: string, since?: number): boolean {
+  let found = false, woken = false;
   for (const line of chunk.split('\n')) {
-    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('queued_command')) continue;
-    let row: { type?: unknown; isSidechain?: unknown; isMeta?: unknown; isApiErrorMessage?: unknown; timestamp?: unknown; origin?: { kind?: unknown }; attachment?: { type?: unknown }; message?: { content?: unknown } } | null;
+    if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
+    let row: { type?: unknown; isSidechain?: unknown; isMeta?: unknown; isApiErrorMessage?: unknown; timestamp?: unknown; rowSource?: unknown; origin?: { kind?: unknown }; message?: { content?: unknown } } | null;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
     const c = row.message?.content;
     const blocks = (Array.isArray(c) ? c : []) as { type?: unknown; text?: unknown }[];
     if (row.type === 'assistant') {
-      if (row.isApiErrorMessage === true) continue;
+      if (woken || row.isApiErrorMessage === true) continue;
       if (!blocks.some((b) => b?.type === 'text' && String(b.text ?? '').trim())) continue;
       const at = Date.parse(String(row.timestamp ?? ''));
-      if (Number.isNaN(at) || at >= cutAt) found = true;
-    } else if (row.type === 'attachment' ? row.attachment?.type === 'queued_command' : row.isMeta !== true && row.origin?.kind === 'human') {
-      const text = typeof c === 'string' ? c : blocks.map((b) => String(b?.text ?? '')).join('\n');
-      if (row.type === 'user' && (COMMAND_ROW_RE.test(text) || LOCAL_ROW_RE.test(text))) continue;
-      found = false;
+      if (Number.isNaN(at) || since === undefined || at > since) found = true;
+      continue;
     }
+    if (row.type !== 'user' || row.isMeta === true || blocks.some((b) => b?.type === 'tool_result')) continue;
+    const text = typeof c === 'string' ? c : blocks.map((b) => String(b?.text ?? '')).join('\n');
+    const kind = row.origin?.kind;
+    if (kind === 'human' || (kind === undefined && row.rowSource !== 'recorded' && !QUEUED_TAG.test(text) && !WRAPPED_TAG.test(text))) {
+      if (COMMAND_ROW_RE.test(text) || LOCAL_ROW_RE.test(text) || text.trimStart().startsWith('[Request interrupted') || text.trimStart().startsWith('Stop hook feedback:')) continue;
+      found = false; woken = false;
+    } else woken = true;
   }
   return found;
 }
@@ -732,11 +739,17 @@ export class TuiBrain extends EventEmitter implements Brain {
   private startState: TurnRows = 'none';
   /** An adopted turn's model wrote text after the cut, read by follow() (textAfterCut). */
   private gapText = false;
+  /** This turn's words given to the chat: when last (ms), and whether any (handoff). */
+  private deliveredAt?: number;
+  private sentAny = false;
   /** A command was taken as run by the CLI by the time gap alone (noteStart); cleared by the model's next row. */
   private gapCmd = false;
   /** While startState is `command`: the CLI's output row of the command came (`local`), and when the
    *  command's row was written (noteStart). */
-  private startCmd: { local: boolean; at?: number } = { local: false };
+  private startCmd: { local: boolean; at?: number; caveat?: boolean } = { local: false };
+  /** The last row read was the CLI's caveat meta row; the row read now came right after one (noteStart). */
+  private caveatLast = false;
+  private rowAfterCaveat = false;
   /** The session's tool calls still owed a result, for noteStart. */
   private startOwed = new Set<string>();
   /** Rows read now are of a turn Angelia typed here: set at its Enter (submit), cleared when that turn
@@ -784,7 +797,7 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  before it (`lastPrompt`, `othersJoined`), `local` once the CLI's own output row for it came, `made`
    *  once a prompt for the model came of it (a skill's text). One the CLI ran by itself (`/cost`) gave
    *  the model nothing: it is undone, as the hook leaves it out (turn-origin.mjs). */
-  private pendingCmd?: { lastPrompt: string | undefined; othersJoined: boolean; local: boolean; made: boolean };
+  private pendingCmd?: { lastPrompt: string | undefined; othersJoined: boolean; local: boolean; made: boolean; caveat: boolean };
   /** The chat's own work the last daemon left (restoreOwnWork, own-work.json), until it is applied:
    *  after follow() read the transcript, at the first Enter, or when ownWork() is asked. */
   private restoredWork: unknown[] = [];
@@ -1401,6 +1414,8 @@ export class TuiBrain extends EventEmitter implements Brain {
       yield { kind: 'result', text: '', isError: true, reason: 'the message could not be typed into the session (no prompt, or Claude Code did not take it)' };
       return;
     }
+    // A new chat turn: nothing of it reached the chat yet (handoff).
+    this.deliveredAt = undefined; this.sentAny = false;
     yield* this.watch(sentAt, false, gen, text.trimStart().startsWith('/'), mine);
   }
 
@@ -1899,7 +1914,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   /** Read the running turn again, in the foreground: `/resume` of a session sent to the background.
    *  The pane is this brain's again from the call on (alive, reader switched); what the result yields
    *  is what `turn` would have. */
-  follow(o: { adopted?: boolean; cutAt?: number } = {}): AsyncGenerator<BrainEvent> {
+  follow(o: { adopted?: boolean; deliveredAt?: number; sent?: boolean } = {}): AsyncGenerator<BrainEvent> {
     const gen = ++this.gen;
     // The rows read now may reach back to the transcript's start (an adopted pane): none of their
     // tasks is taken for the chat's.
@@ -1924,9 +1939,11 @@ export class TuiBrain extends EventEmitter implements Brain {
     const readFrom = this.at;
     this.readTranscript();
     this.from = this.at;
-    // An adopted turn: whether its model wrote text after the last daemon cut it (H2): read here, where
-    // the rows are skipped. Ended empty, such a turn tells the chat its answer may be lost (HELD_LOST_REASON).
-    this.gapText = o.adopted === true && typeof o.cutAt === 'number' && textAfterCut(readSlice(this.transcript, readFrom), o.cutAt);
+    // An adopted turn: what the last daemons gave the chat of it (handoff), and whether its model wrote
+    // text after the last words they gave (none given: any text of the turn), read here, where the rows are
+    // skipped. Ended empty, such a turn tells the chat its answer may be lost (HELD_LOST_REASON).
+    if (o.adopted) { this.deliveredAt = o.deliveredAt; this.sentAny = o.sent === true; }
+    this.gapText = o.adopted === true && textAfterCut(readSlice(this.transcript, readFrom), o.deliveredAt);
     this.applyRestoredWork();
     this.ownRowSeen = !this.proofWhy();
     // What the rows read now say of a turn before this one is no end of this one.
@@ -1984,6 +2001,23 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  last daemon left them: restoreTurnKey, restoreMidturn), and the marker only when its own prompt key
    *  is one too. Else nothing of it goes (ADOPT_HELD_LINE), and no line says it ended with no answer (HELD_REASON). */
   private async *watch(sentAt: number, background: boolean, gen: number, command = false, typed: Typed = { key: this.typedKey, by: this.typedBy, form: this.typedForm }, adopted = false): AsyncGenerator<BrainEvent> {
+    const inner = this.watchTurn(sentAt, background, gen, command, typed, adopted);
+    if (background) { yield* inner; return; }
+    // What reaches the chat, for the next daemon (handoff): when the reader last gave it words, and that it did.
+    for await (const ev of inner) {
+      if ((ev.kind === 'progress' || (ev.kind === 'result' && !ev.isError)) && ev.text?.trim()) { this.deliveredAt = Date.now(); this.sentAny = true; }
+      yield ev;
+    }
+  }
+
+  /** What this turn gave the chat, for the next daemon after a restart (cutTurns): `deliveredAt`, when the
+   *  reader last gave it words (ms); `sent`, that it gave any. As a last daemon left them while this one's
+   *  reader gave nothing. */
+  handoff(): { deliveredAt?: number; sent: boolean } {
+    return { ...(this.deliveredAt !== undefined ? { deliveredAt: this.deliveredAt } : {}), sent: this.sentAny };
+  }
+
+  private async *watchTurn(sentAt: number, background: boolean, gen: number, command = false, typed: Typed = { key: this.typedKey, by: this.typedBy, form: this.typedForm }, adopted = false): AsyncGenerator<BrainEvent> {
     let pending: string | null = null;
     // Relayed requests by id, and those answered in the pane or the app whose outcome the transcript
     // has yet to show.
@@ -2020,8 +2054,11 @@ export class TuiBrain extends EventEmitter implements Brain {
     // whose model wrote text after the cut (gapText, read before this reader started), or text this
     // reader held: its answer may be lost. A live turn of a chat message (not a slash command) that was
     // held: the message joined other work. Else nothing.
-    const heldReason = (): string => adopted ? (this.gapText || heldSaid ? HELD_LOST_REASON : HELD_REASON)
+    // `proven`: an adopted turn proven the chat's that gave the chat nothing at all, in this daemon or the
+    // ones before (handoff), and wrote no text after: a real empty end, so no reason (the no-answer line).
+    const heldReason = (proven = false): string | undefined => adopted ? (this.gapText || heldSaid ? HELD_LOST_REASON : proven && !this.sentAny ? undefined : HELD_REASON)
       : heldSaid && !background && !command && typed.key ? HELD_JOINED_REASON : HELD_REASON;
+    const reasonOf = (proven = false): { reason?: string } => { const r = heldReason(proven); return r ? { reason: r } : {}; };
     const hold = (why: string): void => { if (!heldSaid) this.emit('log', `${adopted ? ADOPT_HELD_LINE : HELD_LINE} ${why} pane=${this.name}`); heldSaid = true; };
     // A key the net of keptOnMiss proved this turn's (its prompt starts or ends with the message typed).
     const kept = new Set<string>();
@@ -2188,7 +2225,7 @@ export class TuiBrain extends EventEmitter implements Brain {
           over();
           ended(`a Stop marker not proven the chat's${adopted ? ' (adopted after a restart)' : ''}`, '');
           // Held, not failed: the chat is not told the agent gave no answer (heldReason).
-          yield { kind: 'result', text: '', isError: false, reason: heldReason() };
+          yield { kind: 'result', text: '', isError: false, ...reasonOf() };
           return;
         }
         if (done !== null) {
@@ -2202,7 +2239,7 @@ export class TuiBrain extends EventEmitter implements Brain {
           // The hook hands on the last assistant text, the error row's too: only another answer is one.
           if (apiFailed !== null && (!done.trim() || done.trim() === apiFailed)) { ended('the Stop marker, as an API error', ''); yield { kind: 'result', text: apiFailed, isError: true, reason: apiErrorReason(apiFailed) }; }
           // An adopted turn that ends empty: its answer may have gone out before the restart (heldReason).
-          else { ended('the Stop marker', done); yield { kind: 'result', text: done, isError: false, ...(adopted && !done.trim() ? { reason: heldReason() } : {}) }; }
+          else { ended('the Stop marker', done); yield { kind: 'result', text: done, isError: false, ...(adopted && !done.trim() ? reasonOf(true) : {}) }; }
           return;
         }
         // After the progress lines, so the chat reads what the agent said before what it asks to run.
@@ -2315,7 +2352,7 @@ export class TuiBrain extends EventEmitter implements Brain {
             if (!answer && (!command || this.rows === 'open')) this.keepScreen('quiet-empty.txt', `the turn ended by ${how} with no answer`);
             // No answer from a turn held as not proven the chat's (its words were read and held), or from one
             // adopted after a restart (its answer may have gone out before it): held, not failed; no line.
-            yield { kind: 'result', text: answer, isError: false, ...(!answer && (heldSaid || adopted) ? { reason: heldReason() } : {}) };
+            yield { kind: 'result', text: answer, isError: false, ...(!answer && (heldSaid || adopted) ? reasonOf(!notOurs) : {}) };
             return;
           }
         } else quietSince = 0;
@@ -2592,8 +2629,13 @@ export class TuiBrain extends EventEmitter implements Brain {
     const said = kindOf(row.origin);
     const queued = QUEUED_TAG.test(text);
     // A meta row: the prompt a command made, or the CLI's own output of it (meta over Remote Control).
-    if (row.isMeta === true && !queued && !(said && said !== 'human') && this.gapCmd && !LOCAL_ROW_RE.test(text)) { this.gapCmd = false; this.othersJoined = true; return; }
-    if (row.isMeta === true && !queued && !(said && said !== 'human')) { if (this.pendingCmd) { if (!LOCAL_ROW_RE.test(text)) this.pendingCmd.made = true; else if (!/^\s*<local-command-caveat>/.test(text)) this.pendingCmd.local = true; } return; }
+    const caveatRow = /^\s*<local-command-caveat>/.test(text);
+    if (row.isMeta === true && !queued && !(said && said !== 'human') && this.gapCmd && !caveatRow) { this.gapCmd = false; this.othersJoined = true; return; }
+    if (row.isMeta === true && !queued && !(said && said !== 'human')) {
+      // A meta output row is the CLI's only after a command the caveat came before (as in noteStart).
+      if (this.pendingCmd && !caveatRow) { if (LOCAL_ROW_RE.test(text) && this.pendingCmd.caveat) this.pendingCmd.local = true; else this.pendingCmd.made = true; }
+      return;
+    }
     if (text.trimStart().startsWith('[Request interrupted by user')) { this.settleCmd(); this.notChat(false); this.cutSeen = true; return; }
     if (blocks.some((b) => b?.type === 'tool_result')) return;
     if (LOCAL_ROW_RE.test(text)) { if (this.pendingCmd) this.pendingCmd.local = true; return; }
@@ -2614,7 +2656,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     // A slash command typed into the turn that runs (a prompt of the turn read already), not the chat's:
     // held open until it shows whether the model got a prompt of it (settleCmd).
     const into = COMMAND_ROW_RE.test(text) && this.lastPrompt !== undefined && !this.chatTyped(key)
-      ? { lastPrompt: this.lastPrompt, othersJoined: this.othersJoined, local: false, made: false } : undefined;
+      ? { lastPrompt: this.lastPrompt, othersJoined: this.othersJoined, local: false, made: false, caveat: this.rowAfterCaveat } : undefined;
     // The turn's first prompt row, when the turn typed a slash command and this is that command's row:
     // its own (Claude Code writes the command, not the text typed).
     // Claude Code may write it under another name (a plugin's skill): the turn's first command row, written
@@ -2721,6 +2763,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (!row || row.isSidechain === true) return;
     const c = row.message?.content;
     const blocks = (Array.isArray(c) ? c : []) as { type?: unknown; text?: unknown; id?: unknown; tool_use_id?: unknown }[];
+    // Whether this row came right after the CLI's `<local-command-caveat>` meta row (turn-origin.mjs).
+    this.rowAfterCaveat = this.caveatLast;
+    this.caveatLast = row.type === 'user' && row.isMeta === true && /^\s*<local-command-caveat>/.test(typeof c === 'string' ? c : blocks.map((b) => String(b?.text ?? '')).join('\n'));
     for (const b of blocks) {
       if (row.type === 'assistant' && b?.type === 'tool_use') this.startOwed.add(String(b.id));
       else if (row.type === 'user' && b?.type === 'tool_result') this.startOwed.delete(String(b.tool_use_id));
@@ -2731,7 +2776,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     // end of it (`none`). Here it stays `command`, marked as run by the CLI (startCmd.local), so a meta
     // prompt after the output (a command that also queries the model) opens the turn with the command,
     // and a row that starts a turn begins one after it (closedBefore).
-    if (before === 'command' && LOCAL_ROW_RE.test(text) && !/^\s*<local-command-caveat>/.test(text)) { this.startState = 'command'; this.startCmd = { ...cmdBefore, local: true }; }
+    // A meta row that opens with an output tag is the CLI's output only after a command the caveat came
+    // before: a command's own prompt for the model may open with that tag too.
+    if (before === 'command' && LOCAL_ROW_RE.test(text) && !/^\s*<local-command-caveat>/.test(text) && (row.isMeta !== true || cmdBefore.caveat === true)) { this.startState = 'command'; this.startCmd = { ...cmdBefore, local: true }; }
     const kind = row.origin?.kind;
     const starter = row.isMeta !== true && (kind === 'human' || kind === 'task-notification'
       || (row.origin === undefined && row.rowSource === 'recorded' && /^\s*Another Claude session sent a message:\s*<teammate-message\b/.test(text)));
@@ -2747,9 +2794,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     const closedBefore = before === 'none' || before === 'said' || before === 'error' || ranItself;
     // Taken as run by the CLI only by the time gap: a prompt it made that comes after all (a meta row before
     // the model's next row) marks the turn (notePrompt).
-    if (ranItself && !cmdBefore.local) this.gapCmd = true;
+    if (ranItself) this.gapCmd = true;
     // The command's row: when it was written, for the gap above.
-    if (this.startState === 'command' && before !== 'command' && COMMAND_ROW_RE.test(text)) this.startCmd = { local: false, ...(Number.isNaN(rowAt) ? {} : { at: rowAt }) };
+    if (this.startState === 'command' && before !== 'command' && COMMAND_ROW_RE.test(text)) this.startCmd = { local: false, caveat: this.rowAfterCaveat, ...(Number.isNaN(rowAt) ? {} : { at: rowAt }) };
     if (row.isMeta !== true && !blocks.some((b) => b?.type === 'tool_result') && (starter || row.origin === undefined)) this.rowStart = cut ? 'cut' : closedBefore ? 'closed' : undefined;
     if (!cut) {
       if (!closedBefore) return;

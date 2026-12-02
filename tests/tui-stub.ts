@@ -59,8 +59,9 @@ export const ROW = {
     type: 'user', timestamp: new Date(at).toISOString(), origin: { kind: 'task-notification' },
     message: { role: 'user', content: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>Background command completed</summary>\n</task-notification>` },
   }),
-  text: (text: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } }),
-  call: (id: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'sleep 600' } }] } }),
+  /** The model's text and tool call, stamped when written, as Claude Code stamps every row. */
+  text: (text: string, at = Date.now()) => ({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text }] } }),
+  call: (id: string, at = Date.now()) => ({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'sleep 600' } }] } }),
   /** A named teammate spawned (the Agent tool with `name`): its call, and the result as claude 2.1.332
    *  writes it (measured live, tests/live-tui-teammate.mts; the prompt and paths left out). */
   teammate: (id: string, name: string) => [

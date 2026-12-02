@@ -192,6 +192,11 @@ export function turnStarters(raw) {
   /** The starters of a command taken as run by the CLI only by the time gap (no output row): a prompt it
    *  made that comes after all (a meta row before the model's next row) puts it back (fail closed). */
   let gapCmd;
+  /** The last row of the session's was the CLI's `<local-command-caveat>` meta row (caveatLast); the row
+   *  read now came right after one (rowAfterCaveat); the command of state `command` did (cmdCaveat). A
+   *  meta row that opens with an output tag is the CLI's output only after such a command: a command's
+   *  own prompt for the model may open with that tag too. */
+  let caveatLast = false, rowAfterCaveat = false, cmdCaveat = false;
   /** One row that may start a turn, pushed where the turn stands. */
   const push = (starter, command = false) => {
     // `command`, a slash command's row with no prompt made of it for the model yet, counts as closed only
@@ -200,11 +205,14 @@ export function turnStarters(raw) {
     // still come right after its row: until then the command opened the turn (fail closed).
     const ranItself = state === 'command' && (cmdLocal || (starter.at !== undefined && cmdAt !== undefined && starter.at - cmdAt >= CMD_GAP_MS));
     const closed = state === 'none' || state === 'said' || state === 'error' || ranItself;
-    gapCmd = ranItself && !cmdLocal ? starters : undefined;
+    // Every command closed this way is put back by a prompt it makes after all (a meta row before the
+    // model's next row): its output row and the gap alike only suggest that the CLI ran it by itself.
+    gapCmd = ranItself ? starters : undefined;
     if (closed) starters = [];
     starters.push(starter);
     pendingCmd = command && !closed ? starter : undefined;
-    if (command && closed) { cmdLocal = false; cmdAt = starter.at; }
+    if (pendingCmd) pendingCmd.caveat = rowAfterCaveat;
+    if (command && closed) { cmdLocal = false; cmdAt = starter.at; cmdCaveat = rowAfterCaveat; }
     // A command typed while a turn runs does not close it.
     state = command && closed ? 'command' : command ? state : 'open';
   };
@@ -214,6 +222,8 @@ export function turnStarters(raw) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
+    rowAfterCaveat = caveatLast;
+    if (row.type === 'user' || row.type === 'assistant') caveatLast = false;
     if (row.type === 'system') {
       // The turn is over. What comes next starts a new one; with no row that starts one, nothing
       // here says what did (the rows of the turn that ended must not speak for it).
@@ -286,8 +296,11 @@ export function turnStarters(raw) {
     if (row.isMeta === true && !queued && !(said && said !== HUMAN)) {
       // The CLI's own output of a command it ran by itself, written as a meta row (over Remote Control):
       // that was no turn, as with the plain output row below. The caveat before it says nothing.
-      if (LOCAL_ROW.test(text) && !/^\s*<local-command-caveat>/.test(text)) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
-      if (!LOCAL_ROW.test(text)) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; if (gapCmd) { starters = [...gapCmd, ...starters]; gapCmd = undefined; } noteSince = true; }
+      const caveat = /^\s*<local-command-caveat>/.test(text);
+      if (caveat) { caveatLast = true; continue; }
+      const output = LOCAL_ROW.test(text) && (state === 'command' ? cmdCaveat : pendingCmd?.caveat === true);
+      if (output) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
+      if (!LOCAL_ROW.test(text) || !output) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; if (gapCmd) { starters = [...gapCmd, ...starters]; gapCmd = undefined; } noteSince = true; }
       continue;
     }
     const results = blocks.filter((b) => b?.type === 'tool_result');
@@ -324,7 +337,7 @@ export function turnStarters(raw) {
   }
   // A command typed into the turn that the CLI ran by itself (its output row, no prompt made of it) gave
   // the model nothing: it neither started nor joined the turn.
-  return starters.filter((s) => !(s.local && !s.made)).map(({ local: _l, made: _m, ...s }) => s);
+  return starters.filter((s) => !(s.local && !s.made)).map(({ local: _l, made: _m, caveat: _c, ...s }) => s);
 }
 
 /**

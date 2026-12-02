@@ -37,8 +37,6 @@ async function across(gap: (p: P) => void) {
   assert.deepEqual(await (two.o as any).restoreTurns(), []);
   return { one, two, p: two.pane() as P };
 }
-/** The chat's answer reached it, or the chat was told it may not have (H2). */
-const toldOrDelivered = (sent: string[], answer: string) => sent.includes(answer) || sent.includes(RESTART_LOST_LINE);
 
 describe('the incident across a restart', { concurrency: true, timeout: 180_000 }, () => {
   for (const shape of ['plain', 'meta', 'none'] as Shape[]) {
@@ -46,8 +44,8 @@ describe('the incident across a restart', { concurrency: true, timeout: 180_000 
       const { two, p } = await across((p1) => { p1.rows(ROW.result('t1'), ROW.text('Chat answer.'), ...restartRows(shape)); p1.show('idle'); });
       t.after(() => two.o.shutdown());
       await until(() => ended(p), 30_000); await wait(800);
-      assert.ok(!two.sent.includes(NO_ANSWER_LINE), two.sent.join('\n'));
-      assert.ok(toldOrDelivered(two.sent, 'Chat answer.'), two.sent.join('\n'));
+      // The rows of the gap are read when the turn is adopted, not shown again: its answer may be lost.
+      assert.deepEqual(two.sent, [RESTART_LOST_LINE]);
       const before = two.sent.length;
       p.logs.length = 0;
       two.onEnter((n: number, pane: P) => { if (n === 1) { pane.rows(pane.prompt(), ROW.text('Here.')); pane.show('idle'); pane.stop('Here.'); } });
@@ -60,8 +58,7 @@ describe('the incident across a restart', { concurrency: true, timeout: 180_000 
     const { two, p } = await across((p1) => { p1.rows(ROW.result('t1'), ROW.text('Chat answer.')); p1.show('idle'); });
     t.after(() => two.o.shutdown());
     await until(() => ended(p), 30_000); await wait(800);
-    assert.ok(!two.sent.includes(NO_ANSWER_LINE), two.sent.join('\n'));
-    assert.ok(toldOrDelivered(two.sent, 'Chat answer.'), two.sent.join('\n'));
+    assert.deepEqual(two.sent, [RESTART_LOST_LINE]);
   });
   test('the gap answer\'s marker was written, then /restart: the answer is delivered', { timeout: 45_000 }, async (t) => {
     const { two, p } = await across((p1) => { p1.rows(ROW.result('t1'), ROW.text('Chat answer.')); p1.stop('Chat answer.'); p1.rows(...restartRows('meta')); p1.show('idle'); });
@@ -69,12 +66,53 @@ describe('the incident across a restart', { concurrency: true, timeout: 180_000 
     await until(() => ended(p), 30_000); await wait(800);
     assert.deepEqual(two.sent, ['Chat answer.']);
   });
-  test('an adopted turn that ends with no text at all: nothing is posted', { timeout: 45_000 }, async (t) => {
+  test('an adopted turn proven the chat\'s that ends with no text at all, nothing sent before: the no-answer line (L3)', { timeout: 45_000 }, async (t) => {
     const { two, p } = await across(() => {});
     t.after(() => two.o.shutdown());
     await wait(500);
     p.rows(ROW.result('t1')); p.show('idle'); p.stop('');
     await until(() => ended(p), 30_000); await wait(800);
-    assert.deepEqual(two.sent, []);
+    assert.deepEqual(two.sent, [NO_ANSWER_LINE]);
+  });
+
+  test('P3: the answer written and read before the cut but never sent: the chat is told it may be lost', { timeout: 60_000 }, async (t) => {
+    const one = await stubChat();
+    one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
+    const first = one.say('one');
+    await until(() => one.pane()?.enters === 1); await wait(300);
+    one.pane().rows(ROW.result('t1'), ROW.text('Chat answer.'));
+    await wait(1500);
+    assert.deepEqual(one.sent, []);
+    (one.o as any).cutTurns(); await one.o.shutdown(); await Promise.race([first, wait(2000)]);
+    one.pane().show('idle');
+    const two = await stubChat({}, {}, {}, { cwd: one.cwd, stateDir: one.stateDir });
+    t.after(() => two.o.shutdown());
+    await (two.o as any).restoreTurns();
+    const p = two.pane();
+    await until(() => ended(p), 45_000); await wait(800);
+    assert.deepEqual(two.sent, [RESTART_LOST_LINE]);
+  });
+
+  test('P4: two restarts, a progress line delivered by the second daemon, the turn ends empty in the third: nothing more is posted', { timeout: 90_000 }, async (t) => {
+    const one = await stubChat();
+    one.onEnter((n: number, p: P) => { if (n === 1) { p.rows(p.prompt(), ROW.call('t1')); p.show('busy'); } });
+    const first = one.say('one');
+    await until(() => one.pane()?.enters === 1); await wait(300);
+    (one.o as any).cutTurns([], false); await one.o.shutdown(); await Promise.race([first, wait(2000)]);
+    const two = await stubChat({}, {}, {}, { cwd: one.cwd, stateDir: one.stateDir });
+    await (two.o as any).restoreTurns();
+    await wait(1500);
+    two.pane().rows(ROW.result('t1'), ROW.text('Progress A, delivered by daemon two.'), ROW.call('t2'));
+    await until(() => two.sent.length > 0, 20_000);
+    assert.deepEqual(two.sent, ['Progress A, delivered by daemon two.']);
+    (two.o as any).cutTurns([], false); await two.o.shutdown(); await wait(1000);
+    const three = await stubChat({}, {}, {}, { cwd: one.cwd, stateDir: one.stateDir });
+    t.after(() => three.o.shutdown());
+    await (three.o as any).restoreTurns();
+    const p = three.pane();
+    await wait(1000);
+    p.rows(ROW.result('t2')); p.show('idle'); p.stop('');
+    await until(() => ended(p), 60_000); await wait(800);
+    assert.deepEqual(three.sent, []);
   });
 });

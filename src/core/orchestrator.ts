@@ -409,6 +409,8 @@ export class Orchestrator {
   /** Chats whose running turn had a permission request denied (from the chat, the app, the pane, or by
    *  the timeout): a turn that then ends with nothing to say is told so, not left silent. */
   private denied = new Set<string>();
+  /** Messages told their turn joined other work (JOINED_OTHER_LINE): once per message. */
+  private joinedTold = new WeakSet<object>();
   /** The message each chat's last turn answered: where a late answer of that turn goes (unasked). */
   private lastTurn = new Map<string, Inbound>();
   /** When each chat got an answer to a turn its agent started by itself, in the last hour, and when it
@@ -1952,7 +1954,8 @@ export class Orchestrator {
       // never the no-answer line. One adopted whose model wrote after the cut: its answer may be lost.
       // A live one the chat's message joined: the chat is told to send it again.
       else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
-      else if (!result.text && result.reason === HELD_JOINED_REASON) await status(JOINED_OTHER_LINE);
+      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.joinedTold.has(i)) { this.joinedTold.add(i); await status(JOINED_OTHER_LINE); }
+      else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
       else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
       else if (!result.text && !bare && !progress.lastSent && !o.midturnFollow) {
         // Counted in the log: the line means a turn ended with nothing for the chat, which is either an
@@ -3429,7 +3432,10 @@ export class Orchestrator {
       const recoveries = !counted ? prev?.n ?? 0 : prev && now - prev.at < RECOVERY_WINDOW_MS ? prev.n + 1 : 1, cutAt = counted ? now : prev?.at ?? now;
       // The chat's own background work: a task's end that joins the adopted turn is still the chat's (ADR 0018).
       const work = b.ownWork?.();
+      // What the turn gave the chat so far (an adopted one: with what the daemons before gave it).
+      const given = b.handoff?.();
       adopt.push({ key, session: row.id, since: b.turnSentAt, inbound, waiting, recoveries, cutAt,
+        ...(given?.deliveredAt !== undefined ? { deliveredAt: given.deliveredAt } : {}), ...(given?.sent ? { sent: true } : {}),
         ...(joined?.length ? { joined } : {}), ...(absorbed?.length ? { absorbed } : {}), ...(typedKey ? { typedKey } : {}), ...(typedKeys?.length ? { typedKeys } : {}), ...(typedForm ? { typedForm } : {}),
         ...(work && (work.ids.length || work.teammates.length) ? { work } : {}) });
       // The turn's end is quiet here: the chat moved to the next daemon, as after a handoff.
@@ -3584,7 +3590,7 @@ export class Orchestrator {
       if (t.joined?.length) this.intoTurnTaken.set(t.key, t.joined);
       this.recovered.set(t.inbound, { n: t.recoveries ?? 1, at: t.cutAt ?? Date.now() });
       // Read as a turn adopted after a restart: only what is proven the chat's goes to it.
-      const follow = b.follow({ adopted: true, ...(typeof t.cutAt === 'number' ? { cutAt: t.cutAt } : {}) });
+      const follow = b.follow({ adopted: true, ...(t.deliveredAt !== undefined ? { deliveredAt: t.deliveredAt } : {}), sent: t.sent === true });
       this.log(`restart: turn adopted key=${t.key} session=${t.session.slice(0, 8)}${t.waiting?.length ? ` with ${t.waiting.length} waiting` : ''}`);
       const up = new Promise<void>((r) => whenUp(t.key, r));
       void this.queue.enqueue(t.key, async () => {

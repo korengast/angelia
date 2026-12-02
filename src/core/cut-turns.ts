@@ -57,7 +57,7 @@ export interface AdoptWaiting { inbound: Inbound; bare: boolean }
  *  the adopted turn is still proven the chat's (ADR 0018). `recoveries`: the stops this turn was carried through close together (RECOVERY_WINDOW_MS), this
  *  one included (MAX_RECOVERIES); `cutAt`: when this stop cut it. `waitingOnly`: no turn to adopt, only
  *  the messages that waited behind one that is not followed (the recovery cap): they run. */
-export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; waitingOnly?: boolean; work?: { ids: string[]; teammates: { name: string; id: string; team?: string }[] } }
+export interface AdoptTurn { key: string; session: string; since: number; inbound: Inbound; waiting?: AdoptWaiting[]; joined?: { i: Inbound; turn: string }[]; absorbed?: unknown[]; typedKey?: string; typedKeys?: string[]; typedForm?: string; recoveries?: number; cutAt?: number; deliveredAt?: number; sent?: boolean; waitingOnly?: boolean; work?: { ids: string[]; teammates: { name: string; id: string; team?: string }[] } }
 
 /** The restarts one turn is taken back after. A turn cut by one more is ended, and its chat told
  *  (RECOVERY_CAP_LINE): a turn that restarts the daemon again and again may be the cause. */
@@ -146,6 +146,9 @@ export function takeAdoptTurns(stateDir: string, now = Date.now()): AdoptTurn[] 
       typedForm: typeof t.typedForm === 'string' && t.typedForm.length <= FORM_MAX ? t.typedForm : undefined,
       recoveries: Number.isInteger(t.recoveries) && t.recoveries! >= 0 ? Math.min(t.recoveries!, 1000) : undefined,
       cutAt: typeof t.cutAt === 'number' && Number.isFinite(t.cutAt) ? t.cutAt : undefined,
+      // When the reader last gave the chat words of the turn, and whether it gave any (TuiBrain.handoff).
+      deliveredAt: typeof t.deliveredAt === 'number' && Number.isFinite(t.deliveredAt) ? t.deliveredAt : undefined,
+      sent: t.sent === true ? true : undefined,
       waitingOnly: t.waitingOnly === true ? true : undefined,
       // The brain checks each entry again (restoreOwnWork); here only the shape and the count.
       work: workOf(t.work),
