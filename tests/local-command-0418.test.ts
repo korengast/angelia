@@ -84,6 +84,23 @@ describe('the Stop hook: a local command proves nothing', () => {
     'the same, the chat\'s message queued before the model\'s row': [ROW.text('E'), ROW.over(), ROW.prompt(cmd('evil')), meta(FAKE), ROW.queuedPrompt('?'), ROW.text('x')],
   };
   for (const [name, rows] of Object.entries(late)) test(`M1/L1: held: ${name}`, () => { assert.deepEqual(keysOf(rows), ['other', 'CHAT']); });
+  // Recheck 2 (rv8): a local command with output, then the chat's own skill command: the first meta row
+  // after the chat's command row is that command's prompt, not the old command's.
+  const TDD = '<command-message>tdd</command-message>\n<command-name>/tdd</command-name>\n<command-args>the parser</command-args>';
+  const TDD_KEY = promptKey(TDD);
+  const tddKeys = (rows: object[]) => turnJoins(jsonl(rows)).prompt_keys.map((k: string) => (k === TDD_KEY ? 'TDD' : 'other'));
+  test('H1 (rv8): the owner\'s /status (plain output), then the chat\'s /tdd and its prompt: the chat\'s turn alone', () => {
+    assert.deepEqual(tddKeys([ROW.text('E'), ROW.over(), caveat(), ROW.prompt(cmd('status')), out(false, '<local-command-stdout>ok</local-command-stdout>'), ROW.prompt(TDD), meta('Do TDD on the parser.'), ROW.text('TDD done.')]), ['TDD']);
+  });
+  test('H1 (rv8): the same with meta output', () => {
+    assert.deepEqual(tddKeys([ROW.text('E'), ROW.over(), caveat(), ROW.prompt(cmd('status')), out(true, '<local-command-stdout>ok</local-command-stdout>'), ROW.prompt(TDD), meta('Do TDD on the parser.'), ROW.text('TDD done.')]), ['TDD']);
+  });
+  test('H1 (rv8): a second meta row before the model\'s first row still puts the old command back', () => {
+    assert.deepEqual(tddKeys([ROW.text('E'), ROW.over(), caveat(), ROW.prompt(cmd('foo')), out(false, '<local-command-stdout>ok</local-command-stdout>'), ROW.prompt(TDD), meta('Do TDD on the parser.'), meta('And the owner\'s late prompt.'), ROW.text('x')]), ['other', 'TDD']);
+  });
+  test('F (rv8): a command with no output row 1 s before the chat\'s prompt (under the gap): fails closed', () => {
+    assert.deepEqual(keysOf([ROW.text('E'), ROW.over(), ROW.prompt(cmd('restart'), Date.now() - 1000), ROW.prompt('?'), ROW.text('x')]), ['other', 'CHAT']);
+  });
   test('L1: the owner\'s command into the chat\'s running turn, its own prompt opening with an output tag: held', () => {
     assert.deepEqual(keysOf([ROW.text('E'), ROW.over(), ROW.prompt('?'), ROW.call('a'), ROW.prompt(cmd('evil')), meta(FAKE), ROW.result('a'), ROW.text('x')]), ['CHAT', 'other']);
   });
@@ -154,6 +171,40 @@ describe('a local command typed over Remote Control before the chat\'s message',
     const { c } = await chatAfter([], (pane) => { pane.rows(ROW.over(), ROW.prompt(cmd('review'), Date.now() - 5000), pane.prompt(), meta('Review everything of the owner.'), ROW.text('Owner review: SECRET.')); pane.show('idle'); pane.stop('Owner review: SECRET.'); });
     t.after(() => c.o.shutdown());
     assert.ok(!c.sent.some((x) => x.includes('SECRET')), c.sent.join('\n'));
+  });
+
+  const TDD_LIVE = '<command-message>tdd</command-message>\n<command-name>/tdd</command-name>\n<command-args>the parser</command-args>';
+  test('H1 (rv8): the owner\'s /status, then the chat\'s /tdd: "TDD done." is delivered', { timeout: 30_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((n: number, pane: P) => {
+      if (n === 1) { pane.rows(pane.prompt(), ROW.text('Hi.')); pane.show('idle'); pane.stop('Hi.'); }
+      if (n === 2) { pane.rows(ROW.prompt(TDD_LIVE), meta('Do TDD on the parser.'), ROW.text('TDD done.')); pane.show('idle'); pane.stop('TDD done.'); }
+    });
+    await c.say('hi');
+    c.pane().rows(ROW.over(), caveat(), ROW.prompt(cmd('status'), Date.now() - 60000), out(false, '<local-command-stdout>ok</local-command-stdout>'));
+    await wait(300);
+    await c.say('/tdd the parser'); await wait(500);
+    assert.deepEqual(c.sent.slice(1), ['TDD done.']);
+  });
+  test('H1 (rv8): the chat\'s own /cost, then the chat\'s /tdd: "TDD done." is delivered', { timeout: 30_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((n: number, pane: P) => {
+      if (n === 1) { pane.rows(ROW.over(), caveat(), ROW.prompt(cmd('cost')), out(false, '<local-command-stdout>Total cost: 1</local-command-stdout>')); pane.show('idle'); }
+      if (n === 2) { pane.rows(ROW.prompt(TDD_LIVE), meta('Do TDD on the parser.'), ROW.text('TDD done.')); pane.show('idle'); pane.stop('TDD done.'); }
+    });
+    await c.say('/cost'); await wait(500);
+    const n0 = c.sent.length;
+    await c.say('/tdd the parser'); await wait(500);
+    assert.deepEqual(c.sent.slice(n0), ['TDD done.']);
+  });
+
+  test('L-e: the joined line is told once per message, through a restart too', { timeout: 30_000 }, async (t) => {
+    const one = await stubChat();
+    (one.o as any).tellJoined('m1');
+    await one.o.shutdown();
+    const two = await stubChat({}, {}, {}, { cwd: one.cwd, stateDir: one.stateDir }); t.after(() => two.o.shutdown());
+    assert.ok((two.o as any).joinedTold.has('m1'));
+    assert.ok(!(two.o as any).joinedTold.has('m2'));
   });
 
   test('M1: a live turn held for a real foreign prompt gets the joined line once, never the no-answer line', { timeout: 30_000 }, async (t) => {

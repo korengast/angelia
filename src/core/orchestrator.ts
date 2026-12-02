@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, basename } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
@@ -287,6 +287,15 @@ function withOverrides(p: Profile, row: SessionRow): Profile {
   return { ...p, ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort as Profile['effort'] } : {}) };
 }
 
+/** The file and size of the messages told their turn joined other work (Orchestrator.joinedTold). */
+const JOINED_TOLD_FILE = 'joined-told.json';
+const JOINED_TOLD_MAX = 500;
+/** One message, the same through a restart (no platform id is kept for every message): a hash of its chat,
+ *  sender, time and text. */
+function joinedId(i: Inbound): string {
+  return createHash('sha256').update(JSON.stringify([i.platform, i.chat, i.thread ?? '', i.sender, i.at ?? 0, i.text])).digest('hex').slice(0, 32);
+}
+
 export class Orchestrator {
   readonly map: SessionMap;
   /** The lines posted into each chat past its agent (session/notes.ts). */
@@ -409,8 +418,22 @@ export class Orchestrator {
   /** Chats whose running turn had a permission request denied (from the chat, the app, the pane, or by
    *  the timeout): a turn that then ends with nothing to say is told so, not left silent. */
   private denied = new Set<string>();
-  /** Messages told their turn joined other work (JOINED_OTHER_LINE): once per message. */
-  private joinedTold = new WeakSet<object>();
+  /** Messages told their turn joined other work (JOINED_OTHER_LINE), by joinedId: once per message, kept in
+   *  the state folder (joined-told.json) so a restart never tells one again. The last JOINED_TOLD_MAX. */
+  private joinedToldSet?: Set<string>;
+  private get joinedTold(): Set<string> {
+    if (!this.joinedToldSet) {
+      const data = readKept(join(this.stateDir, KEPT_DIR, JOINED_TOLD_FILE), 256 * 1024, (x) => Array.isArray((x as { ids?: unknown } | null)?.ids), (l) => this.log(l)) as { ids: unknown[] } | undefined;
+      this.joinedToldSet = new Set((data?.ids ?? []).filter((x): x is string => typeof x === 'string'));
+    }
+    return this.joinedToldSet;
+  }
+  private tellJoined(id: string): void {
+    const told = this.joinedTold;
+    told.add(id);
+    while (told.size > JOINED_TOLD_MAX) told.delete(told.values().next().value!);
+    try { writeKept(join(this.stateDir, KEPT_DIR, JOINED_TOLD_FILE), { ids: [...told] }); } catch (e) { this.log(`joined-told.json not written: ${(e as Error).message}`); }
+  }
   /** The message each chat's last turn answered: where a late answer of that turn goes (unasked). */
   private lastTurn = new Map<string, Inbound>();
   /** When each chat got an answer to a turn its agent started by itself, in the last hour, and when it
@@ -1945,18 +1968,19 @@ export class Orchestrator {
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
       } else if (result.text && fresh) await this.replyFromAgent(i, [...tail, result.text].join('\n\n'), profile);
       else if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
+      // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, so
+      // never the no-answer line, nor a bare command's "done" line. One adopted whose model wrote after the
+      // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,
+      // once per message (joinedTold, carried through a restart).
+      else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
+      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.joinedTold.has(joinedId(i))) { this.tellJoined(joinedId(i)); await status(JOINED_OTHER_LINE); }
+      else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
+      else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
       else if (!result.text && !progress.lastSent && bare) await status(`${i.text.trim().split(/\s/)[0]} done.`);
       // Nothing new for the chat at all. After a denial the chat is told whatever was said before it; with
       // no denial, only when nothing at all reached the chat this turn (a progress line is an answer of
       // sorts).
       else if (!result.text && !bare && this.denied.has(key)) await status(DENIED_LINE);
-      // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, so
-      // never the no-answer line. One adopted whose model wrote after the cut: its answer may be lost.
-      // A live one the chat's message joined: the chat is told to send it again.
-      else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
-      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.joinedTold.has(i)) { this.joinedTold.add(i); await status(JOINED_OTHER_LINE); }
-      else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
-      else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
       else if (!result.text && !bare && !progress.lastSent && !o.midturnFollow) {
         // Counted in the log: the line means a turn ended with nothing for the chat, which is either an
         // agent that said nothing or a turn whose end was read wrong (tmux mode logs how it ended).

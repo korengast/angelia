@@ -191,7 +191,7 @@ export function turnStarters(raw) {
   let cmdLocal = false, cmdAt;
   /** The starters of a command taken as run by the CLI only by the time gap (no output row): a prompt it
    *  made that comes after all (a meta row before the model's next row) puts it back (fail closed). */
-  let gapCmd;
+  let gapCmd, gapOwn = false;
   /** The last row of the session's was the CLI's `<local-command-caveat>` meta row (caveatLast); the row
    *  read now came right after one (rowAfterCaveat); the command of state `command` did (cmdCaveat). A
    *  meta row that opens with an output tag is the CLI's output only after such a command: a command's
@@ -208,6 +208,10 @@ export function turnStarters(raw) {
     // Every command closed this way is put back by a prompt it makes after all (a meta row before the
     // model's next row): its output row and the gap alike only suggest that the CLI ran it by itself.
     gapCmd = ranItself ? starters : undefined;
+    // The row that closed it is itself a command (the chat's /tdd after the owner's /status): the first
+    // meta row after it is that command's own prompt, not the old one's. The put-back stays armed: a second
+    // meta row before the model's first row still puts the old command back.
+    gapOwn = ranItself && command;
     if (closed) starters = [];
     starters.push(starter);
     pendingCmd = command && !closed ? starter : undefined;
@@ -278,7 +282,7 @@ export function turnStarters(raw) {
       if (id) lastMessage = id;
       noteSince = false;
       pendingCmd = undefined;
-      gapCmd = undefined;
+      gapCmd = undefined; gapOwn = false;
       for (const b of Array.isArray(content) ? content : []) {
         if (b?.type === 'text') { if (String(b.text ?? '').trim()) state = 'said'; }
         else if (b?.type === 'tool_use' || b?.type === 'thinking' || b?.type === 'redacted_thinking') state = 'open';
@@ -300,7 +304,7 @@ export function turnStarters(raw) {
       if (caveat) { caveatLast = true; continue; }
       const output = LOCAL_ROW.test(text) && (state === 'command' ? cmdCaveat : pendingCmd?.caveat === true);
       if (output) { if (state === 'command') cmdLocal = true; else if (pendingCmd) pendingCmd.local = true; continue; }
-      if (!LOCAL_ROW.test(text) || !output) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; if (gapCmd) { starters = [...gapCmd, ...starters]; gapCmd = undefined; } noteSince = true; }
+      if (!LOCAL_ROW.test(text) || !output) { if (state === 'command') state = 'open'; if (pendingCmd) pendingCmd.made = true; if (gapCmd) { if (gapOwn) gapOwn = false; else { starters = [...gapCmd, ...starters]; gapCmd = undefined; } } noteSince = true; }
       continue;
     }
     const results = blocks.filter((b) => b?.type === 'tool_result');

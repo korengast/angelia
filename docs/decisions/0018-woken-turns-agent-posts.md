@@ -138,13 +138,17 @@ the CLI's `<local-command-caveat>` row came just before the command's row: a com
 the model may open with the same tag. Then the chat's next prompt opens its own turn, in the Stop hook
 and in the reader alike. A command that also queries the model (its output, then a meta prompt) opens
 the turn as before, and that turn is not the chat's. A prompt the command makes after the chat's
-prompt (before the model's next row) puts the command back into the turn (fail closed).
+prompt (before the model's next row) puts the command back into the turn (fail closed). When the row
+after the closed command is itself a command (the chat's `/tdd` after the owner's `/status` or its own
+`/cost`), the first meta row after it is that command's own prompt; a second one before the model's
+first row still puts the old command back. A command with no output row less than 3 s before the
+chat's prompt is not taken as run by the CLI: that turn is held (fail closed).
 
 The "ended its turn without an answer" line is for a chat turn proven the chat's that ended with no
 text and gave the chat nothing. A turn that ends held or adopted posts other lines or none:
 - held, a live turn the daemon typed the chat's message into: "Your message joined other work of the
-  agent, so its answer is not shown here. Send it again." (`held-joined`), once per message, never
-  for a follow;
+  agent, so its answer is not shown here. Send it again." (`held-joined`), once per message (kept in
+  the state folder, so a restart never repeats it), never for a follow;
 - adopted after a restart, ending empty, whose model wrote text that no daemon gave the chat (after
   the last words a reader gave it, `deliveredAt`, carried through each restart): "An answer from
   before the restart may not have reached you. If it did not, send your message again." (`held-lost`);

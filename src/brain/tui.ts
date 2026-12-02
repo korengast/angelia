@@ -741,9 +741,13 @@ export class TuiBrain extends EventEmitter implements Brain {
   private gapText = false;
   /** This turn's words given to the chat: when last (ms), and whether any (handoff). */
   private deliveredAt?: number;
+  /** The newest timestamp of a session row read (noteStart). */
+  private lastRowTime?: number;
   private sentAny = false;
   /** A command was taken as run by the CLI by the time gap alone (noteStart); cleared by the model's next row. */
   private gapCmd = false;
+  /** The row that closed that command was itself a command: its first meta row is its own prompt. */
+  private gapOwn = false;
   /** While startState is `command`: the CLI's output row of the command came (`local`), and when the
    *  command's row was written (noteStart). */
   private startCmd: { local: boolean; at?: number; caveat?: boolean } = { local: false };
@@ -1942,7 +1946,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     // An adopted turn: what the last daemons gave the chat of it (handoff), and whether its model wrote
     // text after the last words they gave (none given: any text of the turn), read here, where the rows are
     // skipped. Ended empty, such a turn tells the chat its answer may be lost (HELD_LOST_REASON).
-    if (o.adopted) { this.deliveredAt = o.deliveredAt; this.sentAny = o.sent === true; }
+    // A follow that is not adopted (/resume) is a turn of its own here: nothing given yet.
+    if (o.adopted) { this.deliveredAt = o.deliveredAt; this.sentAny = o.sent === true; } else { this.deliveredAt = undefined; this.sentAny = false; }
     this.gapText = o.adopted === true && textAfterCut(readSlice(this.transcript, readFrom), o.deliveredAt);
     this.applyRestoredWork();
     this.ownRowSeen = !this.proofWhy();
@@ -2005,7 +2010,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (background) { yield* inner; return; }
     // What reaches the chat, for the next daemon (handoff): when the reader last gave it words, and that it did.
     for await (const ev of inner) {
-      if ((ev.kind === 'progress' || (ev.kind === 'result' && !ev.isError)) && ev.text?.trim()) { this.deliveredAt = Date.now(); this.sentAny = true; }
+      // The time of the last row read when it was given (rows carry Claude Code's own timestamps); now when none had one.
+      if ((ev.kind === 'progress' || (ev.kind === 'result' && !ev.isError)) && ev.text?.trim()) { this.deliveredAt = this.lastRowTime ?? Date.now(); this.sentAny = true; }
       yield ev;
     }
   }
@@ -2218,7 +2224,10 @@ export class TuiBrain extends EventEmitter implements Brain {
               : o?.openedBy !== 'prompt' ? 'its Stop marker says no typed prompt opened the turn'
               : o?.joins === undefined ? 'its Stop marker does not say what joined the turn (an older hook)'
                 : o.joins > 0 && !this.joinedOurs(o, true) ? 'its Stop marker says a row nobody typed joined the turn (another session, a task not known here, a schedule)' : '';
-          if (why) { pending = null; hold(why); }
+          // The log says what was done with the turn: held by the marker's own reason, even after an earlier
+          // hold of some words; or delivered, though some words were held before.
+          if (why) { pending = null; if (heldSaid) this.emit('log', `${adopted ? ADOPT_HELD_LINE : HELD_LINE} ${why} (its Stop marker) pane=${this.name}`); else hold(why); }
+          else if (heldSaid) this.emit('log', `tmux: the Stop marker proves the turn the chat's: its answer is delivered, the words held before stay held pane=${this.name}`);
           return !why;
         } : undefined);
         if (done === HELD) {
@@ -2630,7 +2639,11 @@ export class TuiBrain extends EventEmitter implements Brain {
     const queued = QUEUED_TAG.test(text);
     // A meta row: the prompt a command made, or the CLI's own output of it (meta over Remote Control).
     const caveatRow = /^\s*<local-command-caveat>/.test(text);
-    if (row.isMeta === true && !queued && !(said && said !== 'human') && this.gapCmd && !caveatRow) { this.gapCmd = false; this.othersJoined = true; return; }
+    // As the state stood before this row (noteStart ran on it first, and may only arm or clear these).
+    if (row.isMeta === true && !queued && !(said && said !== 'human') && this.gapCmd && !caveatRow) {
+      if (this.gapOwn) this.gapOwn = false;
+      else { this.gapCmd = false; this.othersJoined = true; return; }
+    }
     if (row.isMeta === true && !queued && !(said && said !== 'human')) {
       // A meta output row is the CLI's only after a command the caveat came before (as in noteStart).
       if (this.pendingCmd && !caveatRow) { if (LOCAL_ROW_RE.test(text) && this.pendingCmd.caveat) this.pendingCmd.local = true; else this.pendingCmd.made = true; }
@@ -2755,7 +2768,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     }
     if (!line.includes('"user"') && !line.includes('"assistant"')) return;
     const cmdBefore = this.startCmd;
-    if (line.includes('"assistant"') && /"type":\s*"assistant"/.test(line)) this.gapCmd = false;
+    if (line.includes('"assistant"') && /"type":\s*"assistant"/.test(line)) { this.gapCmd = false; this.gapOwn = false; }
     this.startState = turnRows(line, before);
     if (this.startState !== 'command') this.startCmd = { local: false };
     let row: { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; rowSource?: unknown; origin?: { kind?: unknown }; message?: { content?: unknown } } | null;
@@ -2763,6 +2776,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (!row || row.isSidechain === true) return;
     const c = row.message?.content;
     const blocks = (Array.isArray(c) ? c : []) as { type?: unknown; text?: unknown; id?: unknown; tool_use_id?: unknown }[];
+    const stamp = Date.parse(String(row.timestamp ?? ''));
+    if (!Number.isNaN(stamp) && (this.lastRowTime === undefined || stamp > this.lastRowTime)) this.lastRowTime = stamp;
     // Whether this row came right after the CLI's `<local-command-caveat>` meta row (turn-origin.mjs).
     this.rowAfterCaveat = this.caveatLast;
     this.caveatLast = row.type === 'user' && row.isMeta === true && /^\s*<local-command-caveat>/.test(typeof c === 'string' ? c : blocks.map((b) => String(b?.text ?? '')).join('\n'));
@@ -2794,7 +2809,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     const closedBefore = before === 'none' || before === 'said' || before === 'error' || ranItself;
     // Taken as run by the CLI only by the time gap: a prompt it made that comes after all (a meta row before
     // the model's next row) marks the turn (notePrompt).
-    if (ranItself) this.gapCmd = true;
+    // The row that closed it is itself a command (the chat's /tdd after the owner's /status): the first meta
+    // row after it is that command's own prompt (notePrompt); the put-back stays armed for a second one.
+    if (ranItself) { this.gapCmd = true; this.gapOwn = COMMAND_ROW_RE.test(text); }
     // The command's row: when it was written, for the gap above.
     if (this.startState === 'command' && before !== 'command' && COMMAND_ROW_RE.test(text)) this.startCmd = { local: false, caveat: this.rowAfterCaveat, ...(Number.isNaN(rowAt) ? {} : { at: rowAt }) };
     if (row.isMeta !== true && !blocks.some((b) => b?.type === 'tool_result') && (starter || row.origin === undefined)) this.rowStart = cut ? 'cut' : closedBefore ? 'closed' : undefined;
