@@ -711,3 +711,14 @@ test('a mixed grok profile notes an owner rule written /path (review L4)', () =>
   assert.match(n, /Read\(\/etc\/secret\)/);
   assert.doesNotMatch(n, /other/);
 });
+
+test('the instruction view of a profile with a codex chat finds AGENTS.md (review L5)', async () => {
+  const { readInstructions, instructionNames } = await import('../src/instance/profile-files.js');
+  const dir = scratch();
+  writeFileSync(join(dir, 'AGENTS.md'), '# codex\n');
+  assert.deepEqual(instructionNames(['claude-code', 'codex']), ['CLAUDE.md', 'AGENTS.md']);
+  assert.equal(readInstructions(dir, 'claude-code', () => false).found, false);
+  const r = readInstructions(dir, ['claude-code', 'codex'], () => false);
+  assert.equal(r.found, true);
+  assert.equal(r.file, 'AGENTS.md');
+});

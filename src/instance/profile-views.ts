@@ -86,7 +86,7 @@ export interface MemoryView {
 }
 
 /** What a profile knows beyond its instruction file: its memory folder and the files it imports. */
-export function memoryView(folder: string, backend: string, hidden: Hidden, home = homedir()): MemoryView {
+export function memoryView(folder: string, backend: string | readonly string[], hidden: Hidden, home = homedir()): MemoryView {
   let root: string;
   try { root = realpathSync(folder); } catch { return { folder: null, imports: [] }; }
   let memory: string | null = null;
