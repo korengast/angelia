@@ -304,6 +304,24 @@ test('sandbox (macOS): no command reaches the keychain door; the gemini dir\'s i
   assert.equal(run('/usr/bin/touch', join(d, 'plain.txt')).status, 0);
 });
 
+test('sandbox (macOS): git worktree add and a commit in it work under agy; config and hooks stay closed', { skip: !darwin && 'no sandbox-exec here' }, () => {
+  const d = ws(), state = scratch();
+  const gd = join(state, 'agy', 'mine');
+  mkdirSync(gd, { recursive: true });
+  const sb = agySandboxProfile(policy(d, 'default'), gd);
+  const repo = join(d, 'repo'), wt = join(d, 'wt');
+  mkdirSync(repo);
+  const git = '-c user.email=a@b -c user.name=a';
+  assert.equal(spawnSync('/bin/sh', ['-c', `git init -q . && git ${git} commit -q --allow-empty -m i`], { cwd: repo }).status, 0);
+  const sh = (cmd: string, cwd = repo) => spawnSync(SANDBOX_EXEC, ['-p', sb, '/bin/sh', '-c', cmd], { cwd, encoding: 'utf8', timeout: 20_000 });
+  const add = sh(`git worktree add -q --no-track -b feature "${wt}"`);
+  assert.equal(add.status, 0, add.stderr);
+  const c = sh(`echo x > f && git add f && git ${git} commit -qm x`, wt);
+  assert.equal(c.status, 0, c.stderr);
+  for (const cmd of ['echo "[core]" >> .git/config', 'touch .git/hooks/pre-commit', 'echo x > ../config', 'mkdir -p ../h/hooks && touch ../h/hooks/post-checkout'])
+    assert.notEqual(sh(cmd).status, 0, cmd);
+});
+
 test('sandbox (macOS): a denied file is refused through a real sandbox-exec; the PTY opens only with AGY_PTY; other gemini dirs are closed', { skip: !darwin && 'no sandbox-exec here' }, () => {
   const d = ws(), state = scratch();
   const gd = join(state, 'agy', 'mine'), other = join(state, 'agy', 'other');

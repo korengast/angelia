@@ -95,13 +95,36 @@ test('pi sandbox: an unasked command cannot plant what git runs later, and commi
   const r = rig();
   const sh = (cmd: string) => run(sandboxed(cmd, sandboxProfile(r.deny, r.home, { writable: [r.work] })), r.work);
   const git = (...a: string[]) => spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', ...a], { cwd: r.work, encoding: 'utf8' });
-  for (const cmd of ['git init -q .', 'mkdir .GIT', 'echo "gitdir: /tmp" > .git']) assert.notEqual(sh(cmd).status, 0, cmd);
+  for (const cmd of ['git init -q .', 'mkdir .GIT', 'ln -s /tmp .git']) assert.notEqual(sh(cmd).status, 0, cmd);
   assert.equal(git('init', '-q', '.').status, 0);
   for (const cmd of ['echo "[core]" >> .git/config', 'touch .git/hooks/pre-commit', 'echo "* filter=x" > .git/info/attributes', 'mv .git .old'])
     assert.match(sh(cmd).stderr, /Operation not permitted/, cmd);
   assert.equal(run(sandboxed('git init -q approved', sandboxProfile(r.deny, r.home)), r.work).status, 0, 'a command the owner approved may');
   const c = sh('echo x > f && git add f && git -c user.email=a@b -c user.name=a commit -qm x && git log --oneline');
   assert.equal(c.status, 0, c.stderr);
+});
+
+test('pi sandbox: git worktree add and a commit there work; what git runs stays closed', { skip }, () => {
+  const r = rig();
+  const repo = join(r.work, 'repo'), wt = join(r.work, 'wt');
+  mkdirSync(repo);
+  const owner = (c: string) => run(c, repo);
+  assert.equal(owner('git init -q . && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m i && git branch -q base').status, 0);
+  const sh = (cmd: string, cwd = repo) => run(sandboxed(cmd, sandboxProfile(r.deny, r.home, { writable: [r.work] })), cwd);
+  const add = sh(`git worktree add -q --no-track -b feature '${wt}' base`);
+  assert.equal(add.status, 0, add.stderr);
+  const c = sh('echo x > f && git add f && git -c user.email=a@b -c user.name=a commit -qm x && git log --oneline -1', wt);
+  assert.equal(c.status, 0, c.stderr);
+  assert.match(owner('git log --oneline -1 feature').stdout, / x\n$/);
+  // Still closed: the repo's config and hooks, and every file git would run from wherever a gitdir
+  // file points (a fake repo in the work folder or the temp folder, a link, a hard link, a rename).
+  mkdirSync(join(r.work, 'fake', 'hooks'), { recursive: true });
+  for (const cmd of ['echo "[core]" >> .git/config', 'touch .git/hooks/pre-commit', 'touch .git/worktrees/wt/config.worktree',
+    `echo x > '${r.work}/fake/config'`, `touch '${r.work}/fake/hooks/post-checkout'`, 'echo x > /tmp/config', 'echo x > c && ln -s c ../CONFIG',
+    'echo x > c2 && ln c2 ../fake/config', 'echo x > c3 && mv c3 ../fake/Config', 'mkdir .git2 && mv .git2 sub.git && mv sub.git x/.git'])
+    assert.notEqual(sh(cmd).status, 0, cmd);
+  for (const cmd of ['mkdir -p config/app && echo x > config/app/a.json', 'mkdir -p src/hooks && echo x > src/hooks/useX.ts'])
+    assert.equal(sh(cmd, r.work).status, 0, cmd + sh(cmd, r.work).stderr);
 });
 
 test('pi sandbox: the profile compiles and runs; one that does not is named', { skip }, () => {
