@@ -18,6 +18,9 @@ import { Orchestrator, type Sender } from '../core/orchestrator.js';
 import { adoptOldNotes } from '../core/session/notes.js';
 import { TelegramAdapter } from '../adapters/telegram/adapter.js';
 import { WhatsAppAdapter } from '../adapters/whatsapp/adapter.js';
+import { launchdTimers } from '../jobs/jobs-edit.js';
+import { jobPlistFor } from '../jobs/jobs-cli.js';
+import type { Job } from '../jobs/jobs.js';
 import { matchRoute } from '../core/router/match.js';
 import { gate as routeGate } from '../core/router/gate.js';
 import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from './api/server.js';
@@ -267,7 +270,10 @@ export async function runDaemon(configPath: string): Promise<void> {
   process.on('SIGTERM', earlyTerm);
   process.on('SIGINT', earlyInt);
   await orch.restoreTurns(whenUp, lost).catch((e) => { logLine(`turn restore failed: ${(e as Error).message}`); });
-  const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR), restartAfterTurn: (key) => deferred.request(key) }, apiToken);
+  // An agent's own jobs (angelia jobs add|edit|rm): the daemon writes the file and the timer, never the
+  // agent's process (jobs/jobs-edit.ts).
+  const jobWiring = { timers: launchdTimers(STATE_DIR), plist: (profile: string, name: string, j: Job) => jobPlistFor(cfg, table, STATE_DIR, profile, name, j), log: logLine };
+  const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring), restartAfterTurn: (key) => deferred.request(key) }, apiToken);
   const socket = join(STATE_DIR, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);

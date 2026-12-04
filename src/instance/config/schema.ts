@@ -166,6 +166,25 @@ export const Profile = z.object({
    *  _capabilities/ (the skills and tools every profile runs). Default no: an agent that could edit
    *  them would reach every other profile. Give it to the one profile that keeps the instance. */
   shared_write: z.boolean().default(false),
+  /** What the profile's own agent may schedule with `angelia jobs add|edit|rm` (jobs/job-rules.ts,
+   *  ADR 0016). Each limit counts one job's starts in a day. A profile with shared_write (the one that
+   *  keeps the instance) never edits its jobs this way; its job file stays the owner's. */
+  jobs: z.object({
+    /** May the agent change the profile's jobs at all. Default no: the owner turns it on per profile. */
+    agent_edit: z.boolean().optional(),
+    /** Each limit counts the starts in a day of all the jobs the agent wrote of that kind, together.
+     *  Default 3 (one job every 8 hours, or three daily ones): each start is a model turn. */
+    turn_runs_per_day: z.number().int().min(0).max(1440).optional(),
+    /** Default 24 (hourly): a fixed line in a chat. */
+    send_runs_per_day: z.number().int().min(0).max(1440).optional(),
+    /** Default 288 (every 5 minutes): a script in the profile's scripts/. */
+    run_runs_per_day: z.number().int().min(0).max(1440).optional(),
+    /** A run: job for an agent that is neither sandboxed nor in bypassPermissions: its script would run
+     *  unasked on a timer, where the agent asks before every command. Default no. */
+    run_unsandboxed: z.boolean().optional(),
+    /** Most jobs the agent wrote, enabled or not. Default 10. */
+    agent_jobs_max: z.number().int().min(0).max(1000).optional(),
+  }).strict().optional(),
 }).strict().superRefine((p, ctx) => {
   if (!p.permission_prompts || !p.permissions) return;
   const said = p.permission_prompts === 'deny' ? 'refuse' : 'ask';
