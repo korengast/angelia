@@ -382,3 +382,11 @@ test('members: a fresh unknown answer drops a kept owners-only one; a forget dur
   release(['o1']);
   assert.equal(await waiting, false, 'a person may have joined during the lookup');
 });
+
+test('ask: an unstarted row stamped for another CLI does not put that CLI\'s /model on this one (review L-a)', async (t) => {
+  const { o } = setup(); t.after(() => o.shutdown());
+  o.map.startNew('telegram:1', '', 'codex');
+  o.map.setOverride('telegram:1', { model: 'gpt-5.5' });
+  const a = parsed(await o.ask('telegram:1', 'what is in the inbox?', 'telegram:2'));
+  assert.equal(a.argv[a.argv.indexOf('--model') + 1], 'opus', 'the profile\'s own model, not the codex row\'s');
+});

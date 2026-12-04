@@ -99,7 +99,7 @@ export class Questions {
     if ((this.asking.get(canon) ?? 0) >= ASK_MAX) throw new AskError(`this chat is already answering ${ASK_MAX} questions; ask again in a minute`, 429);
     if (this.running.size >= ASK_TOTAL) throw new AskError(`${ASK_TOTAL} questions are being answered already; ask again in a minute`, 429);
     const row = this.h.map.getActive(canon);
-    const sameBackend = !row || !row.started || rowBackend(row, profile.backend) === profile.backend;
+    const sameBackend = !row || rowBackend(row, profile.backend) === profile.backend;
     const effective = row && sameBackend ? withOverrides(profile, row) : profile;
     const session = row?.started && sameBackend ? row.id : undefined;
     const system = this.h.opts.selfPrompt?.(route.profile);
