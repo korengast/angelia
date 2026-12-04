@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { loadConfig } from '../instance/config/load.js';
 import { effectiveTable } from '../instance/accepted.js';
-import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
+import type { Config } from '../instance/config/schema.js';
 import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
 import { pathWithBins } from '../brain/locate.js';
