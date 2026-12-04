@@ -733,3 +733,26 @@ test('handoffMode decides by the chat\'s own CLI (review L6)', async () => {
   assert.equal(handoffMode(cfg, t, 'telegram:1'), 'session');
   assert.equal(handoffMode(cfg, t, 'telegram:2'), 'brief');
 });
+
+test('a route that sets only model or effort is free to change and stays on the profile\'s CLI (review L7)', () => {
+  const dir = scratch();
+  const base = `profiles:\n  p: {cwd: ${dir}, model: opus}\nroutes:\n  - {platform: telegram, chat: "1", profile: p}\ntelegram: {}\n`;
+  const cfg = loadConfigText(base, join(dir, 'r.yaml'));
+  const tuned = loadConfigText(base.replace('profile: p}', 'profile: p, model: haiku, effort: low}'), join(dir, 'r.yaml'));
+  assert.deepEqual(tableChanges(cfg, tuned), [], 'model and effort on a route need no acceptance');
+  const e = effectiveProfile(tuned.profiles.p, tuned.routes[0]);
+  assert.equal(e.backend, 'claude-code');
+  assert.equal(e.model, 'haiku');
+  assert.equal(e.effort, 'low');
+  assert.deepEqual(profileBackends(tuned, 'p'), ['claude-code']);
+});
+
+test('a profile mixing claude-code and grok writes the self text into CLAUDE.md (review M3, known limit in ADR 0019)', () => {
+  const dir = scratch();
+  const cwd = join(dir, 'work');
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(cwd, 'CLAUDE.md'), '# mine\n');
+  const cfg = loadConfigText(`profiles:\n  p: {cwd: ${cwd}}\nroutes:\n  - {platform: telegram, chat: "1", profile: p}\n  - {platform: telegram, chat: "2", profile: p, backend: grok}\ntelegram: {}\n`, join(dir, 'routing.yaml'));
+  planProfile(cfg, 'p', { home: join(dir, 'home'), stateDir: join(dir, 'state'), env: {}, self: () => 'SELF-TEXT-MARK' }).apply();
+  assert.match(readFileSync(join(cwd, 'CLAUDE.md'), 'utf8'), /SELF-TEXT-MARK/, 'grok needs it there; Claude chats also get it on argv');
+});

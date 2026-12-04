@@ -134,3 +134,19 @@ test('a profile-wide /backend moves an inheriting route\'s own model and bin wit
   assert.equal(cfg.routes[0].backends, undefined);
   assert.equal(loadConfig(path).routes[0].bin, '/Users/example/bin/claude');
 });
+
+test('a route-scoped /backend finds a route by its thread and leaves the same chat\'s other thread alone (review L7)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\nroutes:\n  - {platform: telegram, chat: "-100", thread: "7", profile: a, backend: codex, model: gpt-5.5}\n  - {platform: telegram, chat: "-100", thread: "8", profile: a, backend: codex, model: gpt-5.5}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const r = switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', route: { platform: 'telegram', chat: '-100', thread: '8' }, instance });
+  assert.deepEqual(r.removed, ['model: gpt-5.5']);
+  assert.equal(cfg.routes[1].backend, 'pi');
+  assert.equal(cfg.routes[0].backend, 'codex', 'the other thread keeps its CLI');
+  assert.equal(cfg.routes[0].model, 'gpt-5.5');
+  assert.equal(cfg.profiles.a.backend, 'claude-code');
+  assert.throws(() => switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', route: { platform: 'telegram', chat: '-100', thread: '9' }, instance }), /no route/);
+});
