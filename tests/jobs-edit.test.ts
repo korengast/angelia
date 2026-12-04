@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -27,7 +27,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
  * Profiles: a (the agent under test, bypassPermissions, shell), b (another one), c (asks before
  * commands), iso (isolated), off (no jobs: setting, so its agent may not edit), master (keeps the instance). The owner's chat is telegram:9, master's.
  */
-async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobedit-'));
   const ws = join(inst, 'workspace');
   const dirs: Record<string, string> = {};
@@ -73,7 +73,7 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
     ? (profile: string, name: string, j: Parameters<typeof jobPin>[0]) => jobPlistFor(cfg, join(inst, 'routing.yaml'), inst, profile, name, j, inst)
     : (profile: string, _name: string, j: Parameters<typeof jobPin>[0]) => `pin=${jobPin(j, cfg.profiles[profile])}`;
   const token = loadOrMintToken(join(inst, 'api.token'));
-  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, plist, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}) }), token);
+  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, plist, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
   const socket = join(inst, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);
@@ -470,19 +470,47 @@ test('jobs edit: off by default: a profile with no jobs.agent_edit refuses its a
   assert.equal(readJobs(s.cfg, 'off').jobs.x.send, 'hi');
 });
 
-test('jobs edit: a link planted at a temp name in the profile folder gets no write; the job file stays a plain file', async (t) => {
-  const s = await setup(t);
+test('jobs edit: the temp file is never in the profile folder, so the agent has nothing to open before the rename', async (t) => {
+  const seen: string[] = [];
+  let opened: string[] = [];
+  const s = await setup(t, {
+    // The agent's move in the gap: list its own folder and open every name but the job file for writing.
+    afterRename: (file) => {
+      const dir = dirname(file);
+      opened = readdirSync(dir).filter((f) => f !== JOBS_FILE && lstatSync(join(dir, f)).isFile()).map((f) => { closeSync(openSync(join(dir, f), 'r+')); return f; });
+    },
+  });
   const outside = join(s.inst, 'outside.txt');
   writeFileSync(outside, 'mine\n');
-  // The old, predictable temp name (the daemon's pid) and a few guesses: none is used any more.
   for (const n of [`${JOBS_FILE}.tmp-${process.pid}`, `${JOBS_FILE}.tmp-0`, `${JOBS_FILE}.tmp`]) symlinkSync(outside, join(s.dirs.a, n));
-  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', turn: 'hi\ntouch /tmp/owned' } });
+  const w = watch(s.dirs.a, (_e, f) => { if (f) seen.push(String(f)); });
+  t.after(() => w.close());
+  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', turn: 'hi' } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(readFileSync(outside, 'utf8'), 'mine\n', 'the link\'s target is untouched');
+  await new Promise((res) => setTimeout(res, 100));
+  assert.deepEqual(opened, [], 'no temp file in the profile folder to open');
+  assert.deepEqual([...new Set(seen)].filter((f) => f !== JOBS_FILE && !f.startsWith('.git')), [], 'only the job file changed in the profile folder');
+  assert.equal(readFileSync(outside, 'utf8'), 'mine\n', 'a planted link\'s target is untouched');
   const st = lstatSync(join(s.dirs.a, JOBS_FILE));
-  assert.ok(st.isFile() && !st.isSymbolicLink() && st.nlink === 1);
-  assert.equal(s.jobsOf('a').x.turn, 'hi\ntouch /tmp/owned');
-  assert.deepEqual(readdirSync(s.dirs.a).filter((f) => f.includes('.tmp-') && !lstatSync(join(s.dirs.a, f)).isSymbolicLink()), [], 'no temp file left');
+  assert.ok(st.isFile() && st.nlink === 1);
+  assert.deepEqual(readdirSync(join(s.inst, 'kept', 'jobs-tmp')), [], 'no temp file left');
+  assert.equal(lstatSync(join(s.inst, 'kept', 'jobs-tmp')).mode & 0o777, 0o700);
+});
+
+test('jobs edit: a second name made on the job file right after the rename: the file is put back as it was and the owner is told', async (t) => {
+  let link: string | undefined;
+  const s = await setup(t, { afterRename: (file) => { if (!link) { link = join(dirname(file), 'mine'); linkSync(file, link); } } });
+  const before = readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8');
+  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', send: 'hi' } });
+  assert.equal(r.status, 500);
+  assert.match(r.body.error, /not a plain file after the write, so the change was not made/);
+  const st = lstatSync(join(s.dirs.a, JOBS_FILE));
+  assert.equal(readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8'), before, 'the old text is back');
+  assert.ok(st.isFile() && st.nlink === 1, 'the job file has one name again');
+  assert.notEqual(lstatSync(link!).ino, st.ino, 'the agent\'s name no longer reaches the job file');
+  assert.equal(s.timers.size, 0, 'no timer');
+  await new Promise((res) => setTimeout(res, 50));
+  assert.ok(s.sent.some(([c, l]) => c === '9' && /was not a plain file of its own right after the daemon wrote it.*put back as it was/.test(l)), JSON.stringify(s.sent));
 });
 
 test('jobs edit: the timer is installed only after the owner is told; when the owner is not told it never is', async (t) => {

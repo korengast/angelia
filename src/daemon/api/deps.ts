@@ -15,7 +15,7 @@ import { parseSessionKey } from '../../core/types.js';
 
 /** What changing jobs from a chat needs besides the API's own deps (jobs/jobs-edit.ts): the daemon's
  *  timers, the plist a job gets, and how the file is committed (a test hands in its own). */
-export type JobWiring = Pick<JobEditWiring, 'timers' | 'plist' | 'commit' | 'log' | 'ownerLineMs'>;
+export type JobWiring = Pick<JobEditWiring, 'timers' | 'plist' | 'commit' | 'log' | 'ownerLineMs' | 'afterRename'>;
 
 /** What the API does, in the orchestrator's terms. One place, used by the daemon and its tests, so a
  *  test cannot pass on wiring of its own that the daemon does not have. */

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { closeSync, constants as fsc, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, constants as fsc, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync, type Stats } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -107,6 +107,8 @@ export interface JobEditWiring {
   log?(line: string): void;
   /** How long the owner's line may take (tests). Default OWNER_LINE_MS. */
   ownerLineMs?: number;
+  /** Runs between the rename and the check of the file in place (tests: an agent's move in that gap). */
+  afterRename?(file: string): void;
 }
 
 /** Changes an agent may make to its profile's jobs in an hour. */
@@ -136,7 +138,12 @@ export function jobEditor(w: JobEditWiring): (req: JobEditRequest, by: JobCaller
   const recentFile = join(w.stateDir, 'kept', 'job-changes.json');
   const readRecent = (): Record<string, number[]> => { try { const v = JSON.parse(readFileSync(recentFile, 'utf8')); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
   const saveRecent = (profile: string, list: number[]) => {
-    try { mkdirSync(dirname(recentFile), { recursive: true }); writeFileSync(recentFile, JSON.stringify({ ...readRecent(), [profile]: list })); }
+    try {
+      mkdirSync(dirname(recentFile), { recursive: true, mode: 0o700 });
+      const tmp = `${recentFile}.tmp-${randomBytes(8).toString('hex')}`;
+      writeFileSync(tmp, JSON.stringify({ ...readRecent(), [profile]: list }), { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, recentFile);
+    }
     catch (e) { w.log?.(`jobs: could not keep the change count: ${(e as Error).message}`); }
   };
   return (req, by) => {
@@ -149,9 +156,10 @@ export function jobEditor(w: JobEditWiring): (req: JobEditRequest, by: JobCaller
         const wait = Math.ceil((done[0] + 3600_000 - now) / 60_000);
         throw new JobEditError(`${JOB_CHANGES_PER_HOUR} job changes in profile ${profile} in the last hour; try again in ${wait} minute${wait === 1 ? '' : 's'}`, 429);
       }
-      const r = await editJob(w, profile, req, by);
-      if (by.kind === 'chat') saveRecent(profile, [...done, Date.now()]);
-      return r;
+      // Every try that reached the owner's chat counts, made or not: a failed one posts lines too.
+      let reached = false;
+      try { return await editJob(w, profile, req, by, () => { reached = true; }); }
+      finally { if (by.kind === 'chat' && reached) saveRecent(profile, [...done, Date.now()]); }
     });
     busy.set(profile, run);
     return run;
@@ -170,7 +178,7 @@ function profileFor(w: JobEditWiring, req: JobEditRequest, by: JobCaller): strin
   return mine;
 }
 
-async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, by: JobCaller): Promise<JobEditResult> {
+async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, by: JobCaller, reached: () => void = () => {}): Promise<JobEditResult> {
   const { cfg } = w;
   const p = cfg.profiles[profile];
   const agent = by.kind === 'chat';
@@ -231,26 +239,50 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   }
 
   // Written aside and renamed into place, so a timer that runs now reads the old file or the new, whole.
-  // The folder is the agent's to write: the temp name is random and opened only if it does not exist and
-  // is no link (an agent's link there would have the daemon write wherever it points), and the file in
-  // place after the rename is checked to be a plain one.
-  const put = (text: string | undefined) => {
+  // The temp file is made in a folder of the daemon's own under the state folder (closed to every agent),
+  // never in the profile folder: there the agent could open it before the rename and write the job file
+  // through that handle. The rename must stay on one volume (EXDEV: refused, no copy). The handle is kept
+  // over the rename, and the file in place must be that very file (device and inode), plain, one name.
+  const tmpDir = join(w.stateDir, 'kept', 'jobs-tmp');
+  const mode = st ? st.mode & 0o777 : 0o644;
+  const put = (text: string | undefined, restoring = false): void => {
     if (text === undefined) { rmSync(file, { force: true }); return; }
-    const tmp = `${file}.tmp-${randomBytes(8).toString('hex')}`;
-    const mode = before !== undefined ? statSync(file).mode & 0o777 : 0o644;
     let fd: number | undefined;
+    let tmp: string | undefined;
     try {
+      mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+      const td = lstatSync(tmpDir);
+      if (!td.isDirectory()) throw new Error(`${tmpDir} is not a folder`);
+      tmp = join(tmpDir, `${encodeURIComponent(profile)}-${randomBytes(8).toString('hex')}`);
       fd = openSync(tmp, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, mode);
       writeSync(fd, text);
-      closeSync(fd); fd = undefined;
-      renameSync(tmp, file);
+      try { renameSync(tmp, file); }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EXDEV') throw new Error(`the state folder and ${dirname(file)} are on different volumes, so the file cannot be swapped in whole`);
+        throw e;
+      }
+      tmp = undefined;
     } catch (e) {
       if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
-      rmSync(tmp, { force: true });
+      if (tmp) rmSync(tmp, { force: true });
       throw new JobEditError(`the job file could not be written (${(e as Error).message}); nothing changed`, 500);
     }
-    const st2 = lstatOrNone(file);
-    if (!st2 || !st2.isFile() || st2.nlink !== 1) throw new JobEditError(`${JOBS_FILE} is not a plain file after the write; the owner checks the profile folder`, 500);
+    try {
+      w.afterRename?.(file);
+      const mine = fstatSync(fd!);
+      const there = lstatOrNone(file);
+      if (there && there.isFile() && there.nlink === 1 && mine.nlink === 1 && there.dev === mine.dev && there.ino === mine.ino) return;
+    } finally { closeSync(fd!); }
+    // Not the file this write made, or a second name on it: off it goes, and the old text is put back.
+    rmSync(file, { force: true });
+    let back = 'removed';
+    if (!restoring) {
+      try { put(before, true); back = before === undefined ? 'removed' : 'put back as it was'; }
+      catch (e) { back = `removed; the old one could not be put back (${(e as Error).message})`; }
+    }
+    if (owner) w.notify(owner, `Job ${req.name} of ${profile}: ${JOBS_FILE} was not a plain file of its own right after the daemon wrote it (a link or a second name made in the profile folder), so the file was ${back}. Check the profile folder.`).catch(() => {});
+    w.log?.(`jobs: ${JOBS_FILE} of ${profile} not plain after the write; ${back}`);
+    throw new JobEditError(`${JOBS_FILE} is not a plain file after the write, so the change was not made; the owner checks the profile folder`, 500);
   };
   put(after);
   try { readJobs(cfg, profile); } catch (e) { put(before); throw new JobEditError(`the change would leave a job file that does not load (${(e as Error).message}); nothing changed`, 500); }
@@ -272,6 +304,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
   if (owner) {
+    reached();
     // A platform that is down is tried again for minutes (outbound.ts); the caller is not kept that long.
     const ms = w.ownerLineMs ?? OWNER_LINE_MS;
     const sending = w.notify(owner, said);
@@ -403,8 +436,10 @@ const run = promisify(execFile);
  *  workspace's own commits are. Off the daemon's event loop; git that does not answer is given up on. */
 export async function commitJobFile(file: string, message: string, stateDir: string, git = async (args: string[], cwd: string) => (await run('git', args, { cwd, encoding: 'utf8', timeout: 20_000 })).stdout): Promise<string> {
   const dir = dirname(file);
-  // The repository's own hooks, fsmonitor and filters are not run as the owner.
-  const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+  // The repository's own hooks and fsmonitor are not run as the owner, and a bare repository planted in
+  // the profile folder (HEAD, objects, refs, config) is not taken as the repository. Clean filters the
+  // repository's config names still run on add: that config is the owner's (the agent's .git is closed).
+  const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit'];
   const g = (args: string[], cwd: string) => git([...safe, ...args], cwd);
   try {
     let top: string;

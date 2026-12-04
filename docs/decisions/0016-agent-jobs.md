@@ -115,4 +115,14 @@ plant a command that runs every minute, unasked, for weeks.
   by name after, so a swap in that window runs the new file. Only an agent in `bypassPermissions`
   (or with `run_unsandboxed`) has a `run:` job outside a sandbox, and it can run that file itself
   already: no new power. A sandboxed profile's job runs in the sandbox either way.
+- The daemon writes the new job file in a folder of its own under the state folder
+  (`kept/jobs-tmp`, closed to every agent) and renames it into the profile folder, so the agent
+  never sees a temp file it could open before the rename. Both must be on one volume: a profile
+  folder on another volume refuses every change (EXDEV), and the owner moves it. After the rename
+  the file in place must be the one the daemon wrote (device and inode of its open handle) with
+  one name; else it is deleted, the old text written again, and the owner told.
+- On an edit, the new file is live before the job's timer is replaced: up to 20 s while the owner's
+  line goes out. An old timer that fires in that window finds a pin that no longer matches and
+  reports a failed run instead of running. Accepted: the owner's line must come before the new
+  timer, and a missed run is safer than an unseen one.
 - A daemon older than this answers the CLI's `POST /job` with 404 ("not found") until a restart.
