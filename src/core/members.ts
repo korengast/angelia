@@ -56,8 +56,11 @@ export class GroupMembers {
     const going = this.asking.get(key);
     if (going && going.gen === gen) return going.p;
     const p = this.ask(platform, chat).then((people) => {
-      if (people && (this.gen.get(key) ?? 0) === gen) this.kept.set(key, { at: this.now(), people });
       if (this.asking.get(key)?.p === p) this.asking.delete(key);
+      // A forget while this was asked: its answer may miss who joined, so no caller gets it.
+      if ((this.gen.get(key) ?? 0) !== gen) return undefined;
+      // An unknown answer drops an older owners-only one: fail closed, not on for the stale window.
+      if (people) this.kept.set(key, { at: this.now(), people }); else this.kept.delete(key);
       return people;
     });
     this.asking.set(key, { gen, p });

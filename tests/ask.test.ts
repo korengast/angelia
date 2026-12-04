@@ -292,8 +292,8 @@ test('group members: a forget during a lookup wins over its old answer; callers 
   // A stranger joins while the platform is asked: the old "owners only" must not be kept.
   m.forget('whatsapp', 'g@g.us');
   pending[0](['1']);
-  assert.deepEqual(await a, ['1']);
-  assert.deepEqual(await b, ['1']);
+  assert.equal(await a, undefined, 'a caller across the forget gets nothing: a person may have joined');
+  assert.equal(await b, undefined);
   const c = m.people('whatsapp', 'g@g.us');
   assert.equal(n, 2, 'asked again: the answer from before the forget was not kept');
   pending[1](['1', '555']);
@@ -360,4 +360,23 @@ test('ask: a join the adapter tells forgets the group at once, and a stranger\'s
   o.membersChanged('telegram');
   await o.ask('telegram:-100', 'q3', 'telegram:2');
   assert.equal(lookups.length, 3);
+});
+
+import { GroupMembers } from "../src/core/members.js";
+test('members: a fresh unknown answer drops a kept owners-only one; a forget during a lookup gives its callers nothing', async () => {
+  let now = 0;
+  let answer: string[] | undefined = ['o1'];
+  const m = new GroupMembers(async () => answer, 1000, 50, () => now, 10_000);
+  assert.equal(await m.ownersOnly('telegram', 'g', ['o1']), true);
+  now = 1500; answer = undefined;
+  assert.equal(m.ownersOnlyNow('telegram', 'g', ['o1']), true, 'stale but kept, refresh asked');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(m.ownersOnlyNow('telegram', 'g', ['o1']), false, 'the refresh said unknown: fail closed');
+
+  let release!: (v: string[]) => void;
+  const slow = new GroupMembers(() => new Promise<string[]>((r) => { release = r; }));
+  const waiting = slow.ownersOnly('whatsapp', 'x@g.us', ['o1']);
+  slow.forget('whatsapp', 'x@g.us');
+  release(['o1']);
+  assert.equal(await waiting, false, 'a person may have joined during the lookup');
 });
