@@ -19,8 +19,8 @@ import type { ChatEvent } from '../src/core/events.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const DM = 'telegram:1';
 const GROUP = 'whatsapp:g@g.us';
-/** A read, not a send: asked only when a new chat is onboarded. */
-const READS = new Set(['chatName']);
+/** Reads, not sends: a new chat's name when it is onboarded, a group's people for the line a question leaves. */
+const READS = new Set(['chatName', 'people']);
 
 /** A chat adapter that records every call on it, whatever the method: a send path added later is caught too. */
 function recorder() {
