@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Profile } from '../instance/config/schema.js';
+import { effectiveProfile, type Profile, type Route } from '../instance/config/schema.js';
 import { readPlainText } from '../core/paths.js';
 import { MIN_CLAUDE_VERSION, versionAtLeast } from './argv.js';
 import { tmux } from './tmux.js';
@@ -69,11 +69,29 @@ export function otherPreToolUseHooks(cwd: string, home = homedir()): string[] {
   return out;
 }
 
-/** One warning per tui profile whose Stop hook would run beside Angelia's. */
-export function tuiHookWarnings(profiles: Record<string, Profile>, home = homedir()): string[] {
-  return Object.entries(profiles).filter(([, p]) => p.tui && p.backend === 'claude-code').flatMap(([name, p]) => {
-    const f = otherStopHooks(p.cwd, home);
-    return f.length ? [`profiles.${name}: tui: true, and ${f.join(', ')} has a Stop hook of its own; it runs after every Angelia turn too, since --settings merges hooks instead of replacing them`] : [];
+function tuiTargets(profiles: Record<string, Profile>, routes: Route[] = []): { prefix: string; label: string; cwd: string }[] {
+  const out: { prefix: string; label: string; cwd: string }[] = [];
+  for (const [name, p] of Object.entries(profiles)) {
+    if (p.tui && p.backend === 'claude-code') out.push({ prefix: `profiles.${name}`, label: name, cwd: p.cwd });
+  }
+  routes.forEach((r, i) => {
+    if (r.tui === undefined && r.backend === undefined) return;
+    const p = profiles[r.profile];
+    if (!p) return;
+    const eff = effectiveProfile(p, r);
+    if (eff.tui && eff.backend === 'claude-code' && !(p.tui && p.backend === 'claude-code')) {
+      const label = `routes[${i}] (${r.platform} ${r.chat})`;
+      out.push({ prefix: label, label, cwd: eff.cwd });
+    }
+  });
+  return out;
+}
+
+/** One warning per tui profile or route whose Stop hook would run beside Angelia's. */
+export function tuiHookWarnings(profiles: Record<string, Profile>, home = homedir(), routes: Route[] = []): string[] {
+  return tuiTargets(profiles, routes).flatMap(({ prefix, cwd }) => {
+    const f = otherStopHooks(cwd, home);
+    return f.length ? [`${prefix}: tui: true, and ${f.join(', ')} has a Stop hook of its own; it runs after every Angelia turn too, since --settings merges hooks instead of replacing them`] : [];
   });
 }
 
@@ -88,8 +106,8 @@ export function tmuxVersion(): string | null {
  * rest into the CLI. Angelia strips control characters from every message (cleanText), so this is a
  * warning and not a refusal; the upgrade closes whatever tmux itself might still let through.
  */
-export function tmuxWarnings(profiles: Record<string, Profile>, version: string | null = tmuxVersion(), platform: NodeJS.Platform = process.platform): string[] {
-  const tui = Object.entries(profiles).filter(([, p]) => p.tui && p.backend === 'claude-code').map(([n]) => n);
+export function tmuxWarnings(profiles: Record<string, Profile>, version: string | null = tmuxVersion(), platform: NodeJS.Platform = process.platform, routes: Route[] = []): string[] {
+  const tui = tuiTargets(profiles, routes).map((t) => t.label);
   if (!tui.length) return [];
   if (version === null) return [`tui: true in ${tui.join(', ')}, and tmux is not installed: those chats cannot start. brew install tmux`];
   const m = /(\d+)\.(\d+)/.exec(version);

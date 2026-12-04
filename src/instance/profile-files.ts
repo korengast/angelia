@@ -145,13 +145,15 @@ export function readProfileFile(folder: string, rel: string, hidden: Hidden, uid
 
 /** The file a profile's CLI reads first: Claude Code reads CLAUDE.md; Codex, pi and grok read
  *  AGENTS.md when there is one, else CLAUDE.md (Angelia writes its managed block there). */
-export function instructionNames(backend: string): string[] {
-  return backend === 'claude-code' ? ['CLAUDE.md'] : ['AGENTS.md', 'CLAUDE.md'];
+export function instructionNames(backend: string | readonly string[]): string[] {
+  // A profile whose chats use several CLIs (ADR 0019): each one's file, the profile default's first.
+  const one = (b: string) => (b === 'claude-code' ? ['CLAUDE.md'] : ['AGENTS.md', 'CLAUDE.md']);
+  return [...new Set((typeof backend === 'string' ? [backend] : backend).flatMap(one))];
 }
 
 /** A profile's instruction file, as `readProfileFile` reads any file (same rules), said plainly
  *  when there is none or it cannot be shown. */
-export function readInstructions(folder: string, backend: string, hidden: Hidden, uid: number | undefined = process.getuid?.()): Instructions {
+export function readInstructions(folder: string, backend: string | readonly string[], hidden: Hidden, uid: number | undefined = process.getuid?.()): Instructions {
   const names = instructionNames(backend);
   try { realpathSync(folder); } catch { return { found: false, file: names[0], why: 'the profile folder is missing' }; }
   for (const name of names) {

@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { sep } from 'node:path';
-import type { Config } from '../instance/config/schema.js';
+import { effectiveProfile, type Config } from '../instance/config/schema.js';
 
 /** A handoff that cannot go ahead; the message is for the person at the terminal, as is. */
 export class HandoffError extends Error {}
@@ -28,6 +28,7 @@ export function handoffTarget(cfg: Config, cwd: string): HandoffTarget {
   const { profile: fallback, chat } = handoffDefault(cfg);
   const own = closest(names.map((n) => ({ n, dirs: [cfg.profiles[n].cwd] })), here);
   if (own) {
+    // The profile's default CLI; a chat whose route sets another is decided by handoffMode.
     const mode = cfg.profiles[own].backend === 'claude-code' ? 'session' : 'brief';
     return withChats(cfg, { mode, profile: own, via: 'folder' }, chat);
   }
@@ -82,6 +83,19 @@ function withChats(cfg: Config, t: Omit<HandoffTarget, 'chats'>, preferred?: str
   const chats = [...new Set(cfg.routes.filter((r) => r.profile === t.profile).map(routeKey))];
   if (!chats.length) throw new HandoffError(`Profile ${t.profile} has no chat routed to it, so there is nowhere to continue.`);
   return { ...t, chats, ...(preferred && chats.includes(preferred) ? { preferred } : {}) };
+}
+
+/** The mode for one chat of the target, the one place that decides it: `session` only when the folder is
+ *  the profile's own and that chat runs Claude Code (its route may set another CLI, ADR 0019). */
+export function handoffMode(cfg: Config, t: HandoffTarget, key: string): 'session' | 'brief' {
+  return t.via === 'folder' && chatBackend(cfg, t.profile, key) === 'claude-code' ? 'session' : 'brief';
+}
+
+/** The CLI one chat of a profile runs: its route's, else the profile's. */
+export function chatBackend(cfg: Config, profile: string, key: string): Config['profiles'][string]['backend'] | undefined {
+  const p = cfg.profiles[profile];
+  if (!p) return undefined;
+  return effectiveProfile(p, cfg.routes.find((r) => r.profile === profile && routeKey(r) === key)).backend;
 }
 
 function routeKey(r: Config['routes'][number]): string {

@@ -23,20 +23,31 @@ export const ACCEPTED_FILE = join('compiled', 'table', 'accepted.json');
  *  The timeouts stay under Node's timer limit in the schema (a longer one would fire at once). The
  *  outgoing rate is not here: without it a chat could flood the platform into banning the number. */
 const FREE_PROFILE = new Set(['model', 'effort', 'shell_timeout_seconds']);
-const FREE_ROUTE = new Set(['mention']);
+const FREE_ROUTE = new Set(['mention', 'model', 'effort']);
 const FREE_DEFAULTS = new Set(['idle_exit_minutes', 'pane_idle_hours', 'permission_timeout_minutes', 'turn_stall_minutes', 'platform_down_alert_minutes']);
 
 const routeName = (r: Config['routes'][number]) => `${r.platform}:${r.chat}${r.thread !== undefined ? `#${r.thread}` : ''}`;
+
+/** The key `view` gives `cfg.routes[index]` in `tableChanges` (`routes.<key>`), deduplicated in table order. */
+export function routeTableKey(cfg: Config, index: number): string {
+  const seen = new Set<string>();
+  let k = '';
+  for (let i = 0; i <= index; i++) {
+    const base = routeName(cfg.routes[i]);
+    k = base;
+    for (let n = 2; seen.has(k); n++) k = `${base} (${n})`;
+    seen.add(k);
+  }
+  return k;
+}
 
 /** What the comparison sees: the table without the free fields, routes by chat (a duplicate keeps its place). */
 function view(cfg: Config): Record<string, unknown> {
   const drop = (o: Record<string, unknown> | undefined, free: Set<string>) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !free.has(k)));
   const routes: Record<string, unknown> = {};
-  for (const r of cfg.routes) {
-    let k = routeName(r);
-    for (let n = 2; k in routes; n++) k = `${routeName(r)} (${n})`;
-    routes[k] = drop(r as Record<string, unknown>, FREE_ROUTE);
-  }
+  cfg.routes.forEach((r, i) => {
+    routes[routeTableKey(cfg, i)] = drop(r as Record<string, unknown>, FREE_ROUTE);
+  });
   return {
     ...cfg,
     // permission_prompts: chat was the old default and is written out in tables accepted before it

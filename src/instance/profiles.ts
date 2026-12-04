@@ -1,17 +1,30 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { permissionPolicy, type Config } from './config/schema.js';
+import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from './config/schema.js';
 import { sessionKey, type SessionMapFile } from '../core/types.js';
 import { untilText } from './connect.js';
 
 /** `angelia profiles`: what this instance has, for an agent that needs to know its neighbours.
  *  Kept out of the self prompt on purpose: the list changes more often than the code. */
 /** `armed`: what `angelia profile connect` armed (instance/connect.ts), shown next to its profile. */
+function routeOverride(p: Profile, r: Route): { backend: string; tui: boolean; model: string | null } | undefined {
+  const eff = effectiveProfile(p, r);
+  const baseTui = p.backend === 'claude-code' && !!p.tui;
+  const effTui = eff.backend === 'claude-code' && !!eff.tui;
+  if (eff.backend === p.backend && effTui === baseTui && (eff.model ?? null) === (p.model ?? null)) return undefined;
+  return { backend: eff.backend, tui: effTui, model: eff.model ?? null };
+}
+
 export function profilesText(cfg: Config, armed: { profile: string; platform: string; until: string }[] = []): string {
   const rows = Object.entries(cfg.profiles).map(([name, p]) => {
     const waits = armed.filter((a) => a.profile === name).map((a) => `  armed    takes the next new ${a.platform} chat an owner writes in, until ${untilText(a.until)}`);
     const backend = p.backend === 'claude-code' && p.tui ? 'claude-code (tui)' : p.backend;
     // The same key send, turn, export and a job's chat: take, so a line can be copied from here.
-    const chats = cfg.routes.filter((r) => r.profile === name).map((r) => sessionKey(r));
+    const chats = cfg.routes.filter((r) => r.profile === name).map((r) => {
+      const ov = routeOverride(p, r);
+      if (!ov) return sessionKey(r);
+      const label = ov.backend === 'claude-code' && ov.tui ? 'claude-code (tui)' : ov.backend;
+      return `${sessionKey(r)} [${[label, ...(ov.model ? [ov.model] : [])].join(' · ')}]`;
+    });
     return [`${name}`, `  backend  ${backend}${p.model ? ` · ${p.model}` : ''}`, `  folder   ${p.cwd}`, `  chats    ${chats.length ? chats.join(', ') : '(none: no route names it)'}`, ...waits].join('\n');
   });
   return rows.join('\n') || 'no profiles';
@@ -23,7 +36,7 @@ export interface ProfileJson {
   tui: boolean;
   model: string | null;
   folder: string;
-  chats: { chat: string; session: string | null; sessions: string[] }[];
+  chats: { chat: string; session: string | null; sessions: string[]; backend?: string; tui?: boolean; model?: string | null }[];
 }
 
 /** `angelia profiles --json`: the same facts for a script, plus each chat's session ids (active first
@@ -39,7 +52,8 @@ export function profilesJson(cfg: Config, sessions: SessionMapFile): { version: 
     chats: cfg.routes.filter((r) => r.profile === name).map((r) => {
       const chat = sessionKey(r);
       const c = sessions.chats[chat];
-      return { chat, session: c?.active ?? null, sessions: c?.history.map((h) => h.id) ?? [] };
+      const ov = routeOverride(p, r);
+      return { chat, session: c?.active ?? null, sessions: c?.history.map((h) => h.id) ?? [], ...ov };
     }),
   }));
   return { version: 1, profiles };

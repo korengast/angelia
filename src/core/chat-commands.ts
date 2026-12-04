@@ -1,6 +1,7 @@
-import type { Config, Profile } from '../instance/config/schema.js';
+import { effectiveProfile, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import type { Inbound } from './types.js';
 import { parseSessionKey } from './types.js';
+import { matchRoute } from './router/match.js';
 import type { SessionMap } from './session/map.js';
 import type { RecentLog } from './session/recent.js';
 import { locateBin, profileBin, type BackendName } from '../brain/index.js';
@@ -27,6 +28,13 @@ export function backendBin(p: Profile, b: BackendName): string {
   return b === p.backend ? profileBin(p) : profileBin({ ...p, backend: b, bin: p.backends?.[b]?.bin });
 }
 
+/** Executable profile `p` (optionally overridden by `r`) would run on CLI `b`. */
+export function routeBackendBin(p: Profile, r: Route | undefined, b: BackendName): string {
+  if (r?.backend === undefined) return backendBin(p, b);
+  const eff = effectiveProfile(p, r);
+  return b === eff.backend ? profileBin(eff) : profileBin({ ...p, backend: b, bin: r.backends?.[b]?.bin });
+}
+
 /** What /model, /effort and /backend need of the orchestrator. */
 export interface CommandHost {
   cfg: Config;
@@ -38,8 +46,10 @@ export interface CommandHost {
     bins?: Partial<Record<BackendName, string>>;
     env?: NodeJS.ProcessEnv;
     catalog?: typeof askCatalog;
-    switchBackend?: (profile: string, backend: BackendName) => Switched | Promise<Switched>;
+    switchBackend?: (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => Switched | Promise<Switched>;
   };
+  routeOf(key: string): Route | undefined;
+  profileFor(key: string): Profile | undefined;
   binFor(profile: Profile): string | undefined;
   childEnv(profileName: string): ChildEnv;
   reply(i: Inbound, text: string): Promise<void>;
@@ -55,7 +65,7 @@ export class ChatCommands {
   /** The backend's catalog, asked of the CLI at most every ten minutes. Kept per profile: a CLI lists
    *  the models its keys reach, and each profile is given its own keys. */
   async catalogFor(profileName: string, key?: string): Promise<Catalog> {
-    const p = this.h.cfg.profiles[profileName];
+    const p = (key ? this.h.profileFor(key) : undefined) ?? this.h.cfg.profiles[profileName];
     const bin = this.h.binFor(p);
     const k = `${profileName} ${p.backend} ${bin ?? ''}`;
     if (p.backend === 'agy' && key) {
@@ -74,12 +84,15 @@ export class ChatCommands {
   private current(key: string, profileName: string, what: 'model' | 'effort'): { value?: string; from: string } {
     const row = this.h.map.getActive(key);
     if (row?.[what]) return { value: row[what], from: 'this session' };
-    const v = this.h.cfg.profiles[profileName]?.[what];
+    const route = this.h.routeOf(key);
+    if (route?.[what]) return { value: route[what], from: 'this chat' };
+    const eff = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
+    const v = eff?.[what];
     return v ? { value: v, from: `profile ${profileName}` } : { from: 'default' };
   }
 
   async modelCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
-    const p = this.h.cfg.profiles[profileName];
+    const p = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
     const c = await this.catalogFor(profileName, key);
     const cli = LABELS[p.backend];
     if (!value) {
@@ -102,14 +115,14 @@ export class ChatCommands {
       const { levels } = effortsFor(c, value);
       if (!levels.includes(effort)) return this.h.reply(i, `${cli} has no ${value} at effort ${effort}. Its efforts: ${levels.join(', ')}.`);
     }
-    this.h.map.ensureActive(key);
+    this.h.map.ensureActive(key, '', p.backend);
     this.h.map.setOverride(key, { model: clear ? null : value, ...(effort ? { effort } : {}) });
     await this.h.pool.dropBrain(key);
     return this.h.reply(i, clear ? 'model back to the profile default.' : `model set to ${value}${effort ? ` at effort ${effort}` : ''} for this session.`);
   }
 
   async effortCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
-    const p = this.h.cfg.profiles[profileName];
+    const p = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
     const c = await this.catalogFor(profileName, key);
     const model = this.current(key, profileName, 'model').value;
     const { levels, defaultLevel } = effortsFor(c, model);
@@ -122,7 +135,7 @@ export class ChatCommands {
     const clear = /^(default|reset|none)$/i.test(value);
     const level = value.toLowerCase();
     if (!clear && !levels.includes(level)) return this.h.reply(i, `effort for ${forWhat} is one of ${levels.join(', ')}, or default.`);
-    this.h.map.ensureActive(key);
+    this.h.map.ensureActive(key, '', p.backend);
     this.h.map.setOverride(key, { effort: clear ? null : level });
     await this.h.pool.dropBrain(key);
     return this.h.reply(i, clear ? 'effort back to the profile default.' : `effort set to ${level} for this session.`);
@@ -130,46 +143,62 @@ export class ChatCommands {
 
   async backendCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
     const p = this.h.cfg.profiles[profileName];
-    const installed = (b: BackendName) => !!(this.h.opts.bins?.[b] ?? locateBin(backendBin(p, b), this.h.opts.env ?? process.env));
-    const others = this.h.cfg.routes.filter((r) => r.profile === profileName).length - 1;
+    const route = this.h.routeOf(key);
+    const routeScoped = route?.backend !== undefined;
+    const eff = effectiveProfile(p, route);
+    const cur = eff.backend;
+    const installed = (b: BackendName) => !!(this.h.opts.bins?.[b] ?? locateBin(routeBackendBin(p, route, b), this.h.opts.env ?? process.env));
+    const others = routeScoped ? 0 : this.h.cfg.routes.filter((r) => r.profile === profileName && r.backend === undefined).length - 1;
     if (!value) {
-      const rows = SWITCHABLE.map((b) => `• ${b} (${LABELS[b]})${b === p.backend ? ' — now' : installed(b) ? '' : ' — not installed'}`);
-      return this.h.reply(i, [`Backend of profile ${profileName}: ${p.backend} (${LABELS[p.backend]})`, '', ...rows, '', `Switch: /backend <name>. It changes the profile${others > 0 ? ` for all ${others + 1} chats that use it` : ''} and starts a fresh session.`].join('\n'));
+      const rows = SWITCHABLE.map((b) => `• ${b} (${LABELS[b]})${b === cur ? ' — now' : installed(b) ? '' : ' — not installed'}`);
+      const head = routeScoped
+        ? `Backend of this chat: ${cur} (${LABELS[cur]}) (profile ${profileName} stays on ${LABELS[p.backend]})`
+        : `Backend of profile ${profileName}: ${cur} (${LABELS[cur]})`;
+      const foot = routeScoped
+        ? `Switch: /backend <name>. It changes this chat only and starts a fresh session; other chats on ${profileName} stay as they are.`
+        : `Switch: /backend <name>. It changes the profile${others > 0 ? ` for all ${others + 1} chats that use it` : ''} and starts a fresh session.`;
+      return this.h.reply(i, [head, '', ...rows, '', foot].join('\n'));
     }
     const b = value.toLowerCase() as BackendName;
     if (!SWITCHABLE.includes(b)) return this.h.reply(i, `No backend ${value}. Choose one of: ${SWITCHABLE.join(', ')}.`);
-    if (b === p.backend) return this.h.reply(i, `Profile ${profileName} already runs on ${LABELS[b]}.`);
+    if (b === cur) return this.h.reply(i, routeScoped ? `This chat already runs on ${LABELS[b]}.` : `Profile ${profileName} already runs on ${LABELS[b]}.`);
     if (!installed(b)) return this.h.reply(i, `${LABELS[b]} is not installed on this computer, so nothing changed.`);
     if (!this.h.opts.switchBackend) return this.h.reply(i, 'This daemon cannot change the routing table. Edit backend in routing.yaml, then angelia compile and angelia restart.');
-    const from = p.backend;
+    const from = cur;
+    const targetRoute = routeScoped ? { platform: route!.platform, chat: route!.chat, ...(route!.thread !== undefined ? { thread: route!.thread } : {}) } : undefined;
     let done: Switched;
-    try { done = await this.h.opts.switchBackend(profileName, b); }
+    try { done = await this.h.opts.switchBackend(profileName, b, targetRoute); }
     catch (e) {
       this.h.log(`backend switch failed key=${key} profile=${profileName} to=${b} ${(e as Error).message}`);
       return this.h.reply(i, BACKEND_FAILED_LINE);
     }
-    this.h.log(`backend switched key=${key} profile=${profileName} to=${b} sender=${i.sender}`);
-    const chats = new Set(this.h.cfg.routes.filter((r) => r.profile === profileName).map((r) => `${r.platform}:${r.chat}`));
+    this.h.log(`backend switched key=${key} profile=${profileName}${routeScoped ? ' scope=route' : ''} to=${b} sender=${i.sender}`);
+    const sameRoute = (mr: Route | undefined) => !!mr && mr.platform === route!.platform && mr.chat === route!.chat && (mr.thread ?? undefined) === (route!.thread ?? undefined);
+    const affected = (k: string): boolean => {
+      const mr = matchRoute(this.h.cfg, parseSessionKey(k));
+      if (!mr || mr.profile !== profileName) return false;
+      return routeScoped ? sameRoute(mr) : mr.backend === undefined;
+    };
     for (const k of new Set([...this.h.pool.brains.keys(), ...this.h.pool.parked.keys()])) {
-      const s = parseSessionKey(k);
-      if (chats.has(`${s.platform}:${s.chat}`)) await this.h.pool.dropBrain(k);
+      if (affected(k)) await this.h.pool.dropBrain(k);
     }
     for (const k of this.h.map.keys()) {
-      const s = parseSessionKey(k);
-      if (chats.has(`${s.platform}:${s.chat}`) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null });
+      if (affected(k) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null });
     }
-    const row = this.h.map.startNew(key);
+    const row = this.h.map.startNew(key, '', b);
     if (this.h.cfg.defaults.session_brief) {
       for (const k of this.h.recent.keys()) {
-        const s = parseSessionKey(k);
-        if (!chats.has(`${s.platform}:${s.chat}`)) continue;
-        if (this.h.recent.of(k).length) this.h.briefs.set(k, `the profile moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
+        if (!affected(k)) continue;
+        if (this.h.recent.of(k).length) this.h.briefs.set(k, `the ${routeScoped ? 'chat' : 'profile'} moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
       }
     }
+    const scopeLabel = routeScoped ? `this chat's route` : 'the profile';
     return this.h.reply(i, [
-      `Profile ${profileName} now runs on ${LABELS[b]}. New session ${row.id.slice(0, 8)} started.${this.h.briefs.has(key) ? ' Its first turn gets the last messages of this chat as a brief.' : ''}`,
-      ...(done.removed.length ? [`Taken off the profile, they belonged to ${LABELS[from]}: ${done.removed.join(', ')}.`] : []),
-      ...(done.restored.length ? [`Put back on the profile, as it was on ${LABELS[b]} before: ${done.restored.join(', ')}.`] : []),
+      routeScoped
+        ? `This chat now runs on ${LABELS[b]} (profile ${profileName} stays on ${LABELS[p.backend]}). New session ${row.id.slice(0, 8)} started.${this.h.briefs.has(key) ? ' Its first turn gets the last messages of this chat as a brief.' : ''}`
+        : `Profile ${profileName} now runs on ${LABELS[b]}. New session ${row.id.slice(0, 8)} started.${this.h.briefs.has(key) ? ' Its first turn gets the last messages of this chat as a brief.' : ''}`,
+      ...(done.removed.length ? [`Taken off ${scopeLabel}, they belonged to ${LABELS[from]}: ${done.removed.join(', ')}.`] : []),
+      ...(done.restored.length ? [`Put back on ${scopeLabel}, as it was on ${LABELS[b]} before: ${done.restored.join(', ')}.`] : []),
       ...(others > 0 ? [`${others} other chat${others > 1 ? 's on this profile switch' : ' on this profile switches'} at their next message.`] : []),
       ...(b === 'pi' ? ['Pick a model with /model: pi\'s own default may be a provider with no login here.'] : []),
       ...(b === 'agy' ? [AGY_LACKS, AGY_TOKEN_NOTE] : []),

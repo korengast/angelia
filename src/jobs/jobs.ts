@@ -7,7 +7,7 @@ import { homedir, userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import type { Config, Profile } from '../instance/config/schema.js';
+import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
 import { sessionKey } from '../core/types.js';
 import { profileEnv, tableSecrets } from '../core/env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
@@ -347,6 +347,16 @@ export function jobSandboxed(p: Profile): boolean {
   return p.backend === 'claude-code' ? !!p.sandbox : p.backend === 'codex' ? codexSandboxed(p) : p.backend === 'pi' || p.backend === 'agy' ? p.sandbox !== false : false;
 }
 
+/** Is any chat of the profile held by an OS sandbox? Then every `run:` job of the profile is (ADR 0019,
+ *  point 7): the scripts sit in the one profile folder, so a job aimed at an unsandboxed sibling chat
+ *  (a grok route) must not run outside the sandbox what a sandboxed agent there could write. */
+export function profileJobSandboxed(cfg: Config, profile: string): boolean {
+  const p = cfg.profiles[profile];
+  if (!p) return false;
+  if (jobSandboxed(p)) return true;
+  return cfg.routes.some((r) => r.profile === profile && jobSandboxed(effectiveProfile(p, r)));
+}
+
 /** The sandbox a profile's job runs in: the deny rules its agent is held to, writes only in the folders
  *  its agent writes (its own, add_dirs, the extra folders compile gave it) and temp, Angelia's tmux
  *  server closed, and no program started outside the sandbox on its behalf (`open`, Apple Events).
@@ -404,7 +414,7 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   if (j.turn) { await deliver('turn', chat, j.turn, undefined, source); return `turn queued in ${chat}`; }
   // What the profile's agent gets: no bot token, no billing variable, and only its own secrets.
   const env = profileEnv(opts.env ?? process.env, opts.secrets ?? {}, tableSecrets(cfg), capabilityEnv(cfg, profile)).env;
-  const sandbox = jobSandboxed(cfg.profiles[profile]) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;
+  const sandbox = profileJobSandboxed(cfg, profile) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;
   // Inside the sandbox the owner's token file is closed: the chat's own token lets a script reach its
   // chat. Outside, a script keeps the owner's file, as it always had.
   if (sandbox && opts.chatToken) Object.assign(env, { ANGELIA_API_TOKEN: opts.chatToken(chat), ANGELIA_SESSION_KEY: chat });

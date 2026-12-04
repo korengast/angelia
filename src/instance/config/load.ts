@@ -4,7 +4,7 @@ import { dirname, resolve, join } from 'node:path';
 import { parse } from 'yaml';
 import { connectorMode, droppedConnectorNote, droppedConnectors } from '../../capabilities/resolve.js';
 import type { z } from 'zod';
-import { Config, Profile, permissionPolicy } from './schema.js';
+import { Config, Profile, effectiveProfile, hasBackend, permissionPolicy } from './schema.js';
 import { checkable } from '../../core/permission-rules.js';
 import { expandHome, isInside } from '../../core/paths.js';
 import { isGroupChat } from '../../core/types.js';
@@ -26,6 +26,21 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     const everyone = r.allow_from.includes(EVERYONE);
     if (groupish && everyone) out.push(`${where}: allow_from: "*", so every member of this group can talk to the agent and steer it within ${p.permission_mode}: reading your files, and anything its approvals let through${p.isolated ? '' : `. It can also message your other profiles; set isolated: true on ${r.profile} unless it needs them`}. A list of numbers is safer than "*"`);
     if (groupish && !everyone && !r.allow_from.length && !r.owners.length) out.push(`${where}: no owners and no allow_from: nobody in this group can talk to the agent`);
+    if (r.backend !== undefined || r.tui !== undefined || r.model !== undefined || r.effort !== undefined || r.bin !== undefined) {
+      const eff = effectiveProfile(p, r);
+      if (r.tui && eff.backend !== 'claude-code') out.push(`${where}: tui: true is Claude Code only and is ignored by ${eff.backend}`);
+      if (r.backend === 'pi' && !eff.model) out.push(`${where}: backend pi with no model uses pi's own default provider, which may be one with no login here; set model: provider/model`);
+      if (r.backend && r.backend !== 'claude-code' && p.chrome) out.push(`${where}: chrome: true on profile ${r.profile} is Claude Code only and is ignored by ${r.backend}`);
+      const pol = permissionPolicy(p);
+      const rules = [...pol.refuse, ...pol.ask, ...pol.approve];
+      if (r.backend && r.backend !== p.backend && rules.length) {
+        const blind = rules.filter((rule) => !checkable(eff.backend, rule));
+        if (blind.length) out.push(`${where}: ${eff.backend} does not tell Angelia enough to check ${blind.join(', ')}: on its requests ${blind.length === 1 ? 'that rule never matches' : 'those rules never match'} and the default (${pol.default}${pol.default === 'approve' && (pol.refuse.length || pol.ask.length) ? ', asked instead while refuse or ask rules exist' : ''}) decides`);
+      }
+      if (rules.length && eff.backend === 'claude-code' && eff.tui && !(p.backend === 'claude-code' && p.tui)) {
+        out.push(`${where}: tmux mode: a permission dialog the hook did not relay (one read off the screen) cannot be checked against the rules and is never approved by them`);
+      }
+    }
   });
   for (const [name, p] of Object.entries(cfg.profiles)) {
     if (p.tui && p.backend !== 'claude-code') out.push(`profiles.${name}: tui: true is Claude Code only and is ignored by ${p.backend}`);
@@ -63,8 +78,8 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
  *  to what the owner connects in the Claude app later. Not a warning: it is what the owner chose. */
 export function configNotes(cfg: Config): string[] {
   const out: string[] = [];
-  for (const [n, p] of Object.entries(cfg.profiles)) {
-    if (p.backend !== 'claude-code' || connectorMode(cfg, n) !== 'all') continue;
+  for (const [n] of Object.entries(cfg.profiles)) {
+    if (!hasBackend(cfg, n, 'claude-code') || connectorMode(cfg, n) !== 'all') continue;
     const dropped = droppedConnectors(cfg, n).map(([c]) => c);
     out.push(`profiles.${n}: connectors: all: every Claude app connector of your claude.ai account, including ones you add later in the Claude app, reaches it at its next start${dropped.length ? `; it drops ${dropped.join(', ')}` : ''}`);
     for (const [c] of droppedConnectors(cfg, n)) out.push(`profiles.${n}: ${droppedConnectorNote(c)}`);
@@ -226,7 +241,8 @@ export function loadConfigText(text: string, path: string): Config {
     if (!cfg.profiles[r.profile]) throw new ConfigError(`routes[${i}].profile: unknown profile "${r.profile}"`);
     // Every member of the group would run commands on this machine with no prompt and nothing around them.
     const p = cfg.profiles[r.profile];
-    if (isGroupChat(r.platform, r.chat) && (p.permission_mode === 'bypassPermissions' || ((p.backend === 'codex' || p.backend === 'agy') && p.sandbox === false)) && r.allow_from.includes(EVERYONE) && !((p.sandbox && p.backend === 'claude-code') || ((p.backend === 'codex' || p.backend === 'agy') && p.sandbox !== false))) {
+    const eff = effectiveProfile(p, r);
+    if (isGroupChat(r.platform, r.chat) && (p.permission_mode === 'bypassPermissions' || ((eff.backend === 'codex' || eff.backend === 'agy') && p.sandbox === false)) && r.allow_from.includes(EVERYONE) && !((p.sandbox && eff.backend === 'claude-code') || ((eff.backend === 'codex' || eff.backend === 'agy') && p.sandbox !== false))) {
       throw new ConfigError(`routes[${i}] (${r.platform} ${r.chat}): a group on the profile ${r.profile}, open to every member (allow_from: "*"), that runs anything without asking and without a sandbox (bypassPermissions, or Codex with sandbox: false). List who may in allow_from, or keep a sandbox: sandbox: true on Claude Code, Codex's own and agy's by default (pi's does not stop a command from asking launchd or another app to act for it, so it does not count)`);
     }
     // Approving at once in a group of other people: anyone there could have the agent do what a rule

@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
 import type { SessionRow } from './types.js';
+import { rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
 import { projectsDir } from '../brain/transcripts.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
@@ -49,7 +50,7 @@ export class ChatHistories {
     if (!id) return { session: null, supported: true, items: [], more: false };
     const row = this.h.map.list(key, Number.MAX_SAFE_INTEGER).find((r) => r.id === id);
     if (!row) return undefined;
-    const backend = row.backend ?? p.backend;
+    const backend = rowBackend(row, p.backend);
     // agy replays its conversation over ACP as grok does (agy-history.ts); the same cache serves both.
     if (backend === 'grok' || backend === 'agy') {
       if (!row.started) return { session: id, supported: true, items: [], more: false };
@@ -59,8 +60,10 @@ export class ChatHistories {
       if (!row.started) return { session: id, supported: true, items: [], more: false };
       if (before !== undefined && !codexCursorFor(before, id)) return Promise.reject(new HistoryError('that cursor is not one for this session', 400));
       const route = this.h.routeOf(key)!;
-      const profile = this.h.cfg.profiles[route.profile];
-      return this.historySlot(() => codexHistory(withOverrides(profile, row), id, { limit, before, bin: this.h.binFor(profile), env: this.h.childEnv(route.profile).env }))
+      const base = this.h.cfg.profiles[route.profile];
+      const profile = this.h.profileFor(key) ?? base;
+      const histProfile = profile.backend === 'codex' ? profile : { ...base, backend: 'codex' as const, bin: route.backends?.codex?.bin ?? base.backends?.codex?.bin };
+      return this.historySlot(() => codexHistory(withOverrides(histProfile, row), id, { limit, before, bin: this.h.binFor(histProfile), env: this.h.childEnv(route.profile).env }))
         .then((page) => {
           if (!page) throw new HistoryError('Codex did not give this session\'s history');
           return { session: id, supported: true, ...page };
@@ -91,13 +94,15 @@ export class ChatHistories {
     let load = this.grokLoads.get(id);
     if (!load) {
       const route = this.h.routeOf(key)!;
-      const profile = this.h.cfg.profiles[route.profile];
+      const base = this.h.cfg.profiles[route.profile];
+      const profile = this.h.profileFor(key) ?? base;
       const gen = this.grokGen.get(id) ?? 0;
-      const cli = (row.backend ?? profile.backend) === 'agy' ? 'agy' : 'grok';
-      const opts = { bin: this.h.binFor(profile), env: this.h.childEnv(route.profile).env };
+      const cli = rowBackend(row, profile.backend) === 'agy' ? 'agy' : 'grok';
+      const histProfile = cli === profile.backend ? profile : { ...base, backend: cli as Profile['backend'], bin: route.backends?.[cli]?.bin ?? base.backends?.[cli]?.bin };
+      const opts = { bin: this.h.binFor(histProfile), env: this.h.childEnv(route.profile).env };
       const replay = cli === 'agy'
-        ? () => agyReplay(withOverrides(profile, row), id, { ...opts, stateDir: this.h.opts.stateDir ?? join(homedir(), '.angelia'), profileName: route.profile })
-        : () => grokReplay(withOverrides(profile, row), id, opts);
+        ? () => agyReplay(withOverrides(histProfile, row), id, { ...opts, stateDir: this.h.opts.stateDir ?? join(homedir(), '.angelia'), profileName: route.profile })
+        : () => grokReplay(withOverrides(histProfile, row), id, opts);
       const started = this.historySlot(replay)
         .then((r) => {
           if (!r) { this.h.log(`${cli} history: no replay key=${key} session=${id.slice(0, 8)}`); throw new HistoryError(`${cli} did not replay this session`); }

@@ -103,7 +103,10 @@ const ProfileSchema = z.object({
   tui: z.boolean(),
   model: z.string().nullable(),
   folder: z.string(),
-  chats: z.array(z.object({ chat: z.string(), session: z.string().nullable(), sessions: z.array(z.string()) })),
+  chats: z.array(z.object({
+    chat: z.string(), session: z.string().nullable(), sessions: z.array(z.string()),
+    backend: z.string().optional(), tui: z.boolean().optional(), model: z.string().nullable().optional(),
+  })),
   settings: z.record(z.string(), z.unknown()).describe('The table\'s settings for the profile. Its keys may grow. `permission_prompts`: `chat` (requests are asked, or approved by a rule) or `deny` (the default refuses: refused at once, nothing to answer). `permissions`: `{ default, refuse, ask, approve }`, the default (refuse | ask | approve) and the rules that beat it, in Claude Code\'s rule syntax.'),
 });
 

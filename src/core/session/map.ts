@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Profile } from '../../instance/config/schema.js';
 import type { SessionMapFile, ChatSessions, SessionRow } from '../types.js';
+import { rowBackend } from '../types.js';
 
 const LABEL_MAX = 60;
 const LIST_LIMIT = 10;
@@ -60,10 +61,10 @@ export class SessionMap {
   }
 
   /** Mint a new session id for the key; the old row stays in history. */
-  startNew(key: string, label = ''): SessionRow {
+  startNew(key: string, label = '', backend?: string): SessionRow {
     const c = this.chat(key);
     const now = new Date().toISOString();
-    const row: SessionRow = { id: randomUUID(), created_at: now, last_used_at: now, turns: 0, started: false, label: cleanLabel(label) };
+    const row: SessionRow = { id: randomUUID(), created_at: now, last_used_at: now, turns: 0, started: false, label: cleanLabel(label), ...(backend ? { backend } : {}) };
     c.history.push(row);
     c.active = row.id;
     if (c.history.length > HISTORY_MAX) {
@@ -76,12 +77,12 @@ export class SessionMap {
     return row;
   }
 
-  /** Active row, minting one if the chat has none, or if the profile's CLI changed since the row started
-   *  (a Claude session id means nothing to grok, and the other way round). */
+  /** Active row, minting one if the chat has none, or if the CLI changed since the row started
+   *  (or was recorded for an unstarted row on another CLI). */
   ensureActive(key: string, label = '', backend?: string): SessionRow {
     const row = this.getActive(key);
-    if (row && backend && row.started && row.backend && row.backend !== backend) return this.startNew(key, label);
-    return row ?? this.startNew(key, label);
+    if (row && backend && rowBackend(row, backend) !== backend) return this.startNew(key, label, backend);
+    return row ?? this.startNew(key, label, backend);
   }
 
   /** Record a completed turn; the first one marks the session as started (so later spawns use --resume). */
@@ -121,17 +122,20 @@ export class SessionMap {
     return [...this.chat(key).history].sort((a, b) => b.last_used_at.localeCompare(a.last_used_at)).slice(0, limit);
   }
 
+  /** Resolve 1-based index into list() or uuid prefix without activating it. */
+  find(key: string, selector: string): SessionRow | undefined {
+    const c = this.data.chats[key];
+    if (!c) return undefined;
+    if (/^\d{1,2}$/.test(selector)) return this.list(key)[Number(selector) - 1];
+    const hits = c.history.filter((r) => r.id.startsWith(selector));
+    return hits.length === 1 ? hits[0] : undefined;
+  }
+
   /** selector: 1-based index into list(), or a uuid prefix into the full history. */
   setActive(key: string, selector: string): SessionRow | undefined {
-    const c = this.chat(key);
-    let row: SessionRow | undefined;
-    if (/^\d{1,2}$/.test(selector)) row = this.list(key)[Number(selector) - 1];
-    else {
-      const hits = c.history.filter((r) => r.id.startsWith(selector));
-      row = hits.length === 1 ? hits[0] : undefined;
-    }
+    const row = this.find(key, selector);
     if (!row) return undefined;
-    c.active = row.id;
+    this.chat(key).active = row.id;
     this.write();
     return row;
   }

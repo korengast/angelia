@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { Config, Profile } from '../instance/config/schema.js';
+import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
 import type { Inbound, SessionRow } from './types.js';
 import type { SessionMap } from './session/map.js';
 import type { KeyedQueue } from './session/queue.js';
@@ -55,7 +55,8 @@ export class BrainPool {
   async brainFor(key: string, name: string): Promise<Brain> {
     const b = this.brains.get(key);
     if (b?.alive) return b;
-    const next = this.h.makeBrain(key, name, this.h.map.ensureActive(key, '', this.h.cfg.profiles[name].backend));
+    const backend = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name].backend;
+    const next = this.h.makeBrain(key, name, this.h.map.ensureActive(key, '', backend));
     next.start();
     this.brains.set(key, next);
     this.parked.delete(key); // the same pane, reattached by name
@@ -104,7 +105,11 @@ export class BrainPool {
       const row = this.h.map.getActive(key);
       if (p?.tui && p.backend === 'claude-code' && row) keep.add(remoteControlName(p, { id: row.id, started: row.started }));
     }
-    const prefixes = Object.values(this.h.cfg.profiles).filter((p) => p.tui && p.backend === 'claude-code').map((p) => remoteControlName(p, { id: '', started: false }));
+    const targets = [
+      ...Object.values(this.h.cfg.profiles),
+      ...this.h.cfg.routes.map((r) => effectiveProfile(this.h.cfg.profiles[r.profile], r)),
+    ];
+    const prefixes = targets.filter((p) => p.tui && p.backend === 'claude-code').map((p) => remoteControlName(p, { id: '', started: false }));
     return { keep, prefixes: [...new Set(prefixes)] };
   }
 

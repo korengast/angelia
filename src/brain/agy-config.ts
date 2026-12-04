@@ -4,6 +4,7 @@ import { isInside, readPlainText } from '../core/paths.js';
 import type { Profile } from '../instance/config/schema.js';
 import { placedPermissions, readGuard, writePlain, type AgyMcpServer } from '../capabilities/compile.js';
 import { AGY_INSTRUCTIONS, agyInstructionsText, agyStartCheck } from './agy-instructions.js';
+import { SELF_END, SELF_START } from '../daemon/self.js';
 import { parseRules, real } from './pi-gate.js';
 
 /**
@@ -36,7 +37,7 @@ export function agyMcpServers(stateDir: string, name: string, env: NodeJS.Proces
  * settings now) is left out. Throws with the reasons; the start then fails with them. Returns the line
  * for trees the daemon's folder there still holds (agyStartCheck), for the start's log.
  */
-export function prepareAgyStart(p: Profile, o: { stateDir: string; name: string; geminiDir: string; home?: string; stateOpen?: string[] }): string | undefined {
+export function prepareAgyStart(p: Profile, o: { stateDir: string; name: string; geminiDir: string; home?: string; stateOpen?: string[]; system?: string }): string | undefined {
   const home = o.home ?? homedir();
   const guard = readGuard(o.stateDir, o.name);
   const { problems, note } = agyStartCheck(p.cwd, p.add_dirs, o.geminiDir, guard?.agy?.skills ?? [], home);
@@ -57,6 +58,20 @@ export function prepareAgyStart(p: Profile, o: { stateDir: string; name: string;
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'EFTYPE') throw new Error(`agy not started: ${claudeMd} is not a plain file; make it one`);
     if (code !== 'ENOENT') throw e;
+  }
+  if (o.system && !text.includes(o.system)) {
+    const s = text.indexOf(SELF_START), e = text.indexOf(SELF_END);
+    if (s !== -1 && e > s) {
+      const inner = text.slice(s + SELF_START.length, e).trim();
+      const capAt = inner.indexOf('Capabilities of this profile');
+      const body = capAt === 0 ? `${o.system}\n\n${inner}`
+        : capAt > 0 ? `${o.system}\n\n${inner.slice(capAt)}`
+        : o.system;
+      text = `${text.slice(0, s)}${SELF_START}\n${body}\n${SELF_END}${text.slice(e + SELF_END.length)}`;
+    } else {
+      const block = `${SELF_START}\n${o.system}\n${SELF_END}`;
+      text = text ? `${block}\n\n${text}` : `${block}\n`;
+    }
   }
   writePlain(p.cwd, join(p.cwd, AGY_INSTRUCTIONS), agyInstructionsText(claudeMd, text, { home, readable }));
   return note;

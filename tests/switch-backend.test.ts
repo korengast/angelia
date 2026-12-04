@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Config } from '../src/instance/config/schema.js';
+import { Config, effectiveProfile } from '../src/instance/config/schema.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { tableChanges, tablePath, writeAccepted } from '../src/instance/accepted.js';
 import { switchBackend } from '../src/instance/switch-backend.js';
@@ -111,4 +111,71 @@ test('fix2: /backend holds the table lock: while another writer has it, a clean 
   assert.throws(() => switchBackend({ table: s.path, cfg: s.cfg, profile: 'x', backend: 'pi', instance: s.instance }),
     (e: Error) => e.message === 'not switching: the routing table is being written by another process; try again in a moment');
   assert.equal(readFileSync(s.path, 'utf8'), before);
+});
+
+test('a profile-wide /backend moves an inheriting route\'s own model and bin with it, and a switch back restores them (review M1)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\nroutes:\n  - {platform: telegram, chat: 1, profile: a, model: opus, bin: /Users/example/bin/claude}\n  - {platform: telegram, chat: 2, profile: a, backend: codex, model: gpt-5.5}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const away = switchBackend({ table: path, cfg, profile: 'a', backend: 'grok', instance });
+  assert.deepEqual(away.removed, ['telegram:1 model: opus', 'telegram:1 bin: /Users/example/bin/claude']);
+  assert.equal(cfg.profiles.a.backend, 'grok');
+  assert.equal(cfg.routes[0].model, undefined, 'the Claude model is not handed to grok');
+  assert.equal(cfg.routes[0].bin, undefined, 'nor the Claude binary');
+  assert.equal(cfg.routes[0].backend, undefined, 'the route still inherits');
+  assert.deepEqual(cfg.routes[0].backends, { 'claude-code': { model: 'opus', bin: '/Users/example/bin/claude' } });
+  assert.equal(cfg.routes[1].model, 'gpt-5.5', 'a route with its own backend: is left alone');
+  const back = switchBackend({ table: path, cfg, profile: 'a', backend: 'claude-code', instance });
+  assert.deepEqual(back.restored, ['telegram:1 model: opus', 'telegram:1 bin: /Users/example/bin/claude']);
+  assert.equal(cfg.routes[0].model, 'opus');
+  assert.equal(cfg.routes[0].backends, undefined);
+  assert.equal(loadConfig(path).routes[0].bin, '/Users/example/bin/claude');
+});
+
+test('a route-scoped /backend finds a route by its thread and leaves the same chat\'s other thread alone (review L7)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\nroutes:\n  - {platform: telegram, chat: "-100", thread: "7", profile: a, backend: codex, model: gpt-5.5}\n  - {platform: telegram, chat: "-100", thread: "8", profile: a, backend: codex, model: gpt-5.5}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const r = switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', route: { platform: 'telegram', chat: '-100', thread: '8' }, instance });
+  assert.deepEqual(r.removed, ['model: gpt-5.5']);
+  assert.equal(cfg.routes[1].backend, 'pi');
+  assert.equal(cfg.routes[0].backend, 'codex', 'the other thread keeps its CLI');
+  assert.equal(cfg.routes[0].model, 'gpt-5.5');
+  assert.equal(cfg.profiles.a.backend, 'claude-code');
+  assert.throws(() => switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', route: { platform: 'telegram', chat: '-100', thread: '9' }, instance }), /no route/);
+});
+
+test('a profile-wide /backend leaves a route that names the old CLI itself its model, bin and tmux mode (review M-new)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\n    tui: true\n    model: opus\n    effort: high\n    bin: /opt/claude\nroutes:\n  - {platform: telegram, chat: 1, profile: a}\n  - {platform: telegram, chat: 2, profile: a, backend: claude-code}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const before = effectiveProfile(cfg.profiles.a, cfg.routes[1]);
+  switchBackend({ table: path, cfg, profile: 'a', backend: 'codex', instance });
+  assert.equal(cfg.profiles.a.backend, 'codex');
+  const after = effectiveProfile(cfg.profiles.a, cfg.routes[1]);
+  assert.equal(after.backend, 'claude-code');
+  assert.deepEqual([after.tui, after.model, after.effort, after.bin], [before.tui, before.model, before.effort, before.bin]);
+  assert.deepEqual([after.tui, after.model, after.effort, after.bin], [true, 'opus', 'high', '/opt/claude']);
+  const sibling = effectiveProfile(cfg.profiles.a, cfg.routes[0]);
+  assert.deepEqual([sibling.backend, sibling.tui, sibling.model, sibling.bin], ['codex', false, undefined, undefined], 'the inheriting chat gets none of Claude\'s fields');
+});
+
+test('the reply of a profile-wide /backend names an inheriting route\'s thread (review L-b)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\nroutes:\n  - {platform: telegram, chat: "-100", thread: "7", profile: a, model: opus}\n  - {platform: telegram, chat: "-100", thread: "8", profile: a, model: sonnet}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const r = switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', instance });
+  assert.deepEqual(r.removed, ['telegram:-100#7 model: opus', 'telegram:-100#8 model: sonnet']);
 });

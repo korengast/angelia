@@ -94,6 +94,8 @@ By hand:
    default or a rule) in a group where others talk to the agent, unless the profile sets
    unsafe_ok (a sandbox does not count). A turn another profile started is never auto-approved.
    The older permission_prompts: chat | deny is ask | refuse.
+   A route may also override \`backend\`, \`model\`, \`effort\`, \`tui\` and \`bin\` for its own chat
+   (\`angelia guide routing\`).
 3. Route a chat to it (\`angelia guide routing\`).
 4. The owner accepts the table: \`angelia accept\` on the host, or /restart, then /restart confirm.
 5. \`angelia compile <name> --write\`: the deny floor. The daemon starts no agent for a profile
@@ -137,6 +139,16 @@ them (the one that keeps the instance); the others read them.
           chat's own user.
   owners: sender ids that may use /new /stop /resume /model /effort /backend /sh /restart, send the CLI's own
           slash commands, and answer permission prompts
+  backend, model, effort, tui, bin, backends: optional CLI overrides for this chat alone. When
+          \`backend\` differs from the profile's own, profile \`model\`, \`effort\`, \`tui\` and \`bin\` do
+          not carry over (set them on the route if needed). \`compile\` writes the files and deny
+          floor for every backend the profile and its routes use; \`angelia-jobs.yaml\` still
+          loads once per profile, and a \`run:\` job uses the sandbox of the target chat's CLI.
+          Sessions belong to the CLI that started them: switching CLI starts a fresh session,
+          and \`/resume\` refuses to move a session to another CLI.
+          \`/backend <cli>\` changes only this route (keeping its saved \`backends:\`) when the
+          route sets \`backend:\`; otherwise it moves the whole profile while leaving sibling
+          routes that set their own \`backend:\` alone.
 
 In a WhatsApp group, \`@<number>\` in the agent's answer or in \`angelia send\` tags that member: the
 number is their phone or their lid, as the message header shows it, with or without +. A number that is

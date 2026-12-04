@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
+import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { decide } from './permission-rules.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
-import { cleanName, cleanText, isGroupChat, parseSessionKey, sessionKey } from './types.js';
+import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
 export { agentCommandName, agentText, envelope, isAgentCommand, mediaLine, QUOTE_LABEL, QUOTE_MAX, quoteLookalikes } from './envelope.js';
 import { matchRoute } from './router/match.js';
@@ -18,7 +18,7 @@ import { BrainPool } from './brain-pool.js';
 import { Outbound } from './deliver/outbound.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
-export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin } from './chat-commands.js';
+export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
 import { KeyedQueue } from './session/queue.js';
 import { createBrain, locateBin, profileBin, type Brain, type BackendName } from '../brain/index.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
@@ -35,7 +35,7 @@ import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest }
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
-import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
+import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
@@ -158,8 +158,8 @@ export interface OrchestratorOptions {
     armed(platform: Platform): { profile: string; owners: string[]; mention?: 'required' | 'any'; at?: number } | undefined;
     bind(i: { platform: Platform; chat: string }, chatName?: string): Onboarded | Promise<Onboarded>;
   };
-  /** /backend: moves a profile to another CLI in the table, compiled, and in the live config (switch-backend.ts). */
-  switchBackend?: (profile: string, backend: BackendName) => Switched | Promise<Switched>;
+  /** /backend: moves a profile or route to another CLI in the table, compiled, and in the live config (switch-backend.ts). */
+  switchBackend?: (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => Switched | Promise<Switched>;
   /** /always: adds one approve rule to a profile's permissions in the table, accepted, and in the live
    *  config (instance/approve-rule.ts). False when the rule was there already. */
   addApproveRule?: (profile: string, rule: string) => boolean | Promise<boolean>;
@@ -517,6 +517,8 @@ export class Orchestrator {
       recent: this.recent,
       briefs: this.briefs,
       opts: this.opts,
+      routeOf: (key) => matchRoute(this.cfg, parseSessionKey(key)),
+      profileFor: (key) => this.profileFor(key),
       binFor: (profile) => this.binFor(profile),
       childEnv: (profileName) => this.childEnv(profileName),
       reply: (i, text) => this.reply(i, text),
@@ -554,7 +556,7 @@ export class Orchestrator {
       return this.notRouted(i, key, g.reason);
     }
     const { route } = g;
-    const profile = this.cfg.profiles[route.profile];
+    const profile = effectiveProfile(this.cfg.profiles[route.profile], route);
     // A person wrote: the agents of this chat and any other may message each other again (peer_in_a_row).
     if (i.sender !== '' && i.sender !== 'profile' && i.sender !== 'local') this.personWrote(key);
     // A sender who is not an owner gets max_in_per_hour messages to this profile, every kind counted:
@@ -676,7 +678,14 @@ export class Orchestrator {
       case 'log': return this.reply(i, this.logCommand(key, profileName, cmd.value));
       case 'always': return this.reply(i, await this.alwaysCommand(i, key, profileName, cmd.value));
       case 'resume': {
-        if (!cmd.selector) return this.reply(i, resumeListText(this.map, key));
+        const curBackend = this.profileFor(key)?.backend ?? this.cfg.profiles[profileName]?.backend;
+        if (!cmd.selector) return this.reply(i, resumeListText(this.map, key, curBackend));
+        const found = this.map.find(key, cmd.selector);
+        if (!found) return this.reply(i, 'No such session.');
+        const foundBackend = curBackend ? rowBackend(found, curBackend) : found.backend;
+        if (curBackend && foundBackend && foundBackend !== curBackend) {
+          return this.reply(i, `Session ${found.id.slice(0, 8)} belongs to ${LABELS[foundBackend as BackendName] ?? foundBackend}, not ${LABELS[curBackend]}. Switch back with /backend ${foundBackend} to resume it, or use /new for a fresh session.`);
+        }
         await this.dropBrain(key);
         const row = this.map.setActive(key, cmd.selector);
         if (!row) return this.reply(i, 'No such session.');
@@ -698,13 +707,13 @@ export class Orchestrator {
    *  this machine, and /status is open to everyone in a group. */
   private statusOf(key: string, profileName: string, owner: boolean): string {
     const row = this.map.getActive(key);
-    const p = this.cfg.profiles[profileName];
-    const terminal = owner && row?.started && p && (row.backend ?? p.backend) === 'claude-code'
+    const p = this.profileFor(key) ?? this.cfg.profiles[profileName];
+    const terminal = owner && row?.started && p && rowBackend(row, p.backend) === 'claude-code'
       ? claudeTerminalLine(withOverrides(p, row), row.id, undefined, this.terminalMcp(profileName, p.cwd))
       : undefined;
     const off = this.brains.get(key)?.midturnOff;
     const b = this.brains.get(key);
-    const backend = row?.backend ?? p?.backend;
+    const backend = row && p ? rowBackend(row, p.backend) : row?.backend ?? p?.backend;
     // The plan's usage and a set resend are the owner's to see: /status is open to a group's members.
     const usage = owner ? (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`) : undefined;
     const resend = owner && this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
@@ -720,7 +729,8 @@ export class Orchestrator {
     // new one. A /stop keeps them (the conversation goes on at the next message).
     const held = this.held.get(key);
     if (held) { this.held.delete(key); this.log(`held answers dropped key=${key} reason=new-session count=${held.list.length}`); }
-    return `New session ${this.map.startNew(key).id.slice(0, 8)} started.`;
+    const backend = this.profileFor(key)?.backend;
+    return `New session ${this.map.startNew(key, '', backend).id.slice(0, 8)} started.`;
   }
 
   /**
@@ -865,7 +875,7 @@ export class Orchestrator {
       if (set) this.log(`session brief key=${key} reason=set items=${this.recent.of(key).length}`);
       return set || undefined;
     }
-    if (!cold || !row.started || (row.backend ?? profile.backend) !== 'claude-code' || !this.opts.transcripts) return undefined;
+    if (!cold || !row.started || rowBackend(row, profile.backend) !== 'claude-code' || !this.opts.transcripts) return undefined;
     const root = this.opts.transcripts === true ? projectsDir() : this.opts.transcripts;
     if (findTranscripts(row.id, root).length) return undefined;
     const brief = briefText(this.recent.of(key), 'the earlier conversation was not found on disk');
@@ -1049,7 +1059,7 @@ export class Orchestrator {
       this.log(`permission denied with a reason key=${key} id=${shortId(full)} chars=${why.reason.length}`);
       this.answered(key, full, false, 'chat', why.reason, i.sender);
       // pi, grok and agy take no words with a no: the agent hears a plain denial.
-      const backend = this.map.getActive(key)?.backend ?? this.cfg.profiles[route.profile]?.backend;
+      const backend = this.map.getActive(key)?.backend ?? this.profileFor(key)?.backend ?? this.cfg.profiles[route.profile]?.backend;
       if (backend && backend !== 'claude-code' && backend !== 'codex') await this.reply(i, `Denied. The reason was not passed on: ${LABELS[backend as BackendName] ?? backend} takes no words with a no, so the agent heard a plain denial.`).catch(() => {});
       return true;
     }
@@ -1264,7 +1274,7 @@ export class Orchestrator {
 
   /** A brain for one session of a chat, with its listeners, not started. */
   private makeBrain(key: string, name: string, row: SessionRow): Brain {
-    const profile = this.cfg.profiles[name];
+    const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const effective = withOverrides(profile, row);
     const env = this.childEnv(name);
     // The chat's own API token is a secret like the capability ones: in tmux mode it reaches the
@@ -1497,7 +1507,7 @@ export class Orchestrator {
   private async runTurn(i: Inbound, key: string, name: string, o: TurnOptions = {}): Promise<string | undefined> {
     const { bare = false, preface, retried = false, follow } = o;
     const app = i.surface === 'app';
-    const profile = this.cfg.profiles[name];
+    const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const sender = this.senders[i.platform];
     const era = this.era.get(key) ?? 0;
     const row = this.map.ensureActive(key, i.text, profile.backend);
@@ -2428,25 +2438,29 @@ export class Orchestrator {
   async handoff(r: HandoffRequest): Promise<HandoffResult> {
     const t = handoffTarget(this.cfg, r.cwd);
     const key = pickChat(t, r.chat);
+    const targetBackend = chatBackend(this.cfg, t.profile, key);
+    const mode = handoffMode(this.cfg, t, key);
     const summary = r.summary.split(/\s+/).join(' ').trim().replace(/[.\s]+$/, '');
     if (!summary) throw new HandoffError('a one-line summary is needed');
-    if (t.mode === 'session') {
+    if (mode === 'session') {
       if (!r.session) throw new HandoffError('no session id: run it inside Claude Code, or pass --session <id>');
       if (this.map.getActive(key)?.id === r.session) throw new HandoffError(`this session is already the active one in ${key}`);
-    } else if (!r.brief?.trim()) throw new HandoffError(`this folder is not profile ${t.profile}'s own, so the session does not move: a brief is needed after the summary line`);
+    } else if (!r.brief?.trim()) throw new HandoffError(t.via === 'folder'
+      ? `chat ${key} runs ${targetBackend ?? 'another CLI'} instead of Claude Code, so the session does not move: a brief is needed after the summary line`
+      : `this folder is not profile ${t.profile}'s own, so the session does not move: a brief is needed after the summary line`);
     const moved = await this.clearForHandoff(key);
-    if (t.mode === 'session') this.map.adopt(key, r.session!, summary, 'claude-code');
-    else this.map.startNew(key, summary);
+    if (mode === 'session') this.map.adopt(key, r.session!, summary, 'claude-code');
+    else this.map.startNew(key, summary, targetBackend);
     const n = moved ? this.map.position(key, moved) : 0;
     const said = [
-      t.mode === 'session' ? `From the terminal: ${summary}. Continuing here.` : `From the terminal, ${r.project ?? r.cwd}: ${summary}.`,
+      mode === 'session' ? `From the terminal: ${summary}. Continuing here.` : `From the terminal, ${r.project ?? r.cwd}: ${summary}.`,
       ...(moved ? [`A running turn went to the background${n ? `; /resume ${n} shows it` : ''}.`] : []),
     ].join(' ');
-    this.log(`handoff key=${key} profile=${t.profile} mode=${t.mode}${moved ? ` background=${moved.slice(0, 8)}` : ''}`);
+    this.log(`handoff key=${key} profile=${t.profile} mode=${mode}${moved ? ` background=${moved.slice(0, 8)}` : ''}`);
     await this.notify(key, said);
-    if (t.mode === 'brief') void this.injectTurn(key, briefTurn(r.project ?? r.cwd, r.brief!), false, undefined, 'terminal handoff', undefined, undefined, [], true)
+    if (mode === 'brief') void this.injectTurn(key, briefTurn(r.project ?? r.cwd, r.brief!), false, undefined, 'terminal handoff', undefined, undefined, [], true)
       .catch((e) => this.log(`handoff brief failed key=${key} ${(e as Error).message}`));
-    return { key, profile: t.profile, mode: t.mode, said };
+    return { key, profile: t.profile, mode, said };
   }
 
   /** Free the chat for a handoff. Idle: its session ends, as on /resume. Mid-turn: the pane goes on in
@@ -2611,7 +2625,7 @@ export class Orchestrator {
   /** Profile behind a session key, if the chat is routed. */
   profileFor(key: string): Profile | undefined {
     const route = matchRoute(this.cfg, parseSessionKey(key));
-    return route ? this.cfg.profiles[route.profile] : undefined;
+    return route ? effectiveProfile(this.cfg.profiles[route.profile], route) : undefined;
   }
 
   private rateFor(p: Platform): RateLimiter { return this.outbound.rateFor(p); }
@@ -2800,7 +2814,7 @@ export class Orchestrator {
       // Waiting to try again after an API error: nothing runs in the pane to follow. Cut: the next daemon
       // tells the chat to send the message again.
       if (this.retryWaiting.has(key)) { this.log(`shutdown: a turn waiting to be tried again after an API error is cut key=${key}`); continue; }
-      if (!(b?.alive && b.follow && b.adopt && b.release && b.turnSentAt !== undefined && row && this.cfg.profiles[this.profileName(key) ?? '']?.tui)) continue;
+      if (!(b?.alive && b.follow && b.adopt && b.release && b.turnSentAt !== undefined && row && this.profileFor(key)?.tui)) continue;
       const all = this.queue.heldTags(key).length + this.queue.waitingTags(key).length;
       const waiting = waitingOf(key);
       // Mid-turn messages: those typed into this turn (its answer answers them, or the turn Claude Code

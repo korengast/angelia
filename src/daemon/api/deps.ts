@@ -1,5 +1,5 @@
 import type { Orchestrator } from '../../core/orchestrator.js';
-import type { Config } from '../../instance/config/schema.js';
+import { profileBackends, type Config } from '../../instance/config/schema.js';
 import { profilesDetail } from '../../instance/profiles.js';
 import { jobsView } from '../../jobs/jobs-view.js';
 import { homedir } from 'node:os';
@@ -36,10 +36,10 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir) : undefined),
     // The profile views need the state folder (the profile's deny rules, the credential places):
     // without one, as in a bare test, they are absent rather than read from the real instance.
-    instructions: (profile) => view(cfg, profile, stateDir, (sd) => readInstructions(cfg.profiles[profile].cwd, cfg.profiles[profile].backend, hiddenFor(cfg, profile, sd))),
+    instructions: (profile) => view(cfg, profile, stateDir, (sd) => readInstructions(cfg.profiles[profile].cwd, profileBackends(cfg, profile), hiddenFor(cfg, profile, sd))),
     files: (profile, path) => view(cfg, profile, stateDir, (sd) => listProfileFolder(cfg.profiles[profile].cwd, path, hiddenFor(cfg, profile, sd))),
     file: (profile, path) => view(cfg, profile, stateDir, (sd) => readProfileFile(cfg.profiles[profile].cwd, path, hiddenFor(cfg, profile, sd))),
-    memory: (profile) => view(cfg, profile, stateDir, (sd) => memoryView(cfg.profiles[profile].cwd, cfg.profiles[profile].backend, hiddenFor(cfg, profile, sd))),
+    memory: (profile) => view(cfg, profile, stateDir, (sd) => memoryView(cfg.profiles[profile].cwd, profileBackends(cfg, profile), hiddenFor(cfg, profile, sd))),
     skills: (profile) => view(cfg, profile, stateDir, (sd) => skillsView(cfg, profile, hiddenFor(cfg, profile, sd), homedir(), rulesFor(cfg, profile, sd))),
     skill: (profile, name) => view(cfg, profile, stateDir, (sd) => readSkill(cfg, profile, name, hiddenFor(cfg, profile, sd), homedir(), rulesFor(cfg, profile, sd))),
     capabilities: (profile) => (Object.hasOwn(cfg.profiles, profile) ? capabilitiesView(cfg, profile) : undefined),

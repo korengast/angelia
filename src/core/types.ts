@@ -65,6 +65,12 @@ export interface SessionRow {
   background_since?: string;
 }
 
+/** The CLI a session row belongs to, read one way everywhere (ADR 0019): its own stamp; a started row
+ *  with none is a legacy Claude Code row; an unstarted one with none belongs to the chat's CLI now. */
+export function rowBackend(row: Pick<SessionRow, 'backend' | 'started'>, current: string): string {
+  return row.backend ?? (row.started ? 'claude-code' : current);
+}
+
 export interface ChatSessions {
   active: string | null;
   history: SessionRow[];
