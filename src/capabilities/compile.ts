@@ -374,7 +374,10 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   try { g = JSON.parse(readPlainText(guardFile(stateDir, name))) as LaunchGuard; }
   catch (e) { return [(e as NodeJS.ErrnoException).code === 'ENOENT' ? 'never compiled' : `the compiled record in ${join(stateDir, 'compiled')} cannot be read`]; }
   if (resolve(g.cwd) !== resolve(p.cwd)) return [`compiled for another folder (${g.cwd})`];
-  const compiled = guardBackends(g);
+  // A guard seeded from an old record (seedGuards) names no backend: it was Claude Code's then. Read so
+  // once the profile has more than one CLI, so a grok or codex route added since needs a compile (review L3).
+  const named = guardBackends(g);
+  const compiled = !named.length && backends.length > 1 ? ['claude-code' as const] : named;
   if (compiled.length && !sameBackends(compiled, backends)) return [`compiled for ${compiled.join(', ')}, not ${backends.join(', ')}; compile again`];
   const read = (f: string): Record<string, any> | undefined => {
     try { return JSON.parse(readPlainText(join(p.cwd, '.claude', f))); }

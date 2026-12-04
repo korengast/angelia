@@ -94,6 +94,16 @@ whatsapp: { auth_dir: ${join(dir, 'wa')} }
   assert.equal(guard.backends, undefined);
   assert.deepEqual(launchCheck(cfg, 'alpha', state, home, {}), []);
 
+  // Review L3: a guard seeded with no backend (seedGuards) was Claude Code's; a grok route added since
+  // needs a compile, as a changed profile backend does.
+  const gpath = join(state, 'compiled', 'alpha.json');
+  const seeded = JSON.parse(readFileSync(gpath, 'utf8'));
+  delete seeded.backend; delete seeded.backends;
+  writeFileSync(gpath, JSON.stringify(seeded));
+  assert.deepEqual(launchCheck(cfg, 'alpha', state, home, {}), [], 'one CLI: a seeded guard still passes');
+  const withGrok = loadConfigText(yaml.replace('    owners: ["15550000001"]', '    owners: ["15550000001"]\n    backend: grok'), join(dir, 'routing.yaml'));
+  assert.match(launchCheck(withGrok, 'alpha', state, home, {}).join('\n'), /compiled for claude-code, not claude-code, grok/);
+
   // profilesText and profilesJson produce exact baseline shape (no route override fields)
   const text = profilesText(cfg);
   assert.doesNotMatch(text, /\[/);
