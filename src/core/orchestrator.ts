@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { decide } from './permission-rules.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
-import { cleanName, cleanText, isGroupChat, parseSessionKey, sessionKey } from './types.js';
+import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
 export { agentCommandName, agentText, envelope, isAgentCommand, mediaLine, QUOTE_LABEL, QUOTE_MAX, quoteLookalikes } from './envelope.js';
 import { matchRoute } from './router/match.js';
@@ -682,9 +682,9 @@ export class Orchestrator {
         if (!cmd.selector) return this.reply(i, resumeListText(this.map, key, curBackend));
         const found = this.map.find(key, cmd.selector);
         if (!found) return this.reply(i, 'No such session.');
-        const rowBackend = found.started ? (found.backend ?? 'claude-code') : found.backend;
-        if (curBackend && rowBackend && rowBackend !== curBackend) {
-          return this.reply(i, `Session ${found.id.slice(0, 8)} belongs to ${LABELS[rowBackend as BackendName] ?? rowBackend}, not ${LABELS[curBackend]}. Switch back with /backend ${rowBackend} to resume it, or use /new for a fresh session.`);
+        const foundBackend = curBackend ? rowBackend(found, curBackend) : found.backend;
+        if (curBackend && foundBackend && foundBackend !== curBackend) {
+          return this.reply(i, `Session ${found.id.slice(0, 8)} belongs to ${LABELS[foundBackend as BackendName] ?? foundBackend}, not ${LABELS[curBackend]}. Switch back with /backend ${foundBackend} to resume it, or use /new for a fresh session.`);
         }
         await this.dropBrain(key);
         const row = this.map.setActive(key, cmd.selector);
@@ -708,12 +708,12 @@ export class Orchestrator {
   private statusOf(key: string, profileName: string, owner: boolean): string {
     const row = this.map.getActive(key);
     const p = this.profileFor(key) ?? this.cfg.profiles[profileName];
-    const terminal = owner && row?.started && p && (row.backend ?? p.backend) === 'claude-code'
+    const terminal = owner && row?.started && p && rowBackend(row, p.backend) === 'claude-code'
       ? claudeTerminalLine(withOverrides(p, row), row.id, undefined, this.terminalMcp(profileName, p.cwd))
       : undefined;
     const off = this.brains.get(key)?.midturnOff;
     const b = this.brains.get(key);
-    const backend = row?.backend ?? p?.backend;
+    const backend = row && p ? rowBackend(row, p.backend) : row?.backend ?? p?.backend;
     // The plan's usage and a set resend are the owner's to see: /status is open to a group's members.
     const usage = owner ? (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`) : undefined;
     const resend = owner && this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
@@ -875,7 +875,7 @@ export class Orchestrator {
       if (set) this.log(`session brief key=${key} reason=set items=${this.recent.of(key).length}`);
       return set || undefined;
     }
-    if (!cold || !row.started || (row.backend ?? profile.backend) !== 'claude-code' || !this.opts.transcripts) return undefined;
+    if (!cold || !row.started || rowBackend(row, profile.backend) !== 'claude-code' || !this.opts.transcripts) return undefined;
     const root = this.opts.transcripts === true ? projectsDir() : this.opts.transcripts;
     if (findTranscripts(row.id, root).length) return undefined;
     const brief = briefText(this.recent.of(key), 'the earlier conversation was not found on disk');

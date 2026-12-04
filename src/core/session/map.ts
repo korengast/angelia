@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Profile } from '../../instance/config/schema.js';
 import type { SessionMapFile, ChatSessions, SessionRow } from '../types.js';
+import { rowBackend } from '../types.js';
 
 const LABEL_MAX = 60;
 const LIST_LIMIT = 10;
@@ -80,7 +81,7 @@ export class SessionMap {
    *  (or was recorded for an unstarted row on another CLI). */
   ensureActive(key: string, label = '', backend?: string): SessionRow {
     const row = this.getActive(key);
-    if (row && backend && (row.started ? (row.backend ?? 'claude-code') !== backend : !!row.backend && row.backend !== backend)) return this.startNew(key, label, backend);
+    if (row && backend && rowBackend(row, backend) !== backend) return this.startNew(key, label, backend);
     return row ?? this.startNew(key, label, backend);
   }
 

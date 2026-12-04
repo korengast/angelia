@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
 import type { SessionRow } from './types.js';
+import { rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
 import { projectsDir } from '../brain/transcripts.js';
 import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
@@ -49,7 +50,7 @@ export class ChatHistories {
     if (!id) return { session: null, supported: true, items: [], more: false };
     const row = this.h.map.list(key, Number.MAX_SAFE_INTEGER).find((r) => r.id === id);
     if (!row) return undefined;
-    const backend = row.backend ?? p.backend;
+    const backend = rowBackend(row, p.backend);
     // agy replays its conversation over ACP as grok does (agy-history.ts); the same cache serves both.
     if (backend === 'grok' || backend === 'agy') {
       if (!row.started) return { session: id, supported: true, items: [], more: false };
@@ -96,7 +97,7 @@ export class ChatHistories {
       const base = this.h.cfg.profiles[route.profile];
       const profile = this.h.profileFor(key) ?? base;
       const gen = this.grokGen.get(id) ?? 0;
-      const cli = (row.backend ?? profile.backend) === 'agy' ? 'agy' : 'grok';
+      const cli = rowBackend(row, profile.backend) === 'agy' ? 'agy' : 'grok';
       const histProfile = cli === profile.backend ? profile : { ...base, backend: cli as Profile['backend'], bin: route.backends?.[cli]?.bin ?? base.backends?.[cli]?.bin };
       const opts = { bin: this.h.binFor(histProfile), env: this.h.childEnv(route.profile).env };
       const replay = cli === 'agy'

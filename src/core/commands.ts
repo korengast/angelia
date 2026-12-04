@@ -1,4 +1,5 @@
 import type { SessionMap } from './session/map.js';
+import { rowBackend } from './types.js';
 
 export type Command =
   | { name: 'new' } | { name: 'stop' } | { name: 'status' } | { name: 'help' } | { name: 'restart'; value?: string }
@@ -68,7 +69,7 @@ export function resumeListText(map: SessionMap, key: string, currentBackend?: st
   const active = map.getActive(key)?.id;
   return rows
     .map((r, i) => {
-      const rb = r.started ? (r.backend ?? 'claude-code') : r.backend;
+      const rb = currentBackend ? rowBackend(r, currentBackend) : r.backend;
       const diff = currentBackend && rb && rb !== currentBackend ? ` · ${rb}` : '';
       return `${i + 1}. ${r.id.slice(0, 8)}${r.id === active ? ' *' : ''} · ${r.turns} turns${diff} · ${r.label || '(no label)'}`;
     })

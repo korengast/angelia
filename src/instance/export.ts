@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveProfile, type Config } from './config/schema.js';
 import type { SessionMapFile } from '../core/types.js';
-import { sessionKey } from '../core/types.js';
+import { rowBackend, sessionKey } from '../core/types.js';
 import { ChatNotes, type SentNote } from '../core/session/notes.js';
 import { transcriptPath } from '../brain/tui.js';
 import { agyReplay } from '../brain/agy-history.js';
@@ -197,7 +197,7 @@ export async function agyExportRows(cfg: Config, sessions: SessionMapFile, chat:
   const c = sessions.chats[chat];
   for (const id of exportIds(sessions, chat, o)) {
     const row = c?.history.find((h) => h.id === id);
-    if ((row?.backend ?? p.backend) !== 'agy' || !row?.started) continue;
+    if (!row?.started || rowBackend(row, p.backend) !== 'agy') continue;
     let r: Awaited<ReturnType<typeof agyReplay>>;
     const bin = o.bin ?? (p.backend === 'agy' ? p.bin : route.backends?.agy?.bin ?? baseP.backends?.agy?.bin);
     try { r = await (o.replay ?? agyReplay)(p, id, { stateDir: o.stateDir, profileName: route.profile, bin }); }
@@ -219,7 +219,7 @@ export function exportChat(cfg: Config, sessions: SessionMapFile, chat: string, 
   const out: Row[] = [];
   for (const id of ids) {
     const row = c?.history.find((h) => h.id === id);
-    const backend = row?.backend ?? p.backend;
+    const backend = row ? rowBackend(row, p.backend) : p.backend;
     const base = { chat, profile: route.profile, backend, session: id };
     if (backend === 'grok') out.push(...grokRows(grokSessionDir(p.cwd, id, o.home), base, o.tools));
     else if (backend === 'codex') out.push(...codexRows(codexSessionFile(id, o.home), base, o.tools));
