@@ -44,7 +44,9 @@ export function switchBackend(o: SwitchOpts): Switched {
   return withTableLock(o.table, 'switching', () => switchLocked(o));
 }
 
-function applySwitch(doc: Document, node: YAMLMap, from: BackendName, to: BackendName): { removed: string[]; restored: string[] } {
+/** `setBackend: false` for a route that inherits the profile's CLI: its CLI fields follow the profile's
+ *  switch (kept and restored under its own `backends:`), and it stays without a `backend:` of its own. */
+function applySwitch(doc: Document, node: YAMLMap, from: BackendName, to: BackendName, setBackend = true): { removed: string[]; restored: string[] } {
   const removed: string[] = [];
   const kept: Record<string, unknown> = {};
   for (const f of [...CLI_FIELDS, ...(to !== 'claude-code' ? ['tui'] as const : [])]) {
@@ -62,7 +64,7 @@ function applySwitch(doc: Document, node: YAMLMap, from: BackendName, to: Backen
   }
   const backends = node.get('backends');
   if (backends instanceof YAMLMap && !backends.items.length) node.delete('backends');
-  node.set('backend', to);
+  if (setBackend) node.set('backend', to);
   return { removed, restored };
 }
 
@@ -100,6 +102,23 @@ function switchLocked(o: SwitchOpts): Switched {
 
   const from = String(node.get('backend') ?? profileNode.get('backend') ?? 'claude-code') as BackendName;
   const { removed, restored } = applySwitch(doc, node, from, o.backend);
+  // A profile-wide switch: a route with no `backend:` of its own inherits the profile's CLI, so its own
+  // model, effort, bin or tui belonged to the old CLI too and must not reach the new one (review M1).
+  const inheriting: number[] = [];
+  if (!o.route) {
+    const routesSeq = doc.get('routes', true);
+    if (isSeq(routesSeq)) {
+      routesSeq.items.forEach((item, i) => {
+        if (!(item instanceof YAMLMap) || String(item.get('profile')) !== o.profile || item.has('backend')) return;
+        const r = applySwitch(doc, item, from, o.backend, false);
+        if (!r.removed.length && !r.restored.length) return;
+        inheriting.push(i);
+        const where = `${String(item.get('platform'))}:${String(item.get('chat'))}`;
+        removed.push(...r.removed.map((x) => `${where} ${x}`));
+        restored.push(...r.restored.map((x) => `${where} ${x}`));
+      });
+    }
+  }
 
   const backup = backupConfig(o.table, o.now);
   writeFileSync(o.table, doc.toString({ lineWidth: 0, flowCollectionPadding: false }));
@@ -112,7 +131,9 @@ function switchLocked(o: SwitchOpts): Switched {
   const ownPrefix = (f: string) => o.route
     ? tablePath('routes', routeTableKey(fresh, routeIdx), f)
     : tablePath('profiles', o.profile, f);
-  const extra = beyond(state, fresh, ['backend', 'tui', 'backends', ...CLI_FIELDS].map(ownPrefix));
+  const own = ['backend', 'tui', 'backends', ...CLI_FIELDS];
+  const allowed = [...own.map(ownPrefix), ...inheriting.flatMap((i) => own.map((f) => tablePath('routes', routeTableKey(fresh, i), f)))];
+  const extra = beyond(state, fresh, allowed);
   if (extra.length) { copyFileSync(backup, o.table); throw new Error(`not switching: the routing table changed while it was written (${extra.join('; ')})`); }
   let notes: string[];
   try {
@@ -125,6 +146,6 @@ function switchLocked(o: SwitchOpts): Switched {
     writeAccepted(fresh, state);
   } catch (e) { copyFileSync(backup, o.table); throw e; }
   o.cfg.profiles[o.profile] = fresh.profiles[o.profile];
-  if (o.route) o.cfg.routes.splice(0, o.cfg.routes.length, ...fresh.routes);
+  if (o.route || inheriting.length) o.cfg.routes.splice(0, o.cfg.routes.length, ...fresh.routes);
   return { removed, restored, notes };
 }
