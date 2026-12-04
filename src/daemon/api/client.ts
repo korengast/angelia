@@ -100,6 +100,14 @@ export async function apiCall(kind: 'send' | 'turn', key: string, text: string, 
   await post(`/${kind}`, { token: token(), key, text, ...(from && from !== key ? { from } : {}), ...(source ? { source } : {}) });
 }
 
+/** `angelia jobs add|edit|rm`: one change to a job, through the daemon (POST /job). An agent's token
+ *  goes with its own chat, so the job is its own profile's; the owner's token names the profile. */
+export async function jobCall(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const key = process.env.ANGELIA_API_TOKEN ? process.env.ANGELIA_SESSION_KEY : undefined;
+  if (process.env.ANGELIA_API_TOKEN && !key) throw new Error('ANGELIA_API_TOKEN is set without ANGELIA_SESSION_KEY: run this as a chat\'s own agent, or from a terminal without either');
+  return post('/job', { token: token(), ...body, ...(key ? { key } : {}) });
+}
+
 /** `angelia send-media <platform:chat> <absolute path> [caption]`, with `--name` and `--no-voice`. */
 export async function sendMediaCall(argv: string[]): Promise<void> {
   const flags: Record<string, string | boolean> = {};

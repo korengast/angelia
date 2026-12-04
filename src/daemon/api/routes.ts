@@ -5,6 +5,7 @@ import type { ChatHistory, HandoffResult, WaitingPermission } from '../../core/o
 import type { SessionRow } from '../../core/types.js';
 import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
+import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 
 /**
  * Every route the local API answers, with what it takes and what it gives. The server serves a path
@@ -129,6 +130,31 @@ export const TURN_FILES_MAX = 10;
 /** Owner-only views of a profile, for Angelia's desktop app. Their shapes may change in any release. */
 const view = z.looseObject({}).describe('A view for Angelia\'s desktop app; its shape may change in any release.');
 
+/** POST /job; the server reads the body through it. */
+export const JobEditBody = z.object({
+  action: z.enum(['add', 'edit', 'rm']),
+  name: z.string().min(1).max(40).describe('The job\'s name: letters, digits, - and _.'),
+  key: z.string().optional().describe('An agent\'s token: its own chat, as ANGELIA_SESSION_KEY holds it. The job is its profile\'s.'),
+  profile: z.string().optional().describe('The owner\'s token: the profile whose job it is (required then).'),
+  job: z.object({
+    schedule: z.string().optional().describe('Five-field cron; replaces every: and at: on edit.'),
+    every: z.string().optional().describe('30m, 2h, 1d; replaces schedule: and at: on edit.'),
+    at: z.string().optional().describe('Once, at a local date and time, "YYYY-MM-DD HH:MM", in the future; replaces schedule: and every: on edit. A one-time turn counts once on its own date toward the turn limit; a send or run, none.'),
+    chat: z.string().optional().describe('A chat routed to the profile; needed when it has several.'),
+    turn: z.string().optional(), send: z.string().optional(), run: z.string().optional(),
+    timeout_seconds: z.number().positive().optional(), enabled: z.boolean().optional(),
+  }).strict().optional().describe('add: the job; edit: the fields to change (one action given replaces the other two).'),
+  token: legacyToken,
+});
+const JobEditSchema = ok.extend({
+  action: z.enum(['add', 'edit', 'rm']), profile: z.string(), job: z.string(),
+  when: z.string().optional(), chat: z.string().optional(), what: z.string().optional(),
+  timer: z.string().describe('installed, removed, or why there is none.'),
+  told: z.array(z.string()).describe('The chats told of the change: the owner\'s, and the profile\'s.'),
+  commit: z.string().describe('What happened in git.'),
+  warnings: z.array(z.string()).describe('What failed after the change was made (a chat not told, no commit); the change stands.'),
+});
+
 export const ROUTES: Route[] = [
   {
     method: 'GET', path: '/healthz', summary: 'Is the daemon up, and which API version and features it has', token: 'none', stability: 'stable',
@@ -234,6 +260,13 @@ export const ROUTES: Route[] = [
       what: 'Write today\'s card.', chat: 'telegram:123456', enabled: true, installed: true, runs: [{ at: '2026-10-10T08:00:03.000Z', result: 'ok' }] }] },
   },
   {
+    method: 'POST', path: '/job', summary: 'Add, change or remove one scheduled job (`angelia jobs add|edit|rm`)', token: 'any', stability: 'internal',
+    description: 'An agent\'s token changes its own profile\'s jobs, within the profile\'s limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner\'s token any profile\'s, without limits. '
+      + 'The daemon writes the job file, installs that job\'s timer, tells the owner\'s chat and the profile\'s chat, and commits the file. 403: the agent may not change its jobs; 409: the job exists (add), the file does not load, or no owner\'s chat is set; 429: 12 changes in the profile in the last hour; 502: the owner\'s chat could not be told within 20 seconds, so nothing changed.',
+    body: JobEditBody, response: JobEditSchema, errors: [400, 403, 404, 409, 429, 500, 502],
+    answer: { ok: true, action: 'add', profile: 'mail', job: 'digest', when: 'every 8h', chat: 'telegram:123456', what: 'turn "Summarise the new mail." (by its agent)', timer: 'installed', told: ['whatsapp:15551234567@s.whatsapp.net', 'telegram:123456'], commit: 'committed 3f2a1bc and pushed', warnings: [] },
+  },
+  {
     method: 'POST', path: '/restart-after-turn', summary: 'Restart once this chat\'s running turn is over (`angelia restart` from an agent)', token: 'any', stability: 'internal',
     description: 'Only a chat\'s own token, with its own chat as key: the chat is the token\'s, never the caller\'s word. `deferred: false` when that chat has no turn running, '
       + 'and nothing is held; the command then goes the old way. Otherwise the daemon restarts after that turn ends, waiting up to 10 minutes for other chats\' turns, and says so in the chat.',
@@ -288,4 +321,6 @@ same<Same<z.infer<typeof WaitingPermissionSchema>, WaitingPermission>>();
 same<Same<z.infer<typeof ChatEventSchema>, ChatEvent>>();
 same<Same<Omit<z.infer<typeof ProfileSchema>, 'settings'>, ProfileJson>>();
 same<Same<z.infer<typeof JobsSchema>, JobsView>>();
+same<Same<Omit<z.infer<typeof JobEditBody>, 'token' | 'key'>, JobEditRequest>>();
+same<Same<Omit<z.infer<typeof JobEditSchema>, 'ok'>, JobEditResult>>();
 same<Same<Omit<z.infer<typeof HandoffSchema>, 'ok'>, HandoffResult>>();

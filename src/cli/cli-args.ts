@@ -23,7 +23,7 @@ const L = {
   profile: '  profile add <platform:chat> [name]     a new profile and route, as onboarding makes them\n  profile connect <profile> <platform|platform:chat> [--hours N]   a set-up profile takes a new chat, with no onboarding',
   compile: '  compile [profile...] [--write|--check] [--config <routing.yaml>]   capabilities into the profile folder',
   accept: '  accept [--check] [--config <routing.yaml>]   take the routing table as the accepted one (or list its changes)',
-  jobs: '  jobs [install|remove|run] [profile] [job] [--config <routing.yaml>]   scheduled jobs (angelia guide jobs)',
+  jobs: '  jobs [install|remove|run] [profile] [job] [--config <routing.yaml>]   scheduled jobs (angelia guide jobs)\n  jobs add|edit|rm <job> [--every|--schedule|--at] [--turn|--send|--run] [--chat] [--profile]   change one job (an agent: only when its profile allows it)',
   workspace: '  workspace sync [--quiet]               commit and push what the profiles changed (run it from a job)\n  workspace commit -m <message> [path...] [--no-push]   one change, after the gates (angelia guide commit)',
   send: '  send <platform:chat> [--source <label>] <text>   post into a routed chat; its agent reads it at its next turn',
   media: '  send-media <platform:chat> <path> [caption]   attach a file (--name FILE, --caption TEXT, --no-voice, --source LABEL)',
@@ -57,7 +57,17 @@ export const COMMANDS: Record<string, Spec> = {
   // --hash: what a timer passes, so a changed job refuses to run from an old timer; --once, a one-time
   // job's date, so its timer knows it is one whatever the file says by then.
   accept: { line: L.accept, flags: { '--check': false, '--expect': true, '--config': true } },
-  jobs: { line: L.jobs, flags: { '--config': true, '--hash': true, '--once': true } },
+  jobs: { line: L.jobs, usage: [
+    'usage: angelia jobs [profile...]            list jobs and whether their timers match',
+    '       angelia jobs install [profile...]    write and load the timers',
+    '       angelia jobs remove <profile> [job]  unload and delete timers',
+    '       angelia jobs run <profile> <job>     run one job now',
+    '       angelia jobs add <job> (--every <30m|2h|1d> | --schedule "<cron>" | --at "YYYY-MM-DD HH:MM") (--turn <text> | --send <text> | --run "<command>")',
+    '                        [--chat <platform:chat>] [--timeout <seconds>] [--disable] [--profile <p>]',
+    '       angelia jobs edit <job> [any of the flags above] [--enable | --disable]',
+    '       angelia jobs rm <job> [--profile <p>]',
+    '         add, edit and rm: the owner names --profile; a chat\'s agent changes its own profile\'s jobs only where jobs.agent_edit is on.',
+  ].join('\n'), flags: { '--config': true, '--hash': true, '--once': true, '--profile': true, '--every': true, '--schedule': true, '--at': true, '--turn': true, '--send': true, '--run': true, '--chat': true, '--timeout': true, '--enable': false, '--disable': false } },
   workspace: { line: L.workspace, usage: 'usage: angelia workspace sync [--quiet]\n       angelia workspace commit -m <message> [path...] [--no-push]', flags: { '--quiet': false, '-m': true, '--message': true, '--no-push': false } },
   send: { line: L.send, text: true },
   'send-media': { line: L.media, flags: { '--name': true, '--caption': true, '--no-voice': false, '--source': true } },

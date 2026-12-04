@@ -9,7 +9,8 @@ import { HandoffError } from '../../core/handoff.js';
 import type { AttachFile, HandoffRequest, HandoffResult } from '../../core/orchestrator.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
-import { DESK_API_VERSION, DESK_FEATURES, routeFor, TURN_FILES_MAX } from './routes.js';
+import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TURN_FILES_MAX } from './routes.js';
+import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult } from '../../jobs/jobs-edit.js';
 import { openApiDocument } from './openapi.js';
 
 export interface ApiDeps {
@@ -59,6 +60,8 @@ export interface ApiDeps {
   permissions?(): unknown[];
   /** A profile's jobs and their last runs; undefined for a profile that does not exist. */
   jobs?(profile: string): unknown;
+  /** Add, change or remove one job (jobs/jobs-edit.ts). Rejects with a JobEditError, safe to show. */
+  editJob?(req: JobEditRequest, by: JobCaller): Promise<JobEditResult>;
   /** A profile's instruction file, a folder's entries, one file (instance/profile-files.ts); undefined
    *  for a profile that does not exist; a FileError for what the rules refuse. */
   instructions?(profile: string): unknown;
@@ -171,6 +174,23 @@ export class ApiServer {
       if (!rk || !same(sessionToken(this.token, rk), given)) return json(res, { error: 'bad token: only a chat\'s own agent defers a restart, with its own chat as key' }, 403);
       if (!this.d.restartAfterTurn) return json(res, { error: 'not found' }, 404);
       return json(res, { deferred: this.d.restartAfterTurn(rk) });
+    }
+    if (route === '/job') {
+      // The owner's token for any profile, or a chat's own token for its own profile's jobs. Never a
+      // peer's (from) nor a person's: a job runs later with nobody there, so only its profile sets it.
+      const jobKey = typeof body.key === 'string' ? body.key : '';
+      const by: JobCaller | undefined = same(this.token, given) ? { kind: 'owner' }
+        : jobKey && same(sessionToken(this.token, jobKey), given) ? { kind: 'chat', key: jobKey } : undefined;
+      if (!by) return json(res, { error: 'bad token: an agent changes its own profile\'s jobs with its own token and its own chat as key; the owner\'s token names the profile' }, 403);
+      if (!this.d.editJob) return json(res, { error: 'this daemon cannot change jobs' }, 404);
+      const parsed = JobEditBody.safeParse(body);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        return json(res, { error: issue.path.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message }, 400);
+      }
+      const { token: _t, key: _k, ...req } = parsed.data;
+      try { return json(res, { ok: true, ...(await this.d.editJob(req, by)) }); }
+      catch (e) { if (e instanceof JobEditError) return json(res, { error: e.message }, e.status); throw e; }
     }
     const key = String(body.key ?? '');
     const from = String(body.from ?? '');

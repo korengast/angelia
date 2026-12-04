@@ -92,6 +92,7 @@ angelia compile <profile> --write    # write a profile's tools and deny rules in
 angelia accept [--check]             # take your edits to routing.yaml (or list them first)
 angelia pair                         # link WhatsApp by QR
 angelia jobs install                 # turn each profile's angelia-jobs.yaml into timers
+angelia jobs add <job> --every 8h --turn <text> --profile <p>   # one job, checked and installed (a profile's agent too, with jobs.agent_edit: true)
 angelia send <chat> <text>           # post into a chat from any script
 angelia turn <chat> <text>           # ask that chat's agent; the answer lands in the chat
 angelia update                       # install the newest signed release; your profiles are not touched

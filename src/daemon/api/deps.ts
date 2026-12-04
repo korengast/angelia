@@ -9,10 +9,18 @@ import { deniedChecker } from '../../core/deliver/media.js';
 import { listProfileFolder, readInstructions, readProfileFile, type Hidden } from '../../instance/profile-files.js';
 import { capabilitiesView, memoryView, readSkill, skillsView } from '../../instance/profile-views.js';
 import type { ApiDeps } from './server.js';
+import { jobEditor, type JobEditWiring } from '../../jobs/jobs-edit.js';
+import { matchRoute } from '../../core/router/match.js';
+import { parseSessionKey } from '../../core/types.js';
+
+/** What changing jobs from a chat needs besides the API's own deps (jobs/jobs-edit.ts): the daemon's
+ *  timers, the plist a job gets, and how the file is committed (a test hands in its own). */
+export type JobWiring = Pick<JobEditWiring, 'timers' | 'plist' | 'commit' | 'log' | 'ownerLineMs' | 'afterRename'>;
 
 /** What the API does, in the orchestrator's terms. One place, used by the daemon and its tests, so a
  *  test cannot pass on wiring of its own that the daemon does not have. */
-export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, stateDir?: string): ApiDeps {
+/** `jobs`: `angelia jobs add|edit|rm` through the API (with a state folder only). */
+export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, stateDir?: string, jobs?: JobWiring): ApiDeps {
   return {
     // `angelia send` is an agent's or a script's text: it may tag WhatsApp group members.
     send: (key, text, fromKey, source, byChat) => orch.notify(key, text, fromKey, { mentions: true, source, byChat }),
@@ -34,6 +42,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     history: (key, session, limit, before) => orch.historyOf(key, session, limit, before),
     permissions: () => orch.waitingPermissions(),
     jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir) : undefined),
+    ...(stateDir && jobs ? { editJob: jobEditor({ ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text) => orch.notify(key, text, undefined, { source: 'angelia' }) }) } : {}),
     // The profile views need the state folder (the profile's deny rules, the credential places):
     // without one, as in a bare test, they are absent rather than read from the real instance.
     instructions: (profile) => view(cfg, profile, stateDir, (sd) => readInstructions(cfg.profiles[profile].cwd, profileBackends(cfg, profile), hiddenFor(cfg, profile, sd))),
