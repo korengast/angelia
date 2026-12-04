@@ -2,7 +2,7 @@ import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync,
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { hasBackend, profileBackends, type Capability, type Config, type Profile } from '../instance/config/schema.js';
+import { effectiveProfile, hasBackend, profileBackends, type Capability, type Config, type Profile } from '../instance/config/schema.js';
 import { capabilityEnv, connectorMode, droppedConnectorNote, droppedConnectors, resolveProfile } from './resolve.js';
 import { SELF_END, SELF_START, openAgentFile, rewriteAgentFile, upsertSelfBlock } from '../daemon/self.js';
 import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, commonDir, workspaceDir } from '../instance/instance.js';
@@ -11,6 +11,7 @@ import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
 import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblems, agyTrashNote } from '../brain/agy-instructions.js';
 import { fileURLToPath } from 'node:url';
+import { jobSandboxed, profileJobSandboxed } from '../jobs/jobs.js';
 
 /**
  * `angelia compile`: turn a profile's capabilities into the profile's own files, the ones its CLI
@@ -1340,6 +1341,12 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     const compiledDeny = new Set(rec?.deny ?? []);
     const slash = profilePermissions(p.cwd).deny.filter((r) => !compiledDeny.has(r) && /^[A-Za-z]+\(\/[^/]/.test(r));
     if (slash.length) notes.push(`${slash.join(', ')}: this profile mixes grok with ${backends.filter((b) => b !== 'grok').join(', ')}, so a rule written /path is read as inside the profile's folder (Claude Code's form), not from the root as grok reads it; write //path for an absolute path`);
+  }
+  // Review L-d: a sandboxed route makes every run: job of an unsandboxed profile sandboxed (ADR 0019,
+  // point 7); say so, since those jobs stop where the job sandbox cannot run (not macOS).
+  if (!jobSandboxed(p) && profileJobSandboxed(cfg, name)) {
+    const by = cfg.routes.filter((r) => r.profile === name && jobSandboxed(effectiveProfile(p, r))).map((r) => r.backend ?? p.backend);
+    notes.push(`a route of this profile runs a sandboxed agent (${[...new Set(by)].join(', ')}), so every run: job of the profile runs in the job sandbox, which is macOS only; elsewhere those jobs do not run`);
   }
   if (has('claude-code')) {
     const cur = readJson(mcpPath);

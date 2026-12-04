@@ -756,3 +756,14 @@ test('a profile mixing claude-code and grok writes the self text into CLAUDE.md 
   planProfile(cfg, 'p', { home: join(dir, 'home'), stateDir: join(dir, 'state'), env: {}, self: () => 'SELF-TEXT-MARK' }).apply();
   assert.match(readFileSync(join(cwd, 'CLAUDE.md'), 'utf8'), /SELF-TEXT-MARK/, 'grok needs it there; Claude chats also get it on argv');
 });
+
+test('compile notes when a sandboxed route makes an unsandboxed profile\'s run: jobs sandboxed (review L-d)', () => {
+  const dir = scratch();
+  const cwd = join(dir, 'work');
+  mkdirSync(cwd, { recursive: true });
+  const cfg = loadConfigText(`profiles:\n  p: {cwd: ${cwd}}\nroutes:\n  - {platform: telegram, chat: "1", profile: p}\n  - {platform: telegram, chat: "2", profile: p, backend: pi}\ntelegram: {}\n`, join(dir, 'routing.yaml'));
+  const notes = planProfile(cfg, 'p', { home: join(dir, 'home'), stateDir: join(dir, 'state'), env: {} }).notes;
+  assert.ok(notes.some((n) => /runs a sandboxed agent \(pi\).*job sandbox, which is macOS only/.test(n)), notes.join('\n'));
+  const plain = loadConfigText(`profiles:\n  p: {cwd: ${cwd}}\nroutes:\n  - {platform: telegram, chat: "1", profile: p}\ntelegram: {}\n`, join(dir, 'routing.yaml'));
+  assert.ok(!planProfile(plain, 'p', { home: join(dir, 'home'), stateDir: join(dir, 'state'), env: {} }).notes.some((n) => n.includes('job sandbox')));
+});
