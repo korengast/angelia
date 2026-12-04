@@ -145,6 +145,19 @@ test('the resume dialog of a long idle session is found by its title and options
   for (const other of ['trust', 'imports', 'adddir', 'permission', 'idle', 'model-dialog']) assert.equal(resumeDialog(fixture(other)), null, other);
 });
 
+// claude 2.1.336 (2026-12-04) names the no row "No, start without it" at startup (program text and
+// the canary's screen). Read as "No, exit" only, the dialog was never answered and every start timed out.
+test('the add-dir dialog with the 2.1.336 no row ("No, start without it") is found and accepted only on yes', () => {
+  const d = fixture('adddir').replace('No, exit', 'No, start without it');
+  assert.ok(d.includes('No, start without it'));
+  assert.equal(addDirDialog(d), '/Users/example/.angelia/projects');
+  assert.equal(addDirAccepted(d), false);
+  const onYes = d.replace('❯ No, start without it', '  No, start without it').replace('  Yes, add it', '❯ Yes, add it');
+  assert.equal(addDirAccepted(onYes), true);
+  assert.equal(addDirDialog(' Adding a new directory:\n /tmp/y\n ❯ No, start without it\n   Yes, add it\n'), '/tmp/y');
+  assert.equal(addDirDialog(' Adding a new directory:\n /tmp/y\n /more\n\n ❯ No, start without it\n   Yes, add it\n'), '/tmp/y/more');
+});
+
 // pane-resume-idle.txt is written after the 2.1.332 program text, not captured.
 test('the idle form of the resume dialog (no numbers, "Esc to dismiss") is found, with any row or none highlighted', () => {
   const d = fixture('resume-idle');

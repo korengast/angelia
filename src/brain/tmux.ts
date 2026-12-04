@@ -350,7 +350,11 @@ export const RESUME_MARKER = 'Resume this conversation?';
  *  answers are the rows the cursor may be on. */
 const TRUST_ANSWERS = ['No, exit', TRUST_MARKER];
 const IMPORTS_ANSWERS = ['disable external imports', 'allow external imports'];
-const ADD_DIR_ANSWERS = ['No, exit', 'Yes, add it'];
+/** claude 2.1.336 (2026-12-04) names the add-dir dialog's no row "No, start without it" at startup
+ *  (program text: "No, exit" when the session cannot go on without the folder). Read as "No, exit",
+ *  the new row left the dialog unanswered, and every new tmux session timed out before its prompt. */
+const ADD_DIR_NO = ['No, exit', 'No, start without it'];
+const ADD_DIR_ANSWERS = [...ADD_DIR_NO, 'Yes, add it'];
 
 /** Which start dialog `line` anchors, if any. A title must open its line (after the border and
  *  indent): a folder shown as "/x/Adding a new directory: /listed" names the dialog, it is not one. */
@@ -409,7 +413,7 @@ export function addDirDialog(pane: string): string | null {
   if (!d) return null;
   const { lines, at } = d;
   const below = lines.slice(at + 1);
-  if (!below.some((l) => l.includes('No, exit')) || !below.some((l) => l.includes('Yes, add it'))) return null;
+  if (!below.some((l) => ADD_DIR_NO.some((n) => l.includes(n))) || !below.some((l) => l.includes('Yes, add it'))) return null;
   // The folder is on the title's line or on the first line below it that has text: the real frame
   // puts a blank line between (2.1.326), and a bordered frame draws │ on each side.
   const strip = (l: string) => l.replace(/[│┃║]/g, '').trimEnd();
@@ -425,7 +429,7 @@ export function addDirDialog(pane: string): string | null {
   let dir = head.trim();
   for (let i = first + 1; i < lines.length; i++) {
     const more = strip(lines[i]);
-    if (!more.trim() || more.includes('No, exit') || more.includes('Yes, add it')) break;
+    if (!more.trim() || ADD_DIR_NO.some((n) => more.includes(n)) || more.includes('Yes, add it')) break;
     dir += more.startsWith(' '.repeat(indent)) ? more.slice(indent) : more.trimStart();
   }
   return dir;
