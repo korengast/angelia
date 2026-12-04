@@ -1,7 +1,7 @@
 import { closeSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
-import type { Config } from './config/schema.js';
+import { profileBackends, type Config } from './config/schema.js';
 import { resolveProfile } from '../capabilities/resolve.js';
 import { RECORD } from '../capabilities/compile.js';
 import { FileError, instructionNames, openChecked, readOpen, secretName, type Hidden } from './profile-files.js';
@@ -190,7 +190,14 @@ export function skillsView(cfg: Config, profile: string, hidden: Hidden, home = 
     const path = c.path.startsWith('~/') ? join(home, c.path.slice(2)) : c.path;
     add(path.endsWith('.md') ? path : join(path, 'SKILL.md'), 'capability', name);
   }
-  for (const { dir, source } of skillDirs(p.backend, p.cwd, home)) {
+  const dirs: { dir: string; source: SkillEntry['source'] }[] = [];
+  const dirSeen = new Set<string>();
+  for (const b of profileBackends(cfg, profile)) {
+    for (const d of skillDirs(b, p.cwd, home)) {
+      if (!dirSeen.has(d.dir)) { dirSeen.add(d.dir); dirs.push(d); }
+    }
+  }
+  for (const { dir, source } of dirs) {
     let entries: string[] = [];
     let base: string | undefined;
     try { entries = readdirSync(dir); base = realpathSync(dir); } catch { continue; }
@@ -209,9 +216,11 @@ export function readSkill(cfg: Config, profile: string, name: string, hidden: Hi
   let check = hidden;
   if (hit.source === 'everyone') {
     const p = cfg.profiles[profile];
-    for (const { dir, source } of skillDirs(p.backend, p.cwd, home)) {
-      if (source !== 'everyone') continue;
-      try { const base = realpathSync(dir); const real = realpathSync(path); if (real.startsWith(base + sep)) check = rulesOnly; } catch { /* not this one */ }
+    for (const b of profileBackends(cfg, profile)) {
+      for (const { dir, source } of skillDirs(b, p.cwd, home)) {
+        if (source !== 'everyone') continue;
+        try { const base = realpathSync(dir); const real = realpathSync(path); if (real.startsWith(base + sep)) check = rulesOnly; } catch { /* not this one */ }
+      }
     }
   }
   return { name: hit.name, path: hit.path, ...readNamed(path, check) };

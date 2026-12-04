@@ -1,23 +1,26 @@
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { parseDocument, YAMLMap } from 'yaml';
+import { isSeq, parseDocument, YAMLMap, type Document } from 'yaml';
 import { loadConfig } from './config/load.js';
-import type { Config } from './config/schema.js';
+import type { Config, Route } from './config/schema.js';
 import { backupConfig, DAEMON_LOCK_WAIT_MS, withTableLock } from './init.js';
 import { planProfile } from '../capabilities/compile.js';
 import type { BackendName } from '../brain/brain.js';
 import { INSTANCE_DIR } from './instance.js';
-import { beyond, tablePath, pendingRefusal, writeAccepted } from './accepted.js';
+import { beyond, routeTableKey, tablePath, pendingRefusal, writeAccepted } from './accepted.js';
 
 /** Fields that belong to one CLI and mean nothing, or something wrong, to another. */
 const CLI_FIELDS = ['model', 'effort', 'bin'] as const;
 
 export interface SwitchOpts {
   table: string;
-  /** The daemon's live config: the changed profile replaces the old one in it. */
+  /** The daemon's live config: the changed profile or route replaces the old one in it. */
   cfg: Config;
   profile: string;
   backend: BackendName;
+  /** When set, switches that route's `backend:` override instead of `profiles.<profile>`. */
+  route?: Pick<Route, 'platform' | 'chat' | 'thread'>;
   instance?: string;
+  home?: string;
   self?: (profile: string) => string;
   now?: Date;
 }
@@ -41,43 +44,79 @@ export function switchBackend(o: SwitchOpts): Switched {
   return withTableLock(o.table, 'switching', () => switchLocked(o));
 }
 
+function applySwitch(doc: Document, node: YAMLMap, from: BackendName, to: BackendName): { removed: string[]; restored: string[] } {
+  const removed: string[] = [];
+  const kept: Record<string, unknown> = {};
+  for (const f of [...CLI_FIELDS, ...(to !== 'claude-code' ? ['tui'] as const : [])]) {
+    if (node.has(f)) { removed.push(`${f}: ${String(node.get(f))}`); kept[f] = node.get(f); node.delete(f); }
+  }
+  if (Object.keys(kept).length) node.setIn(['backends', from], doc.createNode(kept));
+  else if (node.get('backends') instanceof YAMLMap) node.deleteIn(['backends', from]);
+  const restored: string[] = [];
+  const saved = node.getIn(['backends', to]);
+  if (saved instanceof YAMLMap) {
+    for (const f of [...CLI_FIELDS, ...(to === 'claude-code' ? ['tui'] as const : [])]) {
+      if (saved.has(f) && !node.has(f)) { node.set(f, saved.get(f)); restored.push(`${f}: ${String(saved.get(f))}`); }
+    }
+    node.deleteIn(['backends', to]);
+  }
+  const backends = node.get('backends');
+  if (backends instanceof YAMLMap && !backends.items.length) node.delete('backends');
+  node.set('backend', to);
+  return { removed, restored };
+}
+
+const sameRouteTarget = (a: Pick<Route, 'platform' | 'chat' | 'thread'>, b: Pick<Route, 'platform' | 'chat' | 'thread'>) =>
+  a.platform === b.platform && a.chat === b.chat && (a.thread ?? undefined) === (b.thread ?? undefined);
+
 function switchLocked(o: SwitchOpts): Switched {
   // Built on the table as it stands, so that table must be the accepted one (accepted.ts).
   const state = o.instance ?? INSTANCE_DIR;
   const pending = pendingRefusal(loadConfig(o.table), state);
   if (pending) throw new Error(`not switching: ${pending}`);
   const doc = parseDocument(readFileSync(o.table, 'utf8'));
-  const node = doc.getIn(['profiles', o.profile], true);
-  if (!(node instanceof YAMLMap)) throw new Error(`no profile ${o.profile} in ${o.table}`);
-  const from = String(node.get('backend') ?? 'claude-code');
-  const removed: string[] = [];
-  const kept: Record<string, unknown> = {};
-  for (const f of [...CLI_FIELDS, ...(o.backend !== 'claude-code' ? ['tui'] as const : [])]) {
-    if (node.has(f)) { removed.push(`${f}: ${String(node.get(f))}`); kept[f] = node.get(f); node.delete(f); }
-  }
-  if (Object.keys(kept).length) node.setIn(['backends', from], doc.createNode(kept));
-  else if (node.get('backends') instanceof YAMLMap) node.deleteIn(['backends', from]);
-  const restored: string[] = [];
-  const saved = node.getIn(['backends', o.backend]);
-  if (saved instanceof YAMLMap) {
-    for (const f of [...CLI_FIELDS, ...(o.backend === 'claude-code' ? ['tui'] as const : [])]) {
-      if (saved.has(f) && !node.has(f)) { node.set(f, saved.get(f)); restored.push(`${f}: ${String(saved.get(f))}`); }
+  const profileNode = doc.getIn(['profiles', o.profile], true);
+  if (!(profileNode instanceof YAMLMap)) throw new Error(`no profile ${o.profile} in ${o.table}`);
+
+  let node: YAMLMap = profileNode;
+  let routeIdx = -1;
+  if (o.route) {
+    const routesSeq = doc.get('routes', true);
+    if (!isSeq(routesSeq)) throw new Error(`no routes in ${o.table}`);
+    for (let i = 0; i < routesSeq.items.length; i++) {
+      const item = routesSeq.items[i];
+      if (!(item instanceof YAMLMap)) continue;
+      const t = item.get('thread');
+      const thread = t === undefined || t === null ? undefined : String(t);
+      if (String(item.get('profile')) === o.profile
+        && sameRouteTarget({ platform: String(item.get('platform')) as Route['platform'], chat: String(item.get('chat')), thread }, o.route)) {
+        routeIdx = i;
+        node = item;
+        break;
+      }
     }
-    node.deleteIn(['backends', o.backend]);
+    if (routeIdx < 0) throw new Error(`no route ${o.route.platform}:${o.route.chat} on profile ${o.profile} in ${o.table}`);
   }
-  const backends = node.get('backends');
-  if (backends instanceof YAMLMap && !backends.items.length) node.delete('backends');
-  node.set('backend', o.backend);
+
+  const from = String(node.get('backend') ?? profileNode.get('backend') ?? 'claude-code') as BackendName;
+  const { removed, restored } = applySwitch(doc, node, from, o.backend);
 
   const backup = backupConfig(o.table, o.now);
   writeFileSync(o.table, doc.toString({ lineWidth: 0, flowCollectionPadding: false }));
   let fresh: Config;
   try { fresh = loadConfig(o.table); } catch (e) { copyFileSync(backup, o.table); throw e; }
-  const extra = beyond(state, fresh, ['backend', 'tui', 'backends', ...CLI_FIELDS].map((f) => tablePath('profiles', o.profile, f)));
+  if (o.route && (!fresh.routes[routeIdx] || fresh.routes[routeIdx].profile !== o.profile || !sameRouteTarget(fresh.routes[routeIdx], o.route))) {
+    copyFileSync(backup, o.table);
+    throw new Error(`not switching: the route changed while ${o.table} was written`);
+  }
+  const ownPrefix = (f: string) => o.route
+    ? tablePath('routes', routeTableKey(fresh, routeIdx), f)
+    : tablePath('profiles', o.profile, f);
+  const extra = beyond(state, fresh, ['backend', 'tui', 'backends', ...CLI_FIELDS].map(ownPrefix));
   if (extra.length) { copyFileSync(backup, o.table); throw new Error(`not switching: the routing table changed while it was written (${extra.join('; ')})`); }
   let notes: string[];
   try {
-    const plan = planProfile(fresh, o.profile, { self: o.self, stateDir: o.instance });
+    const plan = planProfile(fresh, o.profile, { self: o.self, stateDir: o.instance, ...(o.home ? { home: o.home } : {}) });
     if (plan.conflicts.length) throw new Error(`capabilities for ${o.profile}: ${plan.conflicts.join('; ')}`);
     // The daemon runs this (/backend): a short wait for the compile lock, since the wait blocks every chat.
     plan.apply({ waitMs: DAEMON_LOCK_WAIT_MS });
@@ -86,5 +125,6 @@ function switchLocked(o: SwitchOpts): Switched {
     writeAccepted(fresh, state);
   } catch (e) { copyFileSync(backup, o.table); throw e; }
   o.cfg.profiles[o.profile] = fresh.profiles[o.profile];
+  if (o.route) o.cfg.routes.splice(0, o.cfg.routes.length, ...fresh.routes);
   return { removed, restored, notes };
 }

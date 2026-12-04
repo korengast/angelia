@@ -67,6 +67,8 @@ export const BACKENDS = ['claude-code', 'grok', 'pi', 'codex', 'agy'] as const;
 // One word that cannot pass for a flag: it goes on the CLI's command line, and needs no confirm (accepted.ts).
 const Model = z.string().regex(/^[^\s-]\S*$/, 'a model name: one word, not starting with -');
 
+const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional(), bin: z.string().optional(), tui: z.boolean().optional() }).strict();
+
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
   .refine((s) => !/^angelia-canary(-|$)/i.test(s), 'session_prefix: angelia-canary is the self-test\'s own');
 export const Profile = z.object({
@@ -122,7 +124,7 @@ export const Profile = z.object({
   midturn: z.boolean().optional(),
   /** Written by `/backend`: the `model`, `effort`, `bin` (and `tui`) a CLI had before the profile moved
    *  off it, so a switch back puts them on again (instance/switch-backend.ts). Not read anywhere else. */
-  backends: z.partialRecord(z.enum(BACKENDS), z.object({ model: Model.optional(), effort: Effort.optional(), bin: z.string().optional(), tui: z.boolean().optional() }).strict()).optional(),
+  backends: z.partialRecord(z.enum(BACKENDS), SavedBackend).optional(),
   /** Read `MEDIA:<absolute path>` lines in the agent's own replies and attach that file, instead of
    *  letting the line through as text. Off by default: a model that quotes such a line in prose would
    *  otherwise send a file nobody asked for. Turn it on for a chat whose instructions use the convention. */
@@ -184,6 +186,14 @@ export const Route = z.object({
   allow_from: z.array(Id).default([]),
   /** Sender ids that may use /sh and answer permission prompts. In a DM the chat's own user always may. */
   owners: z.array(Id).default([]),
+  /** Optional per-route CLI overrides. When `backend` differs from the profile's, the profile's
+   *  `model`, `effort`, `tui`, `bin` and `backends` belong to that other CLI and are not inherited. */
+  backend: z.enum(BACKENDS).optional(),
+  model: Model.optional(),
+  effort: Effort.optional(),
+  tui: z.boolean().optional(),
+  bin: z.string().optional(),
+  backends: z.partialRecord(z.enum(BACKENDS), SavedBackend).optional(),
 }).strict();
 
 export const Config = z.object({
@@ -304,3 +314,48 @@ export type Capability = z.infer<typeof Capability>;
 export type Profile = z.infer<typeof Profile>;
 export type Route = z.infer<typeof Route>;
 export type Config = z.infer<typeof Config>;
+
+/** Effective profile settings for a route, applying any route-level CLI overrides (`backend`,
+ *  `model`, `effort`, `tui`, `bin`, `backends`). When `route.backend` differs from `profile.backend`,
+ *  per-CLI fields from the profile (`model`, `effort`, `tui`, `bin`, `backends`) are not inherited. */
+export function effectiveProfile(profile: Profile, route?: Route): Profile {
+  if (!route || (route.backend === undefined && route.model === undefined && route.effort === undefined
+    && route.tui === undefined && route.bin === undefined && route.backends === undefined)) {
+    return profile;
+  }
+  const sameCli = route.backend === undefined || route.backend === profile.backend;
+  return {
+    ...profile,
+    backend: route.backend ?? profile.backend,
+    model: route.model !== undefined ? route.model : (sameCli ? profile.model : undefined),
+    effort: route.effort !== undefined ? route.effort : (sameCli ? profile.effort : undefined),
+    tui: route.tui !== undefined ? route.tui : (sameCli ? profile.tui : false),
+    bin: route.bin !== undefined ? route.bin : (sameCli ? profile.bin : undefined),
+    backends: route.backends ?? (sameCli ? profile.backends : undefined),
+  };
+}
+
+/** Distinct backends used by a profile across its own default and any route-level `backend:` overrides. */
+export function profileBackends(cfg: Config, name: string): Profile['backend'][] {
+  const p = cfg.profiles[name];
+  if (!p) return [];
+  const out: Profile['backend'][] = [p.backend];
+  for (const r of cfg.routes) if (r.profile === name && r.backend && !out.includes(r.backend)) out.push(r.backend);
+  return out;
+}
+
+/** Whether a profile uses `backend` itself or on any of its routes. */
+export function hasBackend(cfg: Config, name: string, backend: Profile['backend']): boolean {
+  return profileBackends(cfg, name).includes(backend);
+}
+
+/** Whether any profile or route runs Claude Code in tmux mode (`tui: true`). */
+export function anyTui(cfg: Config): boolean {
+  return Object.values(cfg.profiles).some((p) => p.tui && p.backend === 'claude-code')
+    || cfg.routes.some((r) => {
+      const p = cfg.profiles[r.profile];
+      if (!p) return false;
+      const eff = effectiveProfile(p, r);
+      return eff.tui && eff.backend === 'claude-code';
+    });
+}

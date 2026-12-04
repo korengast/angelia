@@ -868,6 +868,18 @@
                                   "items": {
                                     "type": "string"
                                   }
+                                },
+                                "backend": {
+                                  "type": "string"
+                                },
+                                "tui": {
+                                  "type": "boolean"
+                                },
+                                "model": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [

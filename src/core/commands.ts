@@ -35,7 +35,7 @@ export const COMMANDS: { command: string; args?: string; description: string }[]
   { command: 'resume', args: '[N | id prefix]', description: 'list recent sessions, or switch to one' },
   { command: 'model', args: '[name | default]', description: 'the model now and the ones to choose from; set it for this session only' },
   { command: 'effort', args: '[level | default]', description: 'the effort now and the levels to choose from; set it for this session only (also /thinking, /reasoning)' },
-  { command: 'backend', args: '[claude-code | grok | codex]', description: 'the CLI now and the ones installed; switch this profile to another (owner only)' },
+  { command: 'backend', args: '[claude-code | grok | codex | pi | agy]', description: 'the CLI now and the ones installed; switch this profile or route (owner only)' },
   { command: 'sh', args: '<command>', description: 'run a shell command in the profile directory, no agent involved' },
   { command: 'resend', args: '[off]', description: 'after a usage limit: send the message again once the limit resets (owner only)' },
   { command: 'log', args: '[N]', description: 'the last permission decisions in this chat: approved, refused, asked, answered (owner only)' },
@@ -62,11 +62,15 @@ export function statusText(map: SessionMap, key: string, profile: string, alive:
   ].join('\n');
 }
 
-export function resumeListText(map: SessionMap, key: string): string {
+export function resumeListText(map: SessionMap, key: string, currentBackend?: string): string {
   const rows = map.list(key);
   if (!rows.length) return 'No sessions yet.';
   const active = map.getActive(key)?.id;
   return rows
-    .map((r, i) => `${i + 1}. ${r.id.slice(0, 8)}${r.id === active ? ' *' : ''} · ${r.turns} turns · ${r.label || '(no label)'}`)
+    .map((r, i) => {
+      const rb = r.started ? (r.backend ?? 'claude-code') : r.backend;
+      const diff = currentBackend && rb && rb !== currentBackend ? ` · ${rb}` : '';
+      return `${i + 1}. ${r.id.slice(0, 8)}${r.id === active ? ' *' : ''} · ${r.turns} turns${diff} · ${r.label || '(no label)'}`;
+    })
     .join('\n');
 }

@@ -2,7 +2,7 @@ import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync,
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { Capability, Config, Profile } from '../instance/config/schema.js';
+import { hasBackend, profileBackends, type Capability, type Config, type Profile } from '../instance/config/schema.js';
 import { capabilityEnv, connectorMode, droppedConnectorNote, droppedConnectors, resolveProfile } from './resolve.js';
 import { SELF_END, SELF_START, openAgentFile, rewriteAgentFile, upsertSelfBlock } from '../daemon/self.js';
 import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, commonDir, workspaceDir } from '../instance/instance.js';
@@ -35,6 +35,8 @@ export const RECORD = join('.claude', 'angelia-compiled.json');
 export interface CompiledRecord {
   version: 1;
   backend: Profile['backend'];
+  /** Present when routes on this profile use additional CLIs besides `backend`. */
+  backends?: Profile['backend'][];
   links: Record<string, string>;
   mcpServers: string[];
   mcpStrict: boolean;
@@ -290,6 +292,8 @@ export interface LaunchGuard {
   agySandbox?: boolean;
   /** The backend compiled for: its rules differ per CLI, so another backend since is a refusal. */
   backend?: Profile['backend'];
+  /** All backends compiled for when the profile serves routes on more than one CLI. */
+  backends?: Profile['backend'][];
   /** agy: what the brain gives it at start, kept here where the agent cannot change it (agy-config.ts). */
   agy?: AgyGuard;
   /** As the record's stateReach, kept where the agent cannot change it. */
@@ -311,6 +315,11 @@ export interface LaunchGuard {
  *  variables, whose values come from the daemon's environment at start (as Claude expands ${VAR}). */
 export interface AgyMcpServer { name: string; command: string; args: string[]; env: string[] }
 export interface AgyGuard { mcpServers: AgyMcpServer[]; skills: string[] }
+
+const guardBackends = (g: { backend?: Profile['backend']; backends?: Profile['backend'][] }): Profile['backend'][] =>
+  g.backends?.length ? g.backends : g.backend ? [g.backend] : [];
+const sameBackends = (a: Profile['backend'][], b: Profile['backend'][]): boolean =>
+  a.length === b.length && a.every((x) => b.includes(x));
 
 /** What the last compile of a profile wrote, or undefined when it was never compiled or cannot be read. */
 export function readGuard(stateDir: string, name: string): LaunchGuard | undefined {
@@ -359,11 +368,14 @@ function writeGuard(stateDir: string, name: string, g: LaunchGuard): void {
  */
 export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const p = cfg.profiles[name];
+  const backends = profileBackends(cfg, name);
+  const has = (b: Profile['backend']) => backends.includes(b);
   let g: LaunchGuard;
   try { g = JSON.parse(readPlainText(guardFile(stateDir, name))) as LaunchGuard; }
   catch (e) { return [(e as NodeJS.ErrnoException).code === 'ENOENT' ? 'never compiled' : `the compiled record in ${join(stateDir, 'compiled')} cannot be read`]; }
   if (resolve(g.cwd) !== resolve(p.cwd)) return [`compiled for another folder (${g.cwd})`];
-  if (g.backend && g.backend !== p.backend) return [`compiled for ${g.backend}, not ${p.backend}; compile again`];
+  const compiled = guardBackends(g);
+  if (compiled.length && !sameBackends(compiled, backends)) return [`compiled for ${compiled.join(', ')}, not ${backends.join(', ')}; compile again`];
   const read = (f: string): Record<string, any> | undefined => {
     try { return JSON.parse(readPlainText(join(p.cwd, '.claude', f))); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {}; return undefined; }
@@ -378,9 +390,12 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   }
   // Codex's and pi's sandboxes come from the table, not a settings file: turning one off there needs
   // a compile. (A guard from another backend returned above.)
-  if ((g.codexSandbox || g.piSandbox || g.agySandbox) && p.sandbox === false) out.push(`sandbox off: the table turned ${g.codexSandbox ? 'Codex\'s sandbox' : g.piSandbox ? 'the sandbox for pi\'s commands' : 'agy\'s sandbox'} off since the last compile; compile again to accept it`);
-  if (p.backend === 'agy') out.push(...agyLaunchProblems(p.cwd, p.add_dirs, agyGeminiPath(stateDir, name), g.agy?.skills ?? []));
-  if (p.backend === 'claude-code') {
+  if ((g.codexSandbox || g.piSandbox || g.agySandbox) && p.sandbox === false) {
+    const off = [g.codexSandbox && 'Codex\'s sandbox', g.piSandbox && 'the sandbox for pi\'s commands', g.agySandbox && 'agy\'s sandbox'].filter(Boolean);
+    out.push(`sandbox off: the table turned ${off.join(' and ')} off since the last compile; compile again to accept it`);
+  }
+  if (has('agy')) out.push(...agyLaunchProblems(p.cwd, p.add_dirs, agyGeminiPath(stateDir, name), g.agy?.skills ?? []));
+  if (has('claude-code')) {
     let key: Buffer | undefined;
     try { key = recordKey(stateDir); } catch (e) { out.push(`the key of the compiled records cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}); compile again`); }
     out.push(...mcpLaunchProblems(p.cwd, g.mcp, settings, local, localRead === undefined, home, g.claudeConfig, env, key));
@@ -469,8 +484,8 @@ function deniedSame(record: string[], guard: string[], key?: Buffer): boolean {
 /** One warning per Claude profile whose last compile was before connectors: its guard does not hold
  *  the MCP launch, so nothing checks what its record says about MCP (review M1). */
 export function mcpGuardWarnings(cfg: Config, stateDir = INSTANCE_DIR): string[] {
-  return Object.entries(cfg.profiles).flatMap(([name, p]) => {
-    if (p.backend !== 'claude-code') return [];
+  return Object.keys(cfg.profiles).flatMap((name) => {
+    if (!hasBackend(cfg, name, 'claude-code')) return [];
     const g = readGuard(stateDir, name);
     return g && !g.mcp ? [`profiles.${name}: compiled before Claude app connectors, so its MCP launch is not checked against the state folder; compile again: angelia compile --write ${name}`] : [];
   });
@@ -483,11 +498,11 @@ export function mcpGuardWarnings(cfg: Config, stateDir = INSTANCE_DIR): string[]
  * other profile is on agy, such a profile does not start until it is compiled again.
  */
 function agyFloorProblem(cfg: Config, name: string, g: LaunchGuard, stateDir: string, home: string): string | undefined {
-  const others = Object.keys(cfg.profiles).filter((n) => n !== name && cfg.profiles[n].backend === 'agy');
+  const others = Object.keys(cfg.profiles).filter((n) => n !== name && hasBackend(cfg, n, 'agy'));
   if (!others.length) return undefined;
-  const p = cfg.profiles[name];
-  const dirs = p.backend === 'agy' ? others.map((n) => agyGeminiPath(stateDir, n)) : [join(stateDir, 'agy')];
-  const want = dirs.flatMap((d) => (['Read', 'Edit'] as const).map((t) => pathRule(t, glob(d), p.backend, home)));
+  const backends = profileBackends(cfg, name);
+  const dirs = backends.includes('agy') ? others.map((n) => agyGeminiPath(stateDir, n)) : [join(stateDir, 'agy')];
+  const want = backends.flatMap((b) => dirs.flatMap((d) => (['Read', 'Edit'] as const).map((t) => pathRule(t, glob(d), b, home))));
   if (want.every((r) => (g.deny ?? []).includes(r))) return undefined;
   return `compiled before the agy backend's floor, so nothing keeps its agent out of the agy profiles' folders (their conversations and sign-in copies); the owner can fix it with: angelia compile --write ${name}`;
 }
@@ -505,7 +520,8 @@ export function agentDenyRules(cfg: Config, name: string, stateDir = INSTANCE_DI
   // The owner's own rules, placed once as Claude Code reads them (placeRule): every reader of this list
   // (the jobs' sandbox, the daemon's own checks) takes it absolute. Codex has no reading of its own for
   // .claude/settings.json, so Claude's is the owner's; grok reads that file itself, in its own form.
-  const own = p.backend === 'grok' ? profilePermissions(p.cwd) : placedPermissions(p.cwd, home);
+  const backends = profileBackends(cfg, name);
+  const own = backends.length === 1 && p.backend === 'grok' ? profilePermissions(p.cwd) : placedPermissions(p.cwd, home);
   return [...new Set([...guard, ...own.deny, ...profileFloor(cfg, name, stateDir, home)])];
 }
 
@@ -528,7 +544,7 @@ export function seedGuards(cfg: Config, stateDir = INSTANCE_DIR): string[] {
     // Not one whose dropped addresses are hashes (deniedHash): the guard needs the addresses, so that
     // launch is refused until a compile, never let start without its denies.
     const hashed = strings(rec.connectorsDenied).some(isDeniedHash);
-    const mcp = p.backend === 'claude-code' && Array.isArray(rec.connectors) && !hashed ? { mcp: { ...recordMcp(rec), ...(rec.connectorsAll === true ? { deniedUrls: strings(rec.connectorsDenied) } : {}) } } : {};
+    const mcp = hasBackend(cfg, name, 'claude-code') && Array.isArray(rec.connectors) && !hashed ? { mcp: { ...recordMcp(rec), ...(rec.connectorsAll === true ? { deniedUrls: strings(rec.connectorsDenied) } : {}) } } : {};
     writeGuard(stateDir, name, { cwd: p.cwd, deny: rec.deny, ...(rec.sandbox ? { sandbox: true } : {}), ...mcp });
     seeded.push(name);
   }
@@ -618,12 +634,12 @@ export function cliStores(home = homedir(), env: NodeJS.ProcessEnv = process.env
  *  the profile's file tools, for reading and writing: a line written into another chat's transcript is
  *  a turn it resumes with. A profile that needs one, such as a deploy profile and ~/.ssh, names that
  *  folder in add_dirs; a wider grant (the home folder itself) does not lift it. */
-export function credentialRules(p: Profile, home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
+export function credentialRules(p: Profile, home = homedir(), env: NodeJS.ProcessEnv = process.env, backend: Profile['backend'] = p.backend): string[] {
   const lifted = (x: string) => p.add_dirs.some((d) => isInside(d, x, home));
-  const stores = cliStores(home, env, p.backend);
+  const stores = cliStores(home, env, backend);
   const dirs = [...HOME_PRIVATE.dirs.map((d) => join(home, d)), ...stores.dirs], files = [...HOME_PRIVATE.files.map((f) => join(home, f)), ...stores.files];
   return [...dirs.filter((d) => !lifted(d)).map(glob), ...files.filter((f) => !lifted(f))]
-    .flatMap((x) => [pathRule('Read', x, p.backend, home), pathRule('Edit', x, p.backend, home)]);
+    .flatMap((x) => [pathRule('Read', x, backend, home), pathRule('Edit', x, backend, home)]);
 }
 
 /** Every other profile's folder: one chat's instructions, memory and received files stay its own. A
@@ -631,14 +647,14 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
  *  capability holds it (the workspace in add_dirs is how a master profile mends the others). A folder
  *  that holds this profile's own is left alone: denying it would lock the agent out of itself
  *  (check-config names that nesting). Other profiles' add_dirs are not denied: they are usually shared. */
-export function otherProfileRules(cfg: Config, name: string, home = homedir()): string[] {
+export function otherProfileRules(cfg: Config, name: string, home = homedir(), backend: Profile['backend'] = cfg.profiles[name].backend): string[] {
   const p = cfg.profiles[name];
   const dirs = [...resolveProfile(cfg, name).allowed.values()].flatMap((c) => (c.kind === 'directory' ? [c.path] : []));
   const reach = [p.cwd, ...p.add_dirs, ...dirs];
   const out = new Set<string>();
   for (const [n, q] of Object.entries(cfg.profiles)) {
     if (n === name || reach.some((r) => isInside(q.cwd, r, home) || isInside(r, q.cwd, home))) continue;
-    for (const tool of ['Read', 'Edit'] as const) out.add(pathRule(tool, glob(q.cwd), p.backend, home));
+    for (const tool of ['Read', 'Edit'] as const) out.add(pathRule(tool, glob(q.cwd), backend, home));
   }
   return [...out];
 }
@@ -649,7 +665,7 @@ export function otherProfileRules(cfg: Config, name: string, home = homedir()): 
  *  way otherProfileRules counts them). Unlike other add_dirs, these are never shared: each holds one
  *  profile's deploy or API keys. A relative add_dirs entry is read from its profile's folder; on macOS
  *  paths are compared without regard to case, as the usual disk opens them. */
-export function keyRules(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
+export function keyRules(cfg: Config, name: string, stateDir: string, home = homedir(), backend: Profile['backend'] = cfg.profiles[name].backend): string[] {
   const p = cfg.profiles[name];
   const fold = (x: string) => (process.platform === 'darwin' ? x.toLowerCase() : x);
   const abs = (d: string, from: string) => resolve(from, expandHome(d, home));
@@ -680,7 +696,7 @@ export function keyRules(cfg: Config, name: string, stateDir: string, home = hom
   const out = new Set<string>();
   for (const [e, file] of entries) {
     if (reach.some((r) => lifts(e, r))) continue;
-    for (const tool of ['Read', 'Edit'] as const) out.add(pathRule(tool, file ? e : glob(e), p.backend, home));
+    for (const tool of ['Read', 'Edit'] as const) out.add(pathRule(tool, file ? e : glob(e), backend, home));
   }
   return [...out];
 }
@@ -688,7 +704,12 @@ export function keyRules(cfg: Config, name: string, stateDir: string, home = hom
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
 export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
   const p = cfg.profiles[name];
-  return [...new Set([...floorRules(p.backend, stateDir, home), ...credentialRules(p, home), ...otherProfileRules(cfg, name, home), ...keyRules(cfg, name, stateDir, home), ...sharedRules(p, stateDir, home), ...agyStateRules(cfg, name, stateDir, home), ...stateClosedRules(cfg, name, stateDir, home)])];
+  return [...new Set(profileBackends(cfg, name).flatMap((b) => [
+    ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b),
+    ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
+    ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
+    ...stateClosedRules(cfg, name, stateDir, home, b),
+  ]))];
 }
 
 /** What in the state folder every agent may reach: the workspace (the profiles' folders, held apart by
@@ -754,8 +775,7 @@ export function stateReach(cfg: Config, name: string, home = homedir(), stateDir
  * Angelia's own sandboxes (agy, pi's commands, jobs, a grok copy: `closed` in sandboxProfile), and in a
  * Claude Code or Codex profile's rules before its agent's next start (refreshFloor, in the daemon's launch guard) or at its next compile. compile --check does not count such an entry as drift (ProfilePlan.stateOnly).
  */
-export function stateClosedRules(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
-  const p = cfg.profiles[name];
+export function stateClosedRules(cfg: Config, name: string, stateDir: string, home = homedir(), backend: Profile['backend'] = cfg.profiles[name].backend): string[] {
   const reach = stateReach(cfg, name, home, stateDir);
   const out: string[] = [];
   const walk = (dir: string, depth: number) => {
@@ -773,7 +793,7 @@ export function stateClosedRules(cfg: Config, name: string, stateDir: string, ho
     }
   };
   walk(resolve(stateDir), 0);
-  return out.flatMap((x) => (['Read', 'Edit'] as const).map((t) => pathRule(t, x, p.backend, home)));
+  return out.flatMap((x) => (['Read', 'Edit'] as const).map((t) => pathRule(t, x, backend, home)));
 }
 
 /**
@@ -801,7 +821,7 @@ export function stateOpenPaths(cfg: Config, name: string, stateDir: string, home
  *  it (agyLaunchProblems), for check-config. The daemon refuses the start on the same lines. And one
  *  for trees the daemon could not remove from its folder there (agyTrashNote), which stop no start. */
 export function agyWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homedir()): string[] {
-  return Object.entries(cfg.profiles).filter(([, p]) => p.backend === 'agy').flatMap(([name, p]) => {
+  return Object.entries(cfg.profiles).filter(([name]) => hasBackend(cfg, name, 'agy')).flatMap(([name, p]) => {
     const gdir = agyGeminiPath(stateDir, name);
     const problems = agyLaunchProblems(p.cwd, p.add_dirs, gdir, readGuard(stateDir, name)?.agy?.skills ?? [], home);
     const left = agyTrashNote(gdir);
@@ -812,12 +832,11 @@ export function agyWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homedir
 /** agy keeps each profile's conversations, settings and MCP config in `<state>/agy/<hash>/`
  *  (agyGeminiPath). A profile on another backend is denied the whole folder; an agy profile every other
  *  profile's folder there, not its own, which agy itself reads and writes from inside the sandbox. */
-export function agyStateRules(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
-  const p = cfg.profiles[name];
-  const dirs = p.backend === 'agy'
+export function agyStateRules(cfg: Config, name: string, stateDir: string, home = homedir(), backend: Profile['backend'] = cfg.profiles[name].backend): string[] {
+  const dirs = hasBackend(cfg, name, 'agy')
     ? Object.keys(cfg.profiles).filter((n) => n !== name).map((n) => agyGeminiPath(stateDir, n))
     : [join(stateDir, 'agy')];
-  return dirs.flatMap((d) => (['Read', 'Edit'] as const).map((t) => pathRule(t, glob(d), p.backend, home)));
+  return dirs.flatMap((d) => (['Read', 'Edit'] as const).map((t) => pathRule(t, glob(d), backend, home)));
 }
 
 /**
@@ -828,20 +847,20 @@ export function agyStateRules(cfg: Config, name: string, stateDir: string, home 
  * with an empty config/mcp_config.json made beforehand (agy makes one itself on its first start) and
  * these paths closed to writing by the sandbox, agy starts and its write_file there is refused.
  */
-export function agyLaunchRules(cwd: string, geminiDir: string, home = homedir()): string[] {
+export function agyLaunchRules(cwd: string, geminiDir: string, home = homedir(), backend: Profile['backend'] = 'agy'): string[] {
   return [
     ...[join('.agents', '**'), AGY_INSTRUCTIONS, 'AGENTS.md'].map((f) => join(cwd, f)),
     ...agyGeminiInputs(geminiDir),
-  ].map((f) => pathRule('Edit', f, 'agy', home));
+  ].map((f) => pathRule('Edit', f, backend, home));
 }
 
 /** The workspace folders that reach every profile: _shared/ (doctrine their instructions import, the
  *  self prompt) and _capabilities/ (the skills and tools they run). Read-only but for a profile with
  *  shared_write: an agent talked into editing them would act in every other profile. */
 export const SHARED_DIRS = ['_shared', '_capabilities'];
-export function sharedRules(p: Profile, stateDir: string, home = homedir()): string[] {
+export function sharedRules(p: Profile, stateDir: string, home = homedir(), backend: Profile['backend'] = p.backend): string[] {
   if (p.shared_write) return [];
-  return SHARED_DIRS.map((d) => pathRule('Edit', glob(join(workspaceDir(stateDir), d)), p.backend, home));
+  return SHARED_DIRS.map((d) => pathRule('Edit', glob(join(workspaceDir(stateDir), d)), backend, home));
 }
 
 /**
@@ -978,7 +997,8 @@ function connectorLine(name: string, c: Extract<Capability, { kind: 'connector' 
   return `- ${name}: ${what} through the Claude app connector (tools ${tools}); needs a claude.ai login.${c.when ? ` When: ${c.when.replace(/\.$/, '')}.` : ''}`;
 }
 
-function blockLines(allowed: Map<string, Capability>, backend: Profile['backend'], all?: string[]): string[] {
+function blockLines(allowed: Map<string, Capability>, backends: Profile['backend'] | Profile['backend'][], all?: string[]): string[] {
+  const hasClaude = Array.isArray(backends) ? backends.includes('claude-code') : backends === 'claude-code';
   const lines: string[] = [];
   // connectors: all (Claude Code only): the dropped ones by their capability names.
   if (all) lines.push(`- Claude app connectors: every connector of the claude.ai account loads (tools mcp__claude_ai_<its name>__*)${all.length ? `, but ${all.join(', ')}` : ''}; they need a claude.ai login.`);
@@ -987,7 +1007,7 @@ function blockLines(allowed: Map<string, Capability>, backend: Profile['backend'
     else if (c.kind === 'mcp' && c.when) lines.push(`- ${name} (MCP server): ${c.when}.`);
     else if (c.kind === 'directory' && c.when) lines.push(`- ${name} (folder ${c.path}): ${c.when}.`);
     // Claude Code only: no other CLI loads a Claude app connector, so it gets no line.
-    else if (c.kind === 'connector' && backend === 'claude-code') lines.push(connectorLine(name, c));
+    else if (c.kind === 'connector' && hasClaude) lines.push(connectorLine(name, c));
   }
   if (!lines.length) return [];
   return ['Capabilities of this profile, compiled by Angelia from the routing table (change them there, then angelia compile):', ...lines];
@@ -1214,59 +1234,90 @@ export function writePlain(cwd: string, file: string, text: string): void {
 
 export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): ProfilePlan {
   const p = cfg.profiles[name];
+  const backends = profileBackends(cfg, name);
+  const has = (b: Profile['backend']) => backends.includes(b);
   const home = opts.home ?? homedir();
   const stateDir = opts.stateDir ?? (opts.home ? join(opts.home, '.angelia') : INSTANCE_DIR);
   const { allowed, denied } = resolveProfile(cfg, name);
   const rec = readRecord(p.cwd);
+  const prevBackends = rec ? guardBackends(rec) : [];
   const changes: string[] = [], conflicts: string[] = [], duplicates: string[] = [], notes: string[] = [];
+  if (prevBackends.length && !sameBackends(prevBackends, backends)) {
+    changes.push(`~ backends: ${backends.join(', ')} (was ${prevBackends.join(', ')})`);
+  }
 
   // Skills: a link per allowed skill; a denied one must not be there at all.
   // Codex finds project skills in .agents/skills (measured with skills/list), not in Claude's folder.
   // agy: in its own --gemini-dir, config/skills (measured 1.5.14: a linked skill folder there loads).
-  const skillsRel = p.backend === 'codex' ? ['.agents', 'skills'] : ['.claude', 'skills'];
-  const gdir = p.backend === 'agy' ? agyGeminiPath(stateDir, name) : undefined;
-  const skillsDir = gdir ? join(gdir, 'config', 'skills') : join(p.cwd, ...skillsRel);
-  for (const l of linkedFolders(p.cwd, [['.claude'], ...(gdir ? [] : [skillsRel])])) conflicts.push(`${l} is a link: compile writes only into plain folders, so move it aside by hand`);
+  const gdir = has('agy') ? agyGeminiPath(stateDir, name) : undefined;
+  const skillDirsFor = (bs: Profile['backend'][]) => {
+    const dirs: string[] = [];
+    if (bs.some((b) => b === 'claude-code' || b === 'grok' || b === 'pi')) dirs.push(join(p.cwd, '.claude', 'skills'));
+    if (bs.includes('codex')) dirs.push(join(p.cwd, '.agents', 'skills'));
+    if (bs.includes('agy')) dirs.push(join(agyGeminiPath(stateDir, name), 'config', 'skills'));
+    return dirs;
+  };
+  const skillTargets = skillDirsFor(backends);
+  const cwdSkillRels: string[][] = [];
+  if (has('claude-code') || has('grok') || has('pi')) cwdSkillRels.push(['.claude', 'skills']);
+  if (has('codex')) cwdSkillRels.push(['.agents', 'skills']);
+  for (const l of linkedFolders(p.cwd, [['.claude'], ...cwdSkillRels])) conflicts.push(`${l} is a link: compile writes only into plain folders, so move it aside by hand`);
   if (gdir) for (const l of linkedFolders(dirname(gdir), [[basename(gdir)], [basename(gdir), 'config'], [basename(gdir), 'config', 'skills']])) conflicts.push(`${l} is a link: compile writes only into plain folders, so move it aside by hand`);
   const wantLinks: Record<string, string> = {};
   for (const [n, c] of allowed) if (c.kind === 'skill') wantLinks[n] = c.path;
   const oldLinks = rec?.links ?? {};
   const linkOps: (() => void)[] = [];
+  const staleDirs = skillDirsFor(prevBackends).filter((d) => !skillTargets.includes(d));
   for (const [n, target] of Object.entries(oldLinks)) {
-    if (wantLinks[n] === target) continue;
-    const at = join(skillsDir, n);
-    if (isLinkTo(at, target)) { changes.push(`- skill link ${n}`); linkOps.push(() => unlinkSync(at)); }
+    let removed = false;
+    for (const dir of skillTargets) {
+      if (wantLinks[n] === target) continue;
+      const at = join(dir, n);
+      if (isLinkTo(at, target)) { removed = true; linkOps.push(() => unlinkSync(at)); }
+    }
+    for (const dir of staleDirs) {
+      const at = join(dir, n);
+      if (isLinkTo(at, target)) { removed = true; linkOps.push(() => unlinkSync(at)); }
+    }
+    if (removed) changes.push(`- skill link ${n}`);
   }
   for (const [n, target] of Object.entries(wantLinks)) {
-    const at = join(skillsDir, n);
-    if (existsOrLink(at)) {
-      if (isLinkTo(at, target)) {
-        // Right target, old spelling (a full path where a relative one now belongs): rewrite it in
-        // place. A rename over the old link, so a running session never sees the skill missing.
-        const text = linkText(target, skillsDir, home);
-        if (readlinkSync(at) === text) continue;
-        changes.push(`~ skill link ${n} → ${text}`);
-        linkOps.push(() => { const tmp = `${at}.angelia-relink`; rmSync(tmp, { force: true }); symlinkSync(text, tmp); renameSync(tmp, at); });
+    let addedNote = false, relinkedNote = false;
+    for (const skillsDir of skillTargets) {
+      const at = join(skillsDir, n);
+      if (existsOrLink(at)) {
+        if (isLinkTo(at, target)) {
+          // Right target, old spelling (a full path where a relative one now belongs): rewrite it in
+          // place. A rename over the old link, so a running session never sees the skill missing.
+          const text = linkText(target, skillsDir, home);
+          if (readlinkSync(at) === text) continue;
+          if (!relinkedNote) { changes.push(`~ skill link ${n} → ${text}`); relinkedNote = true; }
+          linkOps.push(() => { const tmp = `${at}.angelia-relink`; rmSync(tmp, { force: true }); symlinkSync(text, tmp); renameSync(tmp, at); });
+          continue;
+        }
+        conflicts.push(`${at} exists and is not a link to ${target}; move it aside by hand`);
         continue;
       }
-      conflicts.push(`${at} exists and is not a link to ${target}; move it aside by hand`);
-      continue;
+      if (!existsSync(target)) { conflicts.push(`skill ${n}: ${target} does not exist`); break; }
+      if (!addedNote) { changes.push(`+ skill link ${n} → ${target}`); addedNote = true; }
+      linkOps.push(() => { mkdirSync(skillsDir, { recursive: true }); symlinkSync(linkText(target, skillsDir, home), at); });
     }
-    if (!existsSync(target)) { conflicts.push(`skill ${n}: ${target} does not exist`); continue; }
-    changes.push(`+ skill link ${n} → ${target}`);
-    linkOps.push(() => { mkdirSync(skillsDir, { recursive: true }); symlinkSync(linkText(target, skillsDir, home), at); });
   }
   for (const [n, c] of denied) {
     if (c.kind !== 'skill') continue;
-    const here = join(skillsDir, n);
-    const oursBefore = n in oldLinks && isLinkTo(here, oldLinks[n]); // removed above
-    if (existsOrLink(here) && !(n in wantLinks) && !oursBefore) conflicts.push(`denied skill ${n} is present at ${here}; a deny rule does not stop a skill typed as /${n}, so remove it by hand`);
-    for (const user of userSkillDirs(p.backend, home).map((d) => join(d, n))) if (existsOrLink(user)) conflicts.push(`denied skill ${n} is installed for every profile at ${user}; remove it there`);
+    for (const skillsDir of skillTargets) {
+      const here = join(skillsDir, n);
+      const oursBefore = n in oldLinks && isLinkTo(here, oldLinks[n]); // removed above
+      if (existsOrLink(here) && !(n in wantLinks) && !oursBefore) conflicts.push(`denied skill ${n} is present at ${here}; a deny rule does not stop a skill typed as /${n}, so remove it by hand`);
+    }
+    for (const user of new Set(backends.flatMap((b) => userSkillDirs(b, home)).map((d) => join(d, n)))) {
+      if (existsOrLink(user)) conflicts.push(`denied skill ${n} is installed for every profile at ${user}; remove it there`);
+    }
   }
 
   // MCP. Claude: the profile's .mcp.json, loaded strictly, so user-level servers stay out — but only
   // when the profile denies a server. A profile that denies none (master) keeps the user-level ones too.
-  const strict = p.backend === 'claude-code' && [...denied.values()].some((c) => c.kind === 'mcp');
+  const strict = has('claude-code') && [...denied.values()].some((c) => c.kind === 'mcp');
   const mcpPath = join(p.cwd, '.mcp.json');
   const wantMcp: Record<string, Record<string, unknown>> = {};
   for (const [n, c] of allowed) if (c.kind === 'mcp') wantMcp[n] = mcpEntry(c);
@@ -1276,11 +1327,11 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   const connectorUrls = connectors.map(([, c]) => c.url);
   let mcpAllow: string[] = [], mcpOwn: string[] = [], mcpUrls: string[] = [], droppedUrls: string[] = [], mcpDeny: string[] = [];
   let recKey: Buffer | undefined, keyMissing = false;
-  const all = p.backend === 'claude-code' && connectorMode(cfg, name) === 'all';
+  const all = has('claude-code') && connectorMode(cfg, name) === 'all';
   const dropped = all ? droppedConnectors(cfg, name) : [];
-  if (p.backend !== 'claude-code' && connectors.length) notes.push(`Claude app connectors work only with Claude Code, so ${connectors.map(([n]) => n).join(', ')} ${connectors.length === 1 ? 'is' : 'are'} not given to this ${p.backend} profile`);
-  if (p.backend !== 'claude-code' && p.connectors === 'all') notes.push(`connectors: all is for Claude Code only: this ${p.backend} profile gets no Claude app connector`);
-  if (p.backend === 'claude-code') {
+  if (!has('claude-code') && connectors.length) notes.push(`Claude app connectors work only with Claude Code, so ${connectors.map(([n]) => n).join(', ')} ${connectors.length === 1 ? 'is' : 'are'} not given to this ${p.backend} profile`);
+  if (!has('claude-code') && p.connectors === 'all') notes.push(`connectors: all is for Claude Code only: this ${p.backend} profile gets no Claude app connector`);
+  if (has('claude-code')) {
     const cur = readJson(mcpPath);
     const servers: Record<string, unknown> = { ...cur.mcpServers };
     const ours = new Set(rec?.mcpServers ?? []);
@@ -1414,12 +1465,13 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     // Compiled before connectors: its guard does not hold the MCP launch yet (review M1), so nothing
     // checks the record's; a strict profile would otherwise read as up to date.
     const g = readGuard(stateDir, name);
-    if (g && (g.backend ?? 'claude-code') === 'claude-code' && !g.mcp) changes.push('+ MCP launch kept in the state folder: before each start the daemon checks what the record says about MCP and connectors against it');
+    if (g && guardBackends(g).includes('claude-code') && !g.mcp) changes.push('+ MCP launch kept in the state folder: before each start the daemon checks what the record says about MCP and connectors against it');
     // The start check reads the Claude config this compile reads (LaunchGuard.claudeConfig): another one
     // since (CLAUDE_CONFIG_DIR set or not) is a change, so the guard follows it.
     const userConfig = claudeUserFiles(home, opts.env ?? process.env).config;
     if (g?.mcp && g.claudeConfig && g.claudeConfig !== userConfig) changes.push(`~ Claude config read for MCP servers: ${userConfig} (was ${g.claudeConfig})`);
-  } else if (p.backend === 'agy') {
+  }
+  if (has('agy')) {
     // Given in session/new, never written to a file agy reads by itself (ADR 0017, D).
     for (const [n, c] of allowed) {
       if (c.kind !== 'mcp') continue;
@@ -1427,9 +1479,11 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       else agyMcp.push({ name: n, command: c.command!, args: c.args, env: c.env });
     }
     if (agyMcp.some((m) => m.env.length)) notes.push('agy: the MCP servers get their environment variables from the daemon\'s environment at each start');
-  } else if (p.backend === 'codex') {
+  }
+  if (has('codex')) {
     if (Object.keys(wantMcp).length) notes.push(`codex: allowed MCP servers are not written yet (${Object.keys(wantMcp).join(', ')}); add them with codex mcp add`);
-  } else if (p.backend === 'pi') {
+  }
+  if (has('pi')) {
     if (Object.keys(wantMcp).length) notes.push(`pi has no MCP: the allowed servers (${Object.keys(wantMcp).join(', ')}) are not available to this profile`);
     // Claude Code's sandbox also limits the shell's network; pi's holds files only.
     if (p.sandbox === true) notes.push("pi's sandbox holds files, not the network: its commands reach any host (sandbox.network.allowedDomains is Claude Code's)");
@@ -1439,7 +1493,8 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       try { set = JSON.parse(readPlainText(f))?.shellCommandPrefix; } catch { continue; }
       if (set) notes.push(`pi's shellCommandPrefix (${f}) runs before each command outside the sandbox, and what it sets does not reach the command; remove it`);
     }
-  } else {
+  }
+  if (has('grok')) {
     if (Object.keys(wantMcp).length) notes.push(`grok: allowed MCP servers are not written yet (${Object.keys(wantMcp).join(', ')}); add them with grok mcp add --scope project in ${p.cwd}`);
   }
 
@@ -1447,22 +1502,29 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   const settingsPath = join(p.cwd, '.claude', 'settings.json');
   const settings = readJson(settingsPath);
   const perms: Record<string, any> = { ...settings.permissions };
-  const launch = [...LAUNCH_FILES, ...(p.backend === 'pi' ? PI_LAUNCH_DIRS : p.backend === 'codex' ? CODEX_LAUNCH_DIRS : [])].map((f) => pathRule('Edit', join(p.cwd, f), p.backend, home));
-  if (p.backend === 'pi') launch.push(...piHomeRules(home));
-  if (gdir) launch.push(...agyLaunchRules(p.cwd, gdir, home));
-  const wantDeny = [...new Set([...profileFloor(cfg, name, stateDir, home), ...launch, ...[...denied].flatMap(([n, c]) => denyEntries(n, c, p.backend, home))])];
+  const launchFiles = [...LAUNCH_FILES, ...(has('pi') ? PI_LAUNCH_DIRS : []), ...(has('codex') ? CODEX_LAUNCH_DIRS : [])];
+  const launch = backends.flatMap((b) => [
+    ...launchFiles.map((f) => pathRule('Edit', join(p.cwd, f), b, home)),
+    ...(b === 'pi' ? piHomeRules(home) : []),
+    ...(gdir ? agyLaunchRules(p.cwd, gdir, home, b) : []),
+  ]);
+  const wantDeny = [...new Set([
+    ...profileFloor(cfg, name, stateDir, home),
+    ...launch,
+    ...backends.flatMap((b) => [...denied].flatMap(([n, c]) => denyEntries(n, c, b, home))),
+  ])];
   // grok has no strict mode: servers set up for the whole user reach every folder, so each one this
   // profile was not given is denied by name. (Claude leaves them out through --strict-mcp-config.)
-  if (p.backend === 'grok') for (const n of userMcpServers(home)) if (!(n in wantMcp) && !wantDeny.includes(`mcp__${n}`)) wantDeny.push(`mcp__${n}`);
+  if (has('grok')) for (const n of userMcpServers(home)) if (!(n in wantMcp) && !wantDeny.includes(`mcp__${n}`)) wantDeny.push(`mcp__${n}`);
   // Codex: the same for the servers in its own config; the launch switches each denied one off (codex-config.ts).
-  if (p.backend === 'codex') for (const n of codexUserMcpServers(home)) if (!(n in wantMcp) && !wantDeny.includes(`mcp__${n}`)) wantDeny.push(`mcp__${n}`);
+  if (has('codex')) for (const n of codexUserMcpServers(home)) if (!(n in wantMcp) && !wantDeny.includes(`mcp__${n}`)) wantDeny.push(`mcp__${n}`);
   const capDirs = [...allowed.values()].filter((c) => c.kind === 'directory').map((c) => (c as { path: string }).path);
   // The co-working folder every profile that is not isolated may read and write; an isolated one is
   // denied it. Only once the instance has a workspace to hold it.
   const common = commonDir(stateDir);
   const hasCommon = existsSync(workspaceDir(stateDir));
   const wantDirs = hasCommon && !p.isolated ? [...capDirs, common] : capDirs;
-  if (hasCommon && p.isolated) for (const tool of ['Read', 'Edit'] as const) { const r = pathRule(tool, glob(common), p.backend, home); if (!wantDeny.includes(r)) wantDeny.push(r); }
+  if (hasCommon && p.isolated) for (const b of backends) for (const tool of ['Read', 'Edit'] as const) { const r = pathRule(tool, glob(common), b, home); if (!wantDeny.includes(r)) wantDeny.push(r); }
   const merge = (key: 'deny' | 'additionalDirectories', want: string[], old: string[]) => {
     const list: string[] = [...(perms[key] ?? [])];
     let changed = false;
@@ -1481,12 +1543,12 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   const sb: Record<string, any> = { ...settings.sandbox };
   const net: Record<string, any> = { ...sb.network };
   let sandboxChanged = false;
-  const wantSockets = p.backend === 'claude-code' ? [join(stateDir, API_SOCKET)] : [];
+  const wantSockets = has('claude-code') ? [join(stateDir, API_SOCKET)] : [];
   const sockets: string[] = [...(net.allowUnixSockets ?? [])];
   for (const x of rec?.sockets ?? []) if (!wantSockets.includes(x) && sockets.includes(x)) { sockets.splice(sockets.indexOf(x), 1); changes.push(`- sandbox socket ${x}`); sandboxChanged = true; }
   for (const x of wantSockets) if (!sockets.includes(x)) { sockets.push(x); changes.push(`+ sandbox socket ${x}`); sandboxChanged = true; }
-  const wantSandbox = p.backend === 'claude-code' && p.sandbox;
-  if (p.backend === 'agy') {
+  const wantSandbox = has('claude-code') && p.sandbox;
+  if (has('agy')) {
     notes.push(p.sandbox === false
       ? 'agy: sandbox: false: agy and every command it runs are not in a sandbox; Angelia answers its permission requests from the deny rules, but a Read deny inside the folder does not bind (agy reads files there without asking), nor any rule for a shell command\'s own reads'
       : 'agy: Angelia answers every permission request from the deny rules, and agy runs inside a macOS sandbox made from them (shell commands included)');
@@ -1497,10 +1559,10 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     const left = agyTrashNote(gdir!);
     if (left) notes.push(`agy: ${left}`);
   }
-  if (p.sandbox && p.backend === 'grok') notes.push('sandbox: true is for Claude Code, Codex and pi; grok has no such setting here, so it is ignored');
-  if (p.backend === 'pi') notes.push(p.sandbox === false ? 'pi: sandbox: false, so shell commands run outside the sandbox: the deny rules hold only pi\'s file tools' : 'pi: the deny rules hold pi\'s file tools (Angelia\'s gate) and every shell command (each runs in a macOS sandbox made from them)');
-  if (p.backend === 'codex') notes.push(p.sandbox === false ? 'codex: sandbox: false, so the agent runs with full access: the deny rules bind nothing, and in every mode it runs commands without asking' : 'codex: the deny rules and the writable folders are held by Codex\'s own sandbox (the OS), shell commands included');
-  if (p.backend === 'codex' && existsSync(join(p.cwd, 'AGENTS.md'))) notes.push('codex: this folder has an AGENTS.md, which Codex reads instead of CLAUDE.md, so the instructions and the capability block in CLAUDE.md do not reach it; merge them and remove AGENTS.md');
+  if (p.sandbox && has('grok')) notes.push('sandbox: true is for Claude Code, Codex and pi; grok has no such setting here, so it is ignored');
+  if (has('pi')) notes.push(p.sandbox === false ? 'pi: sandbox: false, so shell commands run outside the sandbox: the deny rules hold only pi\'s file tools' : 'pi: the deny rules hold pi\'s file tools (Angelia\'s gate) and every shell command (each runs in a macOS sandbox made from them)');
+  if (has('codex')) notes.push(p.sandbox === false ? 'codex: sandbox: false, so the agent runs with full access: the deny rules bind nothing, and in every mode it runs commands without asking' : 'codex: the deny rules and the writable folders are held by Codex\'s own sandbox (the OS), shell commands included');
+  if (has('codex') && existsSync(join(p.cwd, 'AGENTS.md'))) notes.push('codex: this folder has an AGENTS.md, which Codex reads instead of CLAUDE.md, so the instructions and the capability block in CLAUDE.md do not reach it; merge them and remove AGENTS.md');
   if (wantSandbox) {
     if (sb.enabled !== true || sb.allowUnsandboxedCommands !== false) {
       changes.push('+ sandbox on, no unsandboxed escape');
@@ -1517,16 +1579,20 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   if (capDirs.length) notes.push('the directory kind is not measured yet on either backend; check the folder is reachable before relying on it');
 
   // The managed block in the instruction file.
-  const lines = blockLines(allowed, p.backend, all ? dropped.map(([n]) => n) : undefined);
+  const lines = blockLines(allowed, backends, all ? dropped.map(([n]) => n) : undefined);
   const claudeMd = join(p.cwd, 'CLAUDE.md');
-  const selfText = p.backend === 'grok' || p.backend === 'agy' ? opts.self?.(name) : undefined;
+  const selfText = has('grok') || (has('agy') && backends.every((b) => b === 'agy' || b === 'grok')) ? opts.self?.(name) : undefined;
   const text = blockText(selfText, lines);
   const md = openAgentFile(claudeMd);
   if (md === 'link') conflicts.push(`${claudeMd} is a link or has another name (a hard link); Angelia writes only a plain file there, so make it one`);
   const hasBlock = typeof md === 'object' && md.text.includes(SELF_START);
+  const hadFileSelf = prevBackends.some((b) => b === 'grok' || b === 'agy');
+  const selfDiffers = typeof md === 'object' && hasBlock && selfText
+    ? !md.text.includes(selfText)
+    : (hadFileSelf && !selfText && hasBlock && prevBackends.length > 0 && !sameBackends(prevBackends, backends));
   if (typeof md === 'object') closeSync(md.fd);
   let blockOp: (() => void) | undefined;
-  if (!same(rec?.blockLines ?? [], lines) || (text && !hasBlock)) {
+  if (!same(rec?.blockLines ?? [], lines) || (text && !hasBlock) || selfDiffers) {
     changes.push(lines.length ? `~ CLAUDE.md managed block: ${lines.length - 1} capability line(s)` : '- CLAUDE.md capability lines');
     blockOp = () => {
       if (text) {
@@ -1547,13 +1613,18 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   }
 
   // grok 1.0.40 reads a path rule only as /abs: `~/` is silently a no-op, in the settings file and in --deny (measured 2026-09-21).
-  if (p.backend === 'grok') {
-    const tilde = ['deny', 'allow', 'ask'].flatMap((k) => ((perms[k] ?? []) as string[]).filter((r) => /\(~\//.test(r)).map((r) => `${k} ${r}`));
+  if (has('grok')) {
+    const ownRules = new Set(wantDeny);
+    const tilde = ['deny', 'allow', 'ask'].flatMap((k) => ((perms[k] ?? []) as string[])
+      .filter((r) => /\(~\//.test(r) && !(k === 'deny' && ownRules.has(r)))
+      .map((r) => `${k} ${r}`));
     if (tilde.length) notes.push(`grok ignores rules written with ~ (write the full path instead): ${tilde.join(', ')}`);
   }
-  if (p.permission_mode === 'bypassPermissions' && !wantSandbox && !((p.backend === 'codex' || p.backend === 'pi') && p.sandbox !== false)) notes.push('bypassPermissions: deny rules stop the file tools, not the shell; a program the agent runs can still read a denied path (sandbox: true closes that for Claude Code)');
-  const userSkills = userSkillDirs(p.backend, home).flatMap((d) => safeList(d)).filter((n) => n !== HANDOFF_NAME);
-  if (p.backend === 'pi') {
+  if (p.permission_mode === 'bypassPermissions' && backends.some((b) => (b === 'claude-code' && !wantSandbox) || b === 'grok' || b === 'agy' || ((b === 'codex' || b === 'pi') && p.sandbox === false))) {
+    notes.push('bypassPermissions: deny rules stop the file tools, not the shell; a program the agent runs can still read a denied path (sandbox: true closes that for Claude Code)');
+  }
+  const userSkills = [...new Set(backends.flatMap((b) => userSkillDirs(b, home)).flatMap((d) => safeList(d)))].filter((n) => n !== HANDOFF_NAME);
+  if (has('pi')) {
     // pi's global settings can add skill folders and packages for every folder; compile cannot filter those.
     let global: Record<string, unknown> = {};
     try { global = JSON.parse(readPlainText(join(home, '.pi', 'agent', 'settings.json'))); } catch { /* none, or not ours to fix */ }
@@ -1563,18 +1634,18 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   if (userSkills.length) notes.push(`skills installed for every profile, not filtered: ${userSkills.join(', ')}`);
 
   const record: CompiledRecord = {
-    version: 1, backend: p.backend, links: wantLinks, // written only by apply(), which refuses on any conflict
+    version: 1, backend: p.backend, ...(backends.length > 1 ? { backends } : {}), links: wantLinks, // written only by apply(), which refuses on any conflict
     // Codex: the servers it may load, checked against Codex's merged config at every start (codex.ts).
-    mcpServers: p.backend === 'claude-code' || p.backend === 'codex' ? Object.keys(wantMcp) : p.backend === 'agy' ? agyMcp.map((m) => m.name) : [], mcpStrict: strict,
+    mcpServers: has('claude-code') || has('codex') ? Object.keys(wantMcp) : has('agy') ? agyMcp.map((m) => m.name) : [], mcpStrict: strict,
     deny: wantDeny, additionalDirectories: wantDirs, blockLines: lines, compiledAt: new Date().toISOString(),
     ...(wantSandbox ? { sandbox: true } : {}), ...(wantSockets.length ? { sockets: wantSockets } : {}),
     stateReach: reachInState(cfg, name, stateDir, home),
-    ...(p.backend === 'claude-code' ? all
+    ...(has('claude-code') ? all
       ? { connectors: [], connectorsAll: true, connectorsDenied: droppedUrls.map((u) => deniedHash(u, recKey)), mcpOwn, mcpDeny }
       : { connectors: connectorUrls, ...(connectorUrls.length ? { mcpAllow, mcpOwn, mcpUrls } : {}) } : {}),
   };
 
-  const guardMcp: LaunchGuard['mcp'] = p.backend !== 'claude-code' ? undefined : all
+  const guardMcp: LaunchGuard['mcp'] = !has('claude-code') ? undefined : all
     ? { strict, connectors: [], allow: [], own: mcpOwn, urls: [], all: true, deniedUrls: droppedUrls, deniedNames: mcpDeny }
     : { strict, connectors: connectorUrls, allow: connectorUrls.length ? mcpAllow : [], own: connectorUrls.length ? mcpOwn : [], urls: connectorUrls.length ? mcpUrls : [] };
   return {
@@ -1604,7 +1675,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       if (wantDirs.includes(common)) mkdirSync(common, { recursive: true });
       mkdirSync(join(p.cwd, '.claude'), { recursive: true });
       writePlain(p.cwd, join(p.cwd, RECORD), JSON.stringify(record, null, 2) + '\n');
-      writeGuard(stateDir, name, { cwd: p.cwd, deny: wantDeny, backend: p.backend, ...(wantSandbox ? { sandbox: true } : {}), ...(p.backend === 'codex' && p.sandbox !== false ? { codexSandbox: true } : {}), ...(p.backend === 'pi' && p.sandbox !== false ? { piSandbox: true } : {}), ...(p.backend === 'agy' && p.sandbox !== false ? { agySandbox: true } : {}), ...(gdir ? { agy: { mcpServers: agyMcp, skills: Object.keys(wantLinks) } } : {}), stateReach: record.stateReach, ...(guardMcp ? { mcp: guardMcp, claudeConfig: claudeUserFiles(home, opts.env ?? process.env).config } : {}) });
+      writeGuard(stateDir, name, { cwd: p.cwd, deny: wantDeny, backend: p.backend, ...(backends.length > 1 ? { backends } : {}), ...(wantSandbox ? { sandbox: true } : {}), ...(has('codex') && p.sandbox !== false ? { codexSandbox: true } : {}), ...(has('pi') && p.sandbox !== false ? { piSandbox: true } : {}), ...(has('agy') && p.sandbox !== false ? { agySandbox: true } : {}), ...(gdir ? { agy: { mcpServers: agyMcp, skills: Object.keys(wantLinks) } } : {}), stateReach: record.stateReach, ...(guardMcp ? { mcp: guardMcp, claudeConfig: claudeUserFiles(home, opts.env ?? process.env).config } : {}) });
       const sfile = mcpSettingsFile(stateDir, name);
       const keys = guardMcp ? mcpLaunch(p.cwd, guardMcp).settings : {};
       if (Object.keys(keys).length) { if (!launchSettingsFile(stateDir, name, keys)) throw new Error(`${sfile} cannot be written`); }
@@ -1635,9 +1706,12 @@ function reachInState(cfg: Config, name: string, stateDir: string, home: string)
 /** The floor's rules that come from the table and the version, not from what the state folder holds. */
 function tableFloor(cfg: Config, name: string, stateDir: string, home: string): string[] {
   const p = cfg.profiles[name];
-  return [...floorRules(p.backend, stateDir, home), ...credentialRules(p, home), ...otherProfileRules(cfg, name, home),
-    ...sharedRules(p, stateDir, home), ...agyStateRules(cfg, name, stateDir, home),
-    ...[...resolveProfile(cfg, name).denied].flatMap(([n, c]) => denyEntries(n, c, p.backend, home))];
+  return [...new Set(profileBackends(cfg, name).flatMap((b) => [
+    ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b),
+    ...otherProfileRules(cfg, name, home, b), ...sharedRules(p, stateDir, home, b),
+    ...agyStateRules(cfg, name, stateDir, home, b),
+    ...[...resolveProfile(cfg, name).denied].flatMap(([n, c]) => denyEntries(n, c, b, home)),
+  ]))];
 }
 
 /**
@@ -1810,7 +1884,8 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const p = cfg.profiles[name];
     if (!p) return none;
     const g = readGuard(stateDir, name);
-    if (!g || resolve(g.cwd) !== resolve(p.cwd) || (g.backend && g.backend !== p.backend)) return none;
+    const compiled = g ? guardBackends(g) : [];
+    if (!g || resolve(g.cwd) !== resolve(p.cwd) || (compiled.length > 0 && !sameBackends(compiled, profileBackends(cfg, name)))) return none;
     const settingsPath = join(p.cwd, '.claude', 'settings.json');
     let settingsText: string, settings: Record<string, any>;
     try { settingsText = readPlainText(settingsPath); settings = JSON.parse(settingsText); } catch { return none; }

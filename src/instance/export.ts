@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Config } from './config/schema.js';
+import { effectiveProfile, type Config } from './config/schema.js';
 import type { SessionMapFile } from '../core/types.js';
 import { sessionKey } from '../core/types.js';
 import { ChatNotes, type SentNote } from '../core/session/notes.js';
@@ -192,13 +192,15 @@ export async function agyExportRows(cfg: Config, sessions: SessionMapFile, chat:
   const route = cfg.routes.find((r) => sessionKey(r) === chat);
   const out = new Map<string, Row[]>();
   if (!route) return out;
-  const p = cfg.profiles[route.profile];
+  const baseP = cfg.profiles[route.profile];
+  const p = effectiveProfile(baseP, route);
   const c = sessions.chats[chat];
   for (const id of exportIds(sessions, chat, o)) {
     const row = c?.history.find((h) => h.id === id);
     if ((row?.backend ?? p.backend) !== 'agy' || !row?.started) continue;
     let r: Awaited<ReturnType<typeof agyReplay>>;
-    try { r = await (o.replay ?? agyReplay)(p, id, { stateDir: o.stateDir, profileName: route.profile, bin: o.bin ?? p.bin }); }
+    const bin = o.bin ?? (p.backend === 'agy' ? p.bin : route.backends?.agy?.bin ?? baseP.backends?.agy?.bin);
+    try { r = await (o.replay ?? agyReplay)(p, id, { stateDir: o.stateDir, profileName: route.profile, bin }); }
     catch (e) { o.warn?.(`agy did not replay session ${id}: ${(e as Error).message}`); continue; }
     if (!r) { o.warn?.(`agy did not replay session ${id}`); continue; }
     const base = { chat, profile: route.profile, backend: 'agy', session: id, ts: null };
@@ -211,7 +213,7 @@ export async function agyExportRows(cfg: Config, sessions: SessionMapFile, chat:
 export function exportChat(cfg: Config, sessions: SessionMapFile, chat: string, o: ExportOpts = {}): Row[] {
   const route = cfg.routes.find((r) => sessionKey(r) === chat);
   if (!route) throw new Error(`no route for ${chat}; angelia profiles lists the chats`);
-  const p = cfg.profiles[route.profile];
+  const p = effectiveProfile(cfg.profiles[route.profile], route);
   const c = sessions.chats[chat];
   const ids = exportIds(sessions, chat, o);
   const out: Row[] = [];

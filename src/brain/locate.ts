@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import type { Config, Profile } from '../instance/config/schema.js';
+import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
 import type { BackendName } from './brain.js';
 
 /** Default executable per backend; a profile's `bin:` wins. */
@@ -62,19 +62,28 @@ export function binVersion(bin: string, env: NodeJS.ProcessEnv = process.env): s
  *  check-config and the daemon log. */
 export function cliWarnings(cfg: Config, env: NodeJS.ProcessEnv = process.env, home = homedir(), version: (bin: string) => string | undefined = (b) => binVersion(b, env)): string[] {
   const out: string[] = [];
-  for (const [name, p] of Object.entries(cfg.profiles)) {
+  const check = (where: string, p: Profile, binField: string | undefined, what: string) => {
     const bin = profileBin(p);
     const found = locateBin(bin, env, home);
     if (found && p.backend === 'agy') {
       const v = version(found);
-      if (!v) out.push(`profiles.${name}: \`${found} --version\` did not print a version; Angelia drives agy ${MIN_AGY_VERSION} or newer`);
-      else if (olderThan(v, MIN_AGY_VERSION)) out.push(`profiles.${name}: agy ${v} is older than ${MIN_AGY_VERSION}, the oldest Angelia drives; update agy`);
+      if (!v) out.push(`${where}: \`${found} --version\` did not print a version; Angelia drives agy ${MIN_AGY_VERSION} or newer`);
+      else if (olderThan(v, MIN_AGY_VERSION)) out.push(`${where}: agy ${v} is older than ${MIN_AGY_VERSION}, the oldest Angelia drives; update agy`);
     }
-    if (found) continue;
-    out.push(p.bin
-      ? `profiles.${name}.bin: ${bin} is not an executable file: every turn in this profile will fail`
-      : `profiles.${name}: ${p.backend} runs \`${bin}\`, which is not on PATH or in ${fallbackDirs(home).join(', ')}: every turn in this profile will fail. Install it, or set bin: to its full path`);
-  }
+    if (found) return;
+    out.push(binField
+      ? `${where}.bin: ${bin} is not an executable file: every turn in this ${what} will fail`
+      : `${where}: ${p.backend} runs \`${bin}\`, which is not on PATH or in ${fallbackDirs(home).join(', ')}: every turn in this ${what} will fail. Install it, or set bin: to its full path`);
+  };
+  for (const [name, p] of Object.entries(cfg.profiles)) check(`profiles.${name}`, p, p.bin, 'profile');
+  cfg.routes.forEach((r, i) => {
+    if (r.backend === undefined && r.bin === undefined) return;
+    const p = cfg.profiles[r.profile];
+    if (!p) return;
+    const eff = effectiveProfile(p, r);
+    if (eff.backend === p.backend && eff.bin === p.bin) return;
+    check(`routes[${i}] (${r.platform} ${r.chat})`, eff, r.bin, 'chat');
+  });
   return out;
 }
 
@@ -83,11 +92,17 @@ export function cliWarnings(cfg: Config, env: NodeJS.ProcessEnv = process.env, h
 export function pathWithBins(cfg: Config, env: NodeJS.ProcessEnv = process.env, home = homedir()): { path: string; added: string[] } {
   const parts = (env.PATH ?? '').split(delimiter).filter(Boolean);
   const added: string[] = [];
-  for (const p of Object.values(cfg.profiles)) {
+  const addBin = (p: Profile) => {
     const found = locateBin(profileBin(p), env, home);
-    if (!found) continue;
+    if (!found) return;
     const d = dirname(found);
     if (!parts.includes(d) && !added.includes(d)) added.push(d);
+  };
+  for (const p of Object.values(cfg.profiles)) addBin(p);
+  for (const r of cfg.routes) {
+    if (r.backend === undefined && r.bin === undefined) continue;
+    const p = cfg.profiles[r.profile];
+    if (p) addBin(effectiveProfile(p, r));
   }
   return { path: [...parts, ...added].join(delimiter), added };
 }

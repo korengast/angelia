@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import type { Config, Profile, Route } from '../instance/config/schema.js';
+import { effectiveProfile, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import type { Inbound, Platform } from './types.js';
 import { cleanText, isGroupChat, parseSessionKey } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
@@ -81,7 +81,7 @@ export class Questions {
     const sender = fromKey ? `profile ${this.h.profileName(fromKey) ?? '?'} (${fromKey})` : 'the owner, from this machine';
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName: sender, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media: [] };
     const route = this.h.routeOf(i)!;
-    const profile = this.h.cfg.profiles[route.profile];
+    const profile = effectiveProfile(this.h.cfg.profiles[route.profile], route);
     if (fromKey) {
       const no = this.h.peerAllowed('ask', fromKey, key);
       if (no) throw new AskError(no, 403);
@@ -99,8 +99,9 @@ export class Questions {
     if ((this.asking.get(canon) ?? 0) >= ASK_MAX) throw new AskError(`this chat is already answering ${ASK_MAX} questions; ask again in a minute`, 429);
     if (this.running.size >= ASK_TOTAL) throw new AskError(`${ASK_TOTAL} questions are being answered already; ask again in a minute`, 429);
     const row = this.h.map.getActive(canon);
-    const effective = row ? withOverrides(profile, row) : profile;
-    const session = row?.started ? row.id : undefined;
+    const sameBackend = !row || !row.started || (row.backend ?? 'claude-code') === profile.backend;
+    const effective = row && sameBackend ? withOverrides(profile, row) : profile;
+    const session = row?.started && sameBackend ? row.id : undefined;
     const system = this.h.opts.selfPrompt?.(route.profile);
     // No capability secrets: the copy has no shell to use them with.
     const env = this.h.childEnv().env;

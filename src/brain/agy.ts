@@ -413,7 +413,7 @@ export class AgyBrain extends AcpBrain {
    *  not give it, then write agy's copy of CLAUDE.md
    *  (GEMINI.md, `@` imports expanded) before agy starts and reads it (agy-config.ts). */
   protected writeInstructions(): void {
-    const left = prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
+    const left = prepareAgyStart(this.profile, { stateDir: this.stateDir, name: this.opts.profileName ?? this.profile.cwd, geminiDir: this.geminiDir, ...(this.opts.system ? { system: this.opts.system } : {}), ...(this.policy?.closed ? { stateOpen: this.policy.closed.open } : {}) });
     if (left) this.emit('log', `agy: ${left}`);
   }
 

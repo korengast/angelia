@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { loadConfig } from '../instance/config/load.js';
 import { effectiveTable } from '../instance/accepted.js';
-import type { Config, Profile } from '../instance/config/schema.js';
+import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
 import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
 import { pathWithBins } from '../brain/locate.js';
@@ -45,6 +45,16 @@ const same = (a: string | undefined, b: string | undefined): boolean => !!a && !
 /** What a job does; a command on a sandboxed profile says it runs in the agent's sandbox. */
 const what = (j: Job, p?: Profile): string => (j.turn ? `turn "${j.turn.slice(0, 50)}"` : j.send ? `send "${j.send.slice(0, 50)}"` : `run ${j.run!.slice(0, 60)}${p && jobSandboxed(p) ? ' (sandboxed)' : ''}`);
 const when = (j: Job): string => (j.every ? `every ${j.every}` : j.at ? `at ${j.at}` : `cron ${j.schedule}`);
+function jobProfile(cfg: Config, profile: string, name: string, j: Job): Profile {
+  const base = cfg.profiles[profile];
+  try {
+    const chat = jobChat(cfg, profile, name, j);
+    const route = cfg.routes.find((r) => sessionKey(r) === chat);
+    return effectiveProfile(base, route);
+  } catch {
+    return base;
+  }
+}
 
 /** Where timers and their log live, and the time now: the real ones, or a test's. */
 export interface Place { stateDir: string; home: string; now?: Date }
@@ -94,7 +104,7 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
       t.load(label);
       // A timer written anew starts with a clean slate: its next failure is said again.
       setJobFailing(at.stateDir, label, undefined);
-      out.push(`installed ${label}: ${when(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${what(w.j, cfg.profiles[profile])}`);
+      out.push(`installed ${label}: ${when(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${what(w.j, jobProfile(cfg, profile, w.name, w.j))}`);
     }
   }
   out.push('Timers match the job files.');
@@ -284,7 +294,7 @@ export function jobsState(cfg: Config, table: string, profiles: string[], at: Pl
       const once = p.past.get(label)?.state;
       const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
       if (state === 'not installed' || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
-      lines.push(`  ${name.padEnd(18)} ${when(j).padEnd(22)} ${state.padEnd(13)} ${what(j, cfg.profiles[profile])}`);
+      lines.push(`  ${name.padEnd(18)} ${when(j).padEnd(22)} ${state.padEnd(13)} ${what(j, jobProfile(cfg, profile, name, j))}`);
     }
     for (const label of p.have.keys()) if (![...p.want.keys()].includes(label) && !Object.keys(p.jobs).some((n) => jobLabel(profile, n) === label)) { lines.push(`  ${label}: a timer with no job in the file (angelia jobs install removes it)`); drift++; }
   }

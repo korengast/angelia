@@ -4,6 +4,7 @@ import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync, mkdirSy
 import { workspaceDir } from '../instance/instance.js';
 import { isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { anyTui, effectiveProfile, profileBackends, type Profile, type Route } from '../instance/config/schema.js';
 import { loadConfig, configWarnings } from '../instance/config/load.js';
 import { effectiveTable, writeAccepted } from '../instance/accepted.js';
 import { cliWarnings, pathWithBins, type BackendName } from '../brain/index.js';
@@ -120,7 +121,7 @@ export async function runDaemon(configPath: string): Promise<void> {
     throw new Error(`the accepted routing table cannot be read (${(e as Error).message}), so the daemon does not start. See the changes with angelia accept --check; take the table with angelia accept, then start again.`);
   }
   for (const w of configWarnings(cfg, workspaceDir(STATE_DIR))) logLine(`config warning: ${w}`);
-  for (const w of [...tuiHookWarnings(cfg.profiles), ...tmuxWarnings(cfg.profiles), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg)]) logLine(`config warning: ${w}`);
+  for (const w of [...tuiHookWarnings(cfg.profiles, undefined, cfg.routes), ...tmuxWarnings(cfg.profiles, undefined, undefined, cfg.routes), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg)]) logLine(`config warning: ${w}`);
   const missing = cliWarnings(cfg);
   for (const w of missing) logLine(`CLI MISSING: ${w}`);
   // Agents and a later /restart inherit this environment, so a CLI found outside PATH goes onto it.
@@ -135,16 +136,17 @@ export async function runDaemon(configPath: string): Promise<void> {
   if (overridden) logLine(`config warning: ${overridden}`);
   // grok takes no system prompt at launch, so their copy lives between markers in the file they read.
   for (const [name, p] of Object.entries(cfg.profiles)) {
-    const file = FILE_BACKENDS[p.backend];
-    if (!file) continue;
-    try {
-      // A compiled profile's capability lines share the block; rewriting it with the self text alone would drop them.
-      const r = upsertSelfBlock(join(p.cwd, file), blockText(self(name), readRecord(p.cwd)?.blockLines ?? []));
-      if (r === 'broken') logLine(`self prompt: ${name}: ${file} has one angelia:self marker without the other; left alone`);
-      else if (r === 'link') logLine(`self prompt: ${name}: ${file} is a link or not a plain file; left alone`);
-      else if (r !== 'unchanged') logLine(`self prompt: ${name}: ${file} ${r}`);
-    } catch (e) {
-      logLine(`self prompt: ${name}: ${(e as Error).message}`);
+    const files = [...new Set(profileBackends(cfg, name).map((b) => FILE_BACKENDS[b]).filter((f): f is string => !!f))];
+    for (const file of files) {
+      try {
+        // A compiled profile's capability lines share the block; rewriting it with the self text alone would drop them.
+        const r = upsertSelfBlock(join(p.cwd, file), blockText(self(name), readRecord(p.cwd)?.blockLines ?? []));
+        if (r === 'broken') logLine(`self prompt: ${name}: ${file} has one angelia:self marker without the other; left alone`);
+        else if (r === 'link') logLine(`self prompt: ${name}: ${file} is a link or not a plain file; left alone`);
+        else if (r !== 'unchanged') logLine(`self prompt: ${name}: ${file} ${r}`);
+      } catch (e) {
+        logLine(`self prompt: ${name}: ${(e as Error).message}`);
+      }
     }
   }
   // Before a session starts: what would make it start with less than its last compile gave it. Fails
@@ -186,8 +188,8 @@ export async function runDaemon(configPath: string): Promise<void> {
   };
   // A grok profile made or switched from a chat: grok reads its CLAUDE.md only in a trusted folder,
   // and nobody is at a screen to answer grok's trust question. Says why when the trust did not hold.
-  const grokTrust = async (profile: string): Promise<string | undefined> => {
-    const p = cfg.profiles[profile];
+  const grokTrust = async (profile: string, target?: Profile): Promise<string | undefined> => {
+    const p = target ?? cfg.profiles[profile];
     if (p?.backend !== 'grok') return undefined;
     const bin = locateBin(profileBin(p));
     if (bin && await trustFolder(bin, p.cwd)) return undefined;
@@ -201,9 +203,10 @@ export async function runDaemon(configPath: string): Promise<void> {
   };
   // A profile armed with `angelia profile connect` takes an owner's first message in a new chat (connect.ts).
   const connect = connectWiring({ table, cfg, instance: STATE_DIR, self, log: logLine });
-  const switchBackend = async (profile: string, backend: BackendName) => {
-    const done = switchProfileBackend({ table, cfg, profile, backend, instance: STATE_DIR, self });
-    const note = await grokTrust(profile);
+  const switchBackend = async (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => {
+    const done = switchProfileBackend({ table, cfg, profile, backend, ...(route ? { route } : {}), instance: STATE_DIR, self });
+    const matched = route ? cfg.routes.find((r) => r.profile === profile && r.platform === route.platform && r.chat === route.chat && (r.thread ?? undefined) === (route.thread ?? undefined)) : undefined;
+    const note = await grokTrust(profile, matched ? effectiveProfile(cfg.profiles[profile], matched) : undefined);
     return note ? { ...done, notes: [...done.notes, note] } : done;
   };
   // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
@@ -211,7 +214,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard });
   // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
   // older build still carries the bot token and hands it to every new pane: take the secrets out.
-  if (Object.values(cfg.profiles).some((p) => p.tui)) {
+  if (anyTui(cfg)) {
     const hidden = tableSecrets(cfg);
     const removed = await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env);
     if (removed.length) logLine(`tmux: took ${removed.join(', ')} out of the tmux server's environment; panes started before keep them until they relaunch`);
