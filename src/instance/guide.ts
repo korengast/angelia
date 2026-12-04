@@ -385,7 +385,48 @@ angelia jobs run <p> <job>   runs one now
 angelia jobs remove <p> [job]
 
 The daemon has no scheduler; the operating system runs the timers. A timer runs the job as it
-was when installed: after editing the file, install again, or the timer refuses and says so.`,
+was when installed: after editing the file, install again, or the timer refuses and says so.
+
+A chat's agent cannot edit angelia-jobs.yaml (its file tools are denied it). Off by default, the
+owner may let it change its own profile's jobs (profiles.<p>.jobs.agent_edit: true); it then does so
+through the daemon, which checks the job, writes the file, installs that job's
+timer, posts one line in the owner's chat (defaults.handoff) and one in this chat, and commits:
+
+angelia jobs add <job> --every 8h --turn "Summarise the new mail."
+angelia jobs add <job> --schedule "0 9 * * mon-fri" --send "Stand-up in 5 minutes." [--chat <key>]
+angelia jobs add <job> --every 1d --run "python3 scripts/report.py --week"
+angelia jobs add <job> --at "2026-11-12 09:00" --send "Call the dentist."   (once, local time)
+angelia jobs edit <job> --every 12h          (or any flag of add; --enable, --disable)
+angelia jobs rm <job>
+
+What such a job may be (the owner changes the numbers under the profile's jobs: in the table):
+- per profile, not per job: all the turn: jobs its agent wrote start at most turn_runs_per_day
+  times a day together (default 3: one job every 8h, or three daily ones), send: jobs 24, run:
+  jobs 288; a cron schedule counts its busiest day; a one-time at: turn counts once on its own
+  date, a one-time send: or run: none; a one-time job that is done or passed counts toward
+  nothing (an at: in the past is refused, also on an edit that keeps it); the owner's own jobs do
+  not count; at most agent_jobs_max jobs of the agent's own (10). Remove a finished one-time job
+  with angelia jobs rm when you no longer need it;
+- a job name starts with a letter or _ and is not true, false or null; every: is above 0;
+- a turn: or send: text of at most 4000 characters, no control characters; a turn: never starts
+  with / (a CLI command); a file a MEDIA: line in send: names must be one this profile may send;
+  --turn @file and --send @file read the file with your own rights, and its text then appears in
+  the owner's chat and this one (the start of it, on one line);
+- a run: is <python3 [-I -u -B]|node|bash|sh> scripts/<file> [plain arguments], or cd scripts && <same,
+  the file named from there>: a script in the profile's own scripts/ folder (no link out of it), no
+  quotes, $, globs, redirection, ;, &, |, ~, .. or absolute paths, at most 3600 seconds; the profile
+  needs shell: true, and its agent must be sandboxed or in bypassPermissions (else the owner sets
+  jobs.run_unsandboxed: true). The timer's pin covers the script's content: rewrite the script and
+  the job stops until you edit it again (angelia jobs edit <job> with its own schedule takes the
+  new script, and the change is told again);
+- in a chat of this profile only (chat:); every chat of the profile the job reaches is told;
+- at most 12 changes an hour per profile, and an edit that changes nothing is refused.
+A profile without jobs.agent_edit: true, and the profile that keeps the instance (shared_write)
+always, take no changes this way: ask the owner. A profile's agent may edit and
+remove the owner's jobs in its own file too; such a job then counts as its own. The job is marked
+by: agent. It posts as this chat's agent, not as the owner, and its limits are checked again at
+every run. When the owner's chat cannot be told within 20 seconds, nothing changes. The owner's
+terminal uses the same commands with --profile <p>, without the limits.`,
   },
   api: {
     title: 'the local API, for scripts and agents',

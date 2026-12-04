@@ -26,7 +26,7 @@ or `angelia restart`, which starts it detached.
 | see or add profiles | `angelia profiles`, `angelia profile add <platform:chat> [name]` |
 | post into a chat from a script | `angelia send <platform:chat> [--source <label>] <text>`, `angelia send-media <platform:chat> </abs/path> [caption]`; the chat's agent reads it at its next turn as its own |
 | run a prompt in a chat's session | `angelia turn <platform:chat> <text>` |
-| scheduled work | `angelia-jobs.yaml` in the profile folder, then `angelia jobs install` |
+| scheduled work | `angelia-jobs.yaml` in the profile folder, then `angelia jobs install`; or `angelia jobs add\|edit\|rm <job>` (a chat's agent too, once its profile has `jobs.agent_edit: true`; `angelia guide jobs`) |
 | read a chat's history | `angelia export <platform:chat> [--all] [--tools]` |
 | see trouble before the chats do | `angelia health [--days N]`; `angelia health --alert` from a daily job (see "Watching for trouble") |
 | try tmux mode on the installed Claude Code | `angelia canary`; `angelia canary --if-new-build` from a daily job |
@@ -428,6 +428,16 @@ file is stale: `rm ~/.angelia/daemon.pid`, then start again.
 
 **A job timer says the job changed since it was installed.** The plist pins a hash of the job.
 `angelia jobs install <profile>` takes the new definition; `angelia jobs` lists what is out of step.
+A job its agent wrote (`by: agent`) also stops when its script changed: the agent runs
+`angelia jobs edit <job>` with any flag to take the new script, and the change is told again.
+
+**An agent says its job change was refused.** The error says which limit. "may not change its jobs":
+the profile has no `jobs.agent_edit: true` (off by default); set it to let that profile's agent
+change its own jobs. The other limits are the profile's `jobs:` in the routing table
+(`turn_runs_per_day`, `send_runs_per_day`, `run_runs_per_day`, each for all the agent's jobs of that
+kind together; `agent_jobs_max`, `run_unsandboxed`), and a change to it waits for `/restart confirm`.
+A `429` means 12 changes in the last hour; a `502` means the owner's chat (`defaults.handoff`) could
+not be told within 20 seconds, so nothing changed.
 
 **API error.** A 5xx, an overload, a network failure or a lost login runs the turn once more after
 one minute (`api error key=…, the same turn again in 60 s` in `daemon.log`). A second error ends the
