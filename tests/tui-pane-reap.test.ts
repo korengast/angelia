@@ -153,7 +153,7 @@ test('a parked pane past the idle hours is ended through the orchestrator, and t
   assert.deepEqual(ended.map((p) => p.why), ['idle 13h']);
   for (const p of ended) o.paneEnded(p);
   assert.ok(!names().includes(name));
-  assert.equal(oo.parked.size, 0, 'the parked brain went with its pane');
+  assert.equal(oo.pool.parked.size, 0, 'the parked brain went with its pane');
   assert.deepEqual(await reapPanes(o.idlePanes(), process.env, { idleHours: 12, now: Date.now() + 13 * HOUR, mayEnd: (p) => o.mayEndPane(p) }), [], 'nothing left to end: the chat\'s session has no pane until its next message');
 
   // The next message: a new brain, a new pane, the same conversation.
