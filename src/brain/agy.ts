@@ -57,6 +57,19 @@ export function keychainAgyLogin(): string | undefined {
   return raw.startsWith('go-keyring-base64:') ? Buffer.from(raw.slice(18), 'base64').toString('utf8') : raw || undefined;
 }
 
+/** The owner's agy sign-in as agy 1.5.24 keeps it when it does not use the keychain: the same JSON in
+ *  ~/.gemini/antigravity-cli/antigravity-oauth-token (measured 2026-12-04; no `gemini` keychain item).
+ *  Read by the daemon outside any sandbox, not through a link; undefined when there is none. */
+export function fileAgyLogin(home = homedir()): string | undefined {
+  try { return readPlainText(join(home, '.gemini', AGY_TOKEN), { follow: false, max: 1 << 20 }).trim() || undefined; } catch { return undefined; }
+}
+
+/** The owner's agy sign-in: the keychain first, then agy's own token file. */
+export function ownerAgyLogin(keychain: () => string | undefined = keychainAgyLogin, file: () => string | undefined = fileAgyLogin): string | undefined {
+  const k = keychain();
+  return refreshOf(k) ? k : (file() ?? k);
+}
+
 const refreshOf = (text: string | undefined): string | undefined => { try { return JSON.parse(text ?? '')?.token?.refresh_token; } catch { return undefined; } };
 
 /**
@@ -66,7 +79,7 @@ const refreshOf = (text: string | undefined): string | undefined => { try { retu
  * file is missing or holds another sign-in (the owner signed in again); a file agy refreshed itself
  * is kept. True when the file is there afterwards.
  */
-export function agySeedLogin(geminiDir: string, read: () => string | undefined = keychainAgyLogin): boolean {
+export function agySeedLogin(geminiDir: string, read: () => string | undefined = ownerAgyLogin): boolean {
   // The folder is the agent's to write in: a link planted at it, or at the gemini dir, would carry the
   // owner's sign-in, or the daemon's write, somewhere else. It is looked at first, as a plain folder,
   // and every step below runs only while it is still that folder (review L2 of agy-carry).
@@ -297,7 +310,7 @@ export function agyGate(policy: PiPolicy, tc: Msg, servers: string[] = [], home 
 export class AgyBrain extends AcpBrain {
   static override startTimeoutMs = 60_000;
   /** Where the owner's sign-in is read before a sandboxed start (a test gives its own). */
-  static readLogin: () => string | undefined = keychainAgyLogin;
+  static readLogin: () => string | undefined = () => ownerAgyLogin();
   protected readonly cliName = 'agy';
   protected override readonly wakesBetweenTurns = true;
   /** agy's own folder for this profile: settings, MCP config, conversations. */
@@ -353,7 +366,7 @@ export class AgyBrain extends AcpBrain {
         for (const [name, text] of [['mcp_config.json', ''], ['config.json', AGY_CONFIG_DEFAULT], [AGY_MIGRATED, '']] as const) {
           if (createIn(config, name, text, 0o600) === 'moved') this.emit('log', `agy: ${config.dir} changed while the daemon wrote ${name} there (a link swapped in?)`);
         }
-        if (!agySeedLogin(this.geminiDir, AgyBrain.readLogin)) this.emit('log', 'agy: no sign-in copied into its folder; inside the sandbox agy cannot reach the keychain, so it will say it is not signed in');
+        if (!agySeedLogin(this.geminiDir, AgyBrain.readLogin)) this.emit('log', 'agy: no sign-in copied into its folder (none in the keychain or in ~/.gemini/antigravity-cli); inside the sandbox agy cannot reach the keychain, so it will say it is not signed in');
       }
     }
     // The start clears agy's own copies only when no other agy of this daemon runs on the folder.
