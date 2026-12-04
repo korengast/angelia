@@ -9,10 +9,13 @@ import type { ChildEnv } from './env.js';
 import type { BrainPool } from './brain-pool.js';
 import type { Switched } from '../instance/switch-backend.js';
 
+/** The backends /backend offers. */
 const SWITCHABLE: BackendName[] = ['claude-code', 'grok', 'codex', 'pi', 'agy'];
+/** What a profile gives up on agy, said when /backend agy switches to it (ADR 0017). */
 export const AGY_LACKS = 'agy lacks, next to Claude Code: tmux mode (tui: true), chrome: true, the prompt cache, and permission asks for the work of its subagents, swarms, workflows and schedules (they run unasked; each use is logged).';
 /** The limit of agy's sandbox, said with AGY_LACKS (red team round 2, docs/security.md). */
 export const AGY_TOKEN_NOTE = 'One limit to know: agy must read its own sign-in file, a copy of your Google sign-in for agy (an access token and a long-lived refresh token, for the access Antigravity asked when you signed in), and the network stays open, so a command agy runs can read that token and send it anywhere. Sign out of agy (or revoke it in your Google account) if a profile on agy may have been misused.';
+/** How long a CLI's model list is reused before it is asked again. */
 const CATALOG_MS = 10 * 60_000;
 /** A /backend that failed: nothing changed, and the reason is in the daemon log only. */
 export const BACKEND_FAILED_LINE = 'Nothing changed: the backend could not be switched. The daemon log says why; try again in a moment.';

@@ -13,9 +13,9 @@ import { placedPermissions } from '../capabilities/compile.js';
 import type { ChildEnv } from './env.js';
 import { agentText } from './envelope.js';
 
-/** Read-only questions (`angelia ask`) running at once for one chat. */
+/** Questions (`angelia ask`) one chat answers at the same time; each is a CLI process. */
 const ASK_MAX = 2;
-/** Read-only questions running at once in the whole daemon. */
+/** Questions answered at the same time across all chats. */
 const ASK_TOTAL = 4;
 
 /** What the read-only question runner needs of the orchestrator. */
@@ -37,6 +37,8 @@ export interface QuestionHost {
   log(line: string): void;
 }
 
+/** Where questions keep their work files: under compiled/, which every profile's deny floor closes.
+ *  Emptied on first use in a process, so a daemon that died mid-question leaves nothing behind. */
 const cleared = new Set<string>();
 function askRoot(stateDir: string): string {
   const root = join(stateDir, 'compiled', 'ask');
@@ -47,7 +49,9 @@ function askRoot(stateDir: string): string {
 
 /** Read-only questions (`angelia ask`): forked one-shot copies that never touch the chat's queue. */
 export class Questions {
+  /** Every question being answered, to stop at shutdown. */
   private readonly running = new Set<AbortController>();
+  /** Questions being answered per chat (`ask`), each in its own read-only copy. */
   private readonly asking = new Map<string, number>();
 
   constructor(private readonly h: QuestionHost) {}

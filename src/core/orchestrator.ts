@@ -263,7 +263,6 @@ export class Orchestrator {
   private readonly notes: ChatNotes;
   private queue = new KeyedQueue();
   private get brains() { return this.pool.brains; }
-  private get parked() { return this.pool.parked; }
   private get background() { return this.pool.background; }
   private get era() { return this.pool.era; }
   private get handoffEra() { return this.pool.handoffEra; }

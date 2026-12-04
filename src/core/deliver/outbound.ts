@@ -13,11 +13,12 @@ import { agentDenyRules } from '../../capabilities/compile.js';
 import type { ChatEventBody } from '../events.js';
 import type { SendOptions, Sender, Sent } from '../orchestrator.js';
 
-/** More parts than this: send the start as text and the whole answer as an attached file (post). */
+/** More chunks than this and an answer goes as its start plus a file. */
 const LONG_ANSWER_PARTS = 4;
-/** Waits between attempts at a send that failed (retrySend). */
+/** The waits between attempts at a failed send: about two minutes in all, enough for a reconnect. */
 const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
-/** Backoff between connect rounds for a chat whose kept answer failed to send (flushOwedOn). */
+/** The wait before a connect round tries again a chat whose kept answers failed; it doubles with
+ *  each failed round, up to OWED_RETRY_MAX_MS. */
 const OWED_RETRY_MS = 60_000;
 const OWED_RETRY_MAX_MS = 30 * 60_000;
 
@@ -44,10 +45,17 @@ export interface OutboundHost {
 
 /** Outbound text, media, chunking, rate limiting, send retries, and kept (owed) answers. */
 export class Outbound {
+  /** One outbound bucket per platform: a busy Telegram chat must not slow WhatsApp down. */
   private readonly rates = new Map<Platform, RateLimiter>();
+  /** Answers a chat could not be sent, kept on disk: they go out with the next thing the chat is told,
+   *  or when its platform is connected again (flushOwedOn). session/owed.ts has the caps. */
   private readonly owed: OwedStore;
+  /** Chats whose kept answers are being sent right now: one sender at a time, so none goes twice. */
   private readonly flushing = new Set<string>();
+  /** Per chat, after its kept answers failed in a connect round: how many rounds failed in a row, when
+   *  the next round may try it, and whether the platform refused it for good (flushOwedOn). */
   private readonly owedRetry = new Map<string, { n: number; at: number; final: boolean }>();
+  /** Kept answers sent, per platform, since the daemon started (the "back" line counts from it). */
   private readonly lateSent = new Map<Platform, number>();
 
   constructor(private readonly h: OutboundHost) {
