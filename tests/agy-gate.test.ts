@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { AgyBrain, AGY_LOST_SUBAGENT_LINE, AGY_PTY, AGY_TOKEN, agyGate, agyPlainSubdir, createIn, agySeedLogin, agyMcpName, agyMode, agyPolicy, agySandboxProfile, mcpDenied } from '../src/brain/agy.js';
+import { AgyBrain, AGY_LOST_SUBAGENT_LINE, AGY_PTY, AGY_TOKEN, agyGate, agyPlainSubdir, createIn, agySeedLogin, fileAgyLogin, ownerAgyLogin, agyMcpName, agyMode, agyPolicy, agySandboxProfile, mcpDenied } from '../src/brain/agy.js';
 import { agyRequest } from '../src/brain/tool-request.js';
 import { checkable } from '../src/core/permission-rules.js';
 import { SANDBOX_EXEC, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
@@ -207,6 +207,29 @@ test('agySeedLogin: the owner\'s sign-in is copied into the gemini dir once, aga
   // The keychain cannot be read (or holds no JSON): the file there is kept and counts.
   assert.equal(agySeedLogin(g, () => 'garbage'), true);
   assert.equal(readFileSync(file, 'utf8'), login('r2'));
+});
+
+test('ownerAgyLogin: the keychain first, then agy\'s own token file (agy 1.5.24 keeps no keychain item)', () => {
+  const home = scratch(), file = join(home, '.gemini', AGY_TOKEN);
+  const login = (r: string) => JSON.stringify({ auth_method: 'oauth', id_token_email: 'o@x', token: { access_token: 'a', refresh_token: r } });
+  assert.equal(fileAgyLogin(home), undefined, 'no file');
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, login('f1') + '\n');
+  assert.equal(fileAgyLogin(home), login('f1'));
+  assert.equal(ownerAgyLogin(() => login('k1'), () => fileAgyLogin(home)), login('k1'), 'the keychain wins');
+  assert.equal(ownerAgyLogin(() => undefined, () => fileAgyLogin(home)), login('f1'), 'no keychain item: the file');
+  assert.equal(ownerAgyLogin(() => 'garbage', () => fileAgyLogin(home)), login('f1'), 'a keychain item with no sign-in: the file');
+  assert.equal(ownerAgyLogin(() => undefined, () => undefined), undefined);
+  // The file is read, never followed through a link planted at it.
+  const other = join(home, 'other');
+  writeFileSync(other, login('x'));
+  renameSync(file, join(home, 'moved'));
+  symlinkSync(other, file);
+  assert.equal(fileAgyLogin(home), undefined);
+  // The seed takes the file's sign-in when the keychain has none (the 2026-12-04 failure).
+  const g = scratch();
+  assert.equal(agySeedLogin(g, () => ownerAgyLogin(() => undefined, () => login('f2'))), true);
+  assert.equal(readFileSync(join(g, AGY_TOKEN), 'utf8'), login('f2'));
 });
 
 test('agySeedLogin: no write through a link the agent planted, at the file, its folder or a guessed temp name', () => {
