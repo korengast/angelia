@@ -13,6 +13,7 @@ import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
 import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
+import { platformOwners } from './members.js';
 import { BrainPool } from './brain-pool.js';
 import { Outbound } from './deliver/outbound.js';
 import { ChatCommands } from './chat-commands.js';
@@ -987,7 +988,8 @@ export class Orchestrator {
     const kept = [...(this.restoredAsks.get(key)?.values() ?? [])].filter((a) => this.asksFile.fresh(a));
     if (!open().length && !recent() && !kept.length) return false;
     // In a group with other people a bare word is said to someone, and not to Angelia unless it names her.
-    if (i.isGroup && !i.mentioned && !(await this.questioner.ownersOnly(i.platform, i.chat, route.owners.map(String)))) return false;
+    // Decided from what is kept, never awaited: a later message from this chat must not pass this one.
+    if (i.isGroup && !i.mentioned && !this.questioner.ownersOnlyNow(i.platform, i.chat, route)) return false;
     if (kept.length && !recent()) {
       const all = [...open(), ...kept];
       if (all.length > 1) { await this.reply(i, whichOneLine(all)); return true; }
@@ -1373,6 +1375,7 @@ export class Orchestrator {
       const line = await this.post(chat, `${lead}\n${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.warmMembers(key);
       this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
     } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
     this.saveAsks();
@@ -1679,6 +1682,7 @@ export class Orchestrator {
             const line = await this.post(i, `${lead ? `${lead}\n` : ''}${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
             const platform = line.at(-1)?.at;
             this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+            this.warmMembers(key);
             this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
           } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
           this.saveAsks();
@@ -2124,14 +2128,21 @@ export class Orchestrator {
    *  one by being there: a route may give someone else a private chat with a profile. */
   private instanceOwner(key: string, sender: string): boolean {
     const k = parseSessionKey(key);
-    const route = matchRoute(this.cfg, k);
-    // An id means something only on its own platform: onboard.owners counts here only where a route of
-    // this platform names that id an owner, or is that id's own private chat.
-    const bare = (x: string) => x.replace(/@.*$/, '');
-    const here = this.cfg.routes.filter((r) => r.platform === k.platform);
-    const known = new Set(here.flatMap((r) => [...r.owners.map(String), ...(!isGroupChat(r.platform, String(r.chat)) ? [bare(String(r.chat))] : [])]));
-    const owners = [...(this.cfg.onboard?.owners ?? []).map(String).filter((o) => known.has(o) || known.has(bare(o))), ...(route?.owners ?? []).map(String)];
-    return owners.includes(sender) || owners.includes(bare(sender));
+    const owners = platformOwners(this.cfg, k.platform, matchRoute(this.cfg, k));
+    return owners.includes(sender) || owners.includes(sender.replace(/@.*$/, ''));
+  }
+
+  /** A permission request went to a chat: if a group, ask who is in it now, so the owner's bare yes
+   *  finds it known (bareAnswer does not wait). */
+  private warmMembers(key: string): void {
+    const k = parseSessionKey(key);
+    if (isGroupChat(k.platform, k.chat)) this.questioner.warm(k.platform, k.chat);
+  }
+
+  /** An adapter heard a group's people change (a join, a leave): what was kept of them is forgotten.
+   *  No chat: any group of the platform may have changed. */
+  membersChanged(platform: Platform, chat?: string): void {
+    this.questioner.forget(platform, chat);
   }
 
   /**
@@ -2241,6 +2252,7 @@ export class Orchestrator {
       const line = await this.post(this.chatOf(key), permissionLine(j.id, j.tool, j.preview), false, false, j.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.warmMembers(key);
       this.keepLines(key, j.id, line);
     } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
     this.saveAsks();

@@ -12,7 +12,7 @@ import { profileBin } from '../brain/index.js';
 import { placedPermissions } from '../capabilities/compile.js';
 import type { ChildEnv } from './env.js';
 import { agentText } from './envelope.js';
-import { GroupMembers } from './members.js';
+import { GroupMembers, platformOwners } from './members.js';
 
 /** Questions (`angelia ask`) one chat answers at the same time; each is a CLI process. */
 const ASK_MAX = 2;
@@ -175,22 +175,34 @@ export class Questions {
    * platform). A chat nobody can place stays quiet.
    */
   private async heard(k: { platform: Platform; chat: string }, route: Route): Promise<boolean> {
-    const owners = [...(this.h.cfg.onboard?.owners ?? []), ...route.owners].map(String);
+    const owners = platformOwners(this.h.cfg, k.platform, route);
     if (!isGroupChat(k.platform, k.chat)) return owners.includes(k.chat.replace(/@.*$/, ''));
     return this.members.ownersOnly(k.platform, k.chat, owners);
   }
 
-  /** Is every person in this group one of `owners`? Asked of the platform and kept a short while
-   *  (GroupMembers); false when the platform cannot say. */
-  ownersOnly(platform: Platform, chat: string, owners: string[]): Promise<boolean> {
-    return this.members.ownersOnly(platform, chat, owners);
+  /** Is every person in this group one of its owners (platformOwners, as heard() counts them)? From
+   *  what is kept, without waiting (GroupMembers.ownersOnlyNow); false when not known. */
+  ownersOnlyNow(platform: Platform, chat: string, route?: Route): boolean {
+    return this.members.ownersOnlyNow(platform, chat, platformOwners(this.h.cfg, platform, route));
+  }
+
+  /** Ask the platform who is in a group now, in the background. */
+  warm(platform: Platform, chat: string): void {
+    this.members.warm(platform, chat);
+  }
+
+  /** A group's people changed (an adapter heard a join or a leave): forget what was kept of them.
+   *  No chat: every group of the platform. */
+  forget(platform: Platform, chat?: string): void {
+    if (chat === undefined) this.members.forgetAll(platform);
+    else this.members.forget(platform, chat);
   }
 
   /** A message in a group: from anyone but an owner, the group's kept members are forgotten, since
-   *  that person may have joined since they were asked (no adapter tells a join). */
+   *  that person may have joined in a way no adapter told. */
   spoke(i: Pick<Inbound, 'platform' | 'chat' | 'sender' | 'isGroup'>, route?: Route): void {
     if (!i.isGroup) return;
-    const owners = [...(this.h.cfg.onboard?.owners ?? []), ...(route?.owners ?? [])].map(String);
+    const owners = platformOwners(this.h.cfg, i.platform, route);
     if (!owners.includes(i.sender)) this.members.forget(i.platform, i.chat);
   }
 
