@@ -16,7 +16,7 @@ import { LAUNCH_FILES, agentDenyRules, launchCheck, profilePermissions, stateOpe
 import { SANDBOX_EXEC, sandboxProblem, sandboxProfile } from '../brain/pi-gate.js';
 import { tmuxSocketPath } from '../brain/tmux.js';
 import { domain, escXml, launchctl } from '../daemon/launchd.js';
-import { agentJobProblem, atDate, atParts, cronCalendar, everySeconds, profileJobSandboxed, type Cal } from './job-rules.js';
+import { agentJobProblem, atDate, jobLimits, atParts, cronCalendar, everySeconds, profileJobSandboxed, type Cal } from './job-rules.js';
 
 export { atDate, cronCalendar, everySeconds, jobSandboxed, profileJobSandboxed } from './job-rules.js';
 import { pidAlive } from '../daemon/pid.js';
@@ -346,6 +346,9 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   // lowered one, or taken the profile's run: jobs away, since.
   const mine = j.by === 'agent';
   if (mine) {
+    // The owner switched agent jobs off (or the profile now keeps the instance): what the agent wrote stops.
+    const p = cfg.profiles[profile];
+    if (!jobLimits(p).agentEdit || p.shared_write) throw new Error(`job ${name} was written by the profile's agent, and profile ${profile}'s agent jobs are off now (jobs.agent_edit${p.shared_write ? ', shared_write' : ''}); the owner removes the job or turns them back on`);
     const problem = agentJobProblem(cfg, profile, j, name, jobs, opts.now);
     if (problem) throw new Error(`job ${name} was written by the profile's agent and is past what the table allows now: ${problem}`);
   }

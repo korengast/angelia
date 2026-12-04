@@ -146,7 +146,7 @@ test('a job its agent wrote delivers as the chat, is held to the limits at every
     '  card: {every: 1h, run: "python3 scripts/card.py", by: agent}',
     '  owner: {every: 1h, turn: "Owner prompt."}',
   ].join('\n'));
-  const make = (o: Record<string, unknown>) => Config.parse({ profiles: { p: { cwd, shell: true, permission_mode: 'bypassPermissions', ...o } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
+  const make = (o: Record<string, unknown>) => Config.parse({ profiles: { p: { cwd, shell: true, permission_mode: 'bypassPermissions', ...o, jobs: { agent_edit: true, ...(o.jobs as object | undefined) } } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
   const cfg = make({});
   const calls: [string, string, boolean | undefined][] = [];
   const deliver = async (kind: 'send' | 'turn', _k: string, text: string, asChat?: boolean) => { calls.push([kind, text, asChat]); };
@@ -174,9 +174,16 @@ test('a job its agent wrote delivers as the chat, is held to the limits at every
   const said: string[] = [];
   await runJob(cfg, 'p', 'card', async (_k, _c, text) => { said.push(text); }, { chatToken: (k) => `token-for-${k}` });
   assert.deepEqual(said, ['token-for-telegram:1']);
+  // The owner turns agent jobs off (or gives the profile shared_write): what the agent wrote stops; the owner's own runs.
+  const off = Config.parse({ profiles: { p: { cwd, shell: true, permission_mode: 'bypassPermissions' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
+  calls.length = 0;
+  await assert.rejects(runJob(off, 'p', 't', deliver), /written by the profile's agent, and profile p's agent jobs are off now \(jobs\.agent_edit\)/);
+  await assert.rejects(runJob(make({ shared_write: true }), 'p', 's', deliver), /agent jobs are off now \(jobs\.agent_edit, shared_write\)/);
+  await runJob(off, 'p', 'owner', deliver);
+  assert.deepEqual(calls, [['turn', 'Owner prompt.', undefined]], 'nothing the agent wrote was delivered');
 });
 
-test('a one-time turn counts once on its own date; a one-time send counts none; done or passed ones not at all', () => {
+test('a one-time job counts once on its own date, of every kind; done or passed ones not at all', () => {
   assert.equal(runsPerDay({ at: '2099-01-01 09:00' } as Parameters<typeof runsPerDay>[0]), 0);
   const { cfg } = rig({ shell: true, sandbox: true, jobs: { agent_jobs_max: 3 } });
   const now = new Date(2090, 0, 1);
@@ -189,9 +196,15 @@ test('a one-time turn counts once on its own date; a one-time send counts none; 
   assert.equal(agentJobProblem(cfg, 'p', mine({ at: '2099-01-02 18:00', turn: 'again' }), 'c', withOne, now), undefined, 'another date');
   // A recurring turn added beside one-time ones: the busiest date counts.
   assert.match(agentJobProblem(cfg, 'p', mine({ every: '1d', turn: 'z' }), 'c', withOne, now)!, /every 1d starts up to 1, and the others a 2, b once on 2099-01-01/);
-  // A one-time send counts none, even with the send cap at 0 starts left.
-  const { cfg: tight } = rig({ shell: true, sandbox: true, jobs: { send_runs_per_day: 1 } });
-  assert.equal(agentJobProblem(tight, 'p', mine({ at: '2099-01-01 09:00', send: 'hi' }), 'b', { a: mine({ every: '1d', send: 'x' }) }, now), undefined);
+  // A one-time send counts once on its date too: a flood of them meets the send cap.
+  const { cfg: tight } = rig({ shell: true, sandbox: true, jobs: { send_runs_per_day: 2, agent_jobs_max: 50 } });
+  assert.match(agentJobProblem(tight, 'p', mine({ at: '2099-01-01 09:00', send: 'hi' }), 'b', { a: mine({ every: '12h', send: 'x' }) }, now)!, /send: jobs .* at most 2 times a day together; at 2099-01-01 09:00 starts once that day/);
+  const flood: Record<string, ReturnType<typeof mine>> = { s1: mine({ at: '2099-01-01 09:00', send: 'x' }), s2: mine({ at: '2099-01-01 10:00', send: 'x' }) };
+  assert.match(agentJobProblem(tight, 'p', mine({ at: '2099-01-01 11:00', send: 'x' }), 's3', flood, now)!, /s1 once on 2099-01-01, s2 once on 2099-01-01/);
+  assert.equal(agentJobProblem(tight, 'p', mine({ at: '2099-01-02 11:00', send: 'x' }), 's3', flood, now), undefined, 'another date');
+  // A one-time run: likewise.
+  const { cfg: runs } = rig({ shell: true, sandbox: true, jobs: { run_runs_per_day: 1 } });
+  assert.match(agentJobProblem(runs, 'p', mine({ at: '2099-01-01 09:00', run: 'python3 scripts/card.py' }), 'r2', { r1: mine({ at: '2099-01-01 08:00', run: 'python3 scripts/card.py' }) }, now)!, /run: jobs .* at most 1 times a day/);
   // A one-time job whose moment is gone counts neither toward the cap nor toward agent_jobs_max.
   const old = { a: mine({ every: '12h', turn: 'x' }), g1: mine({ at: '2080-01-01 09:00', turn: 'x' }), g2: mine({ at: '2080-01-02 09:00', send: 'x' }) };
   assert.equal(agentJobProblem(cfg, 'p', mine({ every: '1d', turn: 'z' }), 'c', old, now), undefined, 'three jobs on file, two of them finished');

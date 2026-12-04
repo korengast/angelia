@@ -102,7 +102,7 @@ export function profileJobSandboxed(cfg: Config, profile: string): boolean {
  *  counted on every date of a 28-year calendar (the cycle of weekdays and leap years). A day-of-month
  *  and a weekday given together count as either one matching, as cron reads them: never fewer runs
  *  than launchd makes. A one-time (at:) job: 0 here, as it starts once in all, not each day; the
- *  turn cap counts it on its own date (agentJobProblem). */
+ *  daily caps count it on its own date (agentJobProblem). */
 export function runsPerDay(j: Pick<Job, 'every' | 'schedule'>): number {
   if (j.every) return Math.ceil(86_400 / everySeconds(j.every));
   if (!j.schedule) return 0;
@@ -264,21 +264,21 @@ export function agentJobProblem(cfg: Config, profile: string, j: Job, name: stri
   if (mine > lim.jobsMax) return `profile ${profile}'s agent may keep at most ${lim.jobsMax} jobs of its own (with this one, ${mine}); remove one with angelia jobs rm, or the owner sets profiles.${profile}.jobs.agent_jobs_max in the routing table`;
   const same = others.filter(([, o]) => o.enabled && kindOf(o) === kind);
   const cap = lim[kind];
-  // A one-time turn: is a model run like any other, so it counts once on its own date, beside every
-  // recurring turn: (a send: or run: at: job counts none: a single line or script run). The busiest
+  // A one-time job counts once on its own date, beside every recurring job of its kind (else a flood of
+  // one-time sends would pass the daily cap: only the hourly change count would bound it). The busiest
   // date is the one checked: the new job's own when it is one-time, else the date most of them share.
   const recurring = same.filter(([, o]) => !o.at);
-  const onceTurns = kind === 'turn' ? same.filter(([, o]) => !!o.at) : [];
+  const onceTurns = same.filter(([, o]) => !!o.at);
   const byDay = new Map<string, [string, Job][]>();
   for (const e of onceTurns) byDay.set(atDay(e[1].at!), [...(byDay.get(atDay(e[1].at!)) ?? []), e]);
-  const ownDay = kind === 'turn' && j.enabled && j.at ? atDay(j.at) : undefined;
+  const ownDay = j.enabled && j.at ? atDay(j.at) : undefined;
   const day = ownDay ?? [...byDay.entries()].sort((a, b) => b[1].length - a[1].length)[0]?.[0];
   const sameDay = day ? byDay.get(day) ?? [] : [];
-  const starts = (x: Job) => (x.at ? (kind === 'turn' ? 1 : 0) : runsPerDay(x));
+  const starts = (x: Job) => (x.at ? 1 : runsPerDay(x));
   const n = (j.enabled ? starts(j) : 0) + recurring.reduce((sum, [, o]) => sum + runsPerDay(o), 0) + sameDay.length;
   if (n > cap) {
     const each = [...recurring.map(([o, x]) => `${o} ${runsPerDay(x)}`), ...sameDay.map(([o]) => `${o} once on ${day}`)].join(', ');
-    const own = j.every ? `every ${j.every} starts up to ${runsPerDay(j)}` : j.at ? `at ${j.at} starts ${starts(j) ? 'once that day' : 'none'}` : `"${j.schedule}" starts up to ${runsPerDay(j)}`;
+    const own = j.every ? `every ${j.every} starts up to ${runsPerDay(j)}` : j.at ? `at ${j.at} starts once that day` : `"${j.schedule}" starts up to ${runsPerDay(j)}`;
     return `the ${kind}: jobs profile ${profile}'s agent wrote may start at most ${cap} times a day together; ${own}${each ? `, and the others ${each}` : ''}. Remove or slow one, or the owner sets profiles.${profile}.jobs.${kind}_runs_per_day in the routing table`;
   }
   const text = j.turn ?? j.send;

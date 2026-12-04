@@ -254,7 +254,7 @@ test('a one-time job its agent wrote: a refusal at the run (the cap, a changed j
   writeFileSync(join(cwd, JOBS_FILE), `jobs:\n  once: {at: "${AT}", turn: hi, by: agent}\n`);
   const routes = [{ platform: 'whatsapp', chat: 'g@g.us', profile: 'p' }];
   // The owner lowered the turn cap to 0 since the agent wrote it.
-  const cfg = Config.parse({ profiles: { p: { cwd, jobs: { turn_runs_per_day: 0 } } }, routes });
+  const cfg = Config.parse({ profiles: { p: { cwd, jobs: { agent_edit: true, turn_runs_per_day: 0 } } }, routes });
   const events: string[] = [];
   const go = (c: typeof cfg, hash: string) => runAndReport(c, 'p', 'once', hash, {
     stateDir: state, now: plus(5_000), once: AT,
@@ -267,7 +267,7 @@ test('a one-time job its agent wrote: a refusal at the run (the cap, a changed j
   assert.ok(!events.some((e) => e === 'turn hi'), 'the turn did not run');
   // With room in the table, a timer whose job changed since is refused, and goes too.
   events.length = 0;
-  const open = Config.parse({ profiles: { p: { cwd } }, routes });
+  const open = Config.parse({ profiles: { p: { cwd, jobs: { agent_edit: true } } }, routes });
   await assert.rejects(go(open, 'feedfacefeedface'), /changed since it was installed/);
   assert.deepEqual(events.map((e) => e.split(':')[0]), ['send Scheduled job once did not run', `unload ${jobLabel('p', 'once')}`.split(':')[0]]);
   assert.equal(onceRan(state)['p/once'], undefined, 'not noted as done');
