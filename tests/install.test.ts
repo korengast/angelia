@@ -110,3 +110,45 @@ test('install.sh in a terminal: the character blinks while it works, and a failu
   assert.equal(plain.includes('\x1b[?25l'), false, 'and nothing moves');
   assert.equal(r.run().includes(BANNER_ART[0] ?? ''), false, 'no banner when not a terminal');
 });
+
+/** offer_safe_git alone, in a new session with no terminal (as an update from a daemon), against a
+ *  global git config file of its own; `git` may be a stand-in that prints another version. */
+function offerSafeGit(o: { global: string; version?: string; env?: Record<string, string> }) {
+  const fn = /^offer_safe_git\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0];
+  assert.ok(fn, 'offer_safe_git is in install.sh');
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-safegit-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  if (o.version) {
+    const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ "$1" = version ] && { echo '${o.version}'; exit 0; }\nexec ${real} "$@"\n`, { mode: 0o755 });
+  }
+  const body = `say() { printf '%s\\n' "$*"; }\n${fn}offer_safe_git\n`;
+  const env: Record<string, string> = { PATH: `${bin}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_GLOBAL: o.global, GIT_CONFIG_NOSYSTEM: '1', ...o.env };
+  // perl's setsid: a new session with no controlling terminal, so /dev/tty cannot open.
+  return spawnSync('/usr/bin/perl', ['-MPOSIX', '-e', 'POSIX::setsid(); exec @ARGV', '/bin/sh', '-c', body], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+}
+
+test('install.sh offer_safe_git: with no terminal it only says, and sets nothing; an [include] counts; old git is told to update (review 3, L1, L2, M3)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-safegit-cfg-'));
+  const cfg = join(dir, 'gitconfig'), inc = join(dir, 'inc');
+  writeFileSync(cfg, '');
+  const none = offerSafeGit({ global: cfg });
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /not set\. Run: git config --global safe.bareRepository explicit/);
+  assert.equal(readFileSync(cfg, 'utf8'), '', 'nothing written');
+  // CI set: no prompt even where a terminal might open.
+  assert.match(offerSafeGit({ global: cfg, env: { CI: '1' } }).stdout, /not set/);
+  writeFileSync(inc, '[safe]\n\tbareRepository = explicit\n');
+  writeFileSync(cfg, `[include]\n\tpath = ${inc}\n`);
+  assert.equal(offerSafeGit({ global: cfg }).stdout, '', 'set in an included file: nothing said');
+  // Our own GIT_CONFIG_* entries in the env do not count as the owner's setting.
+  writeFileSync(cfg, '');
+  assert.match(offerSafeGit({ global: cfg, env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.bareRepository', GIT_CONFIG_VALUE_0: 'explicit' } }).stdout, /not set/);
+  for (const v of ['git version 2.37.1', 'git version 2.30.1 (Apple Git-130)']) {
+    const old = offerSafeGit({ global: cfg, version: v });
+    assert.match(old.stdout, /older than 2\.38.*Update git/, v);
+    assert.doesNotMatch(old.stdout, /Run: git config/, v);
+  }
+  assert.match(offerSafeGit({ global: cfg, version: 'git version 2.38.0' }).stdout, /not set/);
+});

@@ -49,6 +49,9 @@ export interface InitDeps {
   /** Install and start the login service for this table (`angelia service install`). Absent where
    *  there is no service (not macOS) and in tests that do not test it. */
   startService?(configPath: string): Promise<void>;
+  /** The owner's global git: why it reads any folder as a bare repo (bareRepoWarning), and how to set
+   *  safe.bareRepository=explicit there. Absent in tests, so none touches a real global config. */
+  safeGit?: { warning(): string | undefined; set(): void; old?(): string | undefined };
 }
 
 type Backend = 'claude-code' | 'grok' | 'pi' | 'codex' | 'agy';
@@ -347,6 +350,7 @@ export async function runInit(d: InitDeps): Promise<{ configPath: string; envPat
   for (const p of profiles.filter((x) => x.backend === 'grok')) await grokTrust(d, p);
   if (profiles.some((x) => x.backend === 'agy')) await agyLogin(d);
   await workspaceGit(d, skel.workspace);
+  await offerSafeGit(d);
   // Without a running daemon the chat just paired answers nothing, and a closed terminal looks like
   // a broken bot: the wizard offers the service rather than leaving it to a line in the README.
   if (d.startService && await ask.confirm('Keep Angelia running? It starts now, at every login, and comes back after a crash.', true)) {
@@ -557,4 +561,20 @@ export function ensureProfileDir(p: ProfileDraft, voice: VoiceTools = { transcri
 /** The token as the daemon reads it: `export` and quotes allowed (core/env.ts). */
 export function readEnvToken(envPath: string): string | undefined {
   return readEnvFile(envPath).TELEGRAM_BOT_TOKEN || undefined;
+}
+
+/** Asks, never sets on its own: git's safe.bareRepository=explicit in the owner's global config is the
+ *  main guard against a folder a sandboxed agent made into a bare repo (docs/security.md). */
+export async function offerSafeGit(d: Pick<InitDeps, 'ask' | 'safeGit'>): Promise<void> {
+  if (!d.safeGit?.warning()) return;
+  // Git below 2.38 ignores the setting: setting it guards nothing, so only say to update git (review 3, M3).
+  const old = d.safeGit.old?.();
+  if (old) { d.ask.say(old.charAt(0).toUpperCase() + old.slice(1)); return; }
+  d.ask.say('Your git reads any folder as a bare repo, so a folder a sandboxed agent planted can run a command when you run git there.');
+  if (!(await d.ask.confirm('Set git config --global safe.bareRepository explicit now?', true))) {
+    d.ask.say('Not set. angelia status warns until it is: git config --global safe.bareRepository explicit');
+    return;
+  }
+  try { d.safeGit.set(); d.ask.say('Set: safe.bareRepository=explicit in your global git config.'); }
+  catch (e) { d.ask.say(`Not set (${(e as Error).message}). Run: git config --global safe.bareRepository explicit`); }
 }

@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainEvent } from '../core/types.js';
-import { piArgv, childEnv, versionAtLeast } from './argv.js';
+import { piArgv, childEnv, sandboxGitEnv, versionAtLeast } from './argv.js';
 import { placedPermissions } from '../capabilities/compile.js';
 import { BrainExited, PermissionBook, exitReason, jsonLine, onJsonLines, permissionPreview, stopChild, type Brain, type BrainOptions, type BrainSession, CHILD_GROUP, signalGroup, trackGroup } from './brain.js';
 import { PERMISSION_TITLE, type PiPolicy } from './pi-gate.js';
@@ -130,7 +130,7 @@ export class PiBrain extends EventEmitter implements Brain {
     const [bin, ...args] = piArgv(this.profile, this.session, this.opts.bin ?? 'pi', system, gatePath());
     const env: NodeJS.ProcessEnv = { ...childEnv(this.opts.env), ANGELIA_PI_POLICY: JSON.stringify(policy), ...(cache ? cacheEnv(cache) : {}) };
     // The ssh agent would sign as the owner for a sandboxed command that cannot read ~/.ssh.
-    if (policy.sandbox) delete env.SSH_AUTH_SOCK;
+    if (policy.sandbox) { delete env.SSH_AUTH_SOCK; sandboxGitEnv(env); }
     this.versionCheck = piVersion(bin, env).then((v) => (this.version = v));
     const child = spawn(bin, args, { cwd: this.profile.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], ...CHILD_GROUP });
     this.child = child;

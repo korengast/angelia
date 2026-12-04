@@ -13,11 +13,16 @@ import { guideText } from '../instance/guide.js';
 import { profilesText, profilesJson, readSessions } from '../instance/profiles.js';
 import { checkArgs, usageLines } from './cli-args.js';
 import { parseSessionKey } from '../core/types.js';
+import { safeGitEnv } from '../brain/argv.js';
 import { readFileSync } from 'node:fs';
 import { packageRoot, readBuild } from '../daemon/update.js';
 import { nodeFixProblem } from '../daemon/node-fix.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
+
+// Every git this process starts, and every child it starts, gets safe.bareRepository=explicit: the
+// daemon's own git calls (job commits, onboarding, updates) as much as the agents' (review 3, M2).
+safeGitEnv(process.env);
 
 /** Asked for: exit 0. Reached by an unknown command: exit 2, so a typo in a script fails loudly. */
 function usage(code = 2): never {
@@ -55,6 +60,9 @@ try {
       const warnings = [...configWarnings(cfg, workspaceDir(STATE_DIR)), ...cliWarnings(cfg), ...tuiHookWarnings(cfg.profiles, undefined, cfg.routes), ...tmuxWarnings(cfg.profiles, undefined, undefined, cfg.routes), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg), ...agyWarnings(cfg, STATE_DIR), ...jobVolumeWarnings(cfg, STATE_DIR)];
       const overridden = selfOverrideWarning();
       if (overridden) warnings.push(overridden);
+      const wt = await import('../core/worktree.js');
+      const bare = wt.sandboxedProfiles(cfg).length ? wt.bareRepoWarning() : undefined;
+      if (bare) warnings.push(bare);
       // The Node running this check, which is the one `angelia daemon` from this shell would run on.
       const open = nodeFixProblem(process.versions.node, process.execPath);
       if (open) warnings.push(open);
@@ -108,6 +116,11 @@ try {
     case 'jobs': {
       const { jobsCommand } = await import('../jobs/jobs-cli.js');
       await jobsCommand(rest);
+      break;
+    }
+    case 'worktree': {
+      const { worktreeCall } = await import('../daemon/api/client.js');
+      await worktreeCall(rest);
       break;
     }
     case 'send-media': {
@@ -179,6 +192,12 @@ try {
       console.log(describeInstance());
       const overridden = selfOverrideWarning();
       if (overridden) console.log(`warning: ${overridden}`);
+      // Only when an agent runs in the sandbox (pi, agy): it alone can plant a bare repo.
+      const wt = await import('../core/worktree.js');
+      let boxed = false;
+      try { boxed = wt.sandboxedProfiles(loadConfig(configPath())).length > 0; } catch { /* no table yet: nothing sandboxed */ }
+      const bare = boxed ? wt.bareRepoWarning() : undefined;
+      if (bare) console.log(`warning: ${bare}`);
       console.log(readStatus());
       break;
     }

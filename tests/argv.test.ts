@@ -20,13 +20,13 @@ test('bypassPermissions becomes the explicit flag', () => {
 
 test('billing env is stripped', () => {
   const env = childEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', HOME: '/h' });
-  assert.deepEqual(Object.keys(env).sort(), ['HOME', 'PATH']);
+  assert.deepEqual(Object.keys(env).filter((k) => !k.startsWith('GIT_CONFIG_')).sort(), ['HOME', 'PATH']);
 });
 
 test('the Google and xAI keys are stripped too, so grok, and a Gemini CLI an agent calls, stay on the subscription', () => {
   const env = childEnv({ PATH: '/bin', GEMINI_API_KEY: 'g', GOOGLE_API_KEY: 'g', GOOGLE_GENAI_USE_VERTEXAI: 'true', XAI_API_KEY: 'x', GROK_CODE_XAI_API_KEY: 'x', GOOGLE_APPLICATION_CREDENTIALS: '/c.json' });
   // Application credentials are how an agent's own gcloud tools log in; they do not bill a CLI turn.
-  assert.deepEqual(Object.keys(env).sort(), ['GOOGLE_APPLICATION_CREDENTIALS', 'PATH']);
+  assert.deepEqual(Object.keys(env).filter((k) => !k.startsWith('GIT_CONFIG_')).sort(), ['GOOGLE_APPLICATION_CREDENTIALS', 'PATH']);
 });
 
 test('version compare', () => {

@@ -16,6 +16,8 @@ import { parseSessionKey } from '../../core/types.js';
 /** What changing jobs from a chat needs besides the API's own deps (jobs/jobs-edit.ts): the daemon's
  *  timers, the plist a job gets, and how the file is committed (a test hands in its own). */
 export type JobWiring = Pick<JobEditWiring, 'timers' | 'plist' | 'commit' | 'log' | 'ownerLineMs' | 'afterRename'>;
+import { join } from 'node:path';
+import { worktreeOp, WorktreeError } from '../../core/worktree.js';
 
 /** What the API does, in the orchestrator's terms. One place, used by the daemon and its tests, so a
  *  test cannot pass on wiring of its own that the daemon does not have. */
@@ -51,6 +53,12 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     memory: (profile) => view(cfg, profile, stateDir, (sd) => memoryView(cfg.profiles[profile].cwd, profileBackends(cfg, profile), hiddenFor(cfg, profile, sd))),
     skills: (profile) => view(cfg, profile, stateDir, (sd) => skillsView(cfg, profile, hiddenFor(cfg, profile, sd), homedir(), rulesFor(cfg, profile, sd))),
     skill: (profile, name) => view(cfg, profile, stateDir, (sd) => readSkill(cfg, profile, name, hiddenFor(cfg, profile, sd), homedir(), rulesFor(cfg, profile, sd))),
+    worktree: (key, req) => {
+      const p = orch.profileFor(key);
+      const name = Object.keys(cfg.profiles).find((n) => cfg.profiles[n] === p);
+      if (!p || !name || !stateDir) throw new WorktreeError('no worktrees here');
+      return worktreeOp({ ...req, op: req.op as 'add' | 'list' | 'remove', profile: name, roots: [p.cwd, ...p.add_dirs] }, join(stateDir, 'worktrees.json'));
+    },
     capabilities: (profile) => (Object.hasOwn(cfg.profiles, profile) ? capabilitiesView(cfg, profile) : undefined),
   };
 }

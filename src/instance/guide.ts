@@ -73,6 +73,20 @@ By hand:
    .agents/mcp_config.json. Its MCP servers come from the table only. Default model
    gemini-4-hydrogen; effort is the model id's suffix (\`agy models\` lists them). No tmux mode, no
    chrome: true. Its login is its own (run \`agy\` once and sign in with Google).
+   In the pi and agy sandboxes every .git stays closed to the agent (git init, a .git file, a repo's
+   config, hooks, info, commondir): what git would later run outside the sandbox. A new git
+   worktree comes from the daemon instead: \`angelia worktree add <branch> [--from <ref>]\` in
+   the repo (or --repo <folder>) makes \`<repo>-<branch>\` next to it, for a repo in a subfolder of
+   the profile's folder or add_dirs, with git hooks off and no files checked out, and prints its path;
+   run \`git reset -q --hard\` there first, then edit and commit as usual. \`angelia worktree list\`
+   and \`angelia worktree remove <branch>\` see only this profile's. Other git work that writes
+   config or a new .git also fails there: push without -u (\`git push origin <branch>\`), no
+   upstream tracking (\`git branch -u\` prints "set up to track" but writes nothing: name the
+   remote and branch in pull and push), no clone, init, submodule add or sparse-checkout; ask
+   the owner for those. No file named HEAD is
+   written outside a .git, and no folder inside a .git is moved or removed (a bare repo's marks).
+   \`angelia worktree remove\` of a worktree with no index (never checked out) removes it even
+   with files in it: run \`git reset -q --hard\` before editing, or commit, so nothing is lost.
    permissions: a default (refuse | ask | approve) and rules that beat it, checked in this order:
    refuse, then ask, then approve. Rules are Claude Code's own syntax, fixed patterns matched in
    code: Bash(git push *), Bash(npm run test:*), Read(~/.ssh/**), Edit(src/**),

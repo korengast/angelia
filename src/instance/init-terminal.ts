@@ -11,6 +11,7 @@ import { banner } from '../cli/banner.js';
 import { packageRoot } from '../daemon/update.js';
 import { trustFolder } from '../brain/grok.js';
 import { runInit, type Ask, type PairedChat } from './init.js';
+import { bareRepoWarning, oldGitWarning } from '../core/worktree.js';
 
 /** Terminal implementation of the wizard's questions. */
 export function terminalAsk(): Ask {
@@ -85,6 +86,11 @@ export async function initCommand(): Promise<void> {
     trustGrok: async (cwd) => { const bin = locateBin('grok'); return !!bin && trustFolder(bin, cwd); },
     agyLogin: async () => { const bin = locateBin('agy'); return bin ? agyLoginProblem(bin) : 'agy is not installed'; },
     cloneAngelia,
+    safeGit: {
+      warning: () => bareRepoWarning(),
+      old: () => oldGitWarning(),
+      set: () => { execFileSync('git', ['config', '--global', 'safe.bareRepository', 'explicit'], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 5000 }); },
+    },
     startService: process.platform === 'darwin'
       ? async (config) => (await import('../daemon/service.js')).serviceCommand(['install', config])
       : undefined,

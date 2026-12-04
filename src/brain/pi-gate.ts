@@ -380,7 +380,8 @@ export const sbpl = (s: string) => `"${s.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
 
 /** Text matched as itself in the sandbox's regex, ASCII letters in either case: the kernel compares
  *  the name as stored on disk, and APFS lets a file be reached, or made, under another case. */
-const reText = (s: string) => Array.from(s).map((c) => (/[A-Za-z]/.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : /[.[\]()*+?{}|^$\\]/.test(c) ? `\\${c}` : c)).join('');
+const reAscii = (s: string) => Array.from(s).map((c) => (/[A-Za-z]/.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : /[.[\]()*+?{}|^$\\]/.test(c) ? `\\${c}` : c)).join('');
+const reText = reAscii;
 const segRe = (s: string) => s.replace(/\*|\?|[^*?]+/g, (m) => (m === '*' ? '[^/]*' : m === '?' ? '[^/]' : reText(m)));
 
 /** A rule's glob part as regexes, one per segment (`**` spans folders), or undefined for syntax this
@@ -503,8 +504,53 @@ export function sandboxProfile(deny: string[], home = homedir(), o: SandboxOptio
     // What git runs later, outside any sandbox, when someone runs git there: a repo's config and hooks,
     // and a new `.git` (git init, or a gitdir file pointing elsewhere). Commits still work. Codex
     // keeps `.git` read-only in its writable folders for the same reason.
-    const git = `/${reText('.git')}(/(${reText('config')}|${reText('hooks')}(/.*)?|${reText('info/attributes')}))?$`;
-    lines.push(`(deny file-write* (regex ${sbpl(git)}))`);
+    // At any depth below a `.git`: `config`, `config.worktree`, `commondir`, `gitdir` and `hooks`
+    // (a linked worktree's or a submodule's admin folder, or one planted in their place), and the
+    // `.git/worktrees` folder and each folder in it: renamed or made anew, a folder there with no
+    // `commondir` is read as a whole repo, config and fsmonitor included, by the next git status.
+    // `info` (attributes, exclude) of the repo, each worktree and each submodule; `remotes` and
+    // `branches`, the legacy remote files git reads for a remote config does not name (a `git push up`
+    // to the agent's URL; recheck L1). A new worktree comes from the daemon (`angelia worktree add`), which writes its `.git` file outside the sandbox. In `last`, so
+    // no opened folder (the agy gemini dir) lifts them. Few alternations: one inside a sandbox regex
+    // once matched wider. APFS folds case by Unicode: the Kelvin sign is a `k` there, the long s an
+    // `s`, and the ligature U+FB01 an `fi` (measured: `conﬁg` opens `config`).
+    const reText = (t: string) => reAscii(t).replace(/\[kK\]/g, '[kK\u212a]').replace(/\[sS\]/g, '[sS\u017f]').replace(/\[fF\]\[iI\]/g, '([fF][iI]|\ufb01)');
+    const g = reText('.git');
+    // The repo's own admin folder or a submodule's (`modules/<m>/`, nested, and a name with a slash such
+    // as `vendor/lib`; recheck L1), never a name in the repo's own ref store (`refs/heads`, `refs/tags`,
+    // `refs/remotes`, their logs, and a linked worktree's): a branch or tag may be called `config`,
+    // `hooks`, `info` or `fix/hooks` (recheck M2). Anchored right below the `.git` (or its
+    // `worktrees/<id>`): a submodule may be named `refs/heads/x`, and `git submodule update --init`
+    // takes a folder planted at `.git/modules/refs/heads/x` as that submodule's repo (review 3, H1).
+    // A submodule's own branches get no exception: a branch there named `config` fails in the sandbox.
+    const mod = `(${reText('modules')}/.+/)?`;
+    const named = `/${g}/(${reText('worktrees')}/[^/]+/)?(${reText('logs')}/)?${reText('refs')}/(${reText('heads')}|${reText('tags')}|${reText('remotes')})/`;
+    const notRef = (re: string) => `(deny file-write* (require-all (regex ${sbpl(re)}) (require-not (regex ${sbpl(named)}))))`;
+    last.add(`(deny file-write* (regex ${sbpl(`/${g}$`)}))`);
+    for (const re of [
+      ...['config', 'config.worktree', 'commondir', 'gitdir'].map((n) => `/${g}/(.*/)?${reText(n)}$`),
+      `/${g}/(.*/)?${reText('hooks')}(/.*)?$`,
+      `/${g}/${mod}${reText('remotes')}(/.*)?$`, `/${g}/${mod}${reText('branches')}(/.*)?$`,
+      `/${g}/${mod}${reText('worktrees')}(/[^/]+)?$`, `/${g}/${mod}(${reText('worktrees')}/[^/]+/)?${reText('info')}(/.*)?$`,
+    ]) last.add(notRef(re));
+    // A plain folder made a bare repo (HEAD, objects, refs, config, no `.git`) is a repo to the next git
+    // run there outside the sandbox, and its config runs programs (diff.external at `git diff A B`;
+    // recheck H1). The guard is git's own safe.bareRepository=explicit (every child Angelia starts, and
+    // the owner's global config: docs/security.md); these rules are a second layer only, and name
+    // rules cannot close every way a folder becomes one. Git takes no folder as a repo without a `HEAD`,
+    // so no file of that name (any case) is written in the writable folders but one below a `.git`. A
+    // deny with an exception, not an allow after it: an allow here would lift the policy's own deny rules too.
+    const roots = [...new Set([...o.writable.flatMap((d) => [d, onDisk(d)]), ...(o.noTemp ? [] : TEMP_DIRS)])];
+    // A folder built below a `.git` (where HEAD is open) and moved out whole carries its HEAD past that
+    // rule: no folder below a `.git` is renamed or removed (measured: a folder's rename is its unlink; a
+    // file's is not), but those git itself removes in normal work: emptied ref and log folders (a
+    // `git branch tmp` after `git branch -D tmp/a`; recheck L2) and the rebase, am and cherry-pick state
+    // folders (recheck H2). No HEAD is written in the rebase ones; `sequencer` keeps a `head`, a HEAD on
+    // a disk that folds case, so it stays a gap that git's setting covers.
+    const moved = `/${g}/(.*/)?(${['refs', 'logs', 'rebase-merge', 'rebase-apply', 'sequencer'].map(reText).join('|')})(/|$)`;
+    last.add(`(deny file-write-unlink (require-all (regex ${sbpl(`/${g}/.`)}) (vnode-type DIRECTORY) (require-not (regex ${sbpl(moved)}))))`);
+    last.add(`(deny file-write* (require-all (require-any ${roots.map((d) => `(regex ${sbpl(`^${reText(d)}/(.*/)?${reText('HEAD')}$`)})`).join(' ')}) (require-not (regex ${sbpl(`/${g}/(.*/)?${reText('HEAD')}$`)}))))`);
+    last.add(`(deny file-write* (regex ${sbpl(`/${g}/(.*/)?(${reText('rebase-merge')}|${reText('rebase-apply')})/(.*/)?${reText('HEAD')}$`)}))`);
   }
   // Last: the sandbox takes the last rule that matches.
   const opened = (o.open ?? []).flatMap(({ path, match, write }) => [...new Set([path, onDisk(path)])].map((d) =>

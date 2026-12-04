@@ -598,3 +598,13 @@ test('agy (recheck of agy-carry, 3): a sign-in copy that fails leaves no temp fi
   assert.equal(agySeedLogin(g, read), false);
   assert.deepEqual(readdirSync(cli).sort(), ['antigravity-oauth-token', 'antigravity-oauth-token.fedcba9876543210.tmp'], 'the failed temp file and the old one are gone; the folder stays');
 });
+
+test('agy spawn env: a sandboxed agy gets branch.autoSetupMerge=false after safe.bareRepository; sandbox: false does not (review 3, L3)', () => {
+  const d = scratch();
+  const p = (sandbox: boolean) => ({ cwd: d, add_dirs: [], unsafe_ok: false, shell: false, shell_timeout_seconds: 60, chrome: false, backend: 'agy', permission_mode: 'default', sandbox } as unknown as Profile);
+  const mk = (sandbox: boolean) => (new AgyBrain(p(sandbox), { id: 's', started: false }, { bin: FAKE_AGY, geminiDir: scratch(), env: { PATH: '/bin' } }) as unknown as { beforeSpawn(): void; spawnEnv(): NodeJS.ProcessEnv });
+  const envOf = (sandbox: boolean) => { const b = mk(sandbox); b.beforeSpawn(); return b.spawnEnv(); };
+  const pairs = (e: NodeJS.ProcessEnv) => Array.from({ length: Number(e.GIT_CONFIG_COUNT ?? 0) }, (_, i) => `${e[`GIT_CONFIG_KEY_${i}`]}=${e[`GIT_CONFIG_VALUE_${i}`]}`);
+  assert.deepEqual(pairs(envOf(true)), ['safe.bareRepository=explicit', 'branch.autoSetupMerge=false']);
+  assert.deepEqual(pairs(envOf(false)), ['safe.bareRepository=explicit']);
+});

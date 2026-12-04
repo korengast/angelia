@@ -1737,7 +1737,7 @@
     "/restart-after-turn": {
       "post": {
         "summary": "Restart once this chat's running turn is over (`angelia restart` from an agent)",
-        "description": "Only a chat's own token, with its own chat as key: the chat is the token's, never the caller's word. `deferred: false` when that chat has no turn running, and nothing is held; the command then goes the old way. Otherwise the daemon restarts after that turn ends, waiting up to 10 minutes for other chats' turns, and says so in the chat.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
+        "description": "Only a chat's own token, with its own chat as key: the chat is the token's, never the caller's word. `deferred: false` when that chat has no turn running, and nothing is held; the command then goes the old way. Otherwise the daemon restarts after that turn ends, waiting up to 10 minutes for other chats' turns, and says so in the chat.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
         "operationId": "postRestartAfterTurn",
         "tags": [
           "internal"
@@ -1786,6 +1786,141 @@
                 },
                 "example": {
                   "deferred": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/worktree": {
+      "post": {
+        "summary": "A git worktree made, listed or removed by the daemon for a sandboxed agent (`angelia worktree`)",
+        "description": "Only a chat's own token, with its own chat as key. `add` takes `repo` (an absolute folder in a repo inside the profile's own folders) and `branch`, optional `from`; the worktree goes next to the repo as `<repo>-<branch>`, made with hooks and fsmonitor off and no files checked out: `next` is the command the agent runs in its sandbox to check them out. The repo's parent folder must be inside the profile's folders too. `list` and `remove` (`name`) see only the worktrees made for this profile.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "operationId": "postWorktree",
+        "tags": [
+          "internal"
+        ],
+        "x-stability": "internal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "add",
+                      "list",
+                      "remove"
+                    ]
+                  },
+                  "repo": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "op"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "branch": {
+                      "type": "string"
+                    },
+                    "next": {
+                      "type": "string"
+                    },
+                    "worktrees": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "profile": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "profile",
+                          "repo",
+                          "path",
+                          "branch",
+                          "at"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                },
+                "example": {
+                  "ok": true,
+                  "path": "/Users/example/projects/app-fix-login",
+                  "branch": "fix-login",
+                  "next": "cd /Users/example/projects/app-fix-login && git reset -q --hard"
                 }
               }
             }

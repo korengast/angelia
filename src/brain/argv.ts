@@ -132,7 +132,39 @@ export const CLAUDE_ENV: Record<string, string> = { ...MEMORY_ENV, CLAUDE_CODE_E
 export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) if (!STRIP_ENV.includes(k)) env[k] = v;
+  return safeGitEnv(env);
+}
+
+/** `safe.bareRepository=explicit` for every git a child starts outside a sandbox (an agent, a reviewer,
+ *  a job): a folder a sandboxed agent made into a bare repo (HEAD, objects, refs, config) is then not
+ *  read as one, so its config (diff.external, core.pager) runs nothing. Added through GIT_CONFIG_COUNT,
+ *  after any entries already there; added unless the last such entry already says explicit. */
+export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const n = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
+  const count = Number.isInteger(n) && n >= 0 ? n : 0;
+  // Git takes the last entry for a key: a later `all` beats an earlier `explicit` (recheck L3).
+  let last: string | undefined;
+  for (let i = 0; i < count; i++) if (env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase() === 'safe.barerepository') last = env[`GIT_CONFIG_VALUE_${i}`];
+  if (last?.toLowerCase() === 'explicit') return env;
+  return addGitConfig(env, 'safe.bareRepository', 'explicit');
+}
+
+/** One more GIT_CONFIG_* entry, after those already there. */
+function addGitConfig(env: NodeJS.ProcessEnv, key: string, value: string): NodeJS.ProcessEnv {
+  const n = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
+  const count = Number.isInteger(n) && n >= 0 ? n : 0;
+  env[`GIT_CONFIG_KEY_${count}`] = key;
+  env[`GIT_CONFIG_VALUE_${count}`] = value;
+  env.GIT_CONFIG_COUNT = String(count + 1);
   return env;
+}
+
+/** For an agent in Angelia's sandbox (pi, agy), where the repo's config is closed: no branch tracking
+ *  set up on its own. `git switch <remote branch>` and `git checkout -b x origin/y` would print "set up
+ *  to track" and write nothing; with this they track nothing and say nothing (review 3, L3). An explicit
+ *  `git branch -u` still prints that line: the guide says so. */
+export function sandboxGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return addGitConfig(env, 'branch.autoSetupMerge', 'false');
 }
 
 export function versionAtLeast(actual: string, min: string): boolean {

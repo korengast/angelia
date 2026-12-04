@@ -899,10 +899,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.relay.reset();
     // A new pane: no PreToolUse hook of an earlier one runs, and its marks and its last end are not this one's.
     rmSync(join(this.dir, 'pretool'), { recursive: true, force: true });
-    const pinned: string[] = [];
-    for (const k of ['PATH', 'HOME', 'LANG', 'SHELL', 'ANGELIA_SESSION_KEY']) {
-      if (env[k]) pinned.push('-e', `${k}=${env[k]}`);
-    }
+    const pinned = paneEnvArgs(env);
     pinned.push('-e', `ANGELIA_TUI_MARKER=${this.markerPath}`);
     for (const [k, v] of Object.entries(CLAUDE_ENV)) pinned.push('-e', `${k}=${v}`);
     // The tmux server is long-lived and carries whatever environment started it, so the billing
@@ -3534,4 +3531,18 @@ function sessionOf(path: string): string | undefined {
 
 function fileSize(path: string): number {
   try { return statSync(path).size; } catch { return 0; }
+}
+
+/** The `-e` pairs a new pane gets from our env rather than from the long-lived tmux server: PATH, HOME,
+ *  LANG, SHELL, the session key, and the GIT_CONFIG_* entries (safe.bareRepository=explicit; a server
+ *  started before an upgrade has none, so an agent in the pane would run git without it; recheck H3). */
+export function paneEnvArgs(env: NodeJS.ProcessEnv): string[] {
+  const out: string[] = [];
+  for (const k of ['PATH', 'HOME', 'LANG', 'SHELL', 'ANGELIA_SESSION_KEY']) if (env[k]) out.push('-e', `${k}=${env[k]}`);
+  const n = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
+  if (Number.isInteger(n) && n > 0) {
+    out.push('-e', `GIT_CONFIG_COUNT=${n}`);
+    for (let i = 0; i < n; i++) out.push('-e', `GIT_CONFIG_KEY_${i}=${env[`GIT_CONFIG_KEY_${i}`] ?? ''}`, '-e', `GIT_CONFIG_VALUE_${i}=${env[`GIT_CONFIG_VALUE_${i}`] ?? ''}`);
+  }
+  return out;
 }

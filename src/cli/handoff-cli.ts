@@ -63,7 +63,7 @@ function whereText(t: HandoffTarget, key: string): string {
 
 /** The folder, and where git stands in it, for the brief's first line. */
 export function projectPointer(cwd: string): string {
-  const git = (...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'safe.bareRepository=explicit', '-c', 'core.fsmonitor=false', '-C', cwd, ...a], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   try {
     const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
     const last = git('log', '-1', '--format=%h %s');

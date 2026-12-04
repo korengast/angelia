@@ -334,3 +334,18 @@ test('the wizard offers the service at the end: yes starts it for the table it w
   assert.ok(no.said.some((l) => /^Start it with: {2}angelia daemon /.test(l)));
   assert.ok(no.said.some((l) => /angelia service install /.test(l)));
 });
+
+test('offerSafeGit: asks before it sets safe.bareRepository; a no sets nothing; already set asks nothing', async () => {
+  const { offerSafeGit } = await import('../src/instance/init.js');
+  for (const [answer, want] of [[true, 1], [false, 0]] as const) {
+    let sets = 0;
+    const { ask, said } = scripted({ confirm: [answer] });
+    await offerSafeGit({ ask, safeGit: { warning: () => 'not set', set: () => { sets++; } } });
+    assert.equal(sets, want);
+    assert.ok(said.some((l) => /safe.bareRepository/.test(l)));
+  }
+  let asked = false;
+  const quiet: Ask = { ...scripted({}).ask, confirm: async () => { asked = true; return true; } };
+  await offerSafeGit({ ask: quiet, safeGit: { warning: () => undefined, set: () => { throw new Error('no'); } } });
+  assert.equal(asked, false);
+});

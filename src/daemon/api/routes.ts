@@ -30,7 +30,7 @@ export interface Route {
   description?: string;
   /** none: no token; owner: the owner's token only; any: the owner's, or an agent's for its own chat
    *  (and for another profile's chat when the daemon allows that, with `from`). */
-  token: 'none' | 'owner' | 'any';
+  token: 'none' | 'owner' | 'any' | 'chat';
   stability: 'stable' | 'internal';
   query?: z.ZodObject;
   body?: z.ZodObject;
@@ -267,11 +267,19 @@ export const ROUTES: Route[] = [
     answer: { ok: true, action: 'add', profile: 'mail', job: 'digest', when: 'every 8h', chat: 'telegram:123456', what: 'turn "Summarise the new mail." (by its agent)', timer: 'installed', told: ['whatsapp:15551234567@s.whatsapp.net', 'telegram:123456'], commit: 'committed 3f2a1bc and pushed', warnings: [] },
   },
   {
-    method: 'POST', path: '/restart-after-turn', summary: 'Restart once this chat\'s running turn is over (`angelia restart` from an agent)', token: 'any', stability: 'internal',
+    method: 'POST', path: '/restart-after-turn', summary: 'Restart once this chat\'s running turn is over (`angelia restart` from an agent)', token: 'chat', stability: 'internal',
     description: 'Only a chat\'s own token, with its own chat as key: the chat is the token\'s, never the caller\'s word. `deferred: false` when that chat has no turn running, '
       + 'and nothing is held; the command then goes the old way. Otherwise the daemon restarts after that turn ends, waiting up to 10 minutes for other chats\' turns, and says so in the chat.',
     body: z.object({ key, token: legacyToken }), response: z.object({ deferred: z.boolean() }), errors: [403, 404],
     answer: { deferred: true },
+  },
+  {
+    method: 'POST', path: '/worktree', summary: 'A git worktree made, listed or removed by the daemon for a sandboxed agent (`angelia worktree`)', token: 'chat', stability: 'internal',
+    description: 'Only a chat\'s own token, with its own chat as key. `add` takes `repo` (an absolute folder in a repo inside the profile\'s own folders) and `branch`, '
+      + 'optional `from`; the worktree goes next to the repo as `<repo>-<branch>`, made with hooks and fsmonitor off and no files checked out: `next` is the command the agent runs in its sandbox to check them out. The repo\'s parent folder must be inside the profile\'s folders too. `list` and `remove` (`name`) see only the worktrees made for this profile.',
+    body: z.object({ key, op: z.enum(['add', 'list', 'remove']), repo: z.string().optional(), branch: z.string().optional(), from: z.string().optional(), name: z.string().optional(), token: legacyToken }),
+    response: z.object({ ok: z.literal(true), path: z.string().optional(), branch: z.string().optional(), next: z.string().optional(), worktrees: z.array(z.object({ profile: z.string(), repo: z.string(), path: z.string(), branch: z.string(), at: z.string() })).optional() }),
+    errors: [400, 404], answer: { ok: true, path: '/Users/example/projects/app-fix-login', branch: 'fix-login', next: 'cd /Users/example/projects/app-fix-login && git reset -q --hard' },
   },
   {
     method: 'GET', path: '/status', summary: 'The daemon\'s own state', token: 'owner', stability: 'internal',

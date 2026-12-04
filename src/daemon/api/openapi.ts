@@ -19,6 +19,7 @@ function open(v: unknown): unknown {
 const TOKEN = {
   none: 'No token.',
   owner: 'The owner\'s token (`~/.angelia/api.token`) only.',
+  chat: 'Only a chat\'s own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner\'s token is refused.',
   any: 'The owner\'s token, or an agent\'s own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent\'s token also works for another profile\'s chat, with `from`.',
 };
 
