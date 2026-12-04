@@ -139,7 +139,9 @@ test('group members: kept for a while, asked again after; a failure or a slow pl
   answer = async () => { throw new Error('offline'); };
   assert.equal(await m.people('telegram', '-1'), undefined);
   answer = () => new Promise(() => {});
-  assert.equal(await m.ownersOnly('telegram', '-1', ['1']), false, 'no answer within the wait');
+  // The wait's timer is unref'd (it must not hold the daemon open): hold the test's loop meanwhile.
+  const hold = setInterval(() => {}, 10);
+  try { assert.equal(await m.ownersOnly('telegram', '-1', ['1']), false, 'no answer within the wait'); } finally { clearInterval(hold); }
   answer = async () => [];
   assert.equal(await m.ownersOnly('telegram', '-1', ['1']), true, 'nobody but the instance\'s own account');
   assert.equal(n, 4);
