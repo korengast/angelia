@@ -13,7 +13,7 @@ import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
 import {
   buildJobPlist, installedJobs, jobChat, jobLabel, jobPin, jobLoaded, jobPlistPath, loadJob, logJob,
-  atDate, jobFailing, jobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, setJobFailing, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  atDate, jobFailing, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, setJobFailing, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
 import { lastRuns } from './jobs-view.js';
@@ -43,18 +43,8 @@ function tableOf(argv: string[]): { table: string; words: string[] } {
 const same = (a: string | undefined, b: string | undefined): boolean => !!a && !!b && sameJob(a, b);
 
 /** What a job does; a command on a sandboxed profile says it runs in the agent's sandbox. */
-const what = (j: Job, p?: Profile): string => (j.turn ? `turn "${j.turn.slice(0, 50)}"` : j.send ? `send "${j.send.slice(0, 50)}"` : `run ${j.run!.slice(0, 60)}${p && jobSandboxed(p) ? ' (sandboxed)' : ''}`);
+const what = (j: Job, sandboxed?: boolean): string => (j.turn ? `turn "${j.turn.slice(0, 50)}"` : j.send ? `send "${j.send.slice(0, 50)}"` : `run ${j.run!.slice(0, 60)}${sandboxed ? ' (sandboxed)' : ''}`);
 const when = (j: Job): string => (j.every ? `every ${j.every}` : j.at ? `at ${j.at}` : `cron ${j.schedule}`);
-function jobProfile(cfg: Config, profile: string, name: string, j: Job): Profile {
-  const base = cfg.profiles[profile];
-  try {
-    const chat = jobChat(cfg, profile, name, j);
-    const route = cfg.routes.find((r) => sessionKey(r) === chat);
-    return effectiveProfile(base, route);
-  } catch {
-    return base;
-  }
-}
 
 /** Where timers and their log live, and the time now: the real ones, or a test's. */
 export interface Place { stateDir: string; home: string; now?: Date }
@@ -104,7 +94,7 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
       t.load(label);
       // A timer written anew starts with a clean slate: its next failure is said again.
       setJobFailing(at.stateDir, label, undefined);
-      out.push(`installed ${label}: ${when(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${what(w.j, jobProfile(cfg, profile, w.name, w.j))}`);
+      out.push(`installed ${label}: ${when(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${what(w.j, profileJobSandboxed(cfg, profile))}`);
     }
   }
   out.push('Timers match the job files.');
@@ -294,7 +284,7 @@ export function jobsState(cfg: Config, table: string, profiles: string[], at: Pl
       const once = p.past.get(label)?.state;
       const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
       if (state === 'not installed' || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
-      lines.push(`  ${name.padEnd(18)} ${when(j).padEnd(22)} ${state.padEnd(13)} ${what(j, jobProfile(cfg, profile, name, j))}`);
+      lines.push(`  ${name.padEnd(18)} ${when(j).padEnd(22)} ${state.padEnd(13)} ${what(j, profileJobSandboxed(cfg, profile))}`);
     }
     for (const label of p.have.keys()) if (![...p.want.keys()].includes(label) && !Object.keys(p.jobs).some((n) => jobLabel(profile, n) === label)) { lines.push(`  ${label}: a timer with no job in the file (angelia jobs install removes it)`); drift++; }
   }

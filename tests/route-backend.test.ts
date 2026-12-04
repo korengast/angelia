@@ -22,7 +22,7 @@ import { resumeListText } from '../src/core/commands.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { profilesJson, profilesText } from '../src/instance/profiles.js';
 import { exportChat } from '../src/instance/export.js';
-import { jobSandboxed, readJobs, runJob, JOBS_FILE } from '../src/jobs/jobs.js';
+import { jobSandboxed, profileJobSandboxed, readJobs, runJob, JOBS_FILE } from '../src/jobs/jobs.js';
 import { installTimers, jobsState, type Timers } from '../src/jobs/jobs-cli.js';
 import type { SessionMapFile } from '../src/core/types.js';
 import type { Inbound } from '../src/core/types.js';
@@ -463,7 +463,7 @@ test('multi-backend compile writes both sets of files, preserves both deny floor
   assert.equal(geminiMd.includes('Capabilities of this profile'), true);
 });
 
-test('jobs: angelia-jobs.yaml loads once per profile and uses target chat effective backend sandbox', async () => {
+test('jobs: angelia-jobs.yaml loads once per profile and sandboxes every run: job when any chat is sandboxed (M2)', async () => {
   const dir = scratch();
   const cwd = join(dir, 'work');
   const state = join(dir, 'state');
@@ -502,7 +502,7 @@ whatsapp: { auth_dir: ${join(dir, 'wa')} }
   const loaded = readJobs(cfg, 'p');
   assert.deepEqual(Object.keys(loaded.jobs), ['unboxed_ping', 'agy_ping', 'turn_job']);
 
-  // installTimers creates one timer per job, and jobsState marks only the agy-target run job as (sandboxed)
+  // installTimers creates one timer per job, and jobsState marks both run jobs (sandboxed): one sandboxed chat sandboxes them all
   const loadedSet = new Set<string>();
   const timers: Timers = {
     load: (l) => { loadedSet.add(l); },
@@ -514,14 +514,25 @@ whatsapp: { auth_dir: ${join(dir, 'wa')} }
   const { lines } = jobsState(cfg, table, ['p'], { stateDir: state, home });
   const unboxedLine = lines.find((l) => l.includes('unboxed_ping'))!;
   const agyLine = lines.find((l) => l.includes('agy_ping'))!;
-  assert.equal(unboxedLine.includes('(sandboxed)'), false);
+  assert.equal(unboxedLine.includes('(sandboxed)'), true);
   assert.equal(agyLine.includes('(sandboxed)'), true);
   assert.equal(jobSandboxed(effectiveProfile(cfg.profiles.p, cfg.routes[0])), false);
   assert.equal(jobSandboxed(effectiveProfile(cfg.profiles.p, cfg.routes[1])), true);
+  assert.equal(profileJobSandboxed(cfg, 'p'), true);
 
-  // Unsandboxed target chat runs `run:` job cleanly without triggering macOS sandbox requirement
+  // A job aimed at the unsandboxed claude chat still runs in the profile's sandbox, never outside:
+  // the profile is not compiled here, so the sandbox refuses and nothing runs.
   const sent: [string, string, string][] = [];
-  const res = await runJob(cfg, 'p', 'unboxed_ping', async (k, ch, text) => { sent.push([k, ch, text]); }, { stateDir: state });
+  await assert.rejects(runJob(cfg, 'p', 'unboxed_ping', async (k, ch, text) => { sent.push([k, ch, text]); }, { stateDir: state }), /run: jobs do not run/);
+  assert.deepEqual(sent, []);
+
+  // A profile with no sandboxed chat runs the job plainly.
+  const qcwd = join(dir, 'q');
+  mkdirSync(qcwd, { recursive: true });
+  writeFileSync(join(qcwd, JOBS_FILE), 'jobs:\n  unboxed_ping:\n    every: 1h\n    chat: "telegram:1"\n    run: "echo unboxed"\n');
+  const plain = loadConfigText(`profiles:\n  q: {cwd: ${qcwd}, backend: claude-code, shell: true}\nroutes:\n  - {platform: telegram, chat: "1", profile: q}\n  - {platform: telegram, chat: "2", profile: q, backend: grok}\ntelegram: {}\n`, 'q.yaml');
+  assert.equal(profileJobSandboxed(plain, 'q'), false);
+  const res = await runJob(plain, 'q', 'unboxed_ping', async (k, ch, text) => { sent.push([k, ch, text]); }, { stateDir: state });
   assert.equal(res, 'ran, sent 7 chars to telegram:1');
   assert.deepEqual(sent, [['send', 'telegram:1', 'unboxed']]);
 });
