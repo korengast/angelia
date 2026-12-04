@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, constants as fsc, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Stats } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -131,19 +132,25 @@ export function jobEditor(w: JobEditWiring): (req: JobEditRequest, by: JobCaller
   const busy = new Map<string, Promise<unknown>>();
   // The changes each profile's agent made in the last hour: a loop of add and rm would otherwise post
   // two lines a time into the owner's chat, without end.
-  const recent = new Map<string, number[]>();
+  // Kept on disk under kept/, so a restart (which an agent may ask for) does not reset the count.
+  const recentFile = join(w.stateDir, 'kept', 'job-changes.json');
+  const readRecent = (): Record<string, number[]> => { try { const v = JSON.parse(readFileSync(recentFile, 'utf8')); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+  const saveRecent = (profile: string, list: number[]) => {
+    try { mkdirSync(dirname(recentFile), { recursive: true }); writeFileSync(recentFile, JSON.stringify({ ...readRecent(), [profile]: list })); }
+    catch (e) { w.log?.(`jobs: could not keep the change count: ${(e as Error).message}`); }
+  };
   return (req, by) => {
     const profile = profileFor(w, req, by);
     const run = (busy.get(profile) ?? Promise.resolve()).catch(() => {}).then(async () => {
       const now = Date.now();
-      const done = (recent.get(profile) ?? []).filter((t) => t > now - 3600_000);
-      recent.set(profile, done);
+      const kept = readRecent()[profile];
+      const done = (Array.isArray(kept) ? kept : []).filter((t) => typeof t === 'number' && t > now - 3600_000 && t <= now + 60_000).sort((a, b) => a - b);
       if (by.kind === 'chat' && done.length >= JOB_CHANGES_PER_HOUR) {
         const wait = Math.ceil((done[0] + 3600_000 - now) / 60_000);
         throw new JobEditError(`${JOB_CHANGES_PER_HOUR} job changes in profile ${profile} in the last hour; try again in ${wait} minute${wait === 1 ? '' : 's'}`, 429);
       }
       const r = await editJob(w, profile, req, by);
-      if (by.kind === 'chat') done.push(Date.now());
+      if (by.kind === 'chat') saveRecent(profile, [...done, Date.now()]);
       return r;
     });
     busy.set(profile, run);
@@ -224,21 +231,66 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   }
 
   // Written aside and renamed into place, so a timer that runs now reads the old file or the new, whole.
+  // The folder is the agent's to write: the temp name is random and opened only if it does not exist and
+  // is no link (an agent's link there would have the daemon write wherever it points), and the file in
+  // place after the rename is checked to be a plain one.
   const put = (text: string | undefined) => {
     if (text === undefined) { rmSync(file, { force: true }); return; }
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync(tmp, text, { mode: before !== undefined ? statSync(file).mode & 0o777 : 0o644 });
-    renameSync(tmp, file);
+    const tmp = `${file}.tmp-${randomBytes(8).toString('hex')}`;
+    const mode = before !== undefined ? statSync(file).mode & 0o777 : 0o644;
+    let fd: number | undefined;
+    try {
+      fd = openSync(tmp, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, mode);
+      writeSync(fd, text);
+      closeSync(fd); fd = undefined;
+      renameSync(tmp, file);
+    } catch (e) {
+      if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+      rmSync(tmp, { force: true });
+      throw new JobEditError(`the job file could not be written (${(e as Error).message}); nothing changed`, 500);
+    }
+    const st2 = lstatOrNone(file);
+    if (!st2 || !st2.isFile() || st2.nlink !== 1) throw new JobEditError(`${JOBS_FILE} is not a plain file after the write; the owner checks the profile folder`, 500);
   };
   put(after);
   try { readJobs(cfg, profile); } catch (e) { put(before); throw new JobEditError(`the change would leave a job file that does not load (${(e as Error).message}); nothing changed`, 500); }
 
   const label = jobLabel(profile, req.name);
   const had = w.timers?.installed(label);
-  const undo = () => {
+  // Undo the file only when it is still what this change wrote: the owner may have edited it since.
+  const undoFile = () => {
+    let cur: string | undefined;
+    try { const st3 = lstatSync(file); cur = st3.isFile() ? readFileSync(file, 'utf8') : undefined; } catch { cur = undefined; }
+    if (cur !== after) { w.log?.(`jobs: ${JOBS_FILE} of ${profile} changed since; not put back`); return; }
     put(before);
-    try { if (had) w.timers?.put(label, had); else w.timers?.drop(label); } catch (e) { w.log?.(`jobs: could not put timer ${label} back: ${(e as Error).message}`); }
   };
+
+  const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
+  const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
+  const said = line(profile, req, by, now, old, chat, oldChat);
+  const warnings: string[] = [];
+  const told: string[] = [];
+  // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
+  if (owner) {
+    // A platform that is down is tried again for minutes (outbound.ts); the caller is not kept that long.
+    const ms = w.ownerLineMs ?? OWNER_LINE_MS;
+    const sending = w.notify(owner, said);
+    let clock: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, no) => { clock = setTimeout(() => no(new Error(`no answer in ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`)), ms); });
+    try { await Promise.race([sending, late]); told.push(owner); }
+    catch (e) {
+      // The owner hears of every change an agent makes, or the change is not made.
+      if (agent) {
+        undoFile();
+        // The line may still go out later: then a second one says the change was not made.
+        sending.then(() => w.notify(owner, `Job ${req.name} of ${profile}: the change in the line above was not made (that line came too late), and the job is as it was.`)).catch(() => {});
+        throw new JobEditError(`the owner's chat could not be told (${(e as Error).message}), so nothing changed; try again later`, 502);
+      }
+      sending.catch(() => {});
+      warnings.push(`the owner's chat ${owner} was not told: ${(e as Error).message}`);
+    } finally { clearTimeout(clock); }
+  }
+
   let timer: string;
   try {
     if (!w.timers) timer = 'none: this machine has no launchd; call angelia jobs run from cron';
@@ -246,34 +298,12 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     else if (had) { w.timers.drop(label); timer = 'removed'; }
     else timer = now ? 'none (disabled)' : 'none';
   } catch (e) {
-    undo();
+    undoFile();
+    try { if (had) w.timers?.put(label, had); else w.timers?.drop(label); } catch (e2) { w.log?.(`jobs: could not put timer ${label} back: ${(e2 as Error).message}`); }
+    if (told.includes(owner!)) w.notify(owner!, `Job ${req.name} of ${profile}: the change in the line above was not made (its timer could not be installed), and the job is as it was.`).catch(() => {});
     throw new JobEditError(`the timer could not be installed (${(e as Error).message}); nothing changed`, 500);
   }
 
-  const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
-  const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
-  const said = line(profile, req, by, now, old, chat, oldChat);
-  const warnings: string[] = [];
-  const told: string[] = [];
-  if (owner) {
-    // A platform that is down is tried again for minutes (outbound.ts); the caller is not kept that long.
-    const ms = w.ownerLineMs ?? OWNER_LINE_MS;
-    const sending = w.notify(owner, said);
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`no answer in ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`)), ms); });
-    try { await Promise.race([sending, late]); told.push(owner); }
-    catch (e) {
-      // The owner hears of every change an agent makes, or the change is not made.
-      if (agent) {
-        undo();
-        // The line may still go out later: then a second one says the change was not made.
-        sending.then(() => w.notify(owner, `Job ${req.name} of ${profile}: the change in the line above was not made (that line came too late), and the job is as it was.`)).catch(() => {});
-        throw new JobEditError(`the owner's chat could not be told (${(e as Error).message}), so nothing changed; try again later`, 502);
-      }
-      sending.catch(() => {});
-      warnings.push(`the owner's chat ${owner} was not told: ${(e as Error).message}`);
-    } finally { clearTimeout(timer); }
-  }
   // The profile's chats: the one that asked, and the job's own when that is another (or the owner asked).
   const chats = [...new Set([...(agent ? [by.key] : []), chat, ...(oldChat ? [oldChat] : [])])].filter((k) => k !== owner);
   for (const here of chats) {
@@ -344,12 +374,12 @@ function checkAgentJob(w: JobEditWiring, profile: string, name: string, j: Job, 
 /** The line both chats get: who changed which job of which profile, and what it does now (or did).
  *  What the agent wrote is quoted on one line, its own quote marks replaced, so it cannot pass for
  *  more of Angelia's line or for a line of its own; past QUOTE_MAX only its start, and `angelia jobs`
- *  has the rest. */
+ *  show has the rest. */
 function line(profile: string, req: JobEditRequest, by: JobCaller, now: Job | undefined, old: Job | undefined, chat: string, oldChat: string | undefined): string {
   const who = by.kind === 'chat' ? `profile ${profile}'s agent` : 'the owner';
   const desc = (j: Job, to: string) => {
     const [kind, text] = j.turn ? ['turn', j.turn] : j.send ? ['send', j.send] : ['run', j.run!];
-    return `${oneLine(jobWhen(j))}, ${kind} in ${to}: ${quote(text)}${j.by === 'agent' ? ' (the agent\'s words)' : ''}`;
+    return `${oneLine(jobWhen(j))}, ${kind} in ${to}: ${quote(text, profile, req.name)}${j.by === 'agent' ? ' (the agent\'s words)' : ''}`;
   };
   const was = old ? desc(old, oldChat ?? chat) : '';
   if (req.action === 'rm') return `Job ${req.name} of ${profile} removed by ${who}. It was: ${was}.`;
@@ -361,9 +391,9 @@ function line(profile: string, req: JobEditRequest, by: JobCaller, now: Job | un
 /** How much of a job's text or command its announcement quotes. */
 export const QUOTE_MAX = 150;
 const oneLine = (t: string): string => t.replace(/[\s\p{Cf}]+/gu, ' ').trim();
-function quote(text: string): string {
+function quote(text: string, profile: string, name: string): string {
   const t = oneLine(text).replace(/["«»“”]/g, "'");
-  return t.length > QUOTE_MAX ? `«${t.slice(0, QUOTE_MAX)}…» (the start; angelia jobs shows all)` : `«${t}»`;
+  return t.length > QUOTE_MAX ? `«${t.slice(0, QUOTE_MAX)}…» (the start; angelia jobs show ${profile} ${name} shows all)` : `«${t}»`;
 }
 
 const run = promisify(execFile);
@@ -373,15 +403,18 @@ const run = promisify(execFile);
  *  workspace's own commits are. Off the daemon's event loop; git that does not answer is given up on. */
 export async function commitJobFile(file: string, message: string, stateDir: string, git = async (args: string[], cwd: string) => (await run('git', args, { cwd, encoding: 'utf8', timeout: 20_000 })).stdout): Promise<string> {
   const dir = dirname(file);
+  // The repository's own hooks, fsmonitor and filters are not run as the owner.
+  const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+  const g = (args: string[], cwd: string) => git([...safe, ...args], cwd);
   try {
     let top: string;
-    try { top = (await git(['rev-parse', '--show-toplevel'], dir)).trim(); } catch { return `not committed: ${dir} is not in a git repository`; }
-    await git(['add', '--', file], dir);
-    if (!(await git(['status', '--porcelain', '--', file], dir)).trim()) return 'nothing to commit';
-    await git([...commitFlags(dir), 'commit', '-q', '-m', message, '--', file], dir);
-    const sha = (await git(['rev-parse', '--short', 'HEAD'], dir)).trim();
-    if (real(top) !== real(join(stateDir, 'workspace')) || !(await git(['remote'], top)).trim()) return `committed ${sha}`;
-    try { await git(['push', '-q', 'origin', 'HEAD'], top); return `committed ${sha} and pushed`; }
+    try { top = (await g(['rev-parse', '--show-toplevel'], dir)).trim(); } catch { return `not committed: ${dir} is not in a git repository`; }
+    await g(['add', '--', file], dir);
+    if (!(await g(['status', '--porcelain', '--', file], dir)).trim()) return 'nothing to commit';
+    await g([...commitFlags(dir), 'commit', '-q', '--no-verify', '-m', message, '--', file], dir);
+    const sha = (await g(['rev-parse', '--short', 'HEAD'], dir)).trim();
+    if (real(top) !== real(join(stateDir, 'workspace')) || !(await g(['remote'], top)).trim()) return `committed ${sha}`;
+    try { await g(['push', '-q', 'origin', 'HEAD'], top); return `committed ${sha} and pushed`; }
     catch (e) { return `committed ${sha}, not pushed: ${firstLine(e)}`; }
   } catch (e) {
     return `not committed: ${firstLine(e)}`;

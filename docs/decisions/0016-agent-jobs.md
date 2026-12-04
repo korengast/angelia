@@ -34,9 +34,9 @@ plant a command that runs every minute, unasked, for weeks.
   noise in a chat other people read), `run_runs_per_day` 288 (every 5 minutes; a script posts only
   what it prints). An interval counts as a day over it, rounded up; a cron schedule counts the
   minutes it fires on its busiest date of a 28-year calendar, a day-of-month and a weekday together
-  counting as either; a one-time `at:` turn counts once on its own date (the busiest date of
-  them is checked beside the recurring turns: ten one-time turns on one day are ten model runs), a
-  one-time `send:` or `run:` none, and a one-time job that is done or passed counts neither toward
+  counting as either; a one-time `at:` job of any kind counts once on its own date (the busiest
+  date of them is checked beside the recurring jobs of its kind: ten one-time turns on one day are
+  ten model runs, and a flood of one-time sends meets the send cap), and a one-time job that is done or passed counts neither toward
   a cap nor toward `agent_jobs_max`; an `at:` already past is refused on add and on an edit that
   keeps it. A `turn:` or `send:` text: 4000 characters, no control characters, a `turn:`
   never starting with `/`, a `MEDIA:` line in `send:` held to the profile's deny rules as the
@@ -45,7 +45,8 @@ plant a command that runs every minute, unasked, for weeks.
   word plain (no quotes, `$`, globs, redirection, `;`, `&`, `|`, `~`, `..`, absolute paths); the
   script a file inside the profile's own `scripts/` after every link, the folder itself no link out
   of the profile; at most 3600 seconds; `shell: true` as for any `run:`. `agent_edit` (default: off,
-  for every profile; the owner turns it on per profile) opens the path. `agent_jobs_max` 10: the jobs the agent wrote,
+  for every profile; the owner turns it on per profile) opens the path, and is checked again at every
+  run: turned off (or the profile given `shared_write`), the jobs the agent wrote stop running. `agent_jobs_max` 10: the jobs the agent wrote,
   enabled or not. 12 changes an hour per profile, counted for an agent's token only, answered 429
   with the wait; an edit that would change neither the definition nor the timer is refused before
   anything else happens. A job name starts with a letter or `_` and is not `true`, `false` or `null`
@@ -72,10 +73,11 @@ plant a command that runs every minute, unasked, for weeks.
   chat (and the chat it left) when that is another chat of the profile, as Angelia's own line, which
   each agent reads at its next turn (ADR 0015). What the agent wrote is quoted on one line in «…»,
   white space folded and its quote marks replaced, marked "(the agent's words)", and only its first
-  150 characters (`angelia jobs` shows all): agent text must not pass for more of Angelia's line or
-  start a line of its own. The owner's line goes first; when it cannot be posted within 20 seconds
-  (a platform that is down is otherwise tried again for minutes), the file and the timer are put
-  back and the request fails (502). A line that goes out after that is followed by one saying the
+  150 characters (`angelia jobs show <profile> <job>` shows all, and the line names it): agent text must not pass for more of Angelia's line or
+  start a line of its own. The file is written, the owner's line goes next, and only then is the
+  timer installed, so a job due at once never runs before the owner is told. When the line cannot be
+  posted within 20 seconds (a platform that is down is otherwise tried again for minutes), the file
+  is put back (unless the owner changed it meanwhile) and the request fails (502). A line that goes out after that is followed by one saying the
   change was not made. No owner's chat in the table: an agent's change is refused.
   A line to the profile's chat that fails, and a commit that fails, are returned as warnings: the
   change stands, and the CLI exits 1.

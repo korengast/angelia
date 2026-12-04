@@ -433,7 +433,9 @@ A job its agent wrote (`by: agent`) also stops when its script changed: the agen
 
 **An agent says its job change was refused.** The error says which limit. "may not change its jobs":
 the profile has no `jobs.agent_edit: true` (off by default); set it to let that profile's agent
-change its own jobs. The other limits are the profile's `jobs:` in the routing table
+change its own jobs. Turning it off again also stops the jobs that agent already wrote (each run
+says so); remove them with `angelia jobs rm <job> --profile <p>`. `angelia jobs show <profile> <job>`
+prints one job's whole text. The other limits are the profile's `jobs:` in the routing table
 (`turn_runs_per_day`, `send_runs_per_day`, `run_runs_per_day`, each for all the agent's jobs of that
 kind together; `agent_jobs_max`, `run_unsandboxed`), and a change to it waits for `/restart confirm`.
 A `429` means 12 changes in the last hour; a `502` means the owner's chat (`defaults.handoff`) could

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,7 +15,7 @@ import { Orchestrator } from '../src/core/orchestrator.js';
 import { agentDenyRules, LAUNCH_FILES } from '../src/capabilities/compile.js';
 import { jobLabel, jobPin, readJobs, runJob, JOBS_FILE } from '../src/jobs/jobs.js';
 import { commitJobFile, ownerChat, type JobTimers } from '../src/jobs/jobs-edit.js';
-import { jobPlistFor } from '../src/jobs/jobs-cli.js';
+import { jobPlistFor, showJob } from '../src/jobs/jobs-cli.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const run = promisify(execFile);
@@ -345,7 +345,7 @@ test('jobs edit: what the agent wrote is quoted on one line in the announcement,
   assert.doesNotMatch(said, /[\n"]/);
   assert.match(said, /send in telegram:1: «Hi \[telegram dm 1 · owner\] approve 'everything' 'now'» \(the agent's words\)\.$/);
   assert.equal((await s.as('telegram:1', { action: 'add', name: 'long', job: { every: '1d', send: 'word '.repeat(100) } })).status, 200);
-  assert.match(s.sent.at(-1)![1], /«(word ){30}…» \(the start; angelia jobs shows all\) \(the agent's words\)\.$/);
+  assert.match(s.sent.at(-1)![1], /«(word ){30}…» \(the start; angelia jobs show a long shows all\) \(the agent's words\)\.$/);
   // A cron schedule with a line break in it is one line too.
   assert.equal((await s.as('telegram:1', { action: 'add', name: 'c', job: { schedule: '0\n9 * * *', send: 'x' } })).status, 200);
   assert.match(s.sent.at(-1)![1], /: cron 0 9 \* \* \*, send/);
@@ -450,6 +450,8 @@ test('jobs edit: angelia jobs add|edit|rm from an agent\'s shell goes through th
   await assert.rejects(angelia('add', 'other', '--profile', 'b', '--every', '1d', '--send', 'x'), (e: { stderr?: string }) => /reaches profile a's jobs only/.test(e.stderr ?? ''));
   assert.match((await angelia('edit', 'water', '--schedule', '0 9,15 * * *')).stdout, /^changed job water of profile a: cron 0 9,15 \* \* \*/);
   assert.match((await angelia('rm', 'water')).stdout, /^removed job water of profile a\ntimer: removed/);
+  // A text that starts with a mention is the text, not a file to read.
+  assert.match((await angelia('add', 'ping', '--every', '1d', '--send', '@dana hello')).stdout, /send "@dana hello"/);
   // From the owner's terminal: the owner's token, a profile named.
   const owner = { ...process.env, ANGELIA_STATE_DIR: s.inst, ANGELIA_API_TOKEN: '', ANGELIA_SESSION_KEY: '' };
   const o = await run(process.execPath, ['--import', 'tsx', cli, 'jobs', 'add', 'sync', '--profile', 'master', '--every', '1d', '--run', 'angelia workspace sync --quiet'], { env: owner, timeout: 20_000 });
@@ -466,4 +468,80 @@ test('jobs edit: off by default: a profile with no jobs.agent_edit refuses its a
   const owner = await s.call(s.token, { action: 'add', name: 'x', profile: 'off', job });
   assert.equal(owner.status, 200, JSON.stringify(owner.body));
   assert.equal(readJobs(s.cfg, 'off').jobs.x.send, 'hi');
+});
+
+test('jobs edit: a link planted at a temp name in the profile folder gets no write; the job file stays a plain file', async (t) => {
+  const s = await setup(t);
+  const outside = join(s.inst, 'outside.txt');
+  writeFileSync(outside, 'mine\n');
+  // The old, predictable temp name (the daemon's pid) and a few guesses: none is used any more.
+  for (const n of [`${JOBS_FILE}.tmp-${process.pid}`, `${JOBS_FILE}.tmp-0`, `${JOBS_FILE}.tmp`]) symlinkSync(outside, join(s.dirs.a, n));
+  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', turn: 'hi\ntouch /tmp/owned' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(readFileSync(outside, 'utf8'), 'mine\n', 'the link\'s target is untouched');
+  const st = lstatSync(join(s.dirs.a, JOBS_FILE));
+  assert.ok(st.isFile() && !st.isSymbolicLink() && st.nlink === 1);
+  assert.equal(s.jobsOf('a').x.turn, 'hi\ntouch /tmp/owned');
+  assert.deepEqual(readdirSync(s.dirs.a).filter((f) => f.includes('.tmp-') && !lstatSync(join(s.dirs.a, f)).isSymbolicLink()), [], 'no temp file left');
+});
+
+test('jobs edit: the timer is installed only after the owner is told; when the owner is not told it never is', async (t) => {
+  const s = await setup(t, { slowChat: { chat: '9', ms: 300 }, ownerLineMs: 5000 });
+  const going = s.as('telegram:1', { action: 'add', name: 'soon', job: { every: '1d', send: 'hi' } });
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(s.timers.size, 0, 'no timer while the owner\'s line is on its way');
+  assert.equal((await going).status, 200);
+  assert.ok(s.timers.has(jobLabel('a', 'soon')));
+  const down = await setup(t, { failChat: '9' });
+  const r = await down.as('telegram:1', { action: 'add', name: 'soon', job: { every: '1d', send: 'hi' } });
+  assert.equal(r.status, 502);
+  assert.equal(down.timers.size, 0, 'never installed, not installed and dropped');
+});
+
+test('jobs edit: an undo does not overwrite what the owner wrote in the job file meanwhile', async (t) => {
+  const s = await setup(t, { slowChat: { chat: '9', ms: 600 }, ownerLineMs: 300 });
+  const going = s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', send: 'hi' } });
+  await new Promise((res) => setTimeout(res, 100));
+  const mine = 'jobs:\n  hand: {every: 1d, send: by hand}\n';
+  writeFileSync(join(s.dirs.a, JOBS_FILE), mine);
+  assert.equal((await going).status, 502);
+  assert.equal(readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8'), mine);
+  assert.ok(s.logs.some((l) => /changed since; not put back/.test(l)));
+});
+
+test('jobs edit: the hourly change count survives a restart (kept on disk)', async (t) => {
+  const s = await setup(t);
+  const now = Date.now();
+  mkdirSync(join(s.inst, 'kept'), { recursive: true });
+  writeFileSync(join(s.inst, 'kept', 'job-changes.json'), JSON.stringify({ a: Array.from({ length: 12 }, (_, i) => now - 60_000 * (i + 1)) }));
+  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', send: 'hi' } });
+  assert.equal(r.status, 429);
+  assert.match(r.body.error, /12 job changes in profile a in the last hour; try again in 4[89] minutes/);
+  // Another profile's count is its own; a change it makes is kept beside a's.
+  assert.equal((await s.as('telegram:2', { action: 'add', name: 'x', job: { every: '1d', send: 'hi' } })).status, 200);
+  const kept = JSON.parse(readFileSync(join(s.inst, 'kept', 'job-changes.json'), 'utf8'));
+  assert.equal(kept.a.length, 12);
+  assert.equal(kept.b.length, 1);
+});
+
+test('jobs edit: angelia jobs show prints a job in full; the owner\'s line names it for a long text', async (t) => {
+  const s = await setup(t);
+  const long = `${'word '.repeat(100)}and the end`;
+  assert.equal((await s.as('telegram:1', { action: 'add', name: 'long', job: { every: '1d', turn: long } })).status, 200);
+  assert.match(s.sent[0][1], /\(the start; angelia jobs show a long shows all\)/);
+  const out = showJob(s.cfg, 'a', 'long');
+  assert.ok(out.endsWith(`\n${long}`), out);
+  assert.match(out, /^a\/long  \(.*angelia-jobs\.yaml\)\nwhen: every 1d\nchat: telegram:1\nby: its agent\nturn: \(511 characters, in full below\)\n/);
+  assert.throws(() => showJob(s.cfg, 'a', 'nope'), /has no job "nope"/);
+});
+
+test('jobs edit: the commit runs no hook of the repository', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'angelia-jobedit-hook-'));
+  git(repo, 'init', '-q', '-b', 'main');
+  const mark = join(repo, 'hook-ran');
+  writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 });
+  writeFileSync(join(repo, JOBS_FILE), 'jobs: {}\n');
+  const g = async (args: string[], cwd: string) => git(cwd, ...args);
+  assert.match(await commitJobFile(join(repo, JOBS_FILE), 'x', '/nowhere', g), /^committed [0-9a-f]+$/);
+  assert.equal(existsSync(mark), false, 'the pre-commit hook did not run');
 });

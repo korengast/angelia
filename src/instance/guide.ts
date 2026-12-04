@@ -410,8 +410,8 @@ What such a job may be (the owner changes the numbers under the profile's jobs: 
 - a job name starts with a letter or _ and is not true, false or null; every: is above 0;
 - a turn: or send: text of at most 4000 characters, no control characters; a turn: never starts
   with / (a CLI command); a file a MEDIA: line in send: names must be one this profile may send;
-  --turn @file and --send @file read the file with your own rights, and its text then appears in
-  the owner's chat and this one (the start of it, on one line);
+  --turn @file and --send @file (one word naming an existing file) read it with your own rights, and its text then appears in
+  the owner's chat and this one (the start of it, on one line; angelia jobs show <profile> <job> has all of it);
 - a run: is <python3 [-I -u -B]|node|bash|sh> scripts/<file> [plain arguments], or cd scripts && <same,
   the file named from there>: a script in the profile's own scripts/ folder (no link out of it), no
   quotes, $, globs, redirection, ;, &, |, ~, .. or absolute paths, at most 3600 seconds; the profile

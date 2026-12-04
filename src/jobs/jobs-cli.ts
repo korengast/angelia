@@ -8,8 +8,7 @@ import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
 import { pathWithBins } from '../brain/locate.js';
 import { entry, servicePath, stableNode } from '../daemon/service.js';
-import { apiCall, jobCall, ownerToken, post } from '../daemon/api/client.js';
-import { readFileSync } from 'node:fs';
+import { apiCall, jobCall, ownerToken, post, textArg } from '../daemon/api/client.js';
 import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
 import {
@@ -33,11 +32,12 @@ const EDIT_USAGE = `       angelia jobs add <job> (--every <30m|2h|1d> | --sched
        angelia jobs edit <job> [any of the flags above] [--enable | --disable]
        angelia jobs rm <job> [--profile <p>]
          a chat's agent changes its own profile's jobs; the owner's terminal names --profile.
-         --turn and --send take - (read stdin) or @file.`;
+         --turn and --send take - (read stdin) or @file (one word naming an existing file).`;
 
 const USAGE = `usage: angelia jobs [profile...]            list jobs and whether their timers match
        angelia jobs install [profile...]    write and load the timers (all profiles when none named)
        angelia jobs remove <profile> [job]  unload and delete timers
+       angelia jobs show <profile> <job>    one job in full, as the file has it
        angelia jobs run <profile> <job>     run one job now
 ${EDIT_USAGE}`;
 
@@ -59,8 +59,9 @@ async function jobEdit(action: 'add' | 'edit' | 'rm', argv: string[]): Promise<v
     else if (a in EDIT_FLAGS) {
       const field = EDIT_FLAGS[a];
       let v = value();
-      if ((field === 'turn' || field === 'send') && v === '-') v = readFileSync(0, 'utf8');
-      else if ((field === 'turn' || field === 'send') && v.startsWith('@')) v = readFileSync(v.slice(1), 'utf8');
+      // As angelia send reads its text: - is stdin, @file a file only when it is one word naming a
+      // file that exists; a text that starts with a mention (@name …) is the text.
+      if (field === 'turn' || field === 'send') v = textArg([v]);
       (job as Record<string, string>)[field] = v.trim();
     } else if (a.startsWith('--')) throw new Error(`unknown flag ${a}\n${EDIT_USAGE}`);
     else words.push(a);
@@ -297,6 +298,13 @@ export async function jobsCommand(argv: string[]): Promise<void> {
       });
       return;
     }
+    case 'show': {
+      const [profile, job] = rest;
+      if (!profile || !job) throw new Error(USAGE);
+      names([profile]);
+      console.log(showJob(cfg, profile, job));
+      return;
+    }
     case 'install': {
       needMac();
       for (const line of installTimers(cfg, table, names(rest))) console.log(line);
@@ -342,4 +350,24 @@ export function jobsState(cfg: Config, table: string, profiles: string[], at: Pl
     for (const label of p.have.keys()) if (![...p.want.keys()].includes(label) && !Object.keys(p.jobs).some((n) => jobLabel(profile, n) === label)) { lines.push(`  ${label}: a timer with no job in the file (angelia jobs install removes it)`); drift++; }
   }
   return { lines, drift };
+}
+
+/** `angelia jobs show <profile> <job>`: one job in full (the whole turn:, send: or run:, which the
+ *  list and the owner's line only start), so the owner can read every word an agent wrote. */
+export function showJob(cfg: Config, profile: string, name: string): string {
+  const { jobs, file } = readJobs(cfg, profile);
+  const j = jobs[name];
+  if (!j) throw new Error(`profile ${profile} has no job "${name}"`);
+  const [kind, text] = j.turn !== undefined ? ['turn', j.turn] : j.send !== undefined ? ['send', j.send] : ['run', j.run!];
+  let chat: string;
+  try { chat = jobChat(cfg, profile, name, j); } catch (e) { chat = (e as Error).message; }
+  return [
+    `${profile}/${name}  (${file})`,
+    `when: ${jobWhen(j)}${j.enabled ? '' : ' (disabled)'}`,
+    `chat: ${chat}`,
+    ...(j.by === 'agent' ? ['by: its agent'] : []),
+    ...(kind === 'run' ? [`timeout: ${j.timeout_seconds} s`] : []),
+    `${kind}: (${text.length} characters, in full below)`,
+    text,
+  ].join('\n');
 }
