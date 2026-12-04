@@ -1,0 +1,320 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { z } from 'zod';
+import type { BrainSession } from '../brain/brain.js';
+import type { ChatEvent, ChatListener } from '../core/events.js';
+import type { Sender, SendOptions } from '../core/orchestrator.js';
+import type { BrainEvent, Inbound } from '../core/types.js';
+import type { Config, Profile, Route } from '../instance/config/schema.js';
+
+/** Current plugin contract version (`angelia-gateway/plugin`, experimental). */
+export const PLUGIN_API_VERSION = 1 as const;
+
+export type PluginMode = 'daemon' | 'cli' | 'check';
+
+export interface PluginPackageMeta {
+  apiVersion: number;
+  name?: string;
+}
+
+export interface PluginManifest {
+  name?: string;
+  version?: string;
+  main?: string;
+  exports?: unknown;
+  angelia?: PluginPackageMeta;
+}
+
+export interface AngeliaPlugin {
+  apiVersion: typeof PLUGIN_API_VERSION;
+  name?: string;
+  register(api: PluginApi): void | Promise<void>;
+}
+
+/** Identity helper giving TS/ESM plugins full type checking on the plugin entrypoint. */
+export function definePlugin(plugin: AngeliaPlugin): AngeliaPlugin {
+  return plugin;
+}
+
+/** Route returned by a plugin-registered virtual platform resolver. */
+export type ResolvedRoute = Omit<Route, 'platform'> & { platform: string };
+
+export interface BrainCustomizeContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  session: BrainSession;
+  mode?: string;
+}
+
+export interface BrainCustomization {
+  profile?: Partial<Profile>;
+  deny?: string[];
+  extraArgs?: string[];
+  env?: Record<string, string>;
+  system?: string;
+  extraSettings?: Record<string, unknown>;
+}
+
+export interface NotifyContext {
+  fromKey?: string;
+  source?: string | null;
+  byChat?: boolean;
+  mentions?: boolean;
+}
+
+/** Generic virtual platform / route resolver seam (no core platform assumptions). */
+export interface VirtualPlatform {
+  id: string;
+  sender?: Sender;
+  /** Resolve a session key (`<platform>:<id>`) to a route, or undefined if not handled here. */
+  resolveRoute(key: string, cfg: Config): ResolvedRoute | undefined;
+  /** Optional launch guard check run before starting a session on this virtual platform. */
+  launchGuard?(key: string, profileName: string, cfg: Config): string | undefined;
+  /** Customize profile/env/args before launching a brain on this virtual platform. */
+  customizeBrain?(ctx: BrainCustomizeContext): BrainCustomization | void | Promise<BrainCustomization | void>;
+  /** Intercept outbound `notify()` for this platform; return true when delivery was handled. */
+  onNotify?(key: string, text: string, opts: NotifyContext): boolean | Promise<boolean>;
+}
+
+export interface TokenPrincipal {
+  kind: string;
+  id: string;
+  data?: unknown;
+}
+
+export interface TokenVerifier {
+  verify(token: string, req?: IncomingMessage): TokenPrincipal | null | Promise<TokenPrincipal | null>;
+  filterEvent?(principal: TokenPrincipal, event: ChatEvent | Record<string, unknown>): boolean | Promise<boolean>;
+}
+
+export type ApiCaller =
+  | { kind: 'owner' }
+  | { kind: 'none' }
+  | { kind: 'chat'; key: string }
+  | { kind: 'peer'; from: string }
+  | TokenPrincipal;
+
+export interface ApiRequestContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  url: URL;
+  query: URLSearchParams;
+  body: Record<string, unknown>;
+  token: string;
+  who: ApiCaller;
+  /** Send a JSON response and finish `res`. */
+  json(data: unknown, status?: number, headers?: Record<string, string>): void;
+}
+
+export interface PluginApiRoute {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  path: string;
+  summary: string;
+  description?: string;
+  /** `'none' | 'owner' | 'any' | 'chat'`, or the ID of a plugin-registered token verifier (also accepts owner token). */
+  token: 'none' | 'owner' | 'any' | 'chat' | (string & {});
+  stability?: 'stable' | 'internal';
+  query?: z.ZodType;
+  body?: z.ZodType;
+  response?: z.ZodType;
+  stream?: boolean;
+  errors?: number[];
+  example?: Record<string, unknown>;
+  answer?: unknown;
+  handler(ctx: ApiRequestContext): unknown;
+}
+
+export interface CliContext {
+  stateDir: string;
+  workspaceDir: string;
+  configPath: string;
+  cfg: Config;
+  log(line: string): void;
+  stdout(text: string): void;
+  stderr(text: string): void;
+}
+
+export interface PluginCliCommand {
+  name: string;
+  line: string;
+  usage?: string;
+  flags?: Record<string, boolean>;
+  text?: boolean;
+  run(argv: string[], ctx: CliContext): number | void | Promise<number | void>;
+}
+
+export interface PluginProfileSubcommand {
+  name: string;
+  line?: string;
+  usage?: string;
+  flags?: Record<string, boolean>;
+  text?: boolean;
+  /** Optional matcher for subcommands that share a verb with core (for example custom `add` forms). */
+  match?(argv: string[]): boolean;
+  run(argv: string[], ctx: CliContext): number | void | Promise<number | void>;
+}
+
+export interface BeforeTurnContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  inbound: Inbound;
+  text: string;
+  bare: boolean;
+  sessionId: string;
+  sessionStarted: boolean;
+  config: Record<string, unknown>;
+}
+
+export interface BeforeTurnResult {
+  model?: string;
+  effort?: Profile['effort'];
+  preface?: string;
+  prompt?: string;
+  system?: string;
+  /** Cancel the turn before invoking the brain; if non-empty, posted back to the sender/chat. */
+  cancel?: string;
+}
+
+export interface AfterTurnContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  inbound: Inbound;
+  ok: boolean;
+  reason?: string;
+  answer?: string;
+  config: Record<string, unknown>;
+}
+
+export interface TurnHook {
+  beforeTurn?(ctx: BeforeTurnContext): BeforeTurnResult | void | Promise<BeforeTurnResult | void>;
+  afterTurn?(ctx: AfterTurnContext): void | Promise<void>;
+}
+
+export interface BrainLaunchContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  session: BrainSession;
+  config: Record<string, unknown>;
+}
+
+export interface BrainLaunchPatch {
+  extraArgs?: string[];
+  deny?: string[];
+  env?: Record<string, string>;
+  system?: string;
+  extraSettings?: Record<string, unknown>;
+}
+
+export interface StreamRowContext {
+  key: string;
+  profileName: string;
+  backend: string;
+  row: Record<string, unknown>;
+  config: Record<string, unknown>;
+}
+
+export interface StreamRowResult {
+  /** Drop pending text accumulated earlier in this turn (e.g. after a Stop-hook retry). */
+  retract?: boolean;
+}
+
+export interface BrainEventContext {
+  key: string;
+  profileName: string;
+  event: BrainEvent;
+  surface?: string;
+  config: Record<string, unknown>;
+}
+
+export interface BrainHook {
+  beforeLaunch?(ctx: BrainLaunchContext): BrainLaunchPatch | void | Promise<BrainLaunchPatch | void>;
+  onStreamRow?(ctx: StreamRowContext): StreamRowResult | void;
+  onBrainEvent?(ctx: BrainEventContext): void | Promise<void>;
+}
+
+/** Claude Code Stop-hook check script executed by `scripts/tui-stop-hook.mjs`.
+ *  The module exports `check({ text, transcript, rawTranscript, payload, config })` returning
+ *  `{ block: true, reason: string } | { block?: false }` (and runs inside the Stop hook's process). */
+export interface StopCheckSpec {
+  /** Absolute path to the ESM check script inside the plugin's own directory. */
+  script: string;
+  /** Which profiles run this check; defaults to profiles enabling this plugin in `routing.yaml`. */
+  forProfile?(profileName: string, cfg: Config): boolean;
+  /** Per-profile config passed to `check()`; defaults to `profilePluginConfig(cfg, profileName, id)`. */
+  configForProfile?(profileName: string, cfg: Config): Record<string, unknown>;
+  /** Substring inside a `Stop hook feedback:` user row indicating earlier assistant text must be retracted. */
+  retractMarker?: string;
+  /** Custom row predicate overriding `retractMarker` matching when needed. */
+  isRetractRow?(row: Record<string, unknown>): boolean;
+}
+
+export interface ResolvedStopCheck {
+  pluginId: string;
+  script: string;
+  config: Record<string, unknown>;
+}
+
+/** Runtime handles passed to `onStart(runtime)` once the daemon's orchestrator and API are ready. */
+export interface DaemonRuntime {
+  cfg: Config;
+  stateDir: string;
+  workspaceDir: string;
+  configPath: string;
+  apiSocket: string;
+  apiToken: string;
+  log(line: string): void;
+  notifyOwner(text: string): Promise<boolean>;
+  emitEvent(key: string, event: Record<string, unknown>): void;
+  routed(key: string): boolean;
+  profileFor(key: string): Profile | undefined;
+  send(key: string, text: string, opts?: SendOptions & { source?: string | null; fromKey?: string }): Promise<void>;
+  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string }): Promise<void>;
+  command(key: string, name: string): Promise<string>;
+}
+
+export interface PluginApi {
+  readonly id: string;
+  readonly apiVersion: typeof PLUGIN_API_VERSION;
+  readonly mode: PluginMode;
+  readonly pluginDir: string;
+  readonly stateDir: string;
+  readonly workspaceDir: string;
+  readonly configPath: string;
+  readonly cfg: Config;
+  readonly config: Record<string, unknown>;
+  readonly apiSocket?: string;
+  /** Daemon owner API token (present only when `mode === 'daemon'`; never pass to agents). */
+  readonly apiToken?: string;
+  profileConfig(profileName: string): Record<string, unknown> | undefined;
+  log(line: string): void;
+  notifyOwner(text: string): Promise<boolean>;
+  emitEvent(key: string, event: Record<string, unknown>): void;
+  onStart(fn: (runtime: DaemonRuntime) => void | Promise<void>): void;
+  onStop(fn: () => void | Promise<void>): void;
+  registerPlatform(platform: VirtualPlatform): void;
+  registerApiRoute(route: PluginApiRoute): void;
+  registerHealthFeature(name: string): void;
+  registerTokenVerifier(kind: string, verifier: TokenVerifier): void;
+  onEvent(fn: ChatListener): void;
+  registerCliCommand(command: PluginCliCommand): void;
+  registerProfileSubcommand(command: PluginProfileSubcommand): void;
+  registerStatusProvider(fn: () => unknown): void;
+  registerConfigChecker(fn: (cfg: Config, stateDir: string) => string[] | Promise<string[]>): void;
+  registerTurnHook(hook: TurnHook): void;
+  registerBrainHook(hook: BrainHook): void;
+  registerStopCheck(check: StopCheckSpec): void;
+}
+
+export interface PluginStatus {
+  id: string;
+  version?: string;
+  apiVersion?: number;
+  state: 'loaded' | 'disabled' | 'failed';
+  error?: string;
+  failedAt?: string;
+  features?: string[];
+  platforms?: string[];
+}

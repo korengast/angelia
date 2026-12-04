@@ -29,6 +29,13 @@
   "bin": {
     "angelia": "dist/cli/cli.js"
   },
+  "exports": {
+    "./plugin": {
+      "types": "./dist/plugin/index.d.ts",
+      "import": "./dist/plugin/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "_files": "Everything an installed copy needs, and nothing else. Without this list npm ships the whole tree - src, tests, docs, plan.md - and `dist/` is only included because no list and no .npmignore exist, so the first .npmignore anyone adds silently removes the very files `bin` points at. Source maps are left out on purpose: they point into `src/`, which an installed copy does not have.",
   "files": [
     "dist/",
