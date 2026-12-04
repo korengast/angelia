@@ -597,7 +597,9 @@ export class Orchestrator {
     if (why && await this.denyWithReason(i, key, route, why)) return;
     // No await for any other message: its place in the chat's queue is taken at once, as before.
     const word = perm || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
-    if (word !== null && await this.bareAnswer(i, key, route, word)) return;
+    // bareAnswer gives a promise only when the word is taken; "not an answer" is known with no await.
+    const taking = word !== null ? this.bareAnswer(i, key, route, word) : false;
+    if (taking) { await taking; return; }
     const cmd = parseCommand(i.text);
     if (cmd && OWNER_COMMANDS.has(cmd.name) && !isOwner(i, route)) {
       this.log(`${cmd.name} refused key=${key} sender=${i.sender} reason=not-owner`);
@@ -965,8 +967,11 @@ export class Orchestrator {
    *   open; and only when the one open was in the chat BARE_ANSWER_MIN_MS before the word was sent, by
    *   the platform's time for the message (none: not taken). What it was taken for is said back.
    */
-  private async bareAnswer(i: Inbound, key: string, route: Route, allow: boolean): Promise<boolean> {
+  private bareAnswer(i: Inbound, key: string, route: Route, allow: boolean): false | Promise<true> {
     if (!isOwner(i, route)) return false;
+    // Every "not an answer" is decided with no await, so the message takes its place in the chat's
+    // queue at once (handle); only an answer, or a line about it, is waited on.
+    const done = (p: Promise<unknown>): Promise<true> => p.then(() => true as const);
     const waiting = () => { const b = this.brains.get(key); return [...(this.asks.get(key)?.values() ?? [])].filter((a) => b?.hasPendingPermission(a.id)); };
     const take = async (ask: WaitingPermission) => {
       if (this.brains.get(key)?.answerPermission(ask.id, allow)) { this.answered(key, ask.id, allow, 'chat', undefined, i.sender); return true; }
@@ -977,9 +982,9 @@ export class Orchestrator {
       const id = i.reply?.ours && i.reply.id !== undefined ? this.lines.get(key)?.get(i.reply.id) : undefined;
       if (id === undefined) return false;
       const ask = waiting().find((a) => a.id === id);
-      if (ask) await take(ask);
-      else { this.log(`permission reply ignored key=${key} reason=replied-to-request-not-open id=${shortId(id)}`); await this.reply(i, LATE_ANSWER_LINE); }
-      return true;
+      if (ask) return done(take(ask));
+      this.log(`permission reply ignored key=${key} reason=replied-to-request-not-open id=${shortId(id)}`);
+      return done(this.reply(i, LATE_ANSWER_LINE));
     }
     const open = () => waiting().filter((a) => this.posted.has(a));
     const recent = () => this.justClosed(key);
@@ -992,24 +997,21 @@ export class Orchestrator {
     if (i.isGroup && !i.mentioned && !this.questioner.ownersOnlyNow(i.platform, i.chat, route)) return false;
     if (kept.length && !recent()) {
       const all = [...open(), ...kept];
-      if (all.length > 1) { await this.reply(i, whichOneLine(all)); return true; }
+      if (all.length > 1) return done(this.reply(i, whichOneLine(all)));
       this.log(`permission reply ignored key=${key} reason=kept-request-not-offered-again id=${shortId(kept[0].id)}`);
-      await this.reply(i, KEPT_NOT_AGAIN_LINE);
-      return true;
+      return done(this.reply(i, KEPT_NOT_AGAIN_LINE));
     }
     const now = open();
     if (recent()) {
       this.log(`permission reply ignored key=${key} reason=a-request-just-ended`);
-      await this.reply(i, afterCloseLine(now.length > 0, !!this.senders[i.platform]?.askDone));
-      return true;
+      return done(this.reply(i, afterCloseLine(now.length > 0, !!this.senders[i.platform]?.askDone)));
     }
     if (!now.length) return false;
-    if (now.length > 1) { await this.reply(i, whichOneLine(now)); return true; }
+    if (now.length > 1) return done(this.reply(i, whichOneLine(now)));
     const at = this.posted.get(now[0])!;
     if (at.noBare) {
       this.log(`permission reply ignored key=${key} reason=request-beside-one-that-ended id=${shortId(now[0].id)}`);
-      await this.reply(i, followsCloseLine(!!this.senders[i.platform]?.askDone));
-      return true;
+      return done(this.reply(i, followsCloseLine(!!this.senders[i.platform]?.askDone)));
     }
     // The message's time by its platform, never later than now (a clock ahead of ours), against the
     // line's time by the same platform where the send gave it: that is in whole seconds, so the line
@@ -1017,12 +1019,10 @@ export class Orchestrator {
     // was typed: not taken.
     if (i.at === undefined || Math.min(i.at, Date.now()) - (at.platform !== undefined ? at.platform + 999 : at.local) < (this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS)) {
       this.log(`permission reply ignored key=${key} reason=${i.at === undefined ? 'message-has-no-time' : 'request-just-posted'} id=${shortId(now[0].id)}`);
-      await this.reply(i, READ_FIRST_LINE);
-      return true;
+      return done(this.reply(i, READ_FIRST_LINE));
     }
     // The word named no request: the chat is told which one it was taken for.
-    if (await take(now[0])) await this.reply(i, answeredLine(allow, now[0])).catch((e) => this.log(`permission receipt failed key=${key} ${(e as Error).message}`));
-    return true;
+    return done(take(now[0]).then((ok) => ok ? this.reply(i, answeredLine(allow, now[0])).catch((e) => this.log(`permission receipt failed key=${key} ${(e as Error).message}`)) : undefined));
   }
 
   /** A refusal with a reason (handle): true when it answered a request, or was told why it did not. */
