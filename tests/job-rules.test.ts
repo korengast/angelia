@@ -81,11 +81,21 @@ test('limits come from the table, with defaults; no profile edits its jobs unles
   assert.equal(jobLimits(p({ jobs: { turn_runs_per_day: 6 } })).turn, 6);
   assert.throws(() => p({ jobs: { turn_runs: 6 } }), /turn_runs|Unrecognized/);
   // Who may get a run: job without a new power: a sandboxed agent, or one that runs every command unasked.
-  assert.equal(runNoNewPower(p({})), false, 'Claude Code in acceptEdits asks before a command');
-  assert.equal(runNoNewPower(p({ sandbox: true })), true);
-  assert.equal(runNoNewPower(p({ permission_mode: 'bypassPermissions' })), true);
-  assert.equal(runNoNewPower(p({ backend: 'grok' })), false);
-  assert.equal(runNoNewPower(p({ jobs: { run_unsandboxed: true } })), true);
+  const one = (o: Record<string, unknown>, routes: Record<string, unknown>[] = []) =>
+    Config.parse({ profiles: { p: { cwd: '/x', ...o } }, routes: routes.map((r, i) => ({ platform: 'telegram', chat: String(i + 1), profile: 'p', ...r })) });
+  assert.equal(runNoNewPower(one({}), 'p'), false, 'Claude Code in acceptEdits asks before a command');
+  assert.equal(runNoNewPower(one({ sandbox: true }), 'p'), true);
+  assert.equal(runNoNewPower(one({ permission_mode: 'bypassPermissions' }), 'p'), true);
+  assert.equal(runNoNewPower(one({ backend: 'grok' }), 'p'), false);
+  assert.equal(runNoNewPower(one({ jobs: { run_unsandboxed: true } }), 'p'), true);
+  assert.equal(runNoNewPower(one({}), 'nobody'), false);
+  // Per-route backends (ADR 0019): a sandboxed route sandboxes every run: job of the profile, so the
+  // agent of an unsandboxed sibling chat gains nothing either; a route on another CLI that asks first
+  // takes away bypassPermissions' "already runs every command unasked".
+  assert.equal(runNoNewPower(one({}, [{}, { backend: 'agy' }]), 'p'), true, 'an agy route is sandboxed, so is the job');
+  assert.equal(runNoNewPower(one({ backend: 'grok' }, [{ backend: 'pi', model: 'm' }]), 'p'), true);
+  assert.equal(runNoNewPower(one({ permission_mode: 'bypassPermissions' }, [{}, { backend: 'grok' }]), 'p'), false, 'a grok route is not Claude Code in bypassPermissions');
+  assert.equal(runNoNewPower(one({ permission_mode: 'bypassPermissions' }, [{}, { model: 'opus' }]), 'p'), true);
 });
 
 test('what an agent may schedule: the turn cap by every and by cron, send and run caps, texts, scripts', () => {

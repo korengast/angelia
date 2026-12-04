@@ -12,7 +12,7 @@ import { agentDenyRules } from '../capabilities/compile.js';
 import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
-import { agentJobProblem, atDate, jobLimits, runScript } from './job-rules.js';
+import { agentJobProblem, atDate, jobLimits, profileJobSandboxed, runScript } from './job-rules.js';
 import { installedJobs, Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobPlistPath, jobScripts, jobWhat, jobWhen, loadJob, readJobs, unloadJob, JOBS_FILE } from './jobs.js';
 
 /**
@@ -408,7 +408,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   w.log?.(`jobs: ${req.action} profile=${profile} job=${req.name} by=${agent ? `chat ${by.key}` : 'owner'} timer=${timer} told=${told.length} commit=${commit}`);
   return {
     action: req.action, profile, job: req.name,
-    ...(now ? { when: jobWhen(now), chat, what: jobWhat(now) } : {}),
+    ...(now ? { when: jobWhen(now), chat, what: jobWhat(now, profileJobSandboxed(cfg, profile)) } : {}),
     timer, told, commit, warnings,
   };
 }

@@ -173,12 +173,18 @@ export function jobLimits(p: Profile): JobLimits {
   };
 }
 
-/** Does a run: job of this profile's agent give it no power it does not already have? Its sandbox
- *  holds the job too (jobSandboxed), or the agent already runs every command without asking
- *  (Claude Code in bypassPermissions). Anywhere else a script the agent wrote, run by a timer, would
- *  run a command nobody approved; the owner opts in with jobs.run_unsandboxed. */
-export function runNoNewPower(p: Profile): boolean {
-  return jobSandboxed(p) || (p.backend === 'claude-code' && p.permission_mode === 'bypassPermissions') || jobLimits(p).runUnsandboxed;
+/** Does a run: job of this profile's agent give it no power it does not already have? The profile's
+ *  sandbox holds the job too (profileJobSandboxed: any chat of the profile sandboxed, ADR 0019 point 7),
+ *  or every chat's agent already runs every command without asking (Claude Code in bypassPermissions,
+ *  on the profile and on each route's own backend: a route on another CLI may ask first). Anywhere else
+ *  a script the agent wrote, run by a timer, would run a command nobody approved; the owner opts in with
+ *  jobs.run_unsandboxed. */
+export function runNoNewPower(cfg: Config, profile: string): boolean {
+  const p = cfg.profiles[profile];
+  if (!p) return false;
+  if (profileJobSandboxed(cfg, profile) || jobLimits(p).runUnsandboxed) return true;
+  const unasked = (q: Profile) => q.backend === 'claude-code' && q.permission_mode === 'bypassPermissions';
+  return unasked(p) && cfg.routes.every((r) => r.profile !== profile || unasked(effectiveProfile(p, r)));
 }
 
 /** The interpreters a run: an agent writes may start, and the flags each may take (none that runs
@@ -292,7 +298,7 @@ export function agentJobProblem(cfg: Config, profile: string, j: Job, name: stri
   if (j.timeout_seconds > JOB_TIMEOUT_MAX) return `timeout_seconds is at most ${JOB_TIMEOUT_MAX} for a job the agent writes`;
   if (j.run) {
     if (!p.shell) return `profile ${profile} does not have shell: true, so it has no run: jobs`;
-    if (!runNoNewPower(p)) return `profile ${profile}'s agent is not sandboxed and asks before commands, and a timer would run its script without asking; the owner can allow it with profiles.${profile}.jobs.run_unsandboxed: true, or the agent can ask the owner to add the job`;
+    if (!runNoNewPower(cfg, profile)) return `profile ${profile}'s agent is not sandboxed and asks before commands, and a timer would run its script without asking; the owner can allow it with profiles.${profile}.jobs.run_unsandboxed: true, or the agent can ask the owner to add the job`;
     try { runScript(j.run, p.cwd); } catch (e) { return (e as Error).message; }
   }
   return undefined;

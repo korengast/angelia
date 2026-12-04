@@ -53,9 +53,10 @@ plant a command that runs every minute, unasked, for weeks.
   in any case, so YAML keeps it as text and the daemon finds it again; `every:` is above 0 (for
   every job).
 - **No new power from a `run:`.** A `run:` the agent writes is taken only when the job can do
-  nothing the agent cannot already do without a yes: the agent is sandboxed (its job runs in the
-  same sandbox, `jobSandboxed`), or it is Claude Code in `bypassPermissions`, which already runs any
-  command unasked. A Claude Code agent in `acceptEdits` writes a script without a prompt but asks
+  nothing the agent cannot already do without a yes: the profile's jobs are sandboxed (any chat of
+  the profile is, so every `run:` job runs in the sandbox, `profileJobSandboxed`, ADR 0019 point 7),
+  or every chat of the profile is Claude Code in `bypassPermissions`, which already runs any command
+  unasked (a route on another CLI, or one that asks first, takes that away). A Claude Code agent in `acceptEdits` writes a script without a prompt but asks
   before running it; a timer would run it unasked. `run_unsandboxed: true` is the owner's opt-in.
 - **The pin covers the script.** It already did for every job (`jobPin`, a hash of the definition
   and of the scripts in the profile folder it names). For a job the agent writes, the daemon checks
@@ -108,8 +109,8 @@ plant a command that runs every minute, unasked, for weeks.
   owner fixes it: the daemon does not read some other file and quote it back.
 - The pin still cannot cover what a script loads (a module next to it, a config file). On a
   profile that is not sandboxed and runs in `bypassPermissions`, the agent could already run that
-  code itself; the timer adds persistence, which `crontab` would give it too. A sandboxed profile's
-  job runs in the sandbox.
+  code itself; the timer adds persistence, which `crontab` would give it too. A profile with any
+  sandboxed chat runs the job in the sandbox (ADR 0019 point 7).
 - Between the daemon resolving a `run:` script's path (at the write, and the pin at the run) and
   the shell starting it, an agent could swap the file. The pin is checked first and the script run
   by name after, so a swap in that window runs the new file. Only an agent in `bypassPermissions`

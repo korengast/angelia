@@ -143,7 +143,7 @@ them (the one that keeps the instance); the others read them.
           \`backend\` differs from the profile's own, profile \`model\`, \`effort\`, \`tui\` and \`bin\` do
           not carry over (set them on the route if needed). \`compile\` writes the files and deny
           floor for every backend the profile and its routes use; \`angelia-jobs.yaml\` still
-          loads once per profile, and a \`run:\` job uses the sandbox of the target chat's CLI.
+          loads once per profile, and every \`run:\` job runs sandboxed when any chat of the profile is.
           Sessions belong to the CLI that started them: switching CLI starts a fresh session,
           and \`/resume\` refuses to move a session to another CLI.
           \`/backend <cli>\` changes only this route (keeping its saved \`backends:\`) when the
@@ -369,7 +369,8 @@ chat hears nothing more, and the first run that works adds "works again". A run 
 the last run of the same job still works is skipped (jobs.log says so). What send and run post, the chat's
 agent reads at its next turn, before the message, as data marked "job <name> · output,
 unverified": it must not send them again, and it can answer about them. On a profile whose agent is sandboxed
-(sandbox: true on Claude Code; Codex and pi unless sandbox: false) a run: command runs in the same
+(sandbox: true on Claude Code; Codex, pi and agy unless sandbox: false), or with any route on such a
+CLI, every run: command of the profile runs in the same
 macOS sandbox: it writes only in the agent's folders and temp, reads nothing the agent may not,
 cannot start apps or launchd jobs, and runs only while the profile is compiled.
 
