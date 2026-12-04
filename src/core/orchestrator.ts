@@ -1,45 +1,44 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, basename } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { createReadStream, readdirSync, rmSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { homedir } from 'node:os';
 import { permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { decide } from './permission-rules.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
 import { cleanName, cleanText, isGroupChat, parseSessionKey, sessionKey } from './types.js';
+import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
+export { agentCommandName, agentText, envelope, isAgentCommand, mediaLine, QUOTE_LABEL, QUOTE_MAX, quoteLookalikes } from './envelope.js';
 import { matchRoute } from './router/match.js';
 import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
-import { SessionMap } from './session/map.js';
+import { SessionMap, withOverrides } from './session/map.js';
+import { ChatHistories, type ChatHistory } from './chat-history.js';
+import { Questions } from './questions.js';
+import { BrainPool } from './brain-pool.js';
+import { Outbound } from './deliver/outbound.js';
+import { ChatCommands } from './chat-commands.js';
+export { HistoryError, type ChatHistory } from './chat-history.js';
+export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin } from './chat-commands.js';
 import { KeyedQueue } from './session/queue.js';
 import { createBrain, locateBin, profileBin, type Brain, type BackendName } from '../brain/index.js';
-import { findTranscripts, LOST_SESSION_LINE, projectFolder, projectsDir } from '../brain/transcripts.js';
+import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
-import { OwedStore } from './session/owed.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
-import { type IdlePane, openTasksInTranscript, START_EXIT, TEAMMATE_MAX_MS, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
-import { claudeHistory, claudeTranscriptFor, piHistory, type HistoryItem, type HistoryPage } from '../brain/history.js';
-import { grokPage, grokReplay } from '../brain/grok-history.js';
-import { agyReplay } from '../brain/agy-history.js';
-import { codexCursorFor, codexHistory } from '../brain/codex-history.js';
-import { claudeTerminalLine, remoteControlName } from '../brain/argv.js';
-import { AskError, claudeAskArgv, codexAskArgv, fileAnswer, piAskArgv, piSessionFile, runAsk, textAnswer, type AskReader } from '../brain/ask.js';
-import { gatePath, piPolicy, piSandboxed } from '../brain/pi.js';
-import { profileCacheDir } from '../brain/cache.js';
-import { chunk, LIMITS } from './deliver/chunk.js';
-import { assertOrigin, extractMediaTags, resolveMedia, snapshotMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
-import { finalSendError, ProgressOutbox, RateLimiter } from './deliver/rate.js';
+import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
+import { claudeTerminalLine } from '../brain/argv.js';
+import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
+import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
-import { agyCatalogFromIds, catalog as askCatalog, effortsFor, LABELS, type Catalog } from '../brain/catalog.js';
+import { LABELS, type Catalog } from '../brain/catalog.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
-import { agentDenyRules, placedPermissions } from '../capabilities/compile.js';
 import { API_SOCKET } from '../instance/instance.js';
 import { guardMcpLaunch, launchSettingsFile, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
@@ -172,19 +171,8 @@ export interface OrchestratorOptions {
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
 type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
 
-/** The backends /backend offers. */
-const SWITCHABLE: BackendName[] = ['claude-code', 'grok', 'codex', 'pi', 'agy'];
-/** What a profile gives up on agy, said when /backend agy switches to it (ADR 0017). */
-export const AGY_LACKS = 'agy lacks, next to Claude Code: tmux mode (tui: true), chrome: true, the prompt cache, and permission asks for the work of its subagents, swarms, workflows and schedules (they run unasked; each use is logged).';
-/** The limit of agy's sandbox, said with AGY_LACKS (red team round 2, docs/security.md). */
-export const AGY_TOKEN_NOTE = 'One limit to know: agy must read its own sign-in file, a copy of your Google sign-in for agy (an access token and a long-lived refresh token, for the access Antigravity asked when you signed in), and the network stays open, so a command agy runs can read that token and send it anywhere. Sign out of agy (or revoke it in your Google account) if a profile on agy may have been misused.';
-/** How long a CLI's model list is reused before it is asked again. */
-const CATALOG_MS = 10 * 60_000;
-
 const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
-/** A /backend that failed: nothing changed, and the reason is in the daemon log only. */
-export const BACKEND_FAILED_LINE = 'Nothing changed: the backend could not be switched. The daemon log says why; try again in a moment.';
 export const KEPT_NOT_AGAIN_LINE = 'Angelia restarted while a request waited, and the session has not asked it again yet, so your word was not taken. Answer when it asks again, or with its id ("yes <id>").';
 export const ALWAYS_FAILED_LINE = 'Nothing changed: the rule could not be added. The daemon log says why; you can add it under the profile\'s permissions.approve in routing.yaml by hand, then /restart confirm.';
 export const CONNECT_FAILED_LINE = 'Could not connect this chat to its agent. The daemon log says why.';
@@ -195,8 +183,6 @@ const JOIN_CLOCK_SLACK_MS = 60_000;
 export const ONBOARD_FAILED_LINE = 'Could not set up an agent for this chat. The daemon log says why.';
 /** Messages that may wait behind a chat's running turn. Past it, the chat is told once, and the rest dropped. */
 const QUEUE_MAX = 10;
-/** The waits between attempts at a failed send: about two minutes in all, enough for a reconnect. */
-const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 /** The line in front of a turn typed again after an API error: the first try may have done part of
  *  the work (a message sent, a file written, a commit) before the call failed. */
 export const RETRY_PREFACE = '[Angelia: this message is typed again, because an API call failed on the try before. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
@@ -205,18 +191,10 @@ export function apiRetryLine(waits: number[]): string {
   const words = waits.map((m) => (m < 1 ? 'under a minute' : `${Math.round(m)} minute${Math.round(m) === 1 ? '' : 's'}`));
   return `The AI service failed again. Angelia tries your message again in ${words.length > 1 ? `${words.slice(0, -1).join(', ')}, then ${words.at(-1)}` : words[0]}. Messages you send now wait until then; /stop cancels.`;
 }
-/** The wait before a connect round tries again a chat whose kept answers failed; it doubles with
- *  each failed round, up to OWED_RETRY_MAX_MS. */
-const OWED_RETRY_MS = 60_000;
-const OWED_RETRY_MAX_MS = 30 * 60_000;
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
 const AUTO_APPROVE_MAX = 50;
-/** Questions (`angelia ask`) one chat answers at the same time; each is a CLI process. */
-const ASK_MAX = 2;
-/** Questions answered at the same time across all chats. */
-const ASK_TOTAL = 4;
 /** The tail of a /stop or /new answer that also took back waiting messages. */
 function waitingDropped(n: number): string {
   return n ? ` ${n} waiting message${n === 1 ? '' : 's'} dropped.` : '';
@@ -257,8 +235,6 @@ const HELD_CHARS = 20_000;
 /** A sender who is not an owner went over max_in_per_hour: said at most once an hour. */
 export const SENDER_LIMIT_LINE = 'Too many messages. Wait up to one hour, then try again.';
 const BUSY_LINE = 'Still working through earlier messages in this chat, so this one was not taken. Send it again when I have answered.';
-/** More chunks than this and an answer goes as its start plus a file. */
-const LONG_ANSWER_PARTS = 4;
 /** Messages one chat's agent may send another profile's chat in an hour. */
 const PEER_PER_HOUR = 30;
 /** Two chats as one key, either way round. */
@@ -269,23 +245,8 @@ const PEER_ROW_QUIET_MS = 3600_000;
 export function peerRowLine(max: number): string {
   return `This chat's agent and another profile's agent sent each other ${max} messages back and forth with no person writing, so Angelia stopped their messages. Write here, or in the other chat, and they can go on.`;
 }
-/** How long a replayed grok conversation is served from memory when no turn of its chat ended. */
-const GROK_HISTORY_TTL_MS = 10 * 60_000;
-/** History readers that start a CLI, at once, in the whole daemon. */
-const HISTORY_SLOTS = 2;
-
-/** A history the CLI could not give (it did not answer, or does not know the session); `status` for the API. */
-export class HistoryError extends Error {
-  constructor(message: string, readonly status = 502) { super(message); }
-}
-/** One page of a chat's history as the API sends it. `supported: false` for a CLI Angelia cannot read yet. */
-export type ChatHistory = HistoryPage & { session: string | null; supported: boolean };
 
 /** inbound -> route -> gate -> command or turn -> deliver. One instance per daemon. */
-/** The profile as one session runs it: its /model and /effort overrides on top. */
-function withOverrides(p: Profile, row: SessionRow): Profile {
-  return { ...p, ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort as Profile['effort'] } : {}) };
-}
 
 /** The file and size of the messages told their turn joined other work (Orchestrator.joinedTold). */
 const JOINED_TOLD_FILE = 'joined-told.json';
@@ -301,21 +262,10 @@ export class Orchestrator {
   /** The lines posted into each chat past its agent (session/notes.ts). */
   private readonly notes: ChatNotes;
   private queue = new KeyedQueue();
-  private brains = new Map<string, Brain>();
-  /** Brains let go of without ending them (an idle reap): a tmux pane keeps running and the next
-   *  message reattaches it by name. Kept here so that /new, /resume or a backend switch in between
-   *  ends the pane too, instead of leaving it running with nobody to reach it. */
-  private parked = new Map<string, Brain>();
-  /** Panes let go of while a background task or teammate was open (name, and when): the pane reap
-   *  keeps them, since a parked brain reads no more of them (TuiBrain.release). */
-  private busyPanes = new Map<string, number>();
-  /** A restart's pane the reap kept for its open tasks, and why: logged once (mayEndPane). */
-  private keptPanes = new Map<string, string>();
-  /** When each pane's transcript was first found unreadable (mayEndPane). */
-  private unreadSince = new Map<string, number>();
-  /** Sessions a handoff moved a chat away from while their turn ran, by session id. Their panes go on
-   *  with nobody reading them until the turn is over, or `/resume` takes one back (handoff). */
-  private background = new Map<string, { key: string; brain: Brain }>();
+  private get brains() { return this.pool.brains; }
+  private get background() { return this.pool.background; }
+  private get era() { return this.pool.era; }
+  private get handoffEra() { return this.pool.handoffEra; }
   /** Permission dialogs in a chat's pane that no relayed request accounts for (screen-asks.ts): told, never answered. */
   private readonly screen: ScreenAsks;
   /** Set by cutTurns: the daemon stops. No turn starts from here on. */
@@ -342,8 +292,6 @@ export class Orchestrator {
    *  later: with a sliding window, one message gets through each time an old one leaves it. */
   private limitTold = new Map<string, number>();
   private readonly now: () => number;
-  /** One outbound bucket per platform: a busy Telegram chat must not slow WhatsApp down. */
-  private rates = new Map<Platform, RateLimiter>();
   private unmatchedNotified = new Map<string, number>();
   /** The profiles, with the connectors their start named as blocked, whose owner heard that a start
    *  blocked fewer connectors than it drops (connectorsShort): set once the notice was sent. And the
@@ -352,34 +300,12 @@ export class Orchestrator {
   private connectorsShortSending = new Set<string>();
   /** Drop lines per chat and reason: when the last one was written, and how many were held back since. */
   private drops = new Map<string, { at: number; held: number }>();
-  /** Bumped every time a session is deliberately dropped (/stop, /new, /model, a resume). A turn
-   *  that was running at the time sees its era go stale, and knows the failure it is about to
-   *  report was the user pulling the plug rather than the agent crashing. */
-  private era = new Map<string, number>();
-  /** The era a handoff moved each chat to: a reader released in that era was taken by the handoff, not
-   *  by /stop, /new or a model change, whose own reply already tells the chat. */
-  private handoffEra = new Map<string, number>();
   /** The grants /restart last listed per chat, so /restart confirm accepts only what the owner saw. */
   private shownWider = new Map<string, string>();
-  /** Answers a chat could not be sent, kept on disk: they go out with the next thing the chat is told,
-   *  or when its platform is connected again (flushOwedOn). session/owed.ts has the caps. */
-  private readonly owed: OwedStore;
-  /** Chats whose kept answers are being sent right now: one sender at a time, so none goes twice. */
-  private flushing = new Set<string>();
-  /** Per chat, after its kept answers failed in a connect round: how many rounds failed in a row, when
-   *  the next round may try it, and whether the platform refused it for good (flushOwedOn). */
-  private owedRetry = new Map<string, { n: number; at: number; final: boolean }>();
-  /** Kept answers sent, per platform, since the daemon started (the "back" line counts from it). */
-  private lateSent = new Map<Platform, number>();
-  private catalogs = new Map<string, { at: number; c: Catalog }>();
   /** Clients watching the chats live (the API's event stream), and the message each chat's running
    *  turn answers, so a permission answered from a client can tell the chat it was. */
   private listeners = new Set<ChatListener>();
   private running = new Map<string, Inbound>();
-  /** Questions being answered per chat (`ask`), each in its own read-only copy. */
-  private asking = new Map<string, number>();
-  /** Every question being answered, to stop at shutdown. */
-  private questions = new Set<AbortController>();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
    *  they go in, or into the queue, in the order they came; and how many wait in it. */
   private intoTurnChain = new Map<string, Promise<void>>();
@@ -512,6 +438,11 @@ export class Orchestrator {
   private log: (line: string) => void;
   /** The state folder (~/.angelia, or a test's). */
   private readonly stateDir: string;
+  private readonly histories: ChatHistories;
+  private readonly questioner: Questions;
+  private readonly pool: BrainPool;
+  private readonly outbound: Outbound;
+  private readonly chatCommands: ChatCommands;
 
   constructor(private readonly cfg: Config, private readonly senders: Partial<Record<Platform, Sender>>, private readonly opts: OrchestratorOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -521,10 +452,71 @@ export class Orchestrator {
     this.log = opts.log ?? (() => {});
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
+    this.outbound = new Outbound({
+      cfg: this.cfg,
+      senders: this.senders,
+      stateDir: this.stateDir,
+      now: this.now,
+      opts: this.opts,
+      routeOf: (i) => matchRoute(this.cfg, i),
+      profileName: (key) => this.profileName(key),
+      profileFor: (key) => this.profileFor(key),
+      chatOf: (key) => this.chatOf(key),
+      emit: (key, body) => this.emit(key, body),
+      keepSent: (key, text, fromKey, source) => this.keepSent(key, text, fromKey, source),
+      log: (line) => this.log(line),
+    });
+    this.pool = new BrainPool({
+      cfg: this.cfg,
+      transcripts: this.opts.transcripts,
+      map: this.map,
+      queue: this.queue,
+      running: this.running,
+      makeBrain: (key, name, row) => this.makeBrain(key, name, row),
+      profileName: (key) => this.profileName(key),
+      profileFor: (key) => this.profileFor(key),
+      binFor: (profile) => this.binFor(profile),
+      log: (line) => this.log(line),
+    });
+    this.histories = new ChatHistories({
+      cfg: this.cfg,
+      map: this.map,
+      opts: this.opts,
+      routeOf: (key) => matchRoute(this.cfg, parseSessionKey(key)),
+      profileFor: (key) => this.profileFor(key),
+      binFor: (profile) => this.binFor(profile),
+      childEnv: (profileName) => this.childEnv(profileName),
+      log: (line) => this.log(line),
+    });
+    this.questioner = new Questions({
+      cfg: this.cfg,
+      map: this.map,
+      opts: this.opts,
+      chatKey: (key) => this.chatKey(key),
+      routeOf: (i) => matchRoute(this.cfg, i),
+      profileName: (key) => this.profileName(key),
+      peerAllowed: (kind, from, to) => this.peerAllowed(kind, from, to),
+      binFor: (profile) => this.binFor(profile),
+      childEnv: (profileName) => this.childEnv(profileName),
+      notify: (key, text) => this.notify(key, text),
+      log: (line) => this.log(line),
+    });
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
     this.offered = new OfferedFile(dir, (line) => this.log(line));
     this.asksFile = new AsksFile(dir, (line) => this.log(line));
     this.recent = new RecentLog(dir, (line) => this.log(line));
+    this.chatCommands = new ChatCommands({
+      cfg: this.cfg,
+      map: this.map,
+      pool: this.pool,
+      recent: this.recent,
+      briefs: this.briefs,
+      opts: this.opts,
+      binFor: (profile) => this.binFor(profile),
+      childEnv: (profileName) => this.childEnv(profileName),
+      reply: (i, text) => this.reply(i, text),
+      log: (line) => this.log(line),
+    });
     // session_brief off: messages kept by an earlier run go too.
     if (!cfg.defaults.session_brief) this.recent.drop();
     for (const a of this.asksFile.load()) {
@@ -534,7 +526,6 @@ export class Orchestrator {
       // A reply to its line before the pane offers it again is not a message for the agent.
       this.keepLines(a.key, a.id, a.lines.map((id) => ({ id })));
     }
-    this.owed = new OwedStore(join(dir, KEPT_DIR, 'answers.json'), { log: (line) => this.log(line), now: this.now, routed: (key) => !!this.profileFor(key) });
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
   }
 
@@ -1225,139 +1216,9 @@ export class Orchestrator {
     return this.turn(i, key, made.name, { preface: made.prompt });
   }
 
-  /** The backend's catalog, asked of the CLI at most every ten minutes. Kept per profile: a CLI lists
-   *  the models its keys reach, and each profile is given its own keys. */
-  private async catalogFor(profileName: string, key?: string): Promise<Catalog> {
-    const p = this.cfg.profiles[profileName];
-    const bin = this.binFor(p);
-    const k = `${profileName} ${p.backend} ${bin ?? ''}`;
-    // agy: the running session's own list, when this chat has one (no `agy models` run), kept as the
-    // catalog: /model and /effort end the session, and the next command still has the list.
-    if (p.backend === 'agy' && key) {
-      const b = this.brains.get(key) ?? this.parked.get(key);
-      const ids = (b as { availableModels?: string[] } | undefined)?.availableModels;
-      if (ids?.length) { const c = agyCatalogFromIds(ids); this.catalogs.set(k, { at: Date.now(), c }); return c; }
-    }
-    const hit = this.catalogs.get(k);
-    if (hit && Date.now() - hit.at < CATALOG_MS) return hit.c;
-    const c = await (this.opts.catalog ?? askCatalog)(p.backend, bin, this.childEnv(profileName).env);
-    if (c.models.length) this.catalogs.set(k, { at: Date.now(), c });
-    return c;
-  }
-
-  /** What this chat runs with now, and where that comes from. */
-  private current(key: string, profileName: string, what: 'model' | 'effort'): { value?: string; from: string } {
-    const row = this.map.getActive(key);
-    if (row?.[what]) return { value: row[what], from: 'this session' };
-    const v = this.cfg.profiles[profileName]?.[what];
-    return v ? { value: v, from: `profile ${profileName}` } : { from: 'default' };
-  }
-
-  private async modelCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
-    const p = this.cfg.profiles[profileName];
-    const c = await this.catalogFor(profileName, key);
-    const cli = LABELS[p.backend];
-    if (!value) {
-      const cur = this.current(key, profileName, 'model');
-      const def = c.models.find((m) => m.isDefault)?.id;
-      const now = cur.value ? `${cur.value} (${cur.from})` : `${cli}'s default${def ? `, ${def}` : ''}`;
-      const list = c.models.length ? c.models.map((m) => `• ${m.id}${m.isDefault ? ' (default)' : ''}`).join('\n') : `(${cli} did not list its models)`;
-      return this.reply(i, [`Model: ${now}`, '', `${cli} models:`, list, ...(c.note ? [c.note] : []), '', 'Set for this session: /model <name>. Back to the profile\'s: /model default'].join('\n'));
-    }
-    const clear = /^(default|reset|none)$/i.test(value);
-    // agy: a full id names its effort too (gemini-x-low); the model is the id without it, and the effort
-    // it names is set with it, as /effort would.
-    let effort: string | undefined;
-    if (p.backend === 'agy' && !clear) {
-      const m = /^(.+)-(low|medium|high|xhigh)$/.exec(value);
-      if (m && (c.anyModel || c.models.some((x) => x.id === m[1]))) { value = m[1]; effort = m[2]; }
-    }
-    if (!clear && !c.anyModel && !c.models.some((m) => m.id === value)) {
-      return this.reply(i, `${cli} has no model ${value}. Choose one of: ${c.models.map((m) => m.id).join(', ')}.`);
-    }
-    if (effort) {
-      const { levels } = effortsFor(c, value);
-      if (!levels.includes(effort)) return this.reply(i, `${cli} has no ${value} at effort ${effort}. Its efforts: ${levels.join(', ')}.`);
-    }
-    this.map.ensureActive(key);
-    this.map.setOverride(key, { model: clear ? null : value, ...(effort ? { effort } : {}) });
-    await this.dropBrain(key); // the next message respawns with the override; the session id is kept
-    return this.reply(i, clear ? 'model back to the profile default.' : `model set to ${value}${effort ? ` at effort ${effort}` : ''} for this session.`);
-  }
-
-  private async effortCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
-    const p = this.cfg.profiles[profileName];
-    const c = await this.catalogFor(profileName, key);
-    const model = this.current(key, profileName, 'model').value;
-    const { levels, defaultLevel } = effortsFor(c, model);
-    const forWhat = model ?? c.models.find((m) => m.isDefault)?.id ?? `${LABELS[p.backend]}'s default model`;
-    if (!value) {
-      const cur = this.current(key, profileName, 'effort');
-      const list = levels.map((l) => `${l}${l === defaultLevel ? ' (default)' : ''}`).join(', ');
-      return this.reply(i, [`Effort: ${cur.value ? `${cur.value} (${cur.from})` : `the default${defaultLevel ? `, ${defaultLevel}` : ''}`}`, `Levels for ${forWhat}: ${list}`, '', 'Set for this session: /effort <level>. Back to the profile\'s: /effort default'].join('\n'));
-    }
-    const clear = /^(default|reset|none)$/i.test(value);
-    const level = value.toLowerCase();
-    if (!clear && !levels.includes(level)) return this.reply(i, `effort for ${forWhat} is one of ${levels.join(', ')}, or default.`);
-    this.map.ensureActive(key);
-    this.map.setOverride(key, { effort: clear ? null : level });
-    await this.dropBrain(key);
-    return this.reply(i, clear ? 'effort back to the profile default.' : `effort set to ${level} for this session.`);
-  }
-
-  private async backendCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
-    const p = this.cfg.profiles[profileName];
-    const installed = (b: BackendName) => !!(this.opts.bins?.[b] ?? locateBin(backendBin(p, b), this.opts.env ?? process.env));
-    const others = this.cfg.routes.filter((r) => r.profile === profileName).length - 1;
-    if (!value) {
-      const rows = SWITCHABLE.map((b) => `• ${b} (${LABELS[b]})${b === p.backend ? ' — now' : installed(b) ? '' : ' — not installed'}`);
-      return this.reply(i, [`Backend of profile ${profileName}: ${p.backend} (${LABELS[p.backend]})`, '', ...rows, '', `Switch: /backend <name>. It changes the profile${others > 0 ? ` for all ${others + 1} chats that use it` : ''} and starts a fresh session.`].join('\n'));
-    }
-    const b = value.toLowerCase() as BackendName;
-    if (!SWITCHABLE.includes(b)) return this.reply(i, `No backend ${value}. Choose one of: ${SWITCHABLE.join(', ')}.`);
-    if (b === p.backend) return this.reply(i, `Profile ${profileName} already runs on ${LABELS[b]}.`);
-    if (!installed(b)) return this.reply(i, `${LABELS[b]} is not installed on this computer, so nothing changed.`);
-    if (!this.opts.switchBackend) return this.reply(i, 'This daemon cannot change the routing table. Edit backend in routing.yaml, then angelia compile and angelia restart.');
-    const from = p.backend;
-    let done: Switched;
-    try { done = await this.opts.switchBackend(profileName, b); }
-    catch (e) {
-      this.log(`backend switch failed key=${key} profile=${profileName} to=${b} ${(e as Error).message}`);
-      // A fixed line: the error can hold a pid (a lock) or a path (an fs error). The log has it.
-      return this.reply(i, BACKEND_FAILED_LINE);
-    }
-    this.log(`backend switched key=${key} profile=${profileName} to=${b} sender=${i.sender}`);
-    // Every chat on this profile: its running CLI is the old one. Each starts on the new one at its next message.
-    const chats = new Set(this.cfg.routes.filter((r) => r.profile === profileName).map((r) => `${r.platform}:${r.chat}`));
-    for (const k of new Set([...this.brains.keys(), ...this.parked.keys()])) {
-      const s = parseSessionKey(k);
-      if (chats.has(`${s.platform}:${s.chat}`)) await this.dropBrain(k);
-    }
-    // A session not started yet is reused at the next message: its /model and /effort were for the old CLI.
-    for (const k of this.map.keys()) {
-      const s = parseSessionKey(k);
-      if (chats.has(`${s.platform}:${s.chat}`) && !this.map.getActive(k)?.started) this.map.setOverride(k, { model: null, effort: null });
-    }
-    const row = this.map.startNew(key);
-    // Each chat's new session on the new CLI starts with that chat's last messages (session_brief).
-    if (this.cfg.defaults.session_brief) {
-      for (const k of this.recent.keys()) {
-        const s = parseSessionKey(k);
-        if (!chats.has(`${s.platform}:${s.chat}`)) continue;
-        if (this.recent.of(k).length) this.briefs.set(k, `the profile moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
-      }
-    }
-    return this.reply(i, [
-      `Profile ${profileName} now runs on ${LABELS[b]}. New session ${row.id.slice(0, 8)} started.${this.briefs.has(key) ? ' Its first turn gets the last messages of this chat as a brief.' : ''}`,
-      ...(done.removed.length ? [`Taken off the profile, they belonged to ${LABELS[from]}: ${done.removed.join(', ')}.`] : []),
-      ...(done.restored.length ? [`Put back on the profile, as it was on ${LABELS[b]} before: ${done.restored.join(', ')}.`] : []),
-      ...(others > 0 ? [`${others} other chat${others > 1 ? 's on this profile switch' : ' on this profile switches'} at their next message.`] : []),
-      // The switch takes the model off, and pi's own default provider may have no login here.
-      ...(b === 'pi' ? ['Pick a model with /model: pi\'s own default may be a provider with no login here.'] : []),
-      ...(b === 'agy' ? [AGY_LACKS, AGY_TOKEN_NOTE] : []),
-      ...done.notes.map((n) => `Note: ${n}`),
-    ].join('\n'));
-  }
+  private modelCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.modelCommand(i, key, profileName, value); }
+  private effortCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.effortCommand(i, key, profileName, value); }
+  private backendCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.backendCommand(i, key, profileName, value); }
 
   /** /sh: runs outside the brain queue so it works even while a turn is stuck. Opt-in per profile. */
   private async shell(i: Inbound, key: string, profileName: string, profile: Profile, script: string): Promise<void> {
@@ -1380,14 +1241,8 @@ export class Orchestrator {
     return this.opts.bins?.[profile.backend] ?? locateBin(profileBin(profile), this.opts.env ?? process.env);
   }
 
-  private async brainFor(key: string, name: string): Promise<Brain> {
-    const b = this.brains.get(key);
-    if (b?.alive) return b;
-    const next = this.makeBrain(key, name, this.map.ensureActive(key, '', this.cfg.profiles[name].backend));
-    next.start();
-    this.brains.set(key, next);
-    this.parked.delete(key); // the same pane, reattached by name
-    return next;
+  private brainFor(key: string, name: string): Promise<Brain> {
+    return this.pool.brainFor(key, name);
   }
 
   /** The MCP launch from a Claude profile's guard and the compile's settings file of it, for the
@@ -2159,91 +2014,11 @@ export class Orchestrator {
    *  `limit` messages. Undefined when the chat never had that session: an id from anywhere else is never
    *  turned into a path. `supported: false` for a CLI whose transcripts Angelia cannot read yet. */
   historyOf(key: string, session?: string, limit?: number, before?: string): ChatHistory | undefined | Promise<ChatHistory | undefined> {
-    const p = this.profileFor(key);
-    if (!p) return undefined;
-    const id = session ?? this.map.getActive(key)?.id;
-    if (!id) return { session: null, supported: true, items: [], more: false };
-    const row = this.map.list(key, Number.MAX_SAFE_INTEGER).find((r) => r.id === id);
-    if (!row) return undefined;
-    const backend = row.backend ?? p.backend;
-    // agy replays its conversation over ACP as grok does (agy-history.ts); the same cache serves both.
-    if (backend === 'grok' || backend === 'agy') {
-      if (!row.started) return { session: id, supported: true, items: [], more: false };
-      return this.grokHistory(key, row).then((r) => ({ session: id, supported: true, ...grokPage(r.items, { limit, before, cut: r.cut }) }));
-    }
-    if (backend === 'codex') {
-      if (!row.started) return { session: id, supported: true, items: [], more: false };
-      if (before !== undefined && !codexCursorFor(before, id)) return Promise.reject(new HistoryError('that cursor is not one for this session', 400));
-      const route = matchRoute(this.cfg, parseSessionKey(key))!;
-      const profile = this.cfg.profiles[route.profile];
-      return this.historySlot(() => codexHistory(withOverrides(profile, row), id, { limit, before, bin: this.binFor(profile), env: this.childEnv(route.profile).env }))
-        .then((page) => {
-          if (!page) throw new HistoryError('Codex did not give this session\'s history');
-          return { session: id, supported: true, ...page };
-        });
-    }
-    if (backend === 'pi') {
-      const path = piSessionFile(id, this.opts.cliHome);
-      return { session: id, supported: true, ...(path ? piHistory(path, { limit, before }) : { items: [], more: false }) };
-    }
-    if (backend !== 'claude-code') return { session: id, supported: false, items: [], more: false };
-    const root = typeof this.opts.transcripts === 'string' ? this.opts.transcripts : projectsDir();
-    const path = claudeTranscriptFor(p.cwd, id, root);
-    return { session: id, supported: true, ...(path ? claudeHistory(path, { limit, before }) : { items: [], more: false }) };
+    return this.histories.historyOf(key, session, limit, before);
   }
 
-  /** Replayed grok conversations by session id, kept until a turn of that chat ends (a replay starts
-   *  grok and takes seconds), or GROK_HISTORY_TTL_MS. One replay at a time per session; `grokGen` moves
-   *  on at every turn end, and a replay that started before it is not kept. */
-  private grokCache = new Map<string, { items: HistoryItem[]; cut: boolean; at: number }>();
-  private grokLoads = new Map<string, Promise<{ items: HistoryItem[]; cut: boolean }>>();
-  private grokGen = new Map<string, number>();
-
-  private grokHistory(key: string, row: SessionRow): Promise<{ items: HistoryItem[]; cut: boolean }> {
-    const id = row.id;
-    const hit = this.grokCache.get(id);
-    // A terminal resume can add to a session the daemon never sees: a cached copy goes stale after a while.
-    if (hit && Date.now() - hit.at < GROK_HISTORY_TTL_MS) return Promise.resolve(hit);
-    let load = this.grokLoads.get(id);
-    if (!load) {
-      const route = matchRoute(this.cfg, parseSessionKey(key))!;
-      const profile = this.cfg.profiles[route.profile];
-      const gen = this.grokGen.get(id) ?? 0;
-      const cli = (row.backend ?? profile.backend) === 'agy' ? 'agy' : 'grok';
-      const opts = { bin: this.binFor(profile), env: this.childEnv(route.profile).env };
-      const replay = cli === 'agy'
-        ? () => agyReplay(withOverrides(profile, row), id, { ...opts, stateDir: this.opts.stateDir ?? join(homedir(), '.angelia'), profileName: route.profile })
-        : () => grokReplay(withOverrides(profile, row), id, opts);
-      const started = this.historySlot(replay)
-        .then((r) => {
-          if (!r) { this.log(`${cli} history: no replay key=${key} session=${id.slice(0, 8)}`); throw new HistoryError(`${cli} did not replay this session`); }
-          if ((this.grokGen.get(id) ?? 0) === gen) this.grokCache.set(id, { ...r, at: Date.now() });
-          return r;
-        })
-        .finally(() => { if (this.grokLoads.get(id) === started) this.grokLoads.delete(id); });
-      this.grokLoads.set(id, load = started);
-    }
-    return load;
-  }
-
-  /** A turn of this chat ended: every grok session it has may have changed (the turn's own, after a
-   *  rename or a /new during the turn, too). */
   private dropGrokHistory(key: string): void {
-    for (const r of this.map.list(key, Number.MAX_SAFE_INTEGER)) {
-      if (!this.grokCache.has(r.id) && !this.grokLoads.has(r.id)) continue;
-      this.grokGen.set(r.id, (this.grokGen.get(r.id) ?? 0) + 1);
-      this.grokCache.delete(r.id);
-      this.grokLoads.delete(r.id);
-    }
-  }
-
-  /** History readers that start a CLI (grok, Codex) run HISTORY_SLOTS at a time in the whole daemon. */
-  private historyRunning = 0;
-  private historyWaiting: (() => void)[] = [];
-  private async historySlot<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.historyRunning >= HISTORY_SLOTS) await new Promise<void>((r) => this.historyWaiting.push(r));
-    this.historyRunning++;
-    try { return await fn(); } finally { this.historyRunning--; this.historyWaiting.shift()?.(); }
+    this.histories.dropGrokHistory(key);
   }
 
   /** Watch every chat live (core/events.ts). Returns the way to stop. */
@@ -2594,102 +2369,7 @@ export class Orchestrator {
    * log, so one profile's topic does not reach other people. `signal`: the asker went away.
    */
   async ask(key: string, text: string, fromKey?: string, signal?: AbortSignal): Promise<string> {
-    // Counted on the chat the key reaches: a made-up thread on a chat-wide route is the same chat.
-    const canon = this.chatKey(key);
-    if (!canon) throw new AskError('not a routed chat', 404);
-    if (fromKey && this.chatKey(fromKey) === canon) throw new AskError('ask another chat; your own session is you', 400);
-    const k = parseSessionKey(key);
-    const sender = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : 'the owner, from this machine';
-    const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName: sender, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media: [] };
-    const route = matchRoute(this.cfg, i)!;
-    const profile = this.cfg.profiles[route.profile];
-    if (fromKey) {
-      const no = this.peerAllowed('ask', fromKey, key);
-      if (no) throw new AskError(no, 403);
-    }
-    // Grok Build cannot be held read-only by its flags (measured 2026-10-04): later, in an OS sandbox.
-    if (profile.backend === 'grok') throw new AskError('asking a grok profile is not supported yet; give it a task with angelia turn', 501);
-    // agy has no fork of a conversation: --conversation and session/resume both write into the
-    // chat's own, and its subagents run tools unasked (ADR 0017), so no read-only copy is held.
-    if (profile.backend === 'agy') throw new AskError(`profile ${route.profile} cannot answer here now`, 501, 'an agy profile takes no questions: agy cannot fork the chat\'s conversation into a read-only copy');
-    const bin = this.binFor(profile);
-    if (!bin) throw new AskError(`profile ${route.profile} cannot answer here now`, 502, `${profileBin(profile)} not installed`);
-    // A copy of the session starts here: a real start (launchGuard).
-    const refused = this.opts.launchGuard?.(route.profile, true) ?? [];
-    if (refused.length) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, refused.join('; '));
-    if ((this.asking.get(canon) ?? 0) >= ASK_MAX) throw new AskError(`this chat is already answering ${ASK_MAX} questions; ask again in a minute`, 429);
-    if (this.questions.size >= ASK_TOTAL) throw new AskError(`${ASK_TOTAL} questions are being answered already; ask again in a minute`, 429);
-    const row = this.map.getActive(canon);
-    const effective = row ? withOverrides(profile, row) : profile;
-    const session = row?.started ? row.id : undefined;
-    const system = this.opts.selfPrompt?.(route.profile);
-    // No capability secrets: the copy has no shell to use them with.
-    const env = this.childEnv().env;
-    // Work files of a copy (Codex's answer, pi's fork of the session) go in the state folder, which
-    // every agent's rules close: never temp, where any sandboxed agent may read a transcript copy.
-    const state = this.opts.stateDir ?? join(homedir(), '.angelia');
-    let argv: string[], read: AskReader | undefined;
-    const work = mkdtempSync(join(askRoot(state), 'q-'));
-    try {
-      if (profile.backend === 'codex') {
-        // A project .codex/config.toml merges with these overrides (measured: it can open a writable
-        // folder) and its MCP servers are not switched off here; the chat itself checks it at start.
-        if (existsSync(join(profile.cwd, '.codex', 'config.toml'))) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'a project .codex/config.toml');
-        // Other profiles' cache folders stay closed, as for the chat's own agent (codex.ts start()).
-        const cache = dirname(profileCacheDir(state, 'codex', route.profile));
-        const out = join(work, 'answer.txt');
-        try { argv = codexAskArgv(effective, session, bin, system, [...placedPermissions(profile.cwd).deny, `Read(${cache})`, `Edit(${cache})`], out); }
-        catch (e) { throw e instanceof AskError ? e : new AskError(`profile ${route.profile} cannot answer here now`, 502, (e as Error).message); }
-        read = fileAnswer(out);
-      } else if (profile.backend === 'pi') {
-        const file = session ? piSessionFile(session) : undefined;
-        // A chat with a session whose file cannot be found would be answered blind: say so instead.
-        if (session && !file) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'its pi session file was not found');
-        argv = piAskArgv(effective, file ? { file, into: join(work, 'fork') } : undefined, bin, system, gatePath());
-        // The gate in plan mode: reads only, held to the profile's deny rules (in its sandbox, if any),
-        // and, as for the chat's own agent, the other profiles' caches closed.
-        const policy = piPolicy({ ...profile, permission_mode: 'plan' }, piSandboxed(profile) ? profileCacheDir(state, 'pi', route.profile) : undefined);
-        Object.assign(env, { ANGELIA_PI_POLICY: JSON.stringify(policy) });
-        if (policy.sandbox) delete env.SSH_AUTH_SOCK;
-        read = textAnswer;
-      } else {
-        argv = claudeAskArgv(effective, session, bin, system);
-      }
-    } catch (e) {
-      rmSync(work, { recursive: true, force: true });
-      if (e instanceof AskError && e.detail) this.log(`ask failed key=${canon} ${e.message}: ${e.detail}`);
-      throw e;
-    }
-    const stop = new AbortController();
-    const onAbort = () => stop.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    this.questions.add(stop);
-    this.asking.set(canon, (this.asking.get(canon) ?? 0) + 1);
-    this.log(`ask key=${canon} from=${fromKey ?? 'owner'} session=${row?.started ? row.id.slice(0, 8) : 'fresh'}`);
-    try {
-      const answer = await runAsk(argv, profile.cwd, env, agentText(i, false), undefined, stop.signal, read);
-      // A DM is with an owner when its chat id (the person's id, without the platform's suffix) is one
-      // of the instance's or the route's owners. A DM nobody can place stays quiet.
-      const bare = k.chat.replace(/@.*$/, '');
-      const owner = [...(this.cfg.onboard?.owners ?? []), ...route.owners].map(String).includes(bare);
-      if (fromKey && !i.isGroup && owner) {
-        // Format characters (bidi overrides, zero-width) out, cut by character, never mid-emoji.
-        const short = Array.from(new Intl.Segmenter().segment(i.text.replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim()), (g) => g.segment);
-        const line = `📨 ${this.profileName(fromKey) ?? 'another profile'} asked: ${short.length > 80 ? `${short.slice(0, 79).join('')}…` : short.join('')} (answered)`;
-        // Not awaited: a paced outbox must not hold the answer.
-        void this.notify(canon, line).catch((e) => this.log(`ask note failed key=${canon} ${(e as Error).message}`));
-      }
-      return answer;
-    } catch (e) {
-      if (e instanceof AskError && e.detail) this.log(`ask failed key=${canon} ${e.message}: ${e.detail}`);
-      throw e;
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-      signal?.removeEventListener('abort', onAbort);
-      this.questions.delete(stop);
-      const n = (this.asking.get(canon) ?? 1) - 1;
-      if (n > 0) this.asking.set(canon, n); else this.asking.delete(canon);
-    }
+    return this.questioner.ask(key, text, fromKey, signal);
   }
 
   /**
@@ -2906,23 +2586,7 @@ export class Orchestrator {
    */
   async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, byChat = false): Promise<void> {
     if (byChat && !byOwner && source === null) this.agentPosted(key);
-    const { platform: p, chat, thread } = parseSessionKey(key);
-    const sender = this.senders[p];
-    if (!sender?.sendMedia) throw new MediaError(`${p}: this adapter cannot send files`);
-    let deny: string[] | undefined;
-    if (!byOwner) {
-      const name = this.profileName(key);
-      if (!name) throw new MediaError('not a routed chat');
-      deny = agentDenyRules(this.cfg, name, this.opts.stateDir ?? join(homedir(), '.angelia'));
-    }
-    const m = resolveMedia(req, p, { stateDir: this.opts.stateDir, deny });
-    const snap = snapshotMedia(m);
-    try {
-      await this.rateFor(p).acquire(true);
-      await sender.sendMedia(chat, snap.media, thread);
-    } finally { snap.cleanup(); }
-    this.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}`);
-    this.keepSent(key, `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`, undefined, source);
+    return this.outbound.sendMediaTo(key, req, byOwner, source);
   }
 
   /** Profile behind a session key, if the chat is routed. */
@@ -2931,169 +2595,15 @@ export class Orchestrator {
     return route ? this.cfg.profiles[route.profile] : undefined;
   }
 
-  private rateFor(p: Platform): RateLimiter {
-    let r = this.rates.get(p);
-    if (!r) this.rates.set(p, r = new RateLimiter(this.cfg.defaults.max_out_per_min, this.opts.chunkGapMs));
-    return r;
-  }
-
-  /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
-   *  own words, which may tag group members (SendOptions); every other line goes as written. */
-  private async reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { await this.post(i, text, held, mentions, undefined, plain); }
-
-  /** A line of Angelia's own that ends or replaces a turn's answer (no answer, denied, the failure
-   *  line, the agent not found or not started, a stall, a limit): said to the chat and recorded as
-   *  `angelia`, so the agent reads at its next turn what the chat was told in its name. Not recorded:
-   *  permission prompts and their answers, the stall warning, a notice, and the router's own answers to
-   *  a sender, which are about the chat and not said for the agent. */
-  private async told(i: Inbound, text: string): Promise<void> {
-    await this.reply(i, text);
-    this.keepSent(sessionKey(i), text, undefined, 'angelia');
-  }
-
-  /** `reply`, giving back what each part's send said of its message (nothing for a line that went to
-   *  no platform). `ask`: the line is that permission request's (SendOptions). */
-  /** `plain`: every part as text, never the start and a file (a kept answer: a file that failed would
-   *  leave a "the whole answer is in the attached file" line with no file, round after round). */
-  private async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> {
-    const made: Sent[] = [];
-    // `held` is a batch of progress lines, which a client already saw as they came.
-    if (!held) this.emit(sessionKey(i), { type: 'out', text });
-    if (i.surface === 'app') return made;
-    const sender = this.senders[i.platform];
-    if (!sender) throw new Error(`${i.platform} is not set up in the routing table`);
-    const all = chunk(text, LIMITS[i.platform]);
-    let parts = all;
-    // A very long answer as a hundred messages would hold the platform's bucket for minutes, every
-    // other chat behind it: the start goes as text, the whole of it as a file.
-    const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia && !plain ? text : undefined;
-    if (whole) parts = [...all.slice(0, LONG_ANSWER_PARTS - 1), `… ${all.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
-    // What did not go out, so a kept answer is not sent twice: from the full text, never the cut list
-    // (whose last line names a file). Nothing out: the text as it was. `sentParts`: parts that went.
-    const failed = (e: unknown, sentParts: number): unknown => {
-      const err = e as { unsent?: string; sentParts?: number };
-      // With a file, the cut list's first parts are the full text's; the note and the file stand for the rest.
-      err.unsent = sentParts ? all.slice(whole ? Math.min(sentParts, LONG_ANSWER_PARTS - 1) : sentParts).join('\n\n') : text;
-      err.sentParts = sentParts;
-      return e;
-    };
-    // Progress lines are not tried again: a later batch or the answer carries on, and a retry would
-    // hold the answer, and every message behind it, for minutes.
-    const send = <T>(f: () => Promise<T>) => (held ? f() : this.retrySend(f));
-    for (let n = 0; n < parts.length; n++) {
-      if (!(held && n === 0)) await this.rateFor(i.platform).acquire(n === 0);
-      // A request's controls go under the last part, where its "Reply yes or no" is.
-      const o: SendOptions = ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions };
-      try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
-      catch (e) { throw failed(e, n); }
-    }
-    if (whole) {
-      const dir = mkdtempSync(join(tmpdir(), 'angelia-answer-'));
-      const path = join(dir, 'answer.md');
-      try {
-        writeFileSync(path, sender.hidePhones?.(i.chat, whole) ?? whole, { mode: 0o600 });
-        await this.rateFor(i.platform).acquire(true);
-        await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread));
-      } catch (e) { throw failed(e, parts.length); } // the start went as text: only the rest is left
-      finally { rmSync(dir, { recursive: true, force: true }); }
-    }
-    // The chat took a message: a connect round's wait or "refused for good" for it is over.
-    this.owedRetry.delete(sessionKey(i));
-    // Delivered: an answer this chat could not get earlier goes out now, once, as the agent's words
-    // (a MEDIA: line attaches its file, as it would have).
-    if (!held) await this.flushOwed(i);
-    return made;
-  }
-
-  /**
-   * The answers kept for this chat, oldest first, each under "An answer that could not be delivered
-   * earlier". Each leaves the store only once it went out; the first that fails stops the round and
-   * stays. When some of its parts went out, only the rest stays (without the heading, which went);
-   * when none did, it stays as it was. A round already running for the chat (the sends below come
-   * back through post) is left to finish, so two rounds never send the same answer.
-   * `ok: false`: a send failed; `final`: refused for good (a 4xx: the chat is gone, the bot blocked).
-   */
-  private async flushOwed(i: Inbound): Promise<{ sent: number; ok: boolean; final?: boolean }> {
-    const key = sessionKey(i);
-    if (!this.owed.count(key)) { this.owedRetry.delete(key); return { sent: 0, ok: true }; }
-    if (this.flushing.has(key)) return { sent: 0, ok: true };
-    this.flushing.add(key);
-    let sent = 0;
-    try {
-      const route = matchRoute(this.cfg, i);
-      for (let item = this.owed.first(key); item; item = this.owed.first(key)) {
-        const late = `An answer that could not be delivered earlier:\n\n${item.text}`;
-        try { await (route ? this.replyFromAgent(i, late, this.cfg.profiles[route.profile], false, true) : this.reply(i, late, false, false, true)); }
-        catch (e) {
-          const { unsent, sentParts } = e as { unsent?: string; sentParts?: number };
-          if (unsent && sentParts) this.owed.update(item.id, unsent);
-          this.log(`late answer failed key=${key} ${(e as Error).message}`);
-          return { sent, ok: false, final: finalSendError(e) };
-        }
-        this.owed.remove(item.id);
-        sent++;
-        this.lateSent.set(i.platform, (this.lateSent.get(i.platform) ?? 0) + 1);
-        this.log(`late answer delivered key=${key} chars=${item.text.length}`);
-      }
-      this.owedRetry.delete(key);
-      return { sent, ok: true };
-    } finally { this.flushing.delete(key); }
-  }
-
-  /**
-   * The platform is connected (again, or at the daemon's start, or a later tick while answers wait):
-   * every chat of it with answers kept gets them now, chat by chat, `gapMs` apart (the platform's rate
-   * limit paces the sends too). A chat whose send fails keeps its answers and waits OWED_RETRY_MS,
-   * doubling with each failed round up to OWED_RETRY_MAX_MS, before a round tries it again; one the
-   * platform refused for good (a 4xx) is not tried by a round again until the platform connects anew
-   * (`fresh`) or the chat takes a message. `up`: the round stops when the platform is down again.
-   * Returns how many answers went out.
-   */
-  async flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> {
-    const gapMs = o.gapMs ?? this.opts.owedGapMs ?? 1_000;
-    // A new connection (`fresh`): every chat of the platform is tried again, "refused for good" too.
-    if (o.fresh) for (const k of this.owedRetry.keys()) if (parseSessionKey(k).platform === p) this.owedRetry.delete(k);
-    for (const k of this.owedRetry.keys()) if (!this.owed.count(k)) this.owedRetry.delete(k);
-    let n = 0, first = true;
-    for (const key of this.owed.keys()) {
-      if (parseSessionKey(key).platform !== p) continue;
-      const wait = this.owedRetry.get(key);
-      if (wait && (wait.final || wait.at > this.now())) continue;
-      if (o.up && !o.up()) break;
-      if (!first && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
-      first = false;
-      const r = await this.flushOwed(this.chatOf(key));
-      n += r.sent;
-      if (!r.ok) {
-        // A chat that took some of its answers this round starts its count again.
-        const k = (r.sent ? 0 : wait?.n ?? 0) + 1;
-        this.owedRetry.set(key, { n: k, at: this.now() + Math.min(OWED_RETRY_MS * 2 ** (k - 1), OWED_RETRY_MAX_MS), final: !!r.final });
-        if (r.final) this.log(`late answers held key=${key}: the platform refused the chat; tried again with its next message or the platform's next connect`);
-      }
-    }
-    return n;
-  }
-
-  /** Answers a connect round may try now (flushOwedOn), for one platform's chats. */
-  owedDue(p: Platform): number {
-    const now = this.now();
-    return this.owed.keys().filter((k) => parseSessionKey(k).platform === p).filter((k) => { const w = this.owedRetry.get(k); return !w || (!w.final && w.at <= now); }).length;
-  }
-
-  /** Keep an answer the chat could not be sent. The first one after the chat had none starts clean: a
-   *  connect round's wait or refusal mark left from answers that are gone (aged out) does not hold it. */
-  private keepOwed(key: string, text: string): void {
-    if (!this.owed.count(key)) this.owedRetry.delete(key);
-    this.owed.add(key, text);
-  }
-
-  /** Answers kept, for one platform's chats or in all. */
-  owedCount(p?: Platform): number {
-    return p ? this.owed.keys().filter((k) => parseSessionKey(k).platform === p).reduce((n, k) => n + this.owed.count(k), 0) : this.owed.count();
-  }
-
-  /** Kept answers sent on a platform since the daemon started. */
-  lateSentCount(p: Platform): number { return this.lateSent.get(p) ?? 0; }
+  private rateFor(p: Platform): RateLimiter { return this.outbound.rateFor(p); }
+  private reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { return this.outbound.reply(i, text, held, mentions, plain); }
+  private told(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text); }
+  private post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> { return this.outbound.post(i, text, held, mentions, ask, plain); }
+  flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> { return this.outbound.flushOwedOn(p, o); }
+  owedDue(p: Platform): number { return this.outbound.owedDue(p); }
+  private keepOwed(key: string, text: string): void { this.outbound.keepOwed(key, text); }
+  owedCount(p?: Platform): number { return this.outbound.owedCount(p); }
+  lateSentCount(p: Platform): number { return this.outbound.lateSentCount(p); }
 
   /**
    * A direct chat with one of the owners on this platform, where Angelia can tell the owner about the
@@ -3115,49 +2625,8 @@ export class Orchestrator {
     });
   }
 
-  /**
-   * One send, tried again when the platform is down for a moment: WhatsApp between a close and its
-   * reconnect, Telegram's network or its 429 (its own wait is used), a server error. A refusal that
-   * will not change (finalSendError: a 4xx other than the connection's 401, 408, 428, 429 and 440; a
-   * chat that is gone, a bot that was blocked) is not.
-   */
-  private async retrySend<T>(send: () => Promise<T>): Promise<T> {
-    const waits = this.opts.sendRetryMs ?? SEND_RETRY_MS;
-    for (let n = 0; ; n++) {
-      try { return await send(); }
-      catch (e) {
-        // Telegram (grammY) gives error_code, WhatsApp (Baileys, a Boom error) output.statusCode.
-        const err = e as { parameters?: { retry_after?: number } };
-        if (finalSendError(e) || n >= waits.length) throw e;
-        const wait = err.parameters?.retry_after ? Math.min(err.parameters.retry_after * 1000, 300_000) : waits[n];
-        this.log(`send failed, again in ${Math.round(wait / 1000)} s: ${(e as Error).message}`);
-        await new Promise((r) => setTimeout(r, wait));
-      }
-    }
-  }
-
-  /**
-   * The agent's own words. With `media_tags` on for the profile, a `MEDIA:<absolute path>` line is
-   * pulled out and the file is attached; the rest goes as text. Off by default: the road should not
-   * read meaning into the brain's text unless this chat asked it to.
-   */
-  private async replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
-    // A progress batch (`held`) never tags: the answer that follows may tag the same member again.
-    const mentions = !held;
-    // An app turn's answer stays with the client; a file line in it is left as text there.
-    if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions, plain);
-    const { text: rest, media } = extractMediaTags(text);
-    if (rest) await this.reply(i, rest, held, mentions, plain);
-    for (const req of media) {
-      try { await this.sendMediaTo(sessionKey(i), req); }
-      catch (e) {
-        this.log(`media failed key=${sessionKey(i)} ${(e as Error).message}`);
-        // Angelia's own line: when it cannot be sent either it is logged and dropped. Thrown on, it
-        // would be kept as an answer the chat is owed, and posted later as the agent's words.
-        await this.reply(i, e instanceof MediaError ? `Could not attach that file: ${e.message}` : 'Could not attach that file.')
-          .catch((err) => this.log(`media failure line not sent key=${sessionKey(i)} ${(err as Error).message}`));
-      }
-    }
+  private replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
+    return this.outbound.replyFromAgent(i, text, profile, held, plain);
   }
 
   private async notifyUnmatched(i: Inbound): Promise<void> {
@@ -3199,123 +2668,14 @@ export class Orchestrator {
     });
   }
 
-  /** `end: false` is "we are done with it for now": a backend that can survive on its own keeps
-   *  the session running (and visible in the Claude app) and is reattached on the next message. */
-  private async dropBrain(key: string, end = true, restart = false): Promise<void> {
-    this.era.set(key, (this.era.get(key) ?? 0) + 1);
-    await this.forget(key, end, restart);
-  }
-
-  /** Let go of a brain and always end its process first. Deleting the map entry alone leaves a
-   *  child running with no owner: it survives the turn, the reap and the daemon itself. */
-  private async forget(key: string, end = true, restart = false): Promise<void> {
-    const b = this.brains.get(key);
-    this.brains.delete(key);
-    const parked = this.parked.get(key);
-    if (end && parked && parked !== b) { this.parked.delete(key); await this.end(key, parked); }
-    if (!b?.alive) return;
-    if (!end && b.release) {
-      const name = (b as { name?: unknown }).name;
-      if (typeof name === 'string') { if (b.openTaskCount?.()) this.busyPanes.set(name, Date.now()); else this.busyPanes.delete(name); }
-      try { await b.release(restart ? { restart } : undefined); this.parked.set(key, b); return; }
-      catch (err) { this.log(`release failed key=${key} ${(err as Error).message}`); }
-    }
-    await this.end(key, b);
-  }
-
-  private async end(key: string, b: Brain): Promise<void> {
-    try { await b.stop(); } catch (err) {
-      this.log(`stop failed key=${key} ${(err as Error).message}`);
-      try { b.kill(); } catch { /* already gone */ }
-    }
-  }
-
-  /** The tmux sessions this daemon stands behind (each chat's active session on a tui profile, and every
-   *  brain it holds), and the name prefixes of its tui profiles: a pane with one of those prefixes and
-   *  none of these names is an orphan (brain/tui.ts, sweepPanes). */
-  tuiPanes(): { keep: Set<string>; prefixes: string[] } {
-    const keep = new Set<string>();
-    for (const b of [...this.brains.values(), ...this.parked.values(), ...[...this.background.values()].map((e) => e.brain)]) { const n = (b as { name?: unknown }).name; if (typeof n === 'string') keep.add(n); }
-    for (const key of this.map.keys()) {
-      const p = this.profileFor(key);
-      const row = this.map.getActive(key);
-      if (p?.tui && p.backend === 'claude-code' && row) keep.add(remoteControlName(p, { id: row.id, started: row.started }));
-    }
-    const prefixes = Object.values(this.cfg.profiles).filter((p) => p.tui && p.backend === 'claude-code').map((p) => remoteControlName(p, { id: '', started: false }));
-    return { keep, prefixes: [...new Set(prefixes)] };
-  }
-
-  /** The panes the pane reap may end (brain/tui-panes.ts, reapPanes): each parked one, and each chat's
-   *  active session on a tui profile that no brain holds, as a restart leaves them. Never one a brain
-   *  holds, for a turn or between turns, nor one read in the background (the idle reap parks those
-   *  first), nor one let go of with a task or teammate open, until it is past TEAMMATE_MAX_MS. Each
-   *  carries its transcript, where mayEndPane reads the open tasks: after a restart no tracker saw a
-   *  pane's earlier work, and a brain that took the pane since reads only from its turn's start. */
-  idlePanes(now = Date.now()): IdlePane[] {
-    const nameOf = (b: Brain): string | undefined => { const n = (b as { name?: unknown }).name; return typeof n === 'string' ? n : undefined; };
-    const held = new Set([...this.brains.values(), ...[...this.background.values()].map((e) => e.brain)].map(nameOf));
-    const out = new Map<string, IdlePane>();
-    const add = (key: string, name: string | undefined, transcript?: string) => {
-      const p = this.profileFor(key);
-      if (!name || held.has(name) || out.has(name) || !p?.tui || p.backend !== 'claude-code') return;
-      if (now - (this.busyPanes.get(name) ?? -Infinity) < TEAMMATE_MAX_MS) return;
-      const bin = this.binFor(p);
-      out.set(name, { name, key, ...(bin ? { bin } : {}), ...(transcript ? { transcript } : {}) });
-    };
-    for (const [key, b] of this.parked) add(key, nameOf(b), (b as { transcriptFile?: string }).transcriptFile);
-    const root = typeof this.opts.transcripts === 'string' ? this.opts.transcripts : projectsDir();
-    for (const key of this.map.keys()) {
-      const p = this.profileFor(key);
-      const row = this.map.getActive(key);
-      if (p && row) add(key, remoteControlName(p, { id: row.id, started: row.started }), join(root, projectFolder(p.cwd), `${row.id}.jsonl`));
-    }
-    return [...out.values()];
-  }
-
-  /** Asked right before the pane reap ends a pane: no brain took its chat since the list was made, and
-   *  nothing runs or waits there. Its transcript shows no background shell, subagent or teammate open;
-   *  a transcript that cannot be read keeps it, for TEAMMATE_MAX_MS at the most. */
-  mayEndPane(p: IdlePane, now = Date.now()): boolean {
-    if (this.brains.has(p.key) || this.running.has(p.key) || this.queue.queued(p.key) !== 0
-      || [...this.background.values()].some((e) => (e.brain as { name?: unknown }).name === p.name)) return false;
-    if (p.transcript === undefined) return true;
-    const open = openTasksInTranscript(p.transcript);
-    if (open !== null) this.unreadSince.delete(p.name);
-    if (open === 0) { this.keptPanes.delete(p.name); return true; }
-    // A transcript that stays unreadable (never written, removed) must not keep the pane for good:
-    // past TEAMMATE_MAX_MS from the first failed read, no task there could still be held.
-    if (open === null) {
-      let since = this.unreadSince.get(p.name);
-      if (since === undefined) this.unreadSince.set(p.name, since = now);
-      if (now - since >= TEAMMATE_MAX_MS) return true;
-    }
-    // Once per pane and reason: the reap asks each minute.
-    const why = open === null ? 'its transcript could not be read' : `${open} background task(s) open in its transcript`;
-    if (this.keptPanes.get(p.name) !== why) { this.keptPanes.set(p.name, why); this.log(`tmux: pane ${p.name} key=${p.key} kept: ${why}`); }
-    if (this.keptPanes.size > 200) this.keptPanes.delete(this.keptPanes.keys().next().value!);
-    return false;
-  }
-
-  /** The pane reap ended this pane: its parked brain goes too, so the next message starts a new one,
-   *  which finds no pane and launches with --resume. */
-  paneEnded(p: IdlePane): void {
-    const b = this.parked.get(p.key);
-    if (b && (b as { name?: unknown }).name === p.name) this.parked.delete(p.key);
-    this.busyPanes.delete(p.name);
-    this.unreadSince.delete(p.name);
-  }
-
-  /** Reap brains idle longer than the configured window. Call from a timer. */
-  async reapIdle(now = Date.now()): Promise<void> {
-    const limit = this.cfg.defaults.idle_exit_minutes * 60_000;
-    for (const [key, b] of this.brains) {
-      // A request waiting for the owner (one asked between turns, tmux mode) is work too: reaping would
-      // take it from the chat; it times out by itself.
-      // So is a background task or a teammate still at work: print mode would end it, and a pane let go
-      // of forgets it, so its report stays unread.
-      if (b.alive && now - b.lastUsedAt > limit && this.queue.queued(key) === 0 && !b.pendingPermissionCount && !b.openTaskCount?.()) { this.log(`reap key=${key}`); await this.dropBrain(key, false); }
-    }
-  }
+  private dropBrain(key: string, end = true, restart = false): Promise<void> { return this.pool.dropBrain(key, end, restart); }
+  private forget(key: string, end = true, restart = false): Promise<void> { return this.pool.forget(key, end, restart); }
+  private end(key: string, b: Brain): Promise<void> { return this.pool.end(key, b); }
+  tuiPanes(): { keep: Set<string>; prefixes: string[] } { return this.pool.tuiPanes(); }
+  idlePanes(now = Date.now()): IdlePane[] { return this.pool.idlePanes(now); }
+  mayEndPane(p: IdlePane, now = Date.now()): boolean { return this.pool.mayEndPane(p, now); }
+  paneEnded(p: IdlePane): void { this.pool.paneEnded(p); }
+  reapIdle(now = Date.now()): Promise<void> { return this.pool.reapIdle(now); }
 
   /** `running`: a turn is being answered now, so a client that connects mid-turn can show it. */
   status(): { key: string; alive: boolean; queued: number; running: boolean }[] {
@@ -3348,38 +2708,10 @@ export class Orchestrator {
   /** Turns running and waiting for a chat, held messages included (a deferred restart waits for them). */
   queuedFor(key: string): number { return this.queue.queued(key); }
 
-  /** Each chat's tmux pane, for a permission dialog no relay accounts for: the active session of every
-   *  chat on a tui profile. Not one read in the background, nor one whose turn is read now (each reader
-   *  tells its own chat). */
-  private dialogPanes(): { key: string; name: string }[] {
-    const away = new Set([...this.background.values()].map((e) => (e.brain as { name?: unknown }).name));
-    const out: { key: string; name: string }[] = [];
-    for (const key of this.map.keys()) {
-      const p = this.profileFor(key);
-      const row = this.map.getActive(key);
-      if (this.running.has(key) || !p?.tui || p.backend !== 'claude-code' || !row) continue;
-      const name = remoteControlName(p, { id: row.id, started: row.started });
-      if (!away.has(name)) out.push({ key, name });
-    }
-    return out;
-  }
+  private dialogPanes(): { key: string; name: string }[] { return this.pool.dialogPanes(); }
 
-  /** At startup: a turn the last shutdown cut off from its reader, in a pane that runs on (a tui
-   *  session). The brain holds the chat again, as after `/resume`, and `follow` reads the turn for it.
-   *  Undefined when the pane is gone or the chat's session is another one now. A brain a message made
-   *  alive first is the same pane, by name: it is taken, unless a turn of its own runs in it already. */
-  private async adoptTurn(key: string, session: string, since: number, inTime: () => boolean = () => true): Promise<Brain | undefined> {
-    const name = this.profileName(key), row = this.map.getActive(key);
-    if (!name || !row || row.id !== session) return undefined;
-    const held = this.brains.get(key);
-    if (held?.alive && this.running.has(key)) return undefined;
-    const b = held?.alive ? held : this.makeBrain(key, name, row);
-    if (!b.adopt || !b.follow || !(await b.adopt(since).catch(() => false))) return undefined; // never started: nothing to end
-    // Too late (restoreTurns gave the chat the cut line): never in place of a brain made since.
-    if (!inTime()) return undefined;
-    this.brains.set(key, b);
-    this.parked.delete(key);
-    return b;
+  private adoptTurn(key: string, session: string, since: number, inTime: () => boolean = () => true): Promise<Brain | undefined> {
+    return this.pool.adoptTurn(key, session, since, inTime);
   }
 
   /** A held message waits here at a stop until the cut is made (beforeStop, cutTurns). */
@@ -3671,7 +3003,7 @@ export class Orchestrator {
     // A message waiting for a safe moment in a running turn, or a turn injected behind one, is dropped
     // from here on, never typed (intoTurn, injectTurn).
     await this.beforeStop();
-    for (const a of this.questions) a.abort();
+    this.questioner.abortAll();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
     await Promise.all([...this.brains.keys()].map((k) => this.dropBrain(k, false, true)));
     for (const k of this.resends.keys()) this.dropResend(k, 'the daemon stops');
@@ -3703,8 +3035,6 @@ export interface HandoffRequest {
 
 export interface HandoffResult { key: string; profile: string; mode: 'session' | 'brief'; said: string }
 
-const AUDIO_EXT = /\.(ogg|opus|oga|m4a|mp3|wav|aac|flac|amr)$/i;
-
 /** Files are handed to the agent by path. A voice note is labelled as such: the agent, not the router, transcribes it. */
 /** A first turn worth one retry under a fresh id: the child exited, or a tmux pane died before its
  *  first prompt. The pane case covers an id Claude already holds a transcript for ("Session ID ...
@@ -3712,76 +3042,6 @@ const AUDIO_EXT = /\.(ogg|opus|oga|m4a|mp3|wav|aac|flac|amr)$/i;
 export function freshRetry(reason: string | undefined): boolean {
   const r = String(reason ?? '');
   return r.startsWith('exit') || r.startsWith(START_EXIT);
-}
-
-export function mediaLine(path: string): string {
-  return AUDIO_EXT.test(path) ? `\n[voice note: ${path}]` : `\n[file: ${path}]`;
-}
-
-/** A message that starts with a slash is a command for the agent's own CLI (`/compact`, a custom
- *  command). The CLI matches those at the start of the message, so the envelope would hide them.
- *  Router commands are dispatched before this and never reach here. */
-export function isAgentCommand(i: Pick<Inbound, 'text' | 'media'>): boolean {
-  return i.media.length === 0 && /^\/[a-zA-Z]/.test(i.text.trim());
-}
-
-/** `/compact now` -> `compact`. */
-export function agentCommandName(text: string): string {
-  return text.trim().slice(1).split(/\s/)[0].toLowerCase();
-}
-
-/** The executable profile `p` would run on CLI `b`: its own `bin` on its CLI; on another, the one /backend
- *  kept under `backends.<cli>.bin` when the profile last left that CLI (switch-backend.ts), else the
- *  default name. A CLI reachable only through that kept path would otherwise count as not installed. */
-export function backendBin(p: Profile, b: BackendName): string {
-  return b === p.backend ? profileBin(p) : profileBin({ ...p, backend: b, bin: p.backends?.[b]?.bin });
-}
-
-/** What the agent is given for a turn: the envelope plus the message, or, when the router allowed it
- *  (`bare`), a CLI command as typed. */
-export function agentText(i: Inbound, bare = isAgentCommand(i)): string {
-  if (bare && isAgentCommand(i)) return i.text.trim();
-  return envelope(i) + quoteBlock(i.quoted) + '\n\n' + quoteLookalikes(i.text) + i.media.map(mediaLine).join('');
-}
-
-/** At most this many characters of a quoted message reach the agent: a reply to a long answer must
- *  not send that answer whole again. */
-export const QUOTE_MAX = 2000;
-
-/** The line above a quote. The quoted text and its author come from the sender's app, which can send
- *  anything (a modified client can forge the quote), so the agent is told the author is not verified.
- *  The self prompt (daemon/self.ts) says the same. */
-export const QUOTE_LABEL = "Replying to (quoted by the sender's app; author not verified):";
-
-/** The message a reply quotes, under the envelope, with every line behind ">", so no line of it can
- *  pose as an envelope. Any line break counts, not only `\n`: handle() cleans the quote, and this does
- *  not rely on it. Cut at QUOTE_MAX characters (whole code points, so no emoji is split), with "…". */
-function quoteBlock(quoted: string | undefined): string {
-  let q = quoted?.trim();
-  if (!q) return '';
-  const chars = Array.from(q);
-  if (chars.length > QUOTE_MAX) q = chars.slice(0, QUOTE_MAX).join('').trimEnd() + '…';
-  return '\n' + QUOTE_LABEL + '\n' + q.split(/\r\n|[\r\n\v\f\u0085\u2028\u2029]/).map((l) => `> ${l}`).join('\n');
-}
-
-/** A line in the sender's own text shaped like one Angelia writes (an envelope, a `[file: …]` or
- *  `[voice note: …]` line) is quoted with ">", so a member cannot pose as the owner in a second
- *  envelope, or hand the agent a file line pointing at a key. The self prompt tells the agent so. */
-export function quoteLookalikes(text: string): string {
-  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|desk\s*app|file\s*:|voice note\s*:)/i.test(l) ? `> ${l}` : l)).join('\n');
-}
-
-
-/** The first line of a turn. A chat message's starts with its platform (`[whatsapp group …]`); a turn the
- *  owner typed in the desk app starts with `[desk app`, so it can never read as a chat message: the
- *  agent posts the result of work a chat message started, and never of the owner's (ADR 0018). */
-export function envelope(i: Inbound): string {
-  const kind = i.isGroup ? 'group' : 'dm';
-  const name = i.senderName ? cleanName(i.senderName) : '';
-  const who = name ? `${name} (${i.sender})` : i.sender;
-  const chat = `${i.platform} ${kind} ${i.chat}${i.thread ? ` thread ${i.thread}` : ''}`;
-  if (i.surface === 'app') return `[desk app · the owner (local) · session of ${chat}]`;
-  return `[${chat} · ${who}]`;
 }
 
 /** Where questions keep their work files: under compiled/, which every profile's deny floor closes.
@@ -3810,11 +3070,3 @@ function sigOf(e: { id: string; tool: string; preview: string; request?: { tool:
 const RESENDS_FILE = 'resends.json';
 /** A kept /resend whose reset passed longer ago than this is not sent after a restart. */
 const RESEND_STALE_MS = 3_600_000;
-
-const cleared = new Set<string>();
-function askRoot(stateDir: string): string {
-  const root = join(stateDir, 'compiled', 'ask');
-  if (!cleared.has(root)) { rmSync(root, { recursive: true, force: true }); cleared.add(root); }
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  return root;
-}

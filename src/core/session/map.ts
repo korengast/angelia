@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, chmodSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { Profile } from '../../instance/config/schema.js';
 import type { SessionMapFile, ChatSessions, SessionRow } from '../types.js';
 
 const LABEL_MAX = 60;
@@ -173,4 +174,9 @@ export class SessionMap {
 
 function cleanLabel(s: string): string {
   return s.split(/\s+/).join(' ').trim().slice(0, LABEL_MAX);
+}
+
+/** The profile as one session runs it: its /model and /effort overrides on top. */
+export function withOverrides(p: Profile, row: SessionRow): Profile {
+  return { ...p, ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort as Profile['effort'] } : {}) };
 }
