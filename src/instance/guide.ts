@@ -76,9 +76,12 @@ By hand:
    In the pi and agy sandboxes every .git stays closed to the agent (git init, a .git file, a repo's
    config, hooks, info, commondir): what git would later run outside the sandbox. A new git
    worktree comes from the daemon instead: \`angelia worktree add <branch> [--from <ref>]\` in
-   the repo (or --repo <folder>) makes \`<repo>-<branch>\` next to it, for a repo inside the
-   profile's folder or add_dirs, with git hooks off, and prints its path; edit and commit there as
-   usual. \`angelia worktree list\` and \`angelia worktree remove <branch>\` see only this profile's.
+   the repo (or --repo <folder>) makes \`<repo>-<branch>\` next to it, for a repo in a subfolder of
+   the profile's folder or add_dirs, with git hooks off and no files checked out, and prints its path;
+   run \`git reset -q --hard\` there first, then edit and commit as usual. \`angelia worktree list\`
+   and \`angelia worktree remove <branch>\` see only this profile's. Other git work that writes
+   config or a new .git also fails there: push without -u (\`git push origin <branch>\`), no
+   clone, init, submodule add or sparse-checkout; ask the owner for those.
    permissions: a default (refuse | ask | approve) and rules that beat it, checked in this order:
    refuse, then ask, then approve. Rules are Claude Code's own syntax, fixed patterns matched in
    code: Bash(git push *), Bash(npm run test:*), Read(~/.ssh/**), Edit(src/**),

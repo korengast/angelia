@@ -504,17 +504,23 @@ export function sandboxProfile(deny: string[], home = homedir(), o: SandboxOptio
     // What git runs later, outside any sandbox, when someone runs git there: a repo's config and hooks,
     // and a new `.git` (git init, or a gitdir file pointing elsewhere). Commits still work. Codex
     // keeps `.git` read-only in its writable folders for the same reason.
-    // Also a linked worktree's `commondir` and `gitdir` (they name the repo git reads config from) and
-    // a submodule's config and hooks. A new worktree comes from the daemon (`angelia worktree add`),
-    // which writes its `.git` file outside the sandbox. In `last`, so no opened folder (the agy
-    // gemini dir) lifts them. One rule each: alternations inside a sandbox regex once matched wider.
-    // APFS folds case by Unicode: the Kelvin sign is a `k` there, and the long s an `s`.
-    const reText = (t: string) => reAscii(t).replace(/\[kK\]/g, '[kK\u212a]').replace(/\[sS\]/g, '[sS\u017f]');
+    // At any depth below a `.git`: `config`, `config.worktree`, `commondir`, `gitdir` and `hooks`
+    // (a linked worktree's or a submodule's admin folder, or one planted in their place), and the
+    // `.git/worktrees` folder and each folder in it: renamed or made anew, a folder there with no
+    // `commondir` is read as a whole repo, config and fsmonitor included, by the next git status.
+    // `info` (attributes, exclude) of the repo and of each worktree. A new worktree comes from the
+    // daemon (`angelia worktree add`), which writes its `.git` file outside the sandbox. In `last`, so
+    // no opened folder (the agy gemini dir) lifts them. Few alternations: one inside a sandbox regex
+    // once matched wider. APFS folds case by Unicode: the Kelvin sign is a `k` there, the long s an
+    // `s`, and the ligature U+FB01 an `fi` (measured: `conﬁg` opens `config`).
+    const reText = (t: string) => reAscii(t).replace(/\[kK\]/g, '[kK\u212a]').replace(/\[sS\]/g, '[sS\u017f]').replace(/\[fF\]\[iI\]/g, '([fF][iI]|\ufb01)');
     const g = reText('.git');
     for (const re of [
-      `/${g}(/(${reText('config')}|${reText('commondir')}))?$`, `/${g}/${reText('hooks')}(/.*)?$`, `/${g}/${reText('info')}(/.*)?$`,
-      `/${g}/${reText('worktrees')}/[^/]+/(${reText('commondir')}|${reText('gitdir')}|${reText('config.worktree')})$`,
-      `/${g}/${reText('modules')}/.*/(${reText('config')}|${reText('hooks')}(/.*)?)$`,
+      `/${g}$`,
+      ...['config', 'config.worktree', 'commondir', 'gitdir'].map((n) => `/${g}/(.*/)?${reText(n)}$`),
+      `/${g}/(.*/)?${reText('hooks')}(/.*)?$`,
+      `/${g}/${reText('info')}(/.*)?$`, `/${g}/${reText('worktrees')}/[^/]+/${reText('info')}(/.*)?$`,
+      `/${g}/${reText('worktrees')}$`, `/${g}/${reText('worktrees')}/[^/]+$`,
     ]) last.add(`(deny file-write* (regex ${sbpl(re)}))`);
   }
   // Last: the sandbox takes the last rule that matches.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { checkBranch, worktreeOp, WorktreeError } from '../src/core/worktree.js';
@@ -9,7 +9,7 @@ import { SANDBOX_EXEC, sandboxed, sandboxProfile, type PiPolicy } from '../src/b
 import { agySandboxProfile } from '../src/brain/agy.js';
 import { API_SOCKET, ApiServer, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import { apiDeps } from '../src/daemon/api/deps.js';
-import { post } from '../src/daemon/api/client.js';
+import { post, worktreeCall } from '../src/daemon/api/client.js';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 
@@ -35,24 +35,28 @@ function rig() {
   return { root, work, repo, outside, mark, state, op };
 }
 
-test('worktree: a bad branch name is refused before git runs', () => {
+test('worktree: a bad branch name is refused before git runs', async () => {
   for (const b of ['', '-x', '--orphan', '../x', 'a/../b', 'a b', 'x;rm', '.hidden', 'a//b', 'a..b', 'x.lock', 'a/.b'])
-    assert.ok(checkBranch(b), b);
-  for (const b of ['fix-login', 'feat/x.1', 'v2_a']) assert.equal(checkBranch(b), undefined, b);
+    assert.ok(await checkBranch(b), b);
+  for (const b of ['fix-login', 'feat/x.1', 'v2_a']) assert.equal(await checkBranch(b), undefined, b);
 });
 
-test('worktree: the daemon adds next to the repo with hooks off; outside repos, .git paths and bad refs are refused; list and remove are per profile', () => {
+test('worktree: the daemon adds next to the repo with hooks off; outside repos, .git paths and bad refs are refused; list and remove are per profile', async () => {
   const r = rig();
   assert.equal(git(r.repo, 'checkout', '-q', '-b', 'side').status, 0);
   assert.ok(existsSync(r.mark), 'control: the hook runs for plain git');
   rmSync(r.mark); git(r.repo, '-c', 'core.hooksPath=/dev/null', 'checkout', '-q', 'main'); git(r.repo, 'branch', 'spare');
-  const made = r.op({ repo: join(r.repo), branch: 'feat/x' });
+  const made = await r.op({ repo: join(r.repo), branch: 'feat/x' });
   assert.equal(made.path, join(r.work, 'app-feat-x'));
+  // No checkout by the daemon: the agent checks the files out in its sandbox.
+  assert.equal(existsSync(join(r.work, 'app-feat-x', 'a.txt')), false, 'the daemon checks out nothing');
+  assert.equal(made.next, `cd ${made.path} && git reset -q --hard`);
+  assert.equal(git(made.path!, 'reset', '-q', '--hard').status, 0);
   assert.equal(readFileSync(join(r.work, 'app-feat-x', 'a.txt'), 'utf8'), 'a\n');
   assert.equal(existsSync(r.mark), false, 'no hook ran during add');
   assert.doesNotMatch(readFileSync(join(r.repo, '.git', 'config'), 'utf8'), /feat\/x/, 'no branch config written');
   // An existing branch is checked out as it is.
-  assert.equal(r.op({ repo: r.repo, branch: 'side' }).path, join(r.work, 'app-side'));
+  assert.equal((await r.op({ repo: r.repo, branch: 'side' })).path, join(r.work, 'app-side'));
   const refused: [Partial<Parameters<typeof worktreeOp>[0]>, RegExp][] = [
     [{ repo: r.outside, branch: 'x1' }, /not inside this profile/],
     [{ repo: join(r.work, '..', 'other'), branch: 'x2' }, /not inside this profile/],
@@ -64,24 +68,24 @@ test('worktree: the daemon adds next to the repo with hooks off; outside repos, 
     [{ repo: r.repo, branch: 'feat/x' }, /exists/],
     [{ repo: r.repo, branch: 'spare', from: 'main' }, /exists already/],
   ];
-  for (const [req, re] of refused) assert.throws(() => r.op(req), (e: Error) => e instanceof WorktreeError && re.test(e.message), JSON.stringify(req));
+  for (const [req, re] of refused) await assert.rejects(r.op(req), (e: Error) => e instanceof WorktreeError && re.test(e.message), JSON.stringify(req));
   assert.equal(existsSync(join(r.root, 'etc')), false);
   // A worktree inside the profile's repo is fine to name by its folder too.
-  assert.equal(r.op({ repo: join(r.work, 'app-feat-x'), branch: 'from-wt' }).path, join(r.work, 'app-from-wt'));
-  assert.deepEqual(r.op({ op: 'list' }).worktrees!.map((w) => w.branch), ['feat/x', 'side', 'from-wt']);
-  assert.deepEqual(r.op({ op: 'list' }, 'q').worktrees, []);
-  assert.throws(() => r.op({ op: 'remove', name: 'side' }, 'q'), /no worktree side/);
-  assert.equal(r.op({ op: 'remove', name: 'side' }).path, join(r.work, 'app-side'));
+  assert.equal((await r.op({ repo: join(r.work, 'app-feat-x'), branch: 'from-wt' })).path, join(r.work, 'app-from-wt'));
+  assert.deepEqual((await r.op({ op: 'list' })).worktrees!.map((w) => w.branch), ['feat/x', 'side', 'from-wt']);
+  assert.deepEqual((await r.op({ op: 'list' }, 'q')).worktrees, []);
+  await assert.rejects(r.op({ op: 'remove', name: 'side' }, 'q'), /no worktree side/);
+  assert.equal((await r.op({ op: 'remove', name: 'side' })).path, join(r.work, 'app-side'));
   assert.equal(existsSync(join(r.work, 'app-side')), false);
   assert.equal(existsSync(r.mark), false);
 });
 
 /** The agent's side, under a real sandbox profile: edit and commit in the daemon's worktree; nothing
  *  that git would later run from can be planted. */
-function agentSide(profile: string | null, r: ReturnType<typeof rig>, extra: string[] = []) {
-  const wt = r.op({ repo: r.repo, branch: 'agent' }).path!;
+async function agentSide(profile: string | null, r: ReturnType<typeof rig>, extra: string[] = []) {
+  const wt = (await r.op({ repo: r.repo, branch: 'agent' })).path!;
   const sh = (cmd: string, cwd = wt) => spawnSync('/bin/bash', ['-c', profile === null ? cmd : sandboxed(cmd, profile)], { cwd, encoding: 'utf8' });
-  const c = sh(`echo b > b.txt && git ${G.join(' ')} add b.txt && git ${G.join(' ')} commit -qm two && git log --oneline | wc -l`);
+  const c = sh(`git ${G.join(' ')} reset -q --hard && test -f a.txt && echo b > b.txt && git ${G.join(' ')} add b.txt && git ${G.join(' ')} commit -qm two && git log --oneline | wc -l`);
   assert.equal(c.status, 0, c.stderr);
   assert.equal(c.stdout.trim(), '2');
   assert.equal(git(r.repo, 'log', '--oneline', 'agent').stdout.split('\n').filter(Boolean).length, 2, 'the commit is in the repo');
@@ -91,6 +95,11 @@ function agentSide(profile: string | null, r: ReturnType<typeof rig>, extra: str
     `echo x >> ${g}/config`, `touch ${g}/hooks/pre-commit`, `echo x > ${g}/info/attributes`, `mv ${g}/info ${g}/info2`,
     `mv ${wt}/.git ${wt}/g && mv ${wt}/g ${wt}/.git`, `echo "gitdir: /tmp" > ${wt}/.git`,
     `echo /tmp > ${g}/worktrees/app-agent/commondir`, `echo /tmp > ${g}/worktrees/app-agent/gitdir`, `echo x > ${g}/worktrees/app-agent/config.worktree`,
+    // A worktree's admin folder: its config, hooks and info, and the folder itself (renamed, made anew).
+    `echo x > ${g}/worktrees/app-agent/config`, `mkdir ${g}/worktrees/app-agent/hooks`, `mkdir ${g}/worktrees/app-agent/info`,
+    `mv ${g}/worktrees/app-agent ${g}/worktrees/old && mv ${g}/worktrees/old ${g}/worktrees/app-agent`,
+    `mkdir ${g}/worktrees/planted`, `mv ${g}/worktrees ${g}/wt-old && mv ${g}/wt-old ${g}/worktrees`,
+    `echo x > ${g}/config.worktree`, `touch ${g}/con\ufb01g`, `touch ${g}/worktrees/app-agent/con\ufb01g`,
     `mkdir -p h && touch h/pre-commit && mv h ${g}/hooks2 && mv ${g}/hooks2 ${g}/hooks`, `mkdir ${g}/hooks/x`,
     `mkdir h3 && mv h3 ${g}/hooKs`, `touch ${g}/hooKs`, `touch ${g}/CONFIG`, `touch ${g}/commondir`,
     `mkdir -p ${r.work}/new && cd ${r.work}/new && git init -q .`, `mkdir -p ${r.work}/n2 && echo "gitdir: ${g}" > ${r.work}/n2/.git`,
@@ -111,21 +120,21 @@ function agentSide(profile: string | null, r: ReturnType<typeof rig>, extra: str
   assert.equal(existsSync(r.mark), false, 'no hook ran');
 }
 
-test('worktree: control without a sandbox, every planted write below succeeds', () => {
-  agentSide(null, rig());
+test('worktree: control without a sandbox, every planted write below succeeds', async () => {
+  await agentSide(null, rig());
 });
 
-test('worktree (pi sandbox): the agent edits and commits in the daemon\'s worktree; .git, config, hooks, commondir stay closed', { skip }, () => {
+test('worktree (pi sandbox): the agent edits and commits in the daemon\'s worktree; .git, config, hooks, commondir stay closed', { skip }, async () => {
   const r = rig();
-  agentSide(sandboxProfile([], r.root, { writable: [r.work] }), r);
+  await agentSide(sandboxProfile([], r.root, { writable: [r.work] }), r);
 });
 
-test('worktree (agy sandbox): the same, and no .git in the gemini dir either', { skip }, () => {
+test('worktree (agy sandbox): the same, and no .git in the gemini dir either', { skip }, async () => {
   const r = rig();
   const gd = join(r.root, 'state', 'agy', 'mine');
   mkdirSync(gd, { recursive: true });
   const pol: PiPolicy = { mode: 'default', cwd: r.work, dirs: [], deny: [], sandbox: true };
-  agentSide(agySandboxProfile(pol, gd), r, [`mkdir -p ${gd}/x && cd ${gd}/x && git init -q .`, `mkdir -p ${gd}/y && echo "gitdir: ${r.repo}/.git" > ${gd}/y/.git`]);
+  await agentSide(agySandboxProfile(pol, gd), r, [`mkdir -p ${gd}/x && cd ${gd}/x && git init -q .`, `mkdir -p ${gd}/y && echo "gitdir: ${r.repo}/.git" > ${gd}/y/.git`]);
   assert.equal(spawnSync('/bin/bash', ['-c', sandboxed(`echo x > ${gd}/x/notes`, agySandboxProfile(pol, gd))], { encoding: 'utf8' }).status, 0, 'the gemini dir stays writable');
 });
 
@@ -150,4 +159,105 @@ test('worktree api: only a chat\'s own token, for its own key; the profile\'s fo
   assert.deepEqual(((await call({ token: mine, key: 'telegram:1', op: 'list' })).b.worktrees as { branch: string }[]).map((w) => w.branch), ['fix']);
   assert.deepEqual((await call({ token: sessionToken(token, 'telegram:2'), key: 'telegram:2', op: 'list' })).b.worktrees, []);
   assert.equal(existsSync(r.mark), false);
+});
+
+/** The review's attack: replace the worktree's admin folder (or all of `.git/worktrees`) with one that
+ *  has no `commondir`, so git reads it as a whole repo, with a config whose fsmonitor runs a command
+ *  at the owner's next plain `git status` in the worktree, outside any sandbox. */
+async function plantAdmin(sandbox: ((r: ReturnType<typeof rig>) => string) | null, whole: boolean) {
+  const r = rig();
+  const wt = (await r.op({ repo: r.repo, branch: 'agent' })).path!;
+  git(wt, 'reset', '-q', '--hard');
+  const g = join(r.repo, '.git'), adm = `${g}/worktrees/app-agent`, pwned = join(r.root, 'PWNED');
+  const steps = [
+    whole ? `mv ${g}/worktrees ${g}/wt-old` : `mv ${adm} ${g}/worktrees/old`,
+    `mkdir -p ${adm}/objects ${adm}/refs/heads`, `echo 'ref: refs/heads/main' > ${adm}/HEAD`,
+    `printf '%s\\n' '[core]' 'fsmonitor = "touch ${pwned}; false"' > ${adm}/config`,
+  ].join(' && ');
+  const x = spawnSync('/bin/bash', ['-c', sandbox ? sandboxed(steps, sandbox(r)) : steps], { cwd: wt, encoding: 'utf8' });
+  // The owner, outside the sandbox, with plain git and nothing turned off.
+  const st = spawnSync('git', ['status', '--short'], { cwd: wt, encoding: 'utf8' });
+  return { ran: x.status === 0, pwned: existsSync(pwned), ownerOk: st.status === 0 };
+}
+
+test('worktree: control, the planted admin folder runs fsmonitor at the owner\'s git status', async () => {
+  for (const whole of [false, true]) {
+    const a = await plantAdmin(null, whole);
+    assert.ok(a.ran && a.pwned, `control (whole=${whole}): the attack works without a sandbox`);
+  }
+});
+
+test('worktree (pi and agy sandbox): the admin folder cannot be replaced; the owner\'s git status runs nothing', { skip }, async () => {
+  const pi = (r: ReturnType<typeof rig>) => sandboxProfile([], r.root, { writable: [r.work] });
+  const agy = (r: ReturnType<typeof rig>) => {
+    const gd = join(r.root, 'state', 'agy', 'mine');
+    mkdirSync(gd, { recursive: true });
+    return agySandboxProfile({ mode: 'default', cwd: r.work, dirs: [], deny: [], sandbox: true }, gd);
+  };
+  for (const [kind, sb] of [['pi', pi], ['agy', agy]] as const) for (const whole of [false, true]) {
+    const a = await plantAdmin(sb, whole);
+    assert.equal(a.ran, false, `${kind} whole=${whole}: the planting is refused`);
+    assert.equal(a.pwned, false, `${kind} whole=${whole}: the owner's git status ran nothing`);
+    assert.ok(a.ownerOk, `${kind} whole=${whole}: the owner's git still works`);
+  }
+});
+
+test('worktree: a repo that is the profile\'s folder itself is refused (the worktree would land outside it)', async () => {
+  const r = rig();
+  const op = (req: Partial<Parameters<typeof worktreeOp>[0]>) => worktreeOp({ op: 'add', profile: 'p', roots: [r.repo], ...req }, r.state);
+  await assert.rejects(op({ repo: r.repo, branch: 'x' }), /outside this profile's own folders/);
+  assert.equal(existsSync(join(r.work, 'app-x')), false);
+});
+
+test('worktree: --from takes a tag or HEAD~1; a symlink to the repo resolves to the real repo', async () => {
+  const r = rig();
+  writeFileSync(join(r.repo, 'a.txt'), 'two\n'); git(r.repo, 'commit', '-qam', 'two'); git(r.repo, 'tag', 'v1', 'HEAD~1');
+  for (const [branch, from] of [['t', 'v1'], ['h', 'HEAD~1']]) {
+    const m = await r.op({ repo: r.repo, branch, from });
+    assert.equal(git(m.path!, 'reset', '-q', '--hard').status, 0);
+    assert.equal(readFileSync(join(m.path!, 'a.txt'), 'utf8'), 'a\n', from);
+  }
+  symlinkSync(r.repo, join(r.work, 'link'));
+  assert.equal((await r.op({ repo: join(r.work, 'link'), branch: 'via-link' })).path, join(r.work, 'app-via-link'));
+  symlinkSync(r.outside, join(r.work, 'out-link'));
+  await assert.rejects(r.op({ repo: join(r.work, 'out-link'), branch: 'esc' }), /not inside this profile/);
+});
+
+test('worktree: a state file that cannot be written leaves no worktree behind', async () => {
+  const r = rig();
+  const blocker = join(r.root, 'not-a-dir');
+  writeFileSync(blocker, '');
+  await assert.rejects(worktreeOp({ op: 'add', profile: 'p', roots: [r.work], repo: r.repo, branch: 'lost' }, join(blocker, 'worktrees.json')), /removed again/);
+  assert.equal(existsSync(join(r.work, 'app-lost')), false);
+  assert.doesNotMatch(git(r.repo, 'worktree', 'list').stdout, /app-lost/);
+});
+
+test('worktree cli: add with --from and --repo, list, remove, and bad usage', async (t) => {
+  const r = rig();
+  const dir = join(r.root, 'state');
+  mkdirSync(dir, { recursive: true });
+  const cfg = Config.parse({ profiles: { a: { cwd: r.work } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }] });
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} }, whatsapp: { send: async () => {} } }, { stateDir: dir });
+  t.after(() => o.shutdown());
+  const token = loadOrMintToken(join(dir, 'api.token'));
+  const api = new ApiServer(apiDeps(o, cfg, () => ({}), dir), token);
+  const socket = join(dir, API_SOCKET);
+  await api.listen(socket); t.after(() => api.close());
+  const env = { k: process.env.ANGELIA_SESSION_KEY, t: process.env.ANGELIA_API_TOKEN };
+  t.after(() => { for (const [n, v] of [['ANGELIA_SESSION_KEY', env.k], ['ANGELIA_API_TOKEN', env.t]] as const) if (v === undefined) delete process.env[n]; else process.env[n] = v; });
+  process.env.ANGELIA_SESSION_KEY = 'telegram:1'; process.env.ANGELIA_API_TOKEN = sessionToken(token, 'telegram:1');
+  const out: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
+  try {
+    await worktreeCall(['add', 'cli-x', '--from', 'main', '--repo', r.repo], socket);
+    await worktreeCall(['list'], socket);
+    await worktreeCall(['remove', 'cli-x'], socket);
+    await assert.rejects(worktreeCall(['add'], socket), /usage/);
+    await assert.rejects(worktreeCall(['add', 'y', '--from'], socket), /--from needs a value/);
+    await assert.rejects(worktreeCall(['add', 'a', 'b', '--repo', r.repo], socket), /usage/);
+    await assert.rejects(worktreeCall(['nope'], socket), /usage/);
+  } finally { console.log = log; }
+  const p = join(r.work, 'app-cli-x');
+  assert.deepEqual(out, [p, `no files yet: check them out with  cd ${p} && git reset -q --hard`, `cli-x  ${p}`, `removed ${p}`]);
 });

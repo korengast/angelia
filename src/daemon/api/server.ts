@@ -55,7 +55,7 @@ export interface ApiDeps {
    *  (daemon/deferred-restart.ts). False when the chat has no turn running. */
   restartAfterTurn?(key: string): boolean;
   /** `angelia worktree add|list|remove` from a chat's agent (core/worktree.ts). Throws WorktreeError. */
-  worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): unknown;
+  worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): Promise<unknown>;
   profiles?(): unknown;
   sessions?(key: string): unknown;
   history?(key: string, session?: string, limit?: number, before?: string): unknown;
@@ -204,7 +204,7 @@ export class ApiServer {
       const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
       const op = String(body.op ?? '');
       if (!['add', 'list', 'remove'].includes(op)) return json(res, { error: 'op must be add, list or remove' }, 400);
-      try { return json(res, this.d.worktree(wk, { op, repo: str(body.repo), branch: str(body.branch), from: str(body.from), name: str(body.name) })); }
+      try { return json(res, await this.d.worktree(wk, { op, repo: str(body.repo), branch: str(body.branch), from: str(body.from), name: str(body.name) })); }
       catch (e) { if (e instanceof WorktreeError) return json(res, { error: e.message }, 400); throw e; }
     }
     const key = String(body.key ?? '');
