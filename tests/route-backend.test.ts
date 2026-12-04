@@ -698,3 +698,16 @@ test('macOS sandbox-exec works end-to-end for a route-level agy on a claude-code
   });
   assert.match(sent.at(-1)!, /^echo: /);
 });
+
+test('a mixed grok profile notes an owner rule written /path (review L4)', () => {
+  const dir = scratch();
+  const cwd = join(dir, 'work');
+  mkdirSync(join(cwd, '.claude'), { recursive: true });
+  writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(/etc/secret)', 'Read(//etc/other)'] } }));
+  const cfg = loadConfigText(`profiles:\n  p: {cwd: ${cwd}}\nroutes:\n  - {platform: telegram, chat: "1", profile: p}\n  - {platform: telegram, chat: "2", profile: p, backend: grok}\ntelegram: {}\n`, join(dir, 'routing.yaml'));
+  const notes = planProfile(cfg, 'p', { home: join(dir, 'home'), stateDir: join(dir, 'state'), env: {} }).notes;
+  const n = notes.find((x) => x.includes('mixes grok'));
+  assert.ok(n, notes.join('\n'));
+  assert.match(n, /Read\(\/etc\/secret\)/);
+  assert.doesNotMatch(n, /other/);
+});

@@ -1334,6 +1334,13 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   const dropped = all ? droppedConnectors(cfg, name) : [];
   if (!has('claude-code') && connectors.length) notes.push(`Claude app connectors work only with Claude Code, so ${connectors.map(([n]) => n).join(', ')} ${connectors.length === 1 ? 'is' : 'are'} not given to this ${p.backend} profile`);
   if (!has('claude-code') && p.connectors === 'all') notes.push(`connectors: all is for Claude Code only: this ${p.backend} profile gets no Claude app connector`);
+  // Review L4: grok reads `Read(/abs)` as the root; every other CLI here, and the job sandbox, read it as
+  // inside the folder. On a profile that mixes grok with another CLI the owner's rules are read Claude's way.
+  if (has('grok') && backends.length > 1) {
+    const compiledDeny = new Set(rec?.deny ?? []);
+    const slash = profilePermissions(p.cwd).deny.filter((r) => !compiledDeny.has(r) && /^[A-Za-z]+\(\/[^/]/.test(r));
+    if (slash.length) notes.push(`${slash.join(', ')}: this profile mixes grok with ${backends.filter((b) => b !== 'grok').join(', ')}, so a rule written /path is read as inside the profile's folder (Claude Code's form), not from the root as grok reads it; write //path for an absolute path`);
+  }
   if (has('claude-code')) {
     const cur = readJson(mcpPath);
     const servers: Record<string, unknown> = { ...cur.mcpServers };
