@@ -11,7 +11,9 @@ import type { Inbound } from '../src/core/types.js';
 /** The slice of a Baileys socket the adapter's connection handling uses. Nothing here touches the network or pairs. */
 class FakeSocket {
   ev = new EventEmitter();
-  user = undefined;
+  user: { id: string; lid?: string } | undefined = undefined;
+  /** Extra group metadata fields (size, isCommunityAnnounce): the people() test sets them. */
+  meta: Record<string, unknown> = {};
   codes: string[] = [];
   ended = 0;
   /** What was sent, and the member lists asked for: the send() tests read them. */
@@ -23,7 +25,7 @@ class FakeSocket {
   async groupMetadata(jid: string) {
     this.fetches.push(jid);
     if (this.failFetch) throw this.failFetch;
-    return { id: jid, subject: 'Team', participants: this.members[jid] ?? [] };
+    return { id: jid, subject: 'Team', participants: this.members[jid] ?? [], ...this.meta };
   }
   async sendMessage(chat: string, content: Record<string, any>) { this.posts.push({ chat, content }); return { key: { id: `m${this.posts.length}` }, message: {} }; }
   async requestPairingCode(phone: string) { this.codes.push(phone); return 'ABCD1234'; }
@@ -674,4 +676,29 @@ test('version: a late answer that comes after a 405 cleared the version is still
     assert.equal(asked.n, 1);
     await a.stop();
   } finally { release(); }
+});
+
+test('people: a group\'s members by phone where known, this device\'s own account left out; not for a DM or offline', async () => {
+  const GROUP = '120363000000000001@g.us', DM = '15551111111@s.whatsapp.net';
+  const { a, sockets } = rig();
+  await a.start();
+  assert.equal(await a.people(GROUP), undefined, 'not connected yet');
+  sockets[0].user = { id: '15550000000:12@s.whatsapp.net', lid: '11111111111111:3@lid' };
+  sockets[0].open();
+  sockets[0].members[GROUP] = [
+    // This linked device's own account, once by phone and once by lid only.
+    { id: '15550000000@s.whatsapp.net' }, { id: '11111111111111@lid' },
+    { id: '22222222222222@lid', phoneNumber: '15552222222@s.whatsapp.net' },
+    { id: '33333333333333@lid' },
+    { id: '15554444444@s.whatsapp.net', lid: '44444444444444@lid' },
+  ];
+  assert.deepEqual(await a.people(GROUP), ['15552222222', '33333333333333', '15554444444']);
+  assert.equal(await a.people(DM), undefined, 'a DM is no group');
+  sockets[0].meta = { size: 5 };
+  assert.equal((await a.people(GROUP))?.length, 3, 'the count agrees with the list');
+  sockets[0].meta = { size: 9 };
+  assert.equal(await a.people(GROUP), undefined, 'a list shorter than the group\'s count is missing someone');
+  sockets[0].meta = { isCommunityAnnounce: true };
+  assert.equal(await a.people(GROUP), undefined, 'a community\'s announcement group lists only part of its readers');
+  await a.stop();
 });

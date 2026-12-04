@@ -532,6 +532,28 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     return (await this.groupMeta(chat)).subject || undefined;
   }
 
+  /** A group's people from its metadata: each by phone when WhatsApp or the lid files know it (as a
+   *  sender is named), else by its bare id; this linked device's own account left out. Undefined for
+   *  a list WhatsApp gives in part. */
+  async people(chat: string): Promise<string[] | undefined> {
+    if (!this.sock || !this.connected || !chat.endsWith('@g.us')) return undefined;
+    // Always asked of the server: who reads a line is decided on this (core/members.ts keeps it its
+    // own short while). The answer fills the cache that tags and Baileys' own group sends read.
+    const meta = await this.sock.groupMetadata(chat);
+    this.groups.set(chat, meta);
+    // A community's announcement group lists only some of the people who read it, and a list shorter
+    // than the group's own count is missing someone: neither can say everyone is an owner.
+    if (meta.isCommunityAnnounce || (meta.size !== undefined && meta.size !== meta.participants.length)) return undefined;
+    const ours = new Set(this.ourIds().map(bareId));
+    const out: string[] = [];
+    for (const p of meta.participants) {
+      const ids = [p.id, p.lid, p.phoneNumber].filter((x): x is string => !!x);
+      if (ids.some((x) => ours.has(bareId(x)))) continue;
+      out.push(p.phoneNumber ? bareId(p.phoneNumber) : this.lids.phoneFor(p.id));
+    }
+    return out;
+  }
+
   /** Attach a file. Baileys streams it from disk, so a large document never sits in this process's heap. */
   async sendMedia(chat: string, m: Media): Promise<void> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');

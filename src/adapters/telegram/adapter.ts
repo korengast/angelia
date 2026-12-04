@@ -82,6 +82,8 @@ const ASKED_MAX = 200;
 export class TelegramAdapter implements Sender {
   readonly bot: Bot;
   private username = '';
+  /** The bot's own user id, once known: it is in every group it serves, and is no person. */
+  private botId?: number;
   private typingTimers = new Map<string, NodeJS.Timeout>();
   private log: (line: string) => void;
   private chains = new ChatChains();
@@ -105,7 +107,7 @@ export class TelegramAdapter implements Sender {
 
   constructor(private readonly opts: TelegramAdapterOptions) {
     this.bot = new Bot(opts.token, opts.botInfo ? { botInfo: opts.botInfo } : undefined);
-    if (opts.botInfo) this.username = opts.botInfo.username ?? '';
+    if (opts.botInfo) { this.username = opts.botInfo.username ?? ''; this.botId = opts.botInfo.id; }
     this.log = opts.log ?? (() => {});
     this.bot.on('message', (ctx) => this.onMessage(ctx));
     // callback_query is among the update types polling asks for by default (grammY passes an empty
@@ -133,6 +135,7 @@ export class TelegramAdapter implements Sender {
       throw e;
     }
     this.username = me.username ?? '';
+    this.botId = me.id;
     const menus = await this.setMenu(this.opts.menuChats ?? []);
     this.log(`telegram: polling as @${this.username}, ${COMMANDS.length} commands in the menu of ${menus} routed chat${menus === 1 ? '' : 's'}`);
     // Installed here, after anything the tests put in front of the Bot API, so it sees every answer.
@@ -373,6 +376,19 @@ export class TelegramAdapter implements Sender {
   async chatName(chat: string): Promise<string | undefined> {
     const c = await this.bot.api.getChat(chat);
     return ('title' in c && c.title) || ('first_name' in c && c.first_name) || undefined;
+  }
+
+  /**
+   * A group's people. A bot cannot list a group's members, only count them and name its admins: the
+   * people are known only when every member but this bot is an admin (a group of the owner and the
+   * bot, say). Otherwise undefined. Another bot counts as a person: as an admin it gets every message
+   * in the group, and its id is no owner's, so the group is not owners-only.
+   */
+  async people(chat: string): Promise<string[] | undefined> {
+    if (this.botId === undefined || !chat.startsWith('-')) return undefined;
+    const [count, admins] = await Promise.all([this.bot.api.getChatMemberCount(chat), this.bot.api.getChatAdministrators(chat)]);
+    const people = admins.filter((a) => a.user.id !== this.botId).map((a) => String(a.user.id));
+    return count === 1 + people.length ? people : undefined;
   }
 
   /** `o.ask`: the text is a permission request's line; Yes and No go under it, each carrying the answer
