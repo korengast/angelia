@@ -55,6 +55,8 @@ try {
       const warnings = [...configWarnings(cfg, workspaceDir(STATE_DIR)), ...cliWarnings(cfg), ...tuiHookWarnings(cfg.profiles, undefined, cfg.routes), ...tmuxWarnings(cfg.profiles, undefined, undefined, cfg.routes), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg), ...agyWarnings(cfg, STATE_DIR), ...jobVolumeWarnings(cfg, STATE_DIR)];
       const overridden = selfOverrideWarning();
       if (overridden) warnings.push(overridden);
+      const bare = (await import('../core/worktree.js')).bareRepoWarning();
+      if (bare) warnings.push(bare);
       // The Node running this check, which is the one `angelia daemon` from this shell would run on.
       const open = nodeFixProblem(process.versions.node, process.execPath);
       if (open) warnings.push(open);
@@ -184,6 +186,8 @@ try {
       console.log(describeInstance());
       const overridden = selfOverrideWarning();
       if (overridden) console.log(`warning: ${overridden}`);
+      const bare = (await import('../core/worktree.js')).bareRepoWarning();
+      if (bare) console.log(`warning: ${bare}`);
       console.log(readStatus());
       break;
     }

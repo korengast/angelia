@@ -508,20 +508,35 @@ export function sandboxProfile(deny: string[], home = homedir(), o: SandboxOptio
     // (a linked worktree's or a submodule's admin folder, or one planted in their place), and the
     // `.git/worktrees` folder and each folder in it: renamed or made anew, a folder there with no
     // `commondir` is read as a whole repo, config and fsmonitor included, by the next git status.
-    // `info` (attributes, exclude) of the repo and of each worktree. A new worktree comes from the
-    // daemon (`angelia worktree add`), which writes its `.git` file outside the sandbox. In `last`, so
+    // `info` (attributes, exclude) of the repo, each worktree and each submodule; `remotes` and
+    // `branches`, the legacy remote files git reads for a remote config does not name (a `git push up`
+    // to the agent's URL; recheck L1). A new worktree comes from the daemon (`angelia worktree add`), which writes its `.git` file outside the sandbox. In `last`, so
     // no opened folder (the agy gemini dir) lifts them. Few alternations: one inside a sandbox regex
     // once matched wider. APFS folds case by Unicode: the Kelvin sign is a `k` there, the long s an
     // `s`, and the ligature U+FB01 an `fi` (measured: `conﬁg` opens `config`).
     const reText = (t: string) => reAscii(t).replace(/\[kK\]/g, '[kK\u212a]').replace(/\[sS\]/g, '[sS\u017f]').replace(/\[fF\]\[iI\]/g, '([fF][iI]|\ufb01)');
     const g = reText('.git');
+    // The repo's own admin folder or a submodule's (`modules/<m>/`, nested too), never a name under
+    // `refs/` or `logs/`: `refs/remotes` is fetch's, and a branch may be called `info`.
+    const mod = `(${reText('modules')}/[^/]+/)*`;
     for (const re of [
       `/${g}$`,
       ...['config', 'config.worktree', 'commondir', 'gitdir'].map((n) => `/${g}/(.*/)?${reText(n)}$`),
       `/${g}/(.*/)?${reText('hooks')}(/.*)?$`,
-      `/${g}/${reText('info')}(/.*)?$`, `/${g}/${reText('worktrees')}/[^/]+/${reText('info')}(/.*)?$`,
-      `/${g}/${reText('worktrees')}$`, `/${g}/${reText('worktrees')}/[^/]+$`,
+      `/${g}/${mod}${reText('remotes')}(/.*)?$`, `/${g}/${mod}${reText('branches')}(/.*)?$`,
+      `/${g}/${mod}${reText('worktrees')}(/[^/]+)?$`, `/${g}/${mod}(${reText('worktrees')}/[^/]+/)?${reText('info')}(/.*)?$`,
     ]) last.add(`(deny file-write* (regex ${sbpl(re)}))`);
+    // A plain folder made a bare repo (HEAD, objects, refs, config, no `.git`) is a repo to the next git
+    // run there outside the sandbox, and its config runs programs (diff.external at `git diff A B`;
+    // recheck H1). Git takes no folder as a repo without a `HEAD`, so no file of that name (any case)
+    // is written in the writable folders but one below a `.git`. A deny with an exception, not an
+    // allow after it: an allow here would lift the policy's own deny rules too.
+    const roots = [...new Set([...o.writable.flatMap((d) => [d, onDisk(d)]), ...(o.noTemp ? [] : TEMP_DIRS)])];
+    // A folder built below a `.git` (where HEAD is open) and moved out whole carries its HEAD past that
+    // rule: no folder below a `.git` is renamed or removed (measured: a folder's rename is its unlink;
+    // a file's is not). Git only removes emptied ref folders there, and lets a failure pass.
+    last.add(`(deny file-write-unlink (require-all (regex ${sbpl(`/${g}/.`)}) (vnode-type DIRECTORY)))`);
+    last.add(`(deny file-write* (require-all (require-any ${roots.map((d) => `(regex ${sbpl(`^${reText(d)}/(.*/)?${reText('HEAD')}$`)})`).join(' ')}) (require-not (regex ${sbpl(`/${g}/(.*/)?${reText('HEAD')}$`)}))))`);
   }
   // Last: the sandbox takes the last rule that matches.
   const opened = (o.open ?? []).flatMap(({ path, match, write }) => [...new Set([path, onDisk(path)])].map((d) =>

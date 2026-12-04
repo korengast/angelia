@@ -1,7 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 
 /**
@@ -23,15 +22,17 @@ export interface WorktreeRow { profile: string; repo: string; path: string; bran
 /** git with nothing of the repo's that runs a program: no hooks, no fsmonitor, no pager, no prompt. */
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '-c', 'core.pager=cat', '-c', 'protocol.allow=never'];
 
-function git(cwd: string, args: string[], safe = true): Promise<{ ok: boolean; out: string; err: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+function git(cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}): Promise<{ ok: boolean; out: string; err: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', ...extra };
   for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[k];
   return new Promise((done) => {
-    execFile('git', [...(safe ? SAFE : []), ...args], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 << 20, env }, (e, out, err) =>
+    execFile('git', [...SAFE, ...args], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 << 20, env }, (e, out, err) =>
       done({ ok: !e, out: String(out ?? '').trim(), err: String(err ?? '').trim() || (e?.message ?? '') }));
   });
 }
 
+/** A path for a shell line: single-quoted. */
+const shq = (p: string) => `'${p.replace(/'/g, `'\\''`)}'`;
 const inside = (root: string, p: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
 const real = (p: string) => { try { return realpathSync(p); } catch { return undefined; } };
 
@@ -40,7 +41,9 @@ export async function checkBranch(name: string): Promise<string | undefined> {
   if (!name || name.startsWith('-') || name.length > 200) return 'a branch name, not starting with -';
   if (!/^[A-Za-z0-9._/-]+$/.test(name)) return 'a branch name of letters, digits, . _ / - only';
   if (name.split('/').some((s) => s === '' || s === '.' || s === '..' || s.startsWith('.'))) return 'no empty, . or .. parts in a branch name';
-  if (!(await git(tmpdir(), ['check-ref-format', '--branch', name], false)).ok) return `git does not take ${name} as a branch name`;
+  // At `/`, with no repo looked for: $TMPDIR is the agent's to write, and a repo planted there would
+  // have its config read (a bad line there once broke every profile's `worktree add`).
+  if (!(await git('/', ['check-ref-format', '--branch', name], { GIT_CEILING_DIRECTORIES: '/' })).ok) return `git does not take ${name} as a branch name`;
   return undefined;
 }
 
@@ -81,20 +84,13 @@ function save(file: string, rows: WorktreeRow[]): void {
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
 
-/** One change of the state file at a time: two adds at once would each save without the other's row. */
-let queue: Promise<unknown> = Promise.resolve();
-
 export interface WorktreeReq { op: 'add' | 'list' | 'remove'; profile: string; roots: string[]; repo?: string; branch?: string; from?: string; name?: string }
 
 export type WorktreeResult = { ok: true; path?: string; branch?: string; worktrees?: WorktreeRow[]; next?: string };
 
-export function worktreeOp(req: WorktreeReq, stateFile: string): Promise<WorktreeResult> {
-  const run = queue.then(() => op(req, stateFile));
-  queue = run.catch(() => undefined);
-  return run;
-}
-
-async function op(req: WorktreeReq, stateFile: string): Promise<WorktreeResult> {
+/** No lock: each row change reads the state file again and saves it in one sync step, so no other
+ *  call runs between, and git runs outside any queue (a slow git holds no other profile's calls). */
+export async function worktreeOp(req: WorktreeReq, stateFile: string): Promise<WorktreeResult> {
   const rows = load(stateFile);
   const mine = rows.filter((r) => r.profile === req.profile);
   if (req.op === 'list') return { ok: true, worktrees: mine.filter((r) => existsSync(r.path)) };
@@ -108,8 +104,14 @@ async function op(req: WorktreeReq, stateFile: string): Promise<WorktreeResult> 
       const fresh = idx.ok && !existsSync(idx.out);
       const r = await git(row.repo, ['worktree', 'remove', ...(fresh ? ['--force'] : []), '--', row.path]);
       if (!r.ok) throw new WorktreeError(`git worktree remove: ${r.err} (commit or drop the changes first)`);
+    } else {
+      // The folder is gone: git's admin folder for it stays until a prune, and the agent cannot prune
+      // (.git/worktrees is closed to it), so a new add of that branch would fail.
+      await git(row.repo, ['worktree', 'prune']);
     }
-    save(stateFile, rows.filter((r) => r !== row));
+    // Read again and saved at once (sync, so no other call runs between): git ran unlocked, and a
+    // slow git in one profile holds no other call (recheck L5).
+    save(stateFile, load(stateFile).filter((r) => !(r.profile === row.profile && r.path === row.path)));
     return { ok: true, path: row.path, branch: row.branch };
   }
   const branch = req.branch ?? '';
@@ -133,11 +135,22 @@ async function op(req: WorktreeReq, stateFile: string): Promise<WorktreeResult> 
   }
   const r = await git(repo, args);
   if (!r.ok) throw new WorktreeError(`git worktree add: ${r.err}`);
-  try { save(stateFile, [...rows, { profile: req.profile, repo, path, branch, at: new Date().toISOString() }]); }
+  try { save(stateFile, [...load(stateFile), { profile: req.profile, repo, path, branch, at: new Date().toISOString() }]); }
   catch (e) {
     // No row means no `remove` later: take the worktree away again (the branch stays, as git leaves it).
     await git(repo, ['worktree', 'remove', '--force', '--', path]);
     throw new WorktreeError(`could not record the worktree, so it was removed again: ${(e as Error).message}`);
   }
-  return { ok: true, path, branch, next: `cd ${path} && git reset -q --hard` };
+  return { ok: true, path, branch, next: `cd ${shq(path)} && git reset -q --hard` };
+}
+
+/** For `angelia status` and check-config: the owner's own git, outside every sandbox, reads a folder a
+ *  sandboxed agent made into a bare repo, and runs that repo's config (diff.external at `git diff`),
+ *  unless the owner's global config says safe.bareRepository=explicit. `file`: a config file to read
+ *  instead of the global one (tests). */
+export function bareRepoWarning(file?: string): string | undefined {
+  const r = spawnSync('git', ['config', ...(file ? ['--file', file] : ['--global']), '--get', 'safe.bareRepository'], { encoding: 'utf8', timeout: 5000 });
+  if (r.error) return undefined;
+  if (r.stdout.trim().toLowerCase() === 'explicit') return undefined;
+  return 'your git reads any folder as a bare repo, so a folder a sandboxed agent planted can run a command at your git diff there. Run: git config --global safe.bareRepository explicit';
 }

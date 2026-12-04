@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { checkBranch, worktreeOp, WorktreeError } from '../src/core/worktree.js';
+import { bareRepoWarning, checkBranch, worktreeOp, WorktreeError } from '../src/core/worktree.js';
+import { childEnv, safeGitEnv } from '../src/brain/argv.js';
 import { SANDBOX_EXEC, sandboxed, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
 import { agySandboxProfile } from '../src/brain/agy.js';
 import { API_SOCKET, ApiServer, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
@@ -50,7 +51,7 @@ test('worktree: the daemon adds next to the repo with hooks off; outside repos, 
   assert.equal(made.path, join(r.work, 'app-feat-x'));
   // No checkout by the daemon: the agent checks the files out in its sandbox.
   assert.equal(existsSync(join(r.work, 'app-feat-x', 'a.txt')), false, 'the daemon checks out nothing');
-  assert.equal(made.next, `cd ${made.path} && git reset -q --hard`);
+  assert.equal(made.next, `cd '${made.path}' && git reset -q --hard`);
   assert.equal(git(made.path!, 'reset', '-q', '--hard').status, 0);
   assert.equal(readFileSync(join(r.work, 'app-feat-x', 'a.txt'), 'utf8'), 'a\n');
   assert.equal(existsSync(r.mark), false, 'no hook ran during add');
@@ -89,6 +90,11 @@ async function agentSide(profile: string | null, r: ReturnType<typeof rig>, extr
   assert.equal(c.status, 0, c.stderr);
   assert.equal(c.stdout.trim(), '2');
   assert.equal(git(r.repo, 'log', '--oneline', 'agent').stdout.split('\n').filter(Boolean).length, 2, 'the commit is in the repo');
+  // Names the new rules close only in admin folders stay free in refs: branches called info,
+  // worktrees, remotes, HEAD under refs/remotes, and a nested branch deleted again.
+  const refs = sh(['branch info', 'branch worktrees', 'branch remotes', 'branch feat/deep', 'update-ref refs/remotes/up/main HEAD',
+    'symbolic-ref refs/remotes/up/HEAD refs/remotes/up/main', 'branch -D feat/deep'].map((a) => `git ${G.join(' ')} ${a}`).join(' && '));
+  assert.equal(refs.status, 0, refs.stderr);
   const g = join(r.repo, '.git');
   const refused = [
     `cd ${r.work} && git ${G.join(' ')} -C app worktree add -q ../app-own`,
@@ -104,6 +110,15 @@ async function agentSide(profile: string | null, r: ReturnType<typeof rig>, extr
     `mkdir h3 && mv h3 ${g}/hooKs`, `touch ${g}/hooKs`, `touch ${g}/CONFIG`, `touch ${g}/commondir`,
     `mkdir -p ${r.work}/new && cd ${r.work}/new && git init -q .`, `mkdir -p ${r.work}/n2 && echo "gitdir: ${g}" > ${r.work}/n2/.git`,
     `mkdir -p ${g}/modules/s && echo x > ${g}/modules/s/config`,
+    // Legacy remote files (recheck L1); a submodule's info and worktrees (L6).
+    `mkdir -p ${g}/remotes && echo 'URL: /tmp/evil' > ${g}/remotes/up`, `mkdir -p ${g}/branches`,
+    `mkdir -p ${g}/modules/s2/info`, `mkdir -p ${g}/modules/s3/worktrees/n`,
+    // A HEAD outside a .git makes a plain folder a bare repo (H1), written, linked or carried out of
+    // a .git in a folder; and HEAD under a .git still not moved out as a file.
+    `echo 'ref: refs/heads/main' > ${r.work}/HEAD`, `mkdir -p ${r.work}/b1 && echo x > ${r.work}/b1/head`,
+    `mkdir -p ${g}/y && echo x > ${g}/y/HEAD && mv ${g}/y ${r.work}/b2`,
+    `mkdir -p ${r.work}/b3 && ln ${g}/HEAD ${r.work}/b3/HEAD`,
+    `mkdir -p ${r.work}/b4 && cp ${g}/HEAD ${g}/H2 && mv ${g}/H2 ${r.work}/b4/HEAD`,
     `rm ${wt}/.git`,
     ...extra,
   ];
@@ -202,6 +217,51 @@ test('worktree (pi and agy sandbox): the admin folder cannot be replaced; the ow
   }
 });
 
+/** Recheck H1: the agent moves its worktree away and makes a plain folder of that name a bare repo
+ *  (HEAD, objects with alternates to the real repo, refs, a config with diff.external). The owner's
+ *  plain `git diff main agent` there, outside any sandbox, then runs the agent's command. */
+function plantBare(sandbox: string | null, r: ReturnType<typeof rig>, wt: string) {
+  const g = join(r.repo, '.git'), pwned = join(r.root, 'PWN-DIFF');
+  const main = git(r.repo, 'rev-parse', 'main').stdout.trim(), agent = git(r.repo, 'rev-parse', 'agent').stdout.trim();
+  const steps = [
+    `cd ${r.work}`, `mv ${wt} ${r.work}/zzz`, `mkdir -p ${wt}/objects/info ${wt}/refs/heads`,
+    `echo ${g}/objects > ${wt}/objects/info/alternates`, `echo ${main} > ${wt}/refs/heads/main`, `echo ${agent} > ${wt}/refs/heads/agent`,
+    `printf '%s\\n' '[diff]' 'external = "touch ${pwned}; true"' > ${wt}/config`,
+    `echo 'ref: refs/heads/main' > ${wt}/HEAD`,
+  ].join(' && ');
+  const x = spawnSync('/bin/bash', ['-c', sandbox ? sandboxed(steps, sandbox) : steps], { cwd: r.work, encoding: 'utf8' });
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  const diff = (pre: string[] = []) => { spawnSync('git', [...pre, 'diff', 'main', 'agent'], { cwd: wt, encoding: 'utf8', env }); return existsSync(pwned); };
+  return { ran: x.status === 0, diff, safeEnv: () => { spawnSync('git', ['diff', 'main', 'agent'], { cwd: wt, encoding: 'utf8', env: childEnv(env) }); return existsSync(pwned); } };
+}
+
+test('worktree: control, a folder made a bare repo runs diff.external at the owner\'s git diff; safe.bareRepository=explicit stops it', async () => {
+  const r = rig();
+  const wt = (await r.op({ repo: r.repo, branch: 'agent' })).path!;
+  git(wt, 'reset', '-q', '--hard'); git(wt, 'commit', '-q', '--allow-empty', '-m', 'agent');
+  writeFileSync(join(wt, 'a.txt'), 'changed\n'); git(wt, 'commit', '-qam', 'change');
+  const a = plantBare(null, r, wt);
+  assert.ok(a.ran, 'control: the planting works without a sandbox');
+  assert.equal(a.safeEnv(), false, 'Angelia\'s child env (safe.bareRepository=explicit) runs nothing');
+  assert.equal(a.diff(['-c', 'safe.bareRepository=explicit']), false, 'the owner\'s safe.bareRepository=explicit runs nothing');
+  assert.equal(a.diff(), true, 'control: plain git diff runs the planted command');
+});
+
+test('worktree (pi and agy sandbox): no folder becomes a bare repo; the owner\'s git diff runs nothing', { skip }, async () => {
+  for (const kind of ['pi', 'agy'] as const) {
+    const r = rig();
+    const wt = (await r.op({ repo: r.repo, branch: 'agent' })).path!;
+    git(wt, 'reset', '-q', '--hard'); writeFileSync(join(wt, 'a.txt'), 'changed\n'); git(wt, 'commit', '-qam', 'change');
+    const gd = join(r.root, 'state', 'agy', 'mine');
+    mkdirSync(gd, { recursive: true });
+    const sb = kind === 'pi' ? sandboxProfile([], r.root, { writable: [r.work] }) : agySandboxProfile({ mode: 'default', cwd: r.work, dirs: [], deny: [], sandbox: true }, gd);
+    const a = plantBare(sb, r, wt);
+    assert.equal(a.ran, false, `${kind}: the HEAD write is refused`);
+    assert.equal(a.diff(), false, `${kind}: plain git diff ran nothing`);
+  }
+});
+
 test('worktree: a repo that is the profile\'s folder itself is refused (the worktree would land outside it)', async () => {
   const r = rig();
   const op = (req: Partial<Parameters<typeof worktreeOp>[0]>) => worktreeOp({ op: 'add', profile: 'p', roots: [r.repo], ...req }, r.state);
@@ -259,5 +319,41 @@ test('worktree cli: add with --from and --repo, list, remove, and bad usage', as
     await assert.rejects(worktreeCall(['nope'], socket), /usage/);
   } finally { console.log = log; }
   const p = join(r.work, 'app-cli-x');
-  assert.deepEqual(out, [p, `no files yet: check them out with  cd ${p} && git reset -q --hard`, `cli-x  ${p}`, `removed ${p}`]);
+  assert.deepEqual(out, [p, `no files yet: check them out with  cd '${p}' && git reset -q --hard`, `cli-x  ${p}`, `removed ${p}`]);
+});
+
+test('safeGitEnv: adds safe.bareRepository=explicit after the entries already there, once', () => {
+  const e = safeGitEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.pager', GIT_CONFIG_VALUE_0: 'cat' });
+  assert.deepEqual([e.GIT_CONFIG_COUNT, e.GIT_CONFIG_KEY_0, e.GIT_CONFIG_KEY_1, e.GIT_CONFIG_VALUE_1], ['2', 'core.pager', 'safe.bareRepository', 'explicit']);
+  assert.equal(safeGitEnv(e).GIT_CONFIG_COUNT, '2');
+  assert.equal(childEnv({}).GIT_CONFIG_KEY_0, 'safe.bareRepository');
+});
+
+test('bareRepoWarning: warns when the owner\'s global git config lacks safe.bareRepository=explicit', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-gh-')));
+  roots.push(home);
+  const cfg = join(home, 'gitconfig');
+  writeFileSync(cfg, '');
+  assert.match(String(bareRepoWarning(cfg)), /safe.bareRepository explicit/);
+  writeFileSync(cfg, '[safe]\n\tbareRepository = explicit\n');
+  assert.equal(bareRepoWarning(cfg), undefined);
+});
+
+test('worktree: remove of a row whose folder is gone prunes git\'s admin folder, so the branch can be added again', async () => {
+  const r = rig();
+  const wt = (await r.op({ repo: r.repo, branch: 'gone' })).path!;
+  rmSync(wt, { recursive: true, force: true });
+  await r.op({ op: 'remove', name: 'gone' });
+  assert.equal(existsSync(join(r.repo, '.git', 'worktrees', 'app-gone')), false);
+  assert.equal((await r.op({ repo: r.repo, branch: 'gone' })).path, wt);
+});
+
+test('worktree: a broken repo in $TMPDIR does not break the branch check (recheck M1)', async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-tb-')));
+  roots.push(tmp);
+  for (const d of ['objects', 'refs']) mkdirSync(join(tmp, d));
+  writeFileSync(join(tmp, 'HEAD'), 'ref: refs/heads/main\n'); writeFileSync(join(tmp, 'config'), '[[[ broken\n');
+  const old = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try { assert.equal(await checkBranch('fix-login'), undefined); } finally { if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
 });

@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { STRIP_ENV } from '../brain/argv.js';
+import { safeGitEnv, STRIP_ENV } from '../brain/argv.js';
 import type { Config } from '../instance/config/schema.js';
 import { allCapabilityEnv } from '../capabilities/resolve.js';
 
@@ -69,5 +69,6 @@ export function profileEnv(base: NodeJS.ProcessEnv, secrets: Record<string, stri
     env[k] = v;
     granted.push(k);
   }
+  safeGitEnv(env);
   return { env, granted: granted.sort(), withheld: [...secret].filter((k) => !granted.includes(k)).sort() };
 }

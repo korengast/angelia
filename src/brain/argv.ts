@@ -132,6 +132,20 @@ export const CLAUDE_ENV: Record<string, string> = { ...MEMORY_ENV, CLAUDE_CODE_E
 export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) if (!STRIP_ENV.includes(k)) env[k] = v;
+  return safeGitEnv(env);
+}
+
+/** `safe.bareRepository=explicit` for every git a child starts outside a sandbox (an agent, a reviewer,
+ *  a job): a folder a sandboxed agent made into a bare repo (HEAD, objects, refs, config) is then not
+ *  read as one, so its config (diff.external, core.pager) runs nothing. Added through GIT_CONFIG_COUNT,
+ *  after any entries already there; given once. */
+export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const n = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
+  const count = Number.isInteger(n) && n >= 0 ? n : 0;
+  for (let i = 0; i < count; i++) if (env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase() === 'safe.barerepository' && env[`GIT_CONFIG_VALUE_${i}`] === 'explicit') return env;
+  env[`GIT_CONFIG_KEY_${count}`] = 'safe.bareRepository';
+  env[`GIT_CONFIG_VALUE_${count}`] = 'explicit';
+  env.GIT_CONFIG_COUNT = String(count + 1);
   return env;
 }
 
