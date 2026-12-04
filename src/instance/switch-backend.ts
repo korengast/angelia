@@ -113,7 +113,8 @@ function switchLocked(o: SwitchOpts): Switched {
         const r = applySwitch(doc, item, from, o.backend, false);
         if (!r.removed.length && !r.restored.length) return;
         inheriting.push(i);
-        const where = `${String(item.get('platform'))}:${String(item.get('chat'))}`;
+        const t = item.get('thread');
+        const where = `${String(item.get('platform'))}:${String(item.get('chat'))}${t === undefined || t === null ? '' : `#${String(t)}`}`;
         removed.push(...r.removed.map((x) => `${where} ${x}`));
         restored.push(...r.restored.map((x) => `${where} ${x}`));
       });
@@ -132,7 +133,9 @@ function switchLocked(o: SwitchOpts): Switched {
     ? tablePath('routes', routeTableKey(fresh, routeIdx), f)
     : tablePath('profiles', o.profile, f);
   const own = ['backend', 'tui', 'backends', ...CLI_FIELDS];
-  const allowed = [...own.map(ownPrefix), ...inheriting.flatMap((i) => own.map((f) => tablePath('routes', routeTableKey(fresh, i), f)))];
+  // An inheriting route never gets a `backend:` from the switch: one that shows up mid-switch is refused (review L-c).
+  const inherited = ['tui', 'backends', ...CLI_FIELDS];
+  const allowed = [...own.map(ownPrefix), ...inheriting.flatMap((i) => inherited.map((f) => tablePath('routes', routeTableKey(fresh, i), f)))];
   const extra = beyond(state, fresh, allowed);
   if (extra.length) { copyFileSync(backup, o.table); throw new Error(`not switching: the routing table changed while it was written (${extra.join('; ')})`); }
   let notes: string[];
