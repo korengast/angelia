@@ -1,0 +1,237 @@
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Config } from '../instance/config/schema.js';
+import { PluginId } from '../instance/config/schema.js';
+import { isInside } from '../core/paths.js';
+import { configPath as resolveConfigPath, pluginsDir, workspaceDir } from '../instance/instance.js';
+import { enabledPluginIds, instancePluginConfig, profilePluginConfig } from './config.js';
+import { PluginRegistry } from './registry.js';
+import {
+  PLUGIN_API_VERSION,
+  type AngeliaPlugin,
+  type PluginApi,
+  type PluginManifest,
+  type PluginMode,
+} from './types.js';
+
+let contractHookInstalled = false;
+
+/**
+ * Map `import 'angelia-gateway/plugin'` inside loaded plugins to this runtime's own contract
+ * entrypoint (working both from `src/` under `tsx` and from `dist/` after install/build without
+ * planting symlinks inside `~/.angelia/plugins/`).
+ */
+export function ensurePluginContractHook(): void {
+  if (contractHookInstalled) return;
+  contractHookInstalled = true;
+  const selfUrl = import.meta.url.endsWith('.ts')
+    ? new URL('./index.ts', import.meta.url).href
+    : new URL('./index.js', import.meta.url).href;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'angelia-gateway/plugin') {
+        return { url: selfUrl, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+}
+
+export interface InspectedPlugin {
+  id: string;
+  version: string;
+  apiVersion: number;
+  dir: string;
+  entry: string;
+  manifest: PluginManifest;
+}
+
+function resolveExportTarget(exp: unknown): string | undefined {
+  if (typeof exp === 'string') return exp;
+  if (!exp || typeof exp !== 'object') return undefined;
+  const obj = exp as Record<string, unknown>;
+  if ('.' in obj) return resolveExportTarget(obj['.']);
+  if (typeof obj.import === 'string') return obj.import;
+  if (typeof obj.default === 'string') return obj.default;
+  if (obj.import && typeof obj.import === 'object') return resolveExportTarget(obj.import);
+  return undefined;
+}
+
+/**
+ * Inspect an installed or staged plugin directory without running its code. Validates `package.json`,
+ * `angelia.apiVersion === 1`, and realpath containment of the resolved entrypoint inside `dir`.
+ */
+export function readPluginManifest(dir: string, expectedId?: string): InspectedPlugin {
+  let st;
+  try { st = lstatSync(dir); }
+  catch (e) { throw new Error(`cannot open plugin folder ${dir}: ${(e as Error).message}`); }
+  if (st.isSymbolicLink()) throw new Error(`plugin folder must not be a symbolic link: ${dir}`);
+  if (!st.isDirectory()) throw new Error(`plugin path is not a directory: ${dir}`);
+  const realDir = realpathSync(dir);
+  const pkgPath = join(realDir, 'package.json');
+  let pkgStat;
+  try { pkgStat = lstatSync(pkgPath); }
+  catch { throw new Error(`plugin ${dir} has no package.json`); }
+  if (pkgStat.isSymbolicLink() || !pkgStat.isFile()) throw new Error(`plugin package.json must be a plain file`);
+  let manifest: PluginManifest;
+  try { manifest = JSON.parse(readFileSync(pkgPath, 'utf8')) as PluginManifest; }
+  catch (e) { throw new Error(`invalid plugin package.json: ${(e as Error).message}`); }
+
+  const meta = manifest.angelia;
+  if (!meta || typeof meta !== 'object') throw new Error(`package.json is missing "angelia": { "apiVersion": ${PLUGIN_API_VERSION} }`);
+  if (meta.apiVersion !== PLUGIN_API_VERSION) {
+    throw new Error(`plugin apiVersion ${String(meta.apiVersion)} is unsupported (expected ${PLUGIN_API_VERSION})`);
+  }
+
+  const rawId = expectedId ?? meta.name ?? manifest.name?.replace(/^@[^/]+\//, '')?.replace(/^angelia-plugin-/, '');
+  const idCheck = PluginId.safeParse(rawId);
+  if (!idCheck.success) throw new Error(`invalid plugin id "${String(rawId)}": ${idCheck.error.issues[0]?.message}`);
+  if (meta.name && expectedId && meta.name !== expectedId) {
+    throw new Error(`plugin declares name "${meta.name}", expected "${expectedId}"`);
+  }
+
+  const target = resolveExportTarget(manifest.exports)
+    ?? (typeof manifest.main === 'string' && manifest.main ? manifest.main : undefined)
+    ?? (existsSync(join(realDir, 'index.mjs')) ? './index.mjs' : './index.js');
+  const candidate = join(realDir, target);
+  if (!existsSync(candidate)) throw new Error(`plugin entry does not exist: ${target}`);
+  const realEntry = realpathSync(candidate);
+  if (!isInside(realEntry, realDir)) {
+    throw new Error(`plugin entry escapes its folder: ${target}`);
+  }
+  return {
+    id: idCheck.data,
+    version: typeof manifest.version === 'string' ? manifest.version : '0.0.0',
+    apiVersion: meta.apiVersion,
+    dir: realDir,
+    entry: realEntry,
+    manifest,
+  };
+}
+
+export interface LoadPluginsOptions {
+  mode: PluginMode;
+  stateDir: string;
+  configPath?: string;
+  log?: (line: string) => void;
+  apiSocket?: string;
+  apiToken?: string;
+  notifyOwner?: (text: string) => Promise<boolean>;
+  emitEvent?: (key: string, event: Record<string, unknown>) => void;
+}
+
+function normalizeModuleExport(mod: Record<string, unknown>): Partial<AngeliaPlugin> {
+  const def = mod.default;
+  if (def && typeof def === 'object' && !Array.isArray(def)) {
+    return def as Partial<AngeliaPlugin>;
+  }
+  return {
+    apiVersion: mod.apiVersion as AngeliaPlugin['apiVersion'],
+    name: typeof mod.name === 'string' ? mod.name : undefined,
+    register: typeof mod.register === 'function' ? (mod.register as AngeliaPlugin['register']) : undefined,
+  };
+}
+
+function buildPluginApi(
+  registry: PluginRegistry,
+  cfg: Config,
+  id: string,
+  pluginDir: string,
+  opts: LoadPluginsOptions,
+): PluginApi {
+  const log = opts.log ?? (() => {});
+  const cfgPath = opts.configPath ?? resolveConfigPath();
+  const wsDir = workspaceDir(opts.stateDir);
+  const guard = <T>(phase: string, fn: () => T) => {
+    if (!registry.isActive(id)) return;
+    fn();
+    void phase;
+  };
+  return {
+    id,
+    apiVersion: PLUGIN_API_VERSION,
+    mode: opts.mode,
+    pluginDir,
+    stateDir: opts.stateDir,
+    workspaceDir: wsDir,
+    configPath: cfgPath,
+    cfg,
+    config: instancePluginConfig(cfg, id),
+    ...(opts.apiSocket ? { apiSocket: opts.apiSocket } : {}),
+    ...(opts.mode === 'daemon' && opts.apiToken ? { apiToken: opts.apiToken } : {}),
+    profileConfig: (profileName) => profilePluginConfig(cfg, profileName, id),
+    log: (line) => log(`plugin[${id}]: ${line}`),
+    notifyOwner: (text) => (opts.notifyOwner ? opts.notifyOwner(text) : Promise.resolve(false)),
+    emitEvent: (key, event) => opts.emitEvent?.(key, event),
+    onStart: (fn) => guard('onStart', () => registry.addStartHook(id, fn)),
+    onStop: (fn) => guard('onStop', () => registry.addStopHook(id, fn)),
+    registerPlatform: (platform) => guard('registerPlatform', () => registry.addPlatform(id, platform)),
+    registerApiRoute: (route) => guard('registerApiRoute', () => registry.addApiRoute(id, route)),
+    registerHealthFeature: (name) => guard('registerHealthFeature', () => registry.addHealthFeature(id, name)),
+    registerTokenVerifier: (kind, verifier) => guard('registerTokenVerifier', () => registry.addTokenVerifier(id, kind, verifier)),
+    onEvent: (fn) => guard('onEvent', () => registry.addEventListener(id, fn)),
+    registerCliCommand: (command) => guard('registerCliCommand', () => registry.addCliCommand(id, command)),
+    registerProfileSubcommand: (command) => guard('registerProfileSubcommand', () => registry.addProfileSubcommand(id, command)),
+    registerStatusProvider: (fn) => guard('registerStatusProvider', () => registry.addStatusProvider(id, fn)),
+    registerConfigChecker: (fn) => guard('registerConfigChecker', () => registry.addConfigChecker(id, fn)),
+    registerTurnHook: (hook) => guard('registerTurnHook', () => registry.addTurnHook(id, hook)),
+    registerBrainHook: (hook) => guard('registerBrainHook', () => registry.addBrainHook(id, hook)),
+    registerStopCheck: (spec) => guard('registerStopCheck', () => registry.addStopCheck(id, spec)),
+  };
+}
+
+/**
+ * Load every enabled plugin from `~/.angelia/plugins/<id>` into a `PluginRegistry`.
+ * Fault-isolated per plugin: an invalid manifest, mismatched `apiVersion`, or throwing `register()`
+ * disables only that plugin and records its error for `status`, `check-config`, and one owner alert.
+ */
+export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promise<PluginRegistry> {
+  const registry = new PluginRegistry(opts.log);
+  const ids = enabledPluginIds(cfg);
+  if (!ids.length) return registry;
+
+  ensurePluginContractHook();
+  const root = pluginsDir(opts.stateDir);
+  let rootReal: string | undefined;
+  try {
+    if (lstatSync(root).isSymbolicLink()) {
+      for (const id of ids) registry.fail(id, 'load', new Error(`plugins directory must not be a symbolic link: ${root}`));
+      return registry;
+    }
+    rootReal = realpathSync(root);
+  } catch {
+    for (const id of ids) registry.fail(id, 'load', new Error(`plugin "${id}" is enabled in routing.yaml, but no plugins are installed in ${root}`));
+    return registry;
+  }
+
+  for (const id of ids) {
+    registry.initPlugin({ id });
+    try {
+      const dir = join(root, id);
+      const inspected = readPluginManifest(dir, id);
+      if (!isInside(inspected.dir, rootReal)) {
+        throw new Error(`plugin folder escapes ${rootReal}`);
+      }
+      registry.initPlugin({ id, version: inspected.version, apiVersion: inspected.apiVersion, dir: inspected.dir });
+      const mtime = statSync(inspected.entry).mtimeMs;
+      const mod = await import(`${pathToFileURL(inspected.entry).href}?v=${mtime}`) as Record<string, unknown>;
+      const plugin = normalizeModuleExport(mod);
+      if (plugin.apiVersion !== PLUGIN_API_VERSION) {
+        throw new Error(`plugin export apiVersion ${String(plugin.apiVersion)} !== ${PLUGIN_API_VERSION}`);
+      }
+      if (plugin.name && plugin.name !== id) {
+        throw new Error(`plugin export name "${plugin.name}" does not match configured id "${id}"`);
+      }
+      if (typeof plugin.register !== 'function') {
+        throw new Error('plugin module does not export a register(api) function');
+      }
+      const api = buildPluginApi(registry, cfg, id, inspected.dir, opts);
+      await plugin.register(api);
+    } catch (e) {
+      registry.fail(id, 'load', e);
+    }
+  }
+  return registry;
+}
