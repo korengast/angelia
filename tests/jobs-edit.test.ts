@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, symlinkSync, watch, writeFileSync } from 'node:fs';
+import fs, { closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -14,7 +15,7 @@ import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { agentDenyRules, LAUNCH_FILES } from '../src/capabilities/compile.js';
 import { jobLabel, jobPin, readJobs, runJob, JOBS_FILE } from '../src/jobs/jobs.js';
-import { commitJobFile, ownerChat, type JobTimers } from '../src/jobs/jobs-edit.js';
+import { commitJobFile, jobEditor, jobVolumeWarnings, ownerChat, type JobTimers } from '../src/jobs/jobs-edit.js';
 import { jobPlistFor, showJob } from '../src/jobs/jobs-cli.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -27,7 +28,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
  * Profiles: a (the agent under test, bypassPermissions, shell), b (another one), c (asks before
  * commands), iso (isolated), off (no jobs: setting, so its agent may not edit), master (keeps the instance). The owner's chat is telegram:9, master's.
  */
-async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobedit-'));
   const ws = join(inst, 'workspace');
   const dirs: Record<string, string> = {};
@@ -65,7 +66,7 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
   };
   const orch = new Orchestrator(cfg, { telegram: { send } }, { stateDir: inst, bins: { 'claude-code': join(here, 'fake-claude.mjs') }, sendRetryMs: [] });
   const timers = new Map<string, string>();
-  const fake: JobTimers = { installed: (l) => timers.get(l), put: (l, p) => { timers.set(l, p); }, drop: (l) => { timers.delete(l); } };
+  const fake: JobTimers = { installed: (l) => timers.get(l), put: (l, p) => { if (o.failTimer) throw new Error('launchd said no'); timers.set(l, p); }, drop: (l) => { timers.delete(l); } };
   const logs: string[] = [];
   // The plist's one part a test reads: the pin the timer runs the job with.
   // `realPlist`: the plist the daemon writes (daemon.ts wires jobPlistFor the same way).
@@ -485,6 +486,9 @@ test('jobs edit: the temp file is never in the profile folder, so the agent has 
   for (const n of [`${JOBS_FILE}.tmp-${process.pid}`, `${JOBS_FILE}.tmp-0`, `${JOBS_FILE}.tmp`]) symlinkSync(outside, join(s.dirs.a, n));
   const w = watch(s.dirs.a, (_e, f) => { if (f) seen.push(String(f)); });
   t.after(() => w.close());
+  // FSEvents may report the links made just above a little late: those are not the daemon's.
+  await new Promise((res) => setTimeout(res, 300));
+  seen.length = 0;
   const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', turn: 'hi' } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   await new Promise((res) => setTimeout(res, 100));
@@ -572,4 +576,88 @@ test('jobs edit: the commit runs no hook of the repository', async () => {
   const g = async (args: string[], cwd: string) => git(cwd, ...args);
   assert.match(await commitJobFile(join(repo, JOBS_FILE), 'x', '/nowhere', g), /^committed [0-9a-f]+$/);
   assert.equal(existsSync(mark), false, 'the pre-commit hook did not run');
+});
+
+test('jobs edit: a rename across volumes (EXDEV) changes nothing and leaves no temp file', async (t) => {
+  const s = await setup(t);
+  const before = readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8');
+  const real = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (String(to).endsWith(JOBS_FILE)) throw Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' });
+    return real(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const r = await s.call(s.token, { action: 'add', name: 'x', profile: 'a', job: { every: '1d', send: 'hi' } });
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.equal(r.status, 500);
+  assert.match(r.body.error, /on different volumes, so the file cannot be swapped in whole\); nothing changed/);
+  assert.equal(readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8'), before);
+  assert.deepEqual(readdirSync(join(s.inst, 'kept', 'jobs-tmp')), [], 'no temp file left');
+  assert.equal(s.timers.size, 0);
+  assert.deepEqual(s.sent, [], 'nobody told of a change never made');
+});
+
+test('jobs edit: check-config warns when a profile folder is on another volume than the state folder', () => {
+  const inst = mkdtempSync(join(tmpdir(), 'angelia-jobvol-'));
+  mkdirSync(join(inst, 'kept'));
+  const here2 = join(inst, 'p');
+  mkdirSync(here2);
+  const cfg = Config.parse({ profiles: { same: { cwd: here2 }, dev: { cwd: '/dev' }, gone: { cwd: join(inst, 'nope') } }, routes: [] });
+  const w = jobVolumeWarnings(cfg, inst);
+  // /dev is its own file system (devfs) on macOS and Linux alike.
+  assert.equal(w.length, 1, JSON.stringify(w));
+  assert.match(w[0], /^profile dev: its folder \/dev is on another volume than .*kept, so angelia jobs add\|edit\|rm refuses every change/);
+});
+
+test('jobs edit: an undo that fails still puts the timer back and tells the owner', async (t) => {
+  // The timer cannot be installed, so the file is undone; that undo's own write meets a second name.
+  let n = 0;
+  const s = await setup(t, { failTimer: true, afterRename: (file) => { if (++n === 2) linkSync(file, join(dirname(file), 'mine')); } });
+  s.timers.set(jobLabel('a', 'morning'), 'pin=old');
+  const r = await s.as('telegram:1', { action: 'edit', name: 'morning', job: { send: 'Hello.' } });
+  assert.equal(r.status, 500, JSON.stringify(r.body));
+  assert.match(r.body.error, /the timer could not be installed \(launchd said no\); the job file could not be put back/);
+  assert.equal(s.timers.get(jobLabel('a', 'morning')), 'pin=old', 'the old timer is back');
+  await new Promise((res) => setTimeout(res, 50));
+  const toOwner = s.sent.filter(([c]) => c === '9').map(([, l]) => l);
+  assert.ok(toOwner.some((l) => /its timer could not be installed\), but the job file could not be put back as it was/.test(l)), JSON.stringify(toOwner));
+  assert.ok(s.logs.some((l) => /could not put .* of a back/.test(l)));
+});
+
+test('jobs edit: a restore that fails its check posts one owner line, not two; the rollback line counts in the hour', async (t) => {
+  // Both the write and the restore meet a second name.
+  let n = 0;
+  const s = await setup(t, { afterRename: (file) => { n++; linkSync(file, join(dirname(file), `mine-${n}`)); } });
+  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', send: 'hi' } });
+  assert.equal(r.status, 500);
+  await new Promise((res) => setTimeout(res, 50));
+  const toOwner = s.sent.filter(([c]) => c === '9').map(([, l]) => l);
+  assert.equal(toOwner.length, 1, JSON.stringify(toOwner));
+  assert.match(toOwner[0], /removed; the old one could not be put back/);
+  const kept = JSON.parse(readFileSync(join(s.inst, 'kept', 'job-changes.json'), 'utf8'));
+  assert.equal(kept.a.length, 1, 'the try that posted the line counts');
+});
+
+test('jobs edit: a plain file of another inode put in place right after the rename stays; the owner is told', async (t) => {
+  const s = await setup(t, { afterRename: (file) => { rmSync(file); writeFileSync(file, 'jobs:\n  hand: {every: 1d, send: by hand}\n'); } });
+  const r = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '1d', send: 'hi' } });
+  assert.equal(r.status, 500);
+  assert.equal(readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8'), 'jobs:\n  hand: {every: 1d, send: by hand}\n', 'the other file is not deleted');
+  await new Promise((res) => setTimeout(res, 50));
+  assert.ok(s.sent.some(([c, l]) => c === '9' && /left as it is \(another file is in its place now\)/.test(l)), JSON.stringify(s.sent));
+});
+
+test('jobs edit: the mode is kept past the umask, and temp files a crash left are swept when the editor starts', async (t) => {
+  const s = await setup(t);
+  fs.chmodSync(join(s.dirs.a, JOBS_FILE), 0o664);
+  const old = process.umask(0o022);
+  t.after(() => { process.umask(old); });
+  assert.equal((await s.call(s.token, { action: 'add', name: 'x', profile: 'a', job: { every: '1d', send: 'hi' } })).status, 200);
+  assert.equal(lstatSync(join(s.dirs.a, JOBS_FILE)).mode & 0o777, 0o664);
+  const left = join(s.inst, 'kept', 'jobs-tmp', 'a-0123456789abcdef');
+  writeFileSync(left, 'half');
+  jobEditor({ cfg: s.cfg, stateDir: s.inst, plist: () => '', profileOf: () => undefined, notify: async () => {} });
+  assert.equal(existsSync(left), false);
 });

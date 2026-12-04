@@ -118,9 +118,27 @@ plant a command that runs every minute, unasked, for weeks.
 - The daemon writes the new job file in a folder of its own under the state folder
   (`kept/jobs-tmp`, closed to every agent) and renames it into the profile folder, so the agent
   never sees a temp file it could open before the rename. Both must be on one volume: a profile
-  folder on another volume refuses every change (EXDEV), and the owner moves it. After the rename
-  the file in place must be the one the daemon wrote (device and inode of its open handle) with
-  one name; else it is deleted, the old text written again, and the owner told.
+  folder on another volume refuses every change (EXDEV), and the owner moves it; `angelia
+  check-config` warns of such a folder before the first refusal. After the rename the file in
+  place must be the one the daemon wrote (device and inode of its open handle) with one name;
+  else it is deleted, the old text written again, and the owner told. A plain file of another
+  inode in its place (an owner's editor that saved in that gap) is left as it is, and the owner
+  told. The temp file is written whole and synced before the rename, with the old file's mode;
+  temp files a crash left are removed when the daemon starts.
+- The one-name check after the rename is a tripwire, not a guarantee. An agent that makes a
+  second name, opens it for writing and removes it again, all inside that gap, leaves one name and
+  a handle that writes the job file. It needs a hard link in the profile folder to do so: the
+  sandbox refuses that, and an agent with an unsandboxed shell can reach the owner's token anyway
+  (see "Whom the limits bind").
+- The commit runs git with `safe.bareRepository=explicit` and no hooks, from the profile folder.
+  A planted bare repository there (`HEAD`, `objects`, `refs`) could still make git stop at it, and
+  then the change stands with "not committed" in its answer. Not tested; accepted, since the
+  change itself is told and in place. A later fix runs git with `--git-dir`/`--work-tree` found
+  from above the profile folder.
+- An agent can write a `.gitattributes` in its profile folder that routes the job file through a
+  filter the owner has set up globally (git-lfs, for example); the commit then holds that filter's
+  output, such as a pointer, not the text. The file on disk, which the timer reads, is not
+  changed. Accepted for now; a later fix turns the owner's filters off for this one commit.
 - On an edit, the new file is live before the job's timer is replaced: up to 20 s while the owner's
   line goes out. An old timer that fires in that window finds a pin that no longer matches and
   reports a failed run instead of running. Accepted: the owner's line must come before the new

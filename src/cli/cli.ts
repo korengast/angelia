@@ -51,7 +51,8 @@ try {
       // Name the table that was actually checked. The instance summary describes the default one,
       // which is the wrong thing to print when a path was given.
       console.log(rest[0] ? `table    ${resolve(path)}` : describeInstance());
-      const warnings = [...configWarnings(cfg, workspaceDir(STATE_DIR)), ...cliWarnings(cfg), ...tuiHookWarnings(cfg.profiles, undefined, cfg.routes), ...tmuxWarnings(cfg.profiles, undefined, undefined, cfg.routes), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg), ...agyWarnings(cfg, STATE_DIR)];
+      const { jobVolumeWarnings } = await import('../jobs/jobs-edit.js');
+      const warnings = [...configWarnings(cfg, workspaceDir(STATE_DIR)), ...cliWarnings(cfg), ...tuiHookWarnings(cfg.profiles, undefined, cfg.routes), ...tmuxWarnings(cfg.profiles, undefined, undefined, cfg.routes), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg), ...agyWarnings(cfg, STATE_DIR), ...jobVolumeWarnings(cfg, STATE_DIR)];
       const overridden = selfOverrideWarning();
       if (overridden) warnings.push(overridden);
       // The Node running this check, which is the one `angelia daemon` from this shell would run on.

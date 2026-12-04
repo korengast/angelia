@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { closeSync, constants as fsc, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, constants as fsc, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Stats } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -129,6 +129,33 @@ export function ownerChat(cfg: Config): string | undefined {
 const lstatOrNone = (f: string): Stats | undefined => { try { return lstatSync(f); } catch { return undefined; } };
 const real = (f: string): string => { try { return realpathSync.native(f); } catch { return resolve(f); } };
 
+/** Where the daemon writes a job file before it renames it into the profile folder. */
+export const jobTempDir = (stateDir: string): string => join(stateDir, 'kept', 'jobs-tmp');
+
+function sweepJobTemps(stateDir: string, log?: (l: string) => void): void {
+  const dir = jobTempDir(stateDir);
+  let names: string[];
+  try { if (!lstatSync(dir).isDirectory()) return; names = readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    try { rmSync(join(dir, n), { force: true }); } catch (e) { log?.(`jobs: could not remove the left temp file ${n}: ${(e as Error).message}`); }
+  }
+}
+
+/** check-config: a profile folder on another volume than the state folder refuses every job change
+ *  (the daemon renames the job file in from kept/jobs-tmp, and a rename cannot cross volumes). */
+export function jobVolumeWarnings(cfg: Config, stateDir: string): string[] {
+  let dev: bigint;
+  const kept = join(stateDir, 'kept');
+  try { dev = statSync(kept, { bigint: true }).dev; } catch { try { dev = statSync(stateDir, { bigint: true }).dev; } catch { return []; } }
+  const out: string[] = [];
+  for (const [name, p] of Object.entries(cfg.profiles)) {
+    let d: bigint;
+    try { d = statSync(p.cwd, { bigint: true }).dev; } catch { continue; }
+    if (d !== dev) out.push(`profile ${name}: its folder ${p.cwd} is on another volume than ${kept}, so angelia jobs add|edit|rm refuses every change to its jobs (the job file is renamed in whole); move the folder to the state folder's volume`);
+  }
+  return out;
+}
+
 /** The editor the daemon's API calls. Changes to one profile's jobs run one at a time. */
 export function jobEditor(w: JobEditWiring): (req: JobEditRequest, by: JobCaller) => Promise<JobEditResult> {
   const busy = new Map<string, Promise<unknown>>();
@@ -138,14 +165,19 @@ export function jobEditor(w: JobEditWiring): (req: JobEditRequest, by: JobCaller
   const recentFile = join(w.stateDir, 'kept', 'job-changes.json');
   const readRecent = (): Record<string, number[]> => { try { const v = JSON.parse(readFileSync(recentFile, 'utf8')); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
   const saveRecent = (profile: string, list: number[]) => {
+    const tmp = `${recentFile}.tmp-${randomBytes(8).toString('hex')}`;
     try {
       mkdirSync(dirname(recentFile), { recursive: true, mode: 0o700 });
-      const tmp = `${recentFile}.tmp-${randomBytes(8).toString('hex')}`;
       writeFileSync(tmp, JSON.stringify({ ...readRecent(), [profile]: list }), { flag: 'wx', mode: 0o600 });
       renameSync(tmp, recentFile);
     }
-    catch (e) { w.log?.(`jobs: could not keep the change count: ${(e as Error).message}`); }
+    catch (e) {
+      rmSync(tmp, { force: true });
+      w.log?.(`jobs: could not keep the change count: ${(e as Error).message}`);
+    }
   };
+  // Temp files a crash left between the open and the rename (the daemon starts the editor once).
+  sweepJobTemps(w.stateDir, w.log);
   return (req, by) => {
     const profile = profileFor(w, req, by);
     const run = (busy.get(profile) ?? Promise.resolve()).catch(() => {}).then(async () => {
@@ -243,7 +275,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   // never in the profile folder: there the agent could open it before the rename and write the job file
   // through that handle. The rename must stay on one volume (EXDEV: refused, no copy). The handle is kept
   // over the rename, and the file in place must be that very file (device and inode), plain, one name.
-  const tmpDir = join(w.stateDir, 'kept', 'jobs-tmp');
+  const tmpDir = jobTempDir(w.stateDir);
   const mode = st ? st.mode & 0o777 : 0o644;
   const put = (text: string | undefined, restoring = false): void => {
     if (text === undefined) { rmSync(file, { force: true }); return; }
@@ -255,7 +287,11 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
       if (!td.isDirectory()) throw new Error(`${tmpDir} is not a folder`);
       tmp = join(tmpDir, `${encodeURIComponent(profile)}-${randomBytes(8).toString('hex')}`);
       fd = openSync(tmp, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, mode);
-      writeSync(fd, text);
+      // The mode as it was, not as the umask leaves it; the text whole and on disk before the rename.
+      fchmodSync(fd, mode);
+      const buf = Buffer.from(text, 'utf8');
+      for (let off = 0; off < buf.length;) off += writeSync(fd, buf, off, buf.length - off);
+      fsyncSync(fd);
       try { renameSync(tmp, file); }
       catch (e) {
         if ((e as NodeJS.ErrnoException).code === 'EXDEV') throw new Error(`the state folder and ${dirname(file)} are on different volumes, so the file cannot be swapped in whole`);
@@ -267,19 +303,31 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
       if (tmp) rmSync(tmp, { force: true });
       throw new JobEditError(`the job file could not be written (${(e as Error).message}); nothing changed`, 500);
     }
+    let other: boolean;
     try {
       w.afterRename?.(file);
-      const mine = fstatSync(fd!);
-      const there = lstatOrNone(file);
-      if (there && there.isFile() && there.nlink === 1 && mine.nlink === 1 && there.dev === mine.dev && there.ino === mine.ino) return;
+      const mine = fstatSync(fd!, { bigint: true });
+      const there = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      const ours = !!there && there.dev === mine.dev && there.ino === mine.ino;
+      if (ours && there!.isFile() && there!.nlink === 1n && mine.nlink === 1n) return;
+      // A plain file that is not the daemon's (an editor of the owner's saved in the gap) stays.
+      other = !!there && !ours && there.isFile();
     } finally { closeSync(fd!); }
-    // Not the file this write made, or a second name on it: off it goes, and the old text is put back.
-    rmSync(file, { force: true });
-    let back = 'removed';
-    if (!restoring) {
+    // A restore that fails this check too leaves the reporting to the call that began it.
+    if (restoring) {
+      if (!other) rmSync(file, { force: true });
+      throw new JobEditError(other ? 'another file is in its place' : `${JOBS_FILE} was not a plain file after the write`, 500);
+    }
+    let back: string;
+    if (other) back = 'left as it is (another file is in its place now)';
+    else {
+      // The daemon's file with a second name, or a link put in its place: off it goes, and the old text
+      // is put back.
+      rmSync(file, { force: true });
       try { put(before, true); back = before === undefined ? 'removed' : 'put back as it was'; }
       catch (e) { back = `removed; the old one could not be put back (${(e as Error).message})`; }
     }
+    reached();
     if (owner) w.notify(owner, `Job ${req.name} of ${profile}: ${JOBS_FILE} was not a plain file of its own right after the daemon wrote it (a link or a second name made in the profile folder), so the file was ${back}. Check the profile folder.`).catch(() => {});
     w.log?.(`jobs: ${JOBS_FILE} of ${profile} not plain after the write; ${back}`);
     throw new JobEditError(`${JOBS_FILE} is not a plain file after the write, so the change was not made; the owner checks the profile folder`, 500);
@@ -290,12 +338,21 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const label = jobLabel(profile, req.name);
   const had = w.timers?.installed(label);
   // Undo the file only when it is still what this change wrote: the owner may have edited it since.
-  const undoFile = () => {
-    let cur: string | undefined;
-    try { const st3 = lstatSync(file); cur = st3.isFile() ? readFileSync(file, 'utf8') : undefined; } catch { cur = undefined; }
-    if (cur !== after) { w.log?.(`jobs: ${JOBS_FILE} of ${profile} changed since; not put back`); return; }
-    put(before);
+  // Never throws: the timer and the owner's line come after it either way. Undefined when the file is
+  // as it was (or the owner's), else why it is not.
+  const undoFile = (): string | undefined => {
+    try {
+      let cur: string | undefined;
+      try { const st3 = lstatSync(file); cur = st3.isFile() ? readFileSync(file, 'utf8') : undefined; } catch { cur = undefined; }
+      if (cur !== after) { w.log?.(`jobs: ${JOBS_FILE} of ${profile} changed since; not put back`); return undefined; }
+      put(before);
+      return undefined;
+    } catch (e) {
+      w.log?.(`jobs: could not put ${JOBS_FILE} of ${profile} back: ${(e as Error).message}`);
+      return (e as Error).message;
+    }
   };
+  const asItWas = (failed: string | undefined) => failed ? `but the job file could not be put back as it was (${failed}); check it` : 'and the job is as it was';
 
   const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
   const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
@@ -314,10 +371,10 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     catch (e) {
       // The owner hears of every change an agent makes, or the change is not made.
       if (agent) {
-        undoFile();
+        const failed = undoFile();
         // The line may still go out later: then a second one says the change was not made.
-        sending.then(() => w.notify(owner, `Job ${req.name} of ${profile}: the change in the line above was not made (that line came too late), and the job is as it was.`)).catch(() => {});
-        throw new JobEditError(`the owner's chat could not be told (${(e as Error).message}), so nothing changed; try again later`, 502);
+        sending.then(() => w.notify(owner, `Job ${req.name} of ${profile}: the change in the line above was not made (that line came too late), ${asItWas(failed)}.`)).catch(() => {});
+        throw new JobEditError(`the owner's chat could not be told (${(e as Error).message}), so ${failed ? `the change was not made, but the job file could not be put back (${failed})` : 'nothing changed'}; try again later`, 502);
       }
       sending.catch(() => {});
       warnings.push(`the owner's chat ${owner} was not told: ${(e as Error).message}`);
@@ -331,10 +388,10 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     else if (had) { w.timers.drop(label); timer = 'removed'; }
     else timer = now ? 'none (disabled)' : 'none';
   } catch (e) {
-    undoFile();
+    const failed = undoFile();
     try { if (had) w.timers?.put(label, had); else w.timers?.drop(label); } catch (e2) { w.log?.(`jobs: could not put timer ${label} back: ${(e2 as Error).message}`); }
-    if (told.includes(owner!)) w.notify(owner!, `Job ${req.name} of ${profile}: the change in the line above was not made (its timer could not be installed), and the job is as it was.`).catch(() => {});
-    throw new JobEditError(`the timer could not be installed (${(e as Error).message}); nothing changed`, 500);
+    if (told.includes(owner!)) w.notify(owner!, `Job ${req.name} of ${profile}: the change in the line above was not made (its timer could not be installed), ${asItWas(failed)}.`).catch(() => {});
+    throw new JobEditError(`the timer could not be installed (${(e as Error).message}); ${failed ? `the job file could not be put back (${failed})` : 'nothing changed'}`, 500);
   }
 
   // The profile's chats: the one that asked, and the job's own when that is another (or the owner asked).
