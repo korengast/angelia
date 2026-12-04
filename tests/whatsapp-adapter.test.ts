@@ -702,3 +702,35 @@ test('people: a group\'s members by phone where known, this device\'s own accoun
   assert.equal(await a.people(GROUP), undefined, 'a community\'s announcement group lists only part of its readers');
   await a.stop();
 });
+
+test('members changed: the participants event tells core and drops the cache; a new socket tells core every group may have changed', async () => {
+  const GROUP = '120363000000000002@g.us';
+  const told: (string | undefined)[] = [];
+  const { a, sockets } = rig({ onMembersChanged: (chat) => told.push(chat) });
+  await a.start();
+  assert.deepEqual(told, [undefined], 'a new socket heard nothing before it listened');
+  sockets[0].user = { id: '15550000000:12@s.whatsapp.net' };
+  sockets[0].open();
+  sockets[0].members[GROUP] = [{ id: '15551111111@s.whatsapp.net' }];
+  await a.people(GROUP);
+  sockets[0].ev.emit('group-participants.update', { id: GROUP, participants: ['15552222222@s.whatsapp.net'], action: 'add' });
+  assert.deepEqual(told, [undefined, GROUP]);
+  await a.stop();
+});
+
+test('group cache: a drop while the server is asked wins over the old answer', async () => {
+  const { GroupCache } = await import('../src/adapters/whatsapp/groups.js');
+  const c = new GroupCache<string>();
+  const s = c.stamp('g');
+  c.drop('g');
+  c.set('g', 'old', s);
+  assert.equal(c.get('g'), undefined, 'the answer from before the drop is not kept');
+  const s2 = c.stamp('g');
+  c.clear();
+  c.set('g', 'old', s2);
+  assert.equal(c.get('g'), undefined, 'nor from before a clear');
+  c.set('g', 'new', c.stamp('g'));
+  assert.equal(c.get('g'), 'new');
+  c.set('h', 'any');
+  assert.equal(c.get('h'), 'any', 'no stamp: set as before');
+});
