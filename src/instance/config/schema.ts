@@ -123,7 +123,8 @@ export const Profile = z.object({
    *  its own, as before. Not read in print mode. */
   midturn: z.boolean().optional(),
   /** Written by `/backend`: the `model`, `effort`, `bin` (and `tui`) a CLI had before the profile moved
-   *  off it, so a switch back puts them on again (instance/switch-backend.ts). Not read anywhere else. */
+   *  off it, so a switch back puts them on again (instance/switch-backend.ts). Also read by
+   *  `effectiveProfile`: a route whose `backend:` names that CLI takes them from here. */
   backends: z.partialRecord(z.enum(BACKENDS), SavedBackend).optional(),
   /** Read `MEDIA:<absolute path>` lines in the agent's own replies and attach that file, instead of
    *  letting the line through as text. Off by default: a model that quotes such a line in prose would
@@ -187,7 +188,8 @@ export const Route = z.object({
   /** Sender ids that may use /sh and answer permission prompts. In a DM the chat's own user always may. */
   owners: z.array(Id).default([]),
   /** Optional per-route CLI overrides. When `backend` differs from the profile's, the profile's
-   *  `model`, `effort`, `tui`, `bin` and `backends` belong to that other CLI and are not inherited. */
+   *  `model`, `effort`, `tui`, `bin` and `backends` belong to that other CLI and are not inherited;
+   *  what the profile saved for this route's CLI under `backends.<cli>` is (effectiveProfile). */
   backend: z.enum(BACKENDS).optional(),
   model: Model.optional(),
   effort: Effort.optional(),
@@ -317,20 +319,25 @@ export type Config = z.infer<typeof Config>;
 
 /** Effective profile settings for a route, applying any route-level CLI overrides (`backend`,
  *  `model`, `effort`, `tui`, `bin`, `backends`). When `route.backend` differs from `profile.backend`,
- *  per-CLI fields from the profile (`model`, `effort`, `tui`, `bin`, `backends`) are not inherited. */
+ *  the profile's own `model`, `effort`, `tui`, `bin` and `backends` are not inherited; the route takes
+ *  instead what `profile.backends.<route.backend>` saved for its CLI. */
 export function effectiveProfile(profile: Profile, route?: Route): Profile {
   if (!route || (route.backend === undefined && route.model === undefined && route.effort === undefined
     && route.tui === undefined && route.bin === undefined && route.backends === undefined)) {
     return profile;
   }
   const sameCli = route.backend === undefined || route.backend === profile.backend;
+  // A route on another CLI than the profile's takes what that CLI had on the profile before a
+  // profile-wide `/backend` moved it off (`profile.backends.<cli>`), so the switch does not strip a
+  // route that names the old CLI itself of its model, bin or tmux mode (review M-new).
+  const saved = sameCli ? undefined : profile.backends?.[route.backend!];
   return {
     ...profile,
     backend: route.backend ?? profile.backend,
-    model: route.model !== undefined ? route.model : (sameCli ? profile.model : undefined),
-    effort: route.effort !== undefined ? route.effort : (sameCli ? profile.effort : undefined),
-    tui: route.tui !== undefined ? route.tui : (sameCli ? profile.tui : false),
-    bin: route.bin !== undefined ? route.bin : (sameCli ? profile.bin : undefined),
+    model: route.model !== undefined ? route.model : (sameCli ? profile.model : saved?.model),
+    effort: route.effort !== undefined ? route.effort : (sameCli ? profile.effort : saved?.effort),
+    tui: route.tui !== undefined ? route.tui : (sameCli ? profile.tui : saved?.tui ?? false),
+    bin: route.bin !== undefined ? route.bin : (sameCli ? profile.bin : saved?.bin),
     backends: route.backends ?? (sameCli ? profile.backends : undefined),
   };
 }

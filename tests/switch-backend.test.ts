@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Config } from '../src/instance/config/schema.js';
+import { Config, effectiveProfile } from '../src/instance/config/schema.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { tableChanges, tablePath, writeAccepted } from '../src/instance/accepted.js';
 import { switchBackend } from '../src/instance/switch-backend.js';
@@ -149,4 +149,33 @@ test('a route-scoped /backend finds a route by its thread and leaves the same ch
   assert.equal(cfg.routes[0].model, 'gpt-5.5');
   assert.equal(cfg.profiles.a.backend, 'claude-code');
   assert.throws(() => switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', route: { platform: 'telegram', chat: '-100', thread: '9' }, instance }), /no route/);
+});
+
+test('a profile-wide /backend leaves a route that names the old CLI itself its model, bin and tmux mode (review M-new)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\n    tui: true\n    model: opus\n    effort: high\n    bin: /opt/claude\nroutes:\n  - {platform: telegram, chat: 1, profile: a}\n  - {platform: telegram, chat: 2, profile: a, backend: claude-code}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const before = effectiveProfile(cfg.profiles.a, cfg.routes[1]);
+  switchBackend({ table: path, cfg, profile: 'a', backend: 'codex', instance });
+  assert.equal(cfg.profiles.a.backend, 'codex');
+  const after = effectiveProfile(cfg.profiles.a, cfg.routes[1]);
+  assert.equal(after.backend, 'claude-code');
+  assert.deepEqual([after.tui, after.model, after.effort, after.bin], [before.tui, before.model, before.effort, before.bin]);
+  assert.deepEqual([after.tui, after.model, after.effort, after.bin], [true, 'opus', 'high', '/opt/claude']);
+  const sibling = effectiveProfile(cfg.profiles.a, cfg.routes[0]);
+  assert.deepEqual([sibling.backend, sibling.tui, sibling.model, sibling.bin], ['codex', false, undefined, undefined], 'the inheriting chat gets none of Claude\'s fields');
+});
+
+test('the reply of a profile-wide /backend names an inheriting route\'s thread (review L-b)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+  const path = join(dir, 'routing.yaml');
+  writeFileSync(path, `profiles:\n  a:\n    cwd: ${dir}\nroutes:\n  - {platform: telegram, chat: "-100", thread: "7", profile: a, model: opus}\n  - {platform: telegram, chat: "-100", thread: "8", profile: a, model: sonnet}\ntelegram: {}\n`);
+  const instance = join(dir, 'instance');
+  const cfg = loadConfig(path);
+  writeAccepted(cfg, instance);
+  const r = switchBackend({ table: path, cfg, profile: 'a', backend: 'pi', instance });
+  assert.deepEqual(r.removed, ['telegram:-100#7 model: opus', 'telegram:-100#8 model: sonnet']);
 });
