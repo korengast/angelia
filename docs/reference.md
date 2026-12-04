@@ -6,6 +6,7 @@ Everything the README leaves out: each feature in full, setting up by hand, the 
 
 - **Profile = directory.** Anything your agent honours in a project (instruction files, settings, MCP servers, hooks) works unchanged. No personas live in Angelia.
 - **Five CLIs behind one seam.** `backend: claude-code | grok | codex | pi | agy` per profile, or overridden per route under `routes:` (`backend`, `model`, `effort`, `tui`, `bin`) so one profile folder and memory can serve chats on different CLIs ([ADR 0019](decisions/0019-route-backend.md)). When a route sets another `backend`, profile-level `model`, `effort`, `tui` and `bin` are not carried across CLIs; `compile` writes every needed config and deny floor for all backends on the profile, and `angelia-jobs.yaml` still loads once per profile. Sessions are bound to the CLI that started them and never move between CLIs (`/resume` refuses across backends).
+- **In-process plugins (`apiVersion: 1`, experimental).** Optional extensions install into `~/.angelia/plugins/<id>` via `angelia plugin install` and load against `angelia-gateway/plugin` ([ADR 0020](decisions/0020-plugin-loader.md)). Instance-wide `plugins:` and per-profile `profiles.<name>.plugins:` entries are gated by the `accepted` table guard, `~/.angelia/plugins/` sits in every agent's deny floor, and a failing or version-mismatched plugin is disabled and alerted once to an owner chat without interrupting WhatsApp or Telegram. A reference plugin (`examples/plugins/language-guard/`) illustrates Claude Stop-hook checks and answer retraction.
 - **One session per chat**, resumed across restarts and idle periods. `/new` on one chat never touches another; `/resume` lists and switches between past sessions.
 - **Group gating.** Reply only when mentioned or replied to, only to allowed senders, never to a chat that is not in the table. Unknown chats are dropped silently.
 - **A new chat onboards itself.** With `defaults.unmatched: onboard`, an owner's first message in a chat the table does not know (in a group, one that mentions the bot or replies to it, unless `onboard.mention` is `any`) makes a profile for it: a folder named after the group, a starter `CLAUDE.md`, a profile and a route written into `routing.yaml` (with a backup, and rolled back if the result would not load), capabilities compiled, live at once with no restart. That first turn carries an onboarding prompt, so its agent asks what the chat is for and writes its own instructions and memory. The prompt ships as `prompts/onboarding.md`; `onboard.prompt` points at your own copy. Anyone else who adds the bot to a group gets nothing, and chats listed in `onboard.skip` (served by another gateway, or archived) are never onboarded. `angelia profile add <platform:chat>` does the same by hand, before anyone writes in the chat; the daemon picks it up at the next restart. `angelia guide onboard` has the settings.
@@ -352,7 +353,7 @@ setup. It is product text, so it changes only when Angelia does. Claude Code get
 `angelia:self` markers in its CLAUDE.md and rewrites only that block at daemon start.
 grok reads that file only in a folder it trusts.
 
-`angelia guide [topic]` is the manual behind it: layout, profiles, routing, onboard, capabilities, jobs, commit, doctrine, commands.
+`angelia guide [topic]` is the manual behind it: layout, profiles, routing, onboard, capabilities, jobs, plugins, commit, doctrine, commands.
 `angelia profiles` lists the profiles and the chats routed to each; `--json` gives the same for a script, with each chat's session ids. Replacing the self prompt is
 possible but discouraged: put your own text in `workspace/_shared/angelia-self.md`, and `status` and
 `check-config` will warn that it no longer follows upgrades.
@@ -373,6 +374,7 @@ possible but discouraged: put your own text in `workspace/_shared/angelia-self.m
 | `~/.angelia/tui/<session>/` | tui-mode profiles only: the Stop-hook settings and the turn handover file |
 | `~/.angelia/canary.json`, `~/.angelia/tui/canary/<time>/` | `angelia canary`: the Claude Code build that last passed and the last run; the screens of a run that failed |
 | `~/.angelia/compiled/` | what the last compile wrote for each profile; the launch check reads it |
+| `~/.angelia/plugins/` | installed plugins (mode 700, outside git, denied to every agent) |
 | [`docs/runbook.md`](runbook.md) | day-to-day commands, where to look, known failures and their fixes |
 | `docs/decisions/`, `docs/investigation.md` | design decisions and the measurements behind them |
 | `routing.example.yaml` | the example table in this repo. Your own lives in your workspace, and never here |

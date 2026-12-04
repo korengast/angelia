@@ -443,6 +443,32 @@ by: agent. It posts as this chat's agent, not as the owner, and its limits are c
 every run. When the owner's chat cannot be told within 20 seconds, nothing changes. The owner's
 terminal uses the same commands with --profile <p>, without the limits.`,
   },
+  plugins: {
+    title: 'installing and configuring plugins (apiVersion: 1)',
+    body: `Plugins extend the daemon in-process against the experimental angelia-gateway/plugin
+contract (apiVersion: 1). Installed plugins live in ~/.angelia/plugins/<id> (mode 700),
+outside git, and inside every agent's deny floor so no agent can modify plugin code.
+
+CLI commands:
+  angelia plugin install <dir|tarball|git-url> [--name <id>] [--ref <git-ref>] [--force] [--no-install]
+  angelia plugin list [--json] [--config <routing.yaml>]
+  angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
+  angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
+  angelia plugin rm <id> [--force] [--config <routing.yaml>]
+
+Two-level configuration in routing.yaml (both gated by the accepted table guard):
+  plugins:
+    my-plugin: true                      # or { enabled: true, config: { ... } }
+  profiles:
+    work:
+      plugins:
+        my-plugin: { option: value }     # profile override merges over top-level config
+
+Top-level plugins.<id>: false (or { enabled: false }) acts as an instance kill-switch even if a
+profile enables it. Without top-level entry, enabling on any profile loads the plugin for that
+profile. Table writes by CLI or plugins leave pending edits until angelia accept or /restart
+confirm (--accept works only from a host terminal when no unrelated edits wait).`,
+  },
   api: {
     title: 'the local API, for scripts and agents',
     body: `The daemon answers HTTP on a Unix socket, ~/.angelia/api.sock (mode 600), never a network port.
