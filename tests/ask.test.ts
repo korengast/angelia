@@ -281,3 +281,83 @@ test('pi: a chat\'s session file is found by its id, and a fork goes into a fold
   assert.ok(!argv.includes('--no-session'), 'pi refuses --fork with --no-session');
   assert.deepEqual(argv.slice(argv.indexOf('--fork'), argv.indexOf('--fork') + 4), ['--fork', '/s/f.jsonl', '--session-dir', '/t/fork']);
 });
+
+test('group members: a forget during a lookup wins over its old answer; callers at the same time share one lookup', async () => {
+  const { GroupMembers } = await import('../src/core/members.js');
+  let n = 0;
+  const pending: ((v: string[]) => void)[] = [];
+  const m = new GroupMembers(() => { n++; return new Promise<string[]>((r) => pending.push(r)); }, 60_000, 5_000);
+  const a = m.people('whatsapp', 'g@g.us'), b = m.people('whatsapp', 'g@g.us');
+  assert.equal(n, 1, 'one lookup for both');
+  // A stranger joins while the platform is asked: the old "owners only" must not be kept.
+  m.forget('whatsapp', 'g@g.us');
+  pending[0](['1']);
+  assert.deepEqual(await a, ['1']);
+  assert.deepEqual(await b, ['1']);
+  const c = m.people('whatsapp', 'g@g.us');
+  assert.equal(n, 2, 'asked again: the answer from before the forget was not kept');
+  pending[1](['1', '555']);
+  assert.equal(await m.ownersOnly('whatsapp', 'g@g.us', ['1']), false);
+  await c;
+  assert.equal(n, 2, 'the new answer is kept');
+  // forgetAll: every group of that platform, and no other.
+  const t = new GroupMembers(async () => ['1']);
+  await t.people('whatsapp', 'x@g.us'); await t.people('telegram', '-5');
+  t.forgetAll('whatsapp');
+  assert.equal(t.ownersOnlyNow('whatsapp', 'x@g.us', ['1']), false);
+  assert.equal(t.ownersOnlyNow('telegram', '-5', ['1']), true);
+});
+
+test('group members: ownersOnlyNow never waits; a miss is not owners-only and asks in the background, an old answer counts a while', async () => {
+  const { GroupMembers } = await import('../src/core/members.js');
+  let now = 0, n = 0;
+  let answer: string[] = ['1'];
+  const m = new GroupMembers(async () => { n++; return answer; }, 1000, 50, () => now, 5000);
+  assert.equal(m.ownersOnlyNow('telegram', '-1', ['1']), false, 'not kept yet');
+  assert.equal(n, 1, 'asked in the background');
+  await settle();
+  assert.equal(m.ownersOnlyNow('telegram', '-1', ['1']), true);
+  assert.equal(m.ownersOnlyNow('telegram', '-1', ['2']), false);
+  assert.equal(n, 1);
+  now = 2000;
+  answer = ['1', '555'];
+  assert.equal(m.ownersOnlyNow('telegram', '-1', ['1']), true, 'past the keep, within the stale while: the old answer, asked again');
+  await settle();
+  assert.equal(n, 2);
+  assert.equal(m.ownersOnlyNow('telegram', '-1', ['1']), false, 'the new answer');
+  now = 10_000;
+  answer = ['1'];
+  assert.equal(m.ownersOnlyNow('telegram', '-1', ['1']), false, 'too old to count');
+  m.warm('telegram', '-9');
+  await settle();
+  assert.equal(m.ownersOnlyNow('telegram', '-9', ['1']), true, 'warmed');
+});
+
+test('platformOwners: onboard.owners counts only where a route of that platform knows the id', async () => {
+  const { platformOwners } = await import('../src/core/members.js');
+  const cfg = { onboard: { owners: ['15550000001', '777'] }, routes: [
+    { platform: 'whatsapp', chat: 'g@g.us', owners: ['15550000001'] },
+    { platform: 'telegram', chat: '777', owners: [] },
+  ] } as never;
+  assert.deepEqual(platformOwners(cfg, 'whatsapp', { owners: ['9'] }).sort(), ['15550000001', '9']);
+  assert.deepEqual(platformOwners(cfg, 'telegram'), ['777'], 'a WhatsApp number is no Telegram owner; a DM route makes its user known');
+});
+
+test('ask: a join the adapter tells forgets the group at once, and a stranger\'s message does; an owner\'s does not', async (t) => {
+  const { o, sent, people, lookups } = setup(); t.after(() => o.shutdown());
+  people.set('-100', ['1']);
+  await o.ask('telegram:-100', 'q1', 'telegram:2');
+  await settle();
+  assert.equal(sent.length, 1);
+  people.set('-100', ['1', '555']);
+  o.membersChanged('telegram', '-100');
+  sent.length = 0;
+  await o.ask('telegram:-100', 'q2', 'telegram:2');
+  await settle();
+  assert.deepEqual(sent, [], 'the new person must not read the line');
+  assert.equal(lookups.length, 2);
+  // No chat: every group of the platform (a new WhatsApp socket heard nothing while none listened).
+  o.membersChanged('telegram');
+  await o.ask('telegram:-100', 'q3', 'telegram:2');
+  assert.equal(lookups.length, 3);
+});

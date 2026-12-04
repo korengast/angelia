@@ -295,6 +295,40 @@ test('a group whose people are all owners takes a bare word as a private chat do
   assert.equal(f.turns.length, 1);
 });
 
+test('a stranger who joins after the group was found owners-only turns the bare word back into a message', async (t) => {
+  const people: Record<string, string[]> = { 'open@g.us': ['u1'] };
+  const { o, sent } = setup({}, people); t.after(() => o.shutdown());
+  const f = asker(o, OPEN);
+  const turn = await ask(o, sent, any(''), [A]);
+  await sleep(20);
+  // WhatsApp's group-participants event: the adapter tells core, which forgets the group at once.
+  people['open@g.us'] = ['u1', 'stranger'];
+  o.membersChanged('whatsapp', 'open@g.us');
+  const plain = o.handle(any('yes'));
+  await sleep(40);
+  assert.deepEqual(f.answers, [], 'the yes may be said to the new person');
+  await o.handle(any('yes aaaa1111'));
+  await Promise.all([turn.done, plain]);
+  assert.deepEqual(f.answers, [[A, true]]);
+  assert.equal(f.turns.length, 2, 'the bare yes reached the agent as a message');
+});
+
+test('a bare word never waits on a slow platform: the next message from the chat does not pass it', async (t) => {
+  const { o, sent } = setup(); t.after(() => o.shutdown());
+  (o as unknown as { senders: Record<string, { people?: unknown }> }).senders.whatsapp.people = () => new Promise(() => {});
+  const f = asker(o, OPEN);
+  const turn = await ask(o, sent, any(''), [A]);
+  const t0 = Date.now();
+  const plain = o.handle(any('yes'));
+  const next = o.handle(any('and then this'));
+  await sleep(40);
+  await o.handle(any('yes aaaa1111'));
+  await Promise.all([turn.done, plain, next]);
+  assert.ok(Date.now() - t0 < 5000, 'no 10 s wait');
+  assert.match(f.turns[1], /yes$/, 'the bare word went first');
+  assert.match(f.turns[2], /and then this$/);
+});
+
 test('a group whose people the platform cannot list is not a group of owners: a bare word there is a message', async (t) => {
   const { o, sent } = setup(); t.after(() => o.shutdown());
   const f = asker(o, OPEN);
