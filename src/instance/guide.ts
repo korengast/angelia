@@ -73,6 +73,12 @@ By hand:
    .agents/mcp_config.json. Its MCP servers come from the table only. Default model
    gemini-4-hydrogen; effort is the model id's suffix (\`agy models\` lists them). No tmux mode, no
    chrome: true. Its login is its own (run \`agy\` once and sign in with Google).
+   In the pi and agy sandboxes every .git stays closed to the agent (git init, a .git file, a repo's
+   config, hooks, info, commondir): what git would later run outside the sandbox. A new git
+   worktree comes from the daemon instead: \`angelia worktree add <branch> [--from <ref>]\` in
+   the repo (or --repo <folder>) makes \`<repo>-<branch>\` next to it, for a repo inside the
+   profile's folder or add_dirs, with git hooks off, and prints its path; edit and commit there as
+   usual. \`angelia worktree list\` and \`angelia worktree remove <branch>\` see only this profile's.
    permissions: a default (refuse | ask | approve) and rules that beat it, checked in this order:
    refuse, then ask, then approve. Rules are Claude Code's own syntax, fixed patterns matched in
    code: Bash(git push *), Bash(npm run test:*), Read(~/.ssh/**), Edit(src/**),

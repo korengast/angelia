@@ -1,3 +1,4 @@
+import { WorktreeError } from '../../core/worktree.js';
 import { AskError } from '../../brain/ask.js';
 import { FileError } from '../../instance/profile-files.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -53,6 +54,8 @@ export interface ApiDeps {
   /** `angelia restart` from a chat's agent: hold the restart until that chat's turn ends
    *  (daemon/deferred-restart.ts). False when the chat has no turn running. */
   restartAfterTurn?(key: string): boolean;
+  /** `angelia worktree add|list|remove` from a chat's agent (core/worktree.ts). Throws WorktreeError. */
+  worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): unknown;
   profiles?(): unknown;
   sessions?(key: string): unknown;
   history?(key: string, session?: string, limit?: number, before?: string): unknown;
@@ -191,6 +194,18 @@ export class ApiServer {
       const { token: _t, key: _k, ...req } = parsed.data;
       try { return json(res, { ok: true, ...(await this.d.editJob(req, by)) }); }
       catch (e) { if (e instanceof JobEditError) return json(res, { error: e.message }, e.status); throw e; }
+    }
+    if (route === '/worktree') {
+      // A chat's own token, for its own key: the profile, and so the folders, are the token's.
+      const wk = typeof body.key === 'string' ? body.key : '';
+      if (!wk || !same(sessionToken(this.token, wk), given)) return json(res, { error: 'bad token: only a chat\'s own agent makes a worktree, with its own chat as key' }, 403);
+      if (!this.d.worktree) return json(res, { error: 'not found' }, 404);
+      if (!this.d.routed(wk)) return json(res, { error: 'not a routed chat' }, 404);
+      const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+      const op = String(body.op ?? '');
+      if (!['add', 'list', 'remove'].includes(op)) return json(res, { error: 'op must be add, list or remove' }, 400);
+      try { return json(res, this.d.worktree(wk, { op, repo: str(body.repo), branch: str(body.branch), from: str(body.from), name: str(body.name) })); }
+      catch (e) { if (e instanceof WorktreeError) return json(res, { error: e.message }, 400); throw e; }
     }
     const key = String(body.key ?? '');
     const from = String(body.from ?? '');

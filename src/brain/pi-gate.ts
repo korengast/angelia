@@ -380,7 +380,8 @@ export const sbpl = (s: string) => `"${s.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
 
 /** Text matched as itself in the sandbox's regex, ASCII letters in either case: the kernel compares
  *  the name as stored on disk, and APFS lets a file be reached, or made, under another case. */
-const reText = (s: string) => Array.from(s).map((c) => (/[A-Za-z]/.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : /[.[\]()*+?{}|^$\\]/.test(c) ? `\\${c}` : c)).join('');
+const reAscii = (s: string) => Array.from(s).map((c) => (/[A-Za-z]/.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : /[.[\]()*+?{}|^$\\]/.test(c) ? `\\${c}` : c)).join('');
+const reText = reAscii;
 const segRe = (s: string) => s.replace(/\*|\?|[^*?]+/g, (m) => (m === '*' ? '[^/]*' : m === '?' ? '[^/]' : reText(m)));
 
 /** A rule's glob part as regexes, one per segment (`**` spans folders), or undefined for syntax this
@@ -501,21 +502,20 @@ export function sandboxProfile(deny: string[], home = homedir(), o: SandboxOptio
     const where = [...new Set([...o.writable.flatMap((d) => [d, onDisk(d)]), ...(o.noTemp ? [] : TEMP_DIRS)])].map((d) => `(subpath ${sbpl(d)})`);
     lines.push(`(deny file-write* (require-not (require-any ${[...where, ...DEVICES].join(' ')})))`);
     // What git runs later, outside any sandbox, when someone runs git there: a repo's config and hooks,
-    // and a new `.git` folder (git init). Commits still work. Codex keeps `.git` read-only in its
-    // writable folders for the same reason.
-    const git = `/${reText('.git')}/(${reText('config')}|${reText('hooks')}(/.*)?|${reText('info/attributes')})$`;
-    lines.push(`(deny file-write* (regex ${sbpl(git)}))`);
-    // `.git` itself may only be a plain file: the gitdir file `git worktree add` writes in the new
-    // worktree. Its target is the agent's word, so the two files git would run from in any target
-    // are closed everywhere instead: no file (plain, link or hard link) named `config` or
-    // `config.worktree`, and none without a dot straight inside a `hooks` folder (`hooks/pre-commit`;
-    // `src/hooks/useX.ts` stays open). Folders of those names stay open. Without config, hooks and
-    // attributes git runs nothing; `--no-track` keeps worktree add from writing config.
-    lines.push(`(deny file-write* (require-all (regex ${sbpl(`/${reText('.git')}$`)}) (require-not (vnode-type REGULAR-FILE))))`);
-    // One rule each: the sandbox's regex took `hooks/[^/.]+` inside an alternation as matching
-    // `hooks/useX.ts` (measured on macOS 26).
-    for (const runs of [`/${reText('config')}(${reText('.worktree')})?$`, `/${reText('hooks')}/[^/.]+$`])
-      lines.push(`(deny file-write* (require-all (regex ${sbpl(runs)}) (require-not (vnode-type DIRECTORY))))`);
+    // and a new `.git` (git init, or a gitdir file pointing elsewhere). Commits still work. Codex
+    // keeps `.git` read-only in its writable folders for the same reason.
+    // Also a linked worktree's `commondir` and `gitdir` (they name the repo git reads config from) and
+    // a submodule's config and hooks. A new worktree comes from the daemon (`angelia worktree add`),
+    // which writes its `.git` file outside the sandbox. In `last`, so no opened folder (the agy
+    // gemini dir) lifts them. One rule each: alternations inside a sandbox regex once matched wider.
+    // APFS folds case by Unicode: the Kelvin sign is a `k` there, and the long s an `s`.
+    const reText = (t: string) => reAscii(t).replace(/\[kK\]/g, '[kK\u212a]').replace(/\[sS\]/g, '[sS\u017f]');
+    const g = reText('.git');
+    for (const re of [
+      `/${g}(/(${reText('config')}|${reText('commondir')}))?$`, `/${g}/${reText('hooks')}(/.*)?$`, `/${g}/${reText('info')}(/.*)?$`,
+      `/${g}/${reText('worktrees')}/[^/]+/(${reText('commondir')}|${reText('gitdir')}|${reText('config.worktree')})$`,
+      `/${g}/${reText('modules')}/.*/(${reText('config')}|${reText('hooks')}(/.*)?)$`,
+    ]) last.add(`(deny file-write* (regex ${sbpl(re)}))`);
   }
   // Last: the sandbox takes the last rule that matches.
   const opened = (o.open ?? []).flatMap(({ path, match, write }) => [...new Set([path, onDisk(path)])].map((d) =>

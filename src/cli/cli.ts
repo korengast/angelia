@@ -110,6 +110,11 @@ try {
       await jobsCommand(rest);
       break;
     }
+    case 'worktree': {
+      const { worktreeCall } = await import('../daemon/api/client.js');
+      await worktreeCall(rest);
+      break;
+    }
     case 'send-media': {
       const { sendMediaCall } = await import('../daemon/api/client.js');
       await sendMediaCall(rest);

@@ -274,6 +274,14 @@ export const ROUTES: Route[] = [
     answer: { deferred: true },
   },
   {
+    method: 'POST', path: '/worktree', summary: 'A git worktree made, listed or removed by the daemon for a sandboxed agent (`angelia worktree`)', token: 'any', stability: 'internal',
+    description: 'Only a chat\'s own token, with its own chat as key. `add` takes `repo` (an absolute folder in a repo inside the profile\'s own folders) and `branch`, '
+      + 'optional `from`; the worktree goes next to the repo as `<repo>-<branch>`, made with hooks and fsmonitor off. `list` and `remove` (`name`) see only the worktrees made for this profile.',
+    body: z.object({ key, op: z.enum(['add', 'list', 'remove']), repo: z.string().optional(), branch: z.string().optional(), from: z.string().optional(), name: z.string().optional(), token: legacyToken }),
+    response: z.object({ ok: z.literal(true), path: z.string().optional(), branch: z.string().optional(), worktrees: z.array(z.object({ profile: z.string(), repo: z.string(), path: z.string(), branch: z.string(), at: z.string() })).optional() }),
+    errors: [400, 404], answer: { ok: true, path: '/Users/example/projects/app-fix-login', branch: 'fix-login' },
+  },
+  {
     method: 'GET', path: '/status', summary: 'The daemon\'s own state', token: 'owner', stability: 'internal',
     response: view, errors: [404], example: {},
   },

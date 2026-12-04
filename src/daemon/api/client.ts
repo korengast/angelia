@@ -126,3 +126,32 @@ export async function sendMediaCall(argv: string[]): Promise<void> {
   await post('/send-media', { token: token(), key, path: resolve(path), ...flags });
   console.log('sent');
 }
+
+/** `angelia worktree add <branch> [--from <ref>] [--repo <dir>] | list | remove <name>`, from a chat's
+ *  agent: the daemon runs git outside the sandbox (core/worktree.ts). */
+export async function worktreeCall(argv: string[]): Promise<void> {
+  const usage = 'usage: angelia worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>';
+  const key = process.env.ANGELIA_SESSION_KEY, tok = process.env.ANGELIA_API_TOKEN;
+  if (!key || !tok) throw new Error('angelia worktree is for a chat\'s agent (run git worktree yourself in a terminal)');
+  const [op, ...rest] = argv;
+  const flag = (f: string) => { const i = rest.indexOf(f); if (i < 0) return undefined; const v = rest[i + 1]; if (!v) throw new Error(`${f} needs a value\n${usage}`); rest.splice(i, 2); return v; };
+  if (op === 'list') {
+    const r = await post('/worktree', { key, token: tok, op });
+    const rows = (r.worktrees ?? []) as { path: string; branch: string }[];
+    console.log(rows.length ? rows.map((w) => `${w.branch}  ${w.path}`).join('\n') : 'none');
+    return;
+  }
+  if (op === 'add') {
+    const from = flag('--from'), repo = resolve(flag('--repo') ?? process.cwd());
+    if (rest.length !== 1) throw new Error(usage);
+    const r = await post('/worktree', { key, token: tok, op, branch: rest[0], repo, ...(from ? { from } : {}) });
+    console.log(String(r.path));
+    return;
+  }
+  if (op === 'remove' && rest.length === 1) {
+    const r = await post('/worktree', { key, token: tok, op, name: rest[0] });
+    console.log(`removed ${String(r.path)}`);
+    return;
+  }
+  throw new Error(usage);
+}
