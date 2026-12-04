@@ -130,7 +130,7 @@ test('in the default folder the workspace repo is made if missing, and each new 
   execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: join(instance, 'workspace') });
   const pushed = onboardChat({ table: t.path, cfg: loadConfig(t.path), platform: 'whatsapp', chat: 'm@g.us', chatName: 'Sent', instance });
   assert.equal(await pushed.git, 'committed and pushed');
-  assert.match(execFileSync('git', ['log', '--format=%s', 'main'], { cwd: remote, encoding: 'utf8' }), /^Onboard sent\n/);
+  assert.match(execFileSync('git', ['--git-dir', remote, 'log', '--format=%s', 'main'], { encoding: 'utf8' }), /^Onboard sent\n/);
 });
 
 test('a table that would not load is put back as it was', async () => {
