@@ -72,6 +72,9 @@ export interface Sender {
   /** The request a line was sent for with `ask` is over (answered anywhere, timed out, its turn ended):
    *  the controls under that line go. Absent on an adapter that shows none; never throws. */
   askDone?(chat: string, id: string): void;
+  /** A group's people (bare ids, as routes write owners; the instance's own account and bots left
+   *  out), or undefined when the platform cannot tell everyone. Absent where it cannot ask. */
+  people?(chat: string): Promise<string[] | undefined>;
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
@@ -499,6 +502,7 @@ export class Orchestrator {
       binFor: (profile) => this.binFor(profile),
       childEnv: (profileName) => this.childEnv(profileName),
       notify: (key, text) => this.notify(key, text),
+      people: (p, chat) => this.senders[p]?.people?.(chat),
       log: (line) => this.log(line),
     });
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
@@ -533,7 +537,10 @@ export class Orchestrator {
     // The quote is someone else's text as much as the message is: cleaned the same way, so a `\r` in it
     // cannot start a line of its own when the turn is pasted into a pane.
     const i = { ...raw, text: cleanText(raw.text), ...(raw.senderName !== undefined ? { senderName: cleanText(raw.senderName) } : {}), ...(raw.quoted !== undefined ? { quoted: cleanText(raw.quoted) } : {}) };
-    const g = gate(i, matchRoute(this.cfg, i));
+    const matched = matchRoute(this.cfg, i);
+    const g = gate(i, matched);
+    // Even a message the gate drops says who is in a group (the line a question leaves there).
+    this.questioner.spoke(i, matched);
     const key = sessionKey(i);
     if (!g.ok) {
       // An owner armed a profile for this chat's platform: the chat goes to it, whatever unmatched says.
@@ -951,8 +958,8 @@ export class Orchestrator {
    *   adapter read it and only when the message is ours; never by the quoted text, which is the sender's
    *   to write. A reply to the line of a request that is over is told so. A reply to anything else (a
    *   person's message, the agent's question) is a message for the agent.
-   * - With no reply, only where the word can be meant for nobody but Angelia: a private chat, or a
-   *   message that mentions the bot. Then: not while a request of
+   * - With no reply, only where the word can be meant for nobody but Angelia: a private chat, a group
+   *   whose people are all owners, or a message that mentions the bot. Then: not while a request of
    *   the chat ended a moment ago without the chat's answer (BARE_AFTER_CLOSE_MS); not with several
    *   open; and only when the one open was in the chat BARE_ANSWER_MIN_MS before the word was sent, by
    *   the platform's time for the message (none: not taken). What it was taken for is said back.
@@ -979,8 +986,8 @@ export class Orchestrator {
     // bare word may be meant for one of them, so it is never passed to the agent, nor taken for another.
     const kept = [...(this.restoredAsks.get(key)?.values() ?? [])].filter((a) => this.asksFile.fresh(a));
     if (!open().length && !recent() && !kept.length) return false;
-    // In a group a bare word may be said to someone, and is not Angelia's unless it names her.
-    if (i.isGroup && !i.mentioned) return false;
+    // In a group with other people a bare word is said to someone, and not to Angelia unless it names her.
+    if (i.isGroup && !i.mentioned && !(await this.questioner.ownersOnly(i.platform, i.chat, route.owners.map(String)))) return false;
     if (kept.length && !recent()) {
       const all = [...open(), ...kept];
       if (all.length > 1) { await this.reply(i, whichOneLine(all)); return true; }
