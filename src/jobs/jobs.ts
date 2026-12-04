@@ -1,21 +1,24 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { KEPT_DIR } from '../core/session/kept-file.js';
-import { homedir, userInfo } from 'node:os';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
+import type { Config, Profile } from '../instance/config/schema.js';
 import { sessionKey } from '../core/types.js';
 import { profileEnv, tableSecrets } from '../core/env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { INSTANCE_DIR } from '../instance/instance.js';
 import { LAUNCH_FILES, agentDenyRules, launchCheck, profilePermissions, stateOpenPaths } from '../capabilities/compile.js';
 import { SANDBOX_EXEC, sandboxProblem, sandboxProfile } from '../brain/pi-gate.js';
-import { codexSandboxed } from '../brain/codex-config.js';
 import { tmuxSocketPath } from '../brain/tmux.js';
+import { domain, escXml, launchctl } from '../daemon/launchd.js';
+import { agentJobProblem, atDate, atParts, cronCalendar, everySeconds, profileJobSandboxed, type Cal } from './job-rules.js';
+
+export { atDate, cronCalendar, everySeconds, jobSandboxed, profileJobSandboxed } from './job-rules.js';
 import { pidAlive } from '../daemon/pid.js';
 
 /**
@@ -37,13 +40,19 @@ import { pidAlive } from '../daemon/pid.js';
 export const JOBS_FILE = 'angelia-jobs.yaml';
 export const JOB_PREFIX = 'angelia.job.';
 
-const NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,39}$/;
+/** A letter or _ first: a name YAML would read as a number, a boolean or null (123, true, 1e3, 0x10)
+ *  would not be found again under its own text. */
+export const JOB_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/;
+/** And none YAML (1.2, as the yaml package reads it) takes for a boolean or null, in any case. */
+const YAML_WORDS = /^(true|false|null)$/i;
+export const jobNameOk = (n: string): boolean => JOB_NAME.test(n) && !YAML_WORDS.test(n);
+export const JOB_NAME_RULE = 'job names: 1 to 40 letters, digits, - and _, starting with a letter or _, and not true, false or null';
 
 export const Job = z.object({
   /** Five-field cron: minute hour day-of-month month day-of-week. Lists, ranges and steps work. */
   schedule: z.string().optional(),
   /** Or a fixed interval: 30m, 2h, 1d. */
-  every: z.string().regex(/^\d+[mhd]$/, 'every: a number and m, h or d (30m, 2h, 1d)').optional(),
+  every: z.string().regex(/^[1-9]\d*[mhd]$/, 'every: a number above 0 and m, h or d (30m, 2h, 1d)').optional(),
   /** Or once, at a local date and time: "2026-11-12 09:00". The timer removes itself after it runs. */
   at: z.string().optional(),
   /** Where the result goes. Defaults to the profile's one routed chat. */
@@ -55,6 +64,9 @@ export const Job = z.object({
   /** For `run`: seconds before the command is stopped. */
   timeout_seconds: z.number().positive().default(600),
   enabled: z.boolean().default(true),
+  /** `agent`: the profile's own agent wrote it (`angelia jobs add|edit`): it is held to the profile's
+   *  job limits at every run, and delivers with the chat's own token. An owner's edit drops the mark. */
+  by: z.literal('agent').optional(),
 }).strict().superRefine((j, ctx) => {
   if ([j.schedule, j.every, j.at].filter(Boolean).length !== 1) ctx.addIssue({ code: 'custom', message: 'give one of schedule, every or at' });
   if ([j.turn, j.send, j.run].filter(Boolean).length !== 1) ctx.addIssue({ code: 'custom', message: 'give exactly one of turn, send or run' });
@@ -63,7 +75,7 @@ export const Job = z.object({
 });
 export type Job = z.infer<typeof Job>;
 
-export const JobsFile = z.object({ jobs: z.record(z.string().regex(NAME, 'job names: letters, digits, - and _'), Job).default({}) }).strict();
+export const JobsFile = z.object({ jobs: z.record(z.string().refine(jobNameOk, JOB_NAME_RULE), Job).default({}) }).strict();
 
 export interface ProfileJobs { profile: string; file: string; jobs: Record<string, Job> }
 
@@ -91,6 +103,14 @@ export function jobChat(cfg: Config, profile: string, name: string, j: Job): str
   if (mine.length !== 1) throw new Error(`job ${name}: profile ${profile} has ${mine.length} routed chats; name one with chat:`);
   return mine[0];
 }
+
+/** What a job does, in one line; a command on a sandboxed profile says it runs in the agent's sandbox,
+ *  and one the agent wrote says so. */
+export function jobWhat(j: Job, sandboxed?: boolean): string {
+  const body = j.turn ? `turn "${j.turn.slice(0, 50)}"` : j.send ? `send "${j.send.slice(0, 50)}"` : `run ${j.run!.slice(0, 60)}${sandboxed ? ' (sandboxed)' : ''}`;
+  return j.by === 'agent' ? `${body} (by its agent)` : body;
+}
+export const jobWhen = (j: Pick<Job, 'every' | 'schedule' | 'at'>): string => (j.every ? `every ${j.every}` : j.at ? `at ${j.at}` : `cron ${j.schedule}`);
 
 export function jobHash(j: Job): string {
   const { enabled: _e, ...what } = j;
@@ -132,70 +152,7 @@ export function jobPin(j: Job, p: Profile, home = homedir()): string {
   return `${jobHash(j)}.${h.digest('hex').slice(0, 16)}`;
 }
 
-// ---- schedules ------------------------------------------------------------------------------
-
-type Cal = Partial<Record<'Minute' | 'Hour' | 'Day' | 'Month' | 'Weekday', number>>;
-const FIELDS: { key: keyof Cal; min: number; max: number }[] = [
-  { key: 'Minute', min: 0, max: 59 }, { key: 'Hour', min: 0, max: 23 }, { key: 'Day', min: 1, max: 31 },
-  { key: 'Month', min: 1, max: 12 }, { key: 'Weekday', min: 0, max: 7 },
-];
-const DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
-const MAX_ENTRIES = 300;
-
-function field(text: string, f: typeof FIELDS[number]): number[] | null {
-  if (text === '*') return null;
-  const out = new Set<number>();
-  for (const part of text.toLowerCase().split(',')) {
-    const m = /^(\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/(\d+))?$/.exec(part);
-    if (!m) throw new Error(`schedule: cannot read "${part}"`);
-    const num = (s: string) => {
-      const v = f.key === 'Weekday' && s in DAYS ? DAYS[s] : Number(s);
-      if (!Number.isInteger(v) || v < f.min || v > f.max) throw new Error(`schedule: ${s} is outside ${f.key.toLowerCase()} ${f.min}-${f.max}`);
-      return v;
-    };
-    const [lo, hi] = m[1] === '*' ? [f.min, f.max] : m[1].includes('-') ? m[1].split('-').map(num) : [num(m[1]), m[2] ? f.max : num(m[1])];
-    const step = m[2] ? Number(m[2]) : 1;
-    if (step < 1 || lo > hi) throw new Error(`schedule: bad range "${part}"`);
-    for (let v = lo; v <= hi; v += step) out.add(f.key === 'Weekday' && v === 7 ? 0 : v);
-  }
-  return [...out].sort((a, b) => a - b);
-}
-
-/** A five-field cron expression as launchd calendar entries: one dict per combination of the
- *  restricted fields, a missing key meaning "every". */
-export function cronCalendar(expr: string): Cal[] {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) throw new Error(`schedule: five fields (minute hour day month weekday), got "${expr}"`);
-  let out: Cal[] = [{}];
-  FIELDS.forEach((f, i) => {
-    const vals = field(parts[i], f);
-    if (!vals) return;
-    out = out.flatMap((c) => vals.map((v) => ({ ...c, [f.key]: v })));
-    if (out.length > MAX_ENTRIES) throw new Error(`schedule: "${expr}" makes more than ${MAX_ENTRIES} timer entries; use every: instead`);
-  });
-  return out;
-}
-
-/** A one-time job's date and time as written: "YYYY-MM-DD HH:MM", local time. */
-function atParts(at: string): { Year: number; Month: number; Day: number; Hour: number; Minute: number } {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(at.trim());
-  if (!m) throw new Error(`at: "${at}" is not YYYY-MM-DD HH:MM`);
-  const [Year, Month, Day, Hour, Minute] = m.slice(1).map(Number);
-  // Feb 30 or 24:00 is no date on any clock; checked in UTC, which has no clock changes.
-  const u = new Date(Date.UTC(Year, Month - 1, Day, Hour, Minute));
-  if (u.getUTCFullYear() !== Year || u.getUTCMonth() !== Month - 1 || u.getUTCDate() !== Day || u.getUTCHours() !== Hour || u.getUTCMinutes() !== Minute) throw new Error(`at: "${at}" is not a real date and time`);
-  return { Year, Month, Day, Hour, Minute };
-}
-
-/** A one-time job's moment, in local time: "YYYY-MM-DD HH:MM". */
-export function atDate(at: string): Date {
-  const { Year, Month, Day, Hour, Minute } = atParts(at);
-  const date = new Date(Year, Month - 1, Day, Hour, Minute);
-  if (date.getFullYear() !== Year || date.getMonth() !== Month - 1 || date.getDate() !== Day || date.getHours() !== Hour || date.getMinutes() !== Minute) {
-    throw new Error(`at: "${at}" falls in a clock change in ${Intl.DateTimeFormat().resolvedOptions().timeZone}, the time zone used here, so that local time does not happen; pick another`);
-  }
-  return date;
-}
+// ---- one-time jobs ----------------------------------------------------------------------------
 
 /** How early a timer may fire and still run: the clock may be a little off from launchd's. */
 export const AT_EARLY_MS = 60_000;
@@ -260,14 +217,7 @@ export function recordOnce(stateDir: string, key: string, at: string, now = new 
   } catch { /* jobs.log still has the run */ }
 }
 
-export function everySeconds(every: string): number {
-  const n = Number(every.slice(0, -1));
-  return n * ({ m: 60, h: 3600, d: 86400 } as const)[every.slice(-1) as 'm' | 'h' | 'd'];
-}
-
 // ---- plists -----------------------------------------------------------------------------------
-
-const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** launchd labels stay ASCII; a profile name that is not (a Hebrew one, say) gets a short hash so two never collide. */
 export function jobLabel(profile: string, job: string): string {
@@ -291,22 +241,22 @@ export function buildJobPlist(i: JobPlistInput): string {
   const out = join(i.stateDir, 'jobs.out');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by angelia jobs install from ${esc(join(i.cwd, JOBS_FILE))}. Change the file and install again, not this. -->
+<!-- Written by angelia jobs install from ${escXml(join(i.cwd, JOBS_FILE))}. Change the file and install again, not this. -->
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${esc(i.label)}</string>
+  <key>Label</key><string>${escXml(i.label)}</string>
   <key>ProgramArguments</key>
   <array>
-${[i.node, i.entry, 'jobs', 'run', i.profile, i.job, '--hash', i.hash, ...(i.j.at ? ['--once', i.j.at] : [])].map((a) => `    <string>${esc(a)}</string>`).join('\n')}
+${[i.node, i.entry, 'jobs', 'run', i.profile, i.job, '--hash', i.hash, ...(i.j.at ? ['--once', i.j.at] : [])].map((a) => `    <string>${escXml(a)}</string>`).join('\n')}
   </array>
-  <key>WorkingDirectory</key><string>${esc(i.cwd)}</string>
+  <key>WorkingDirectory</key><string>${escXml(i.cwd)}</string>
   <key>EnvironmentVariables</key>
   <dict>
-${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${esc(v)}</string>`).join('\n')}
+${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${escXml(v)}</string>`).join('\n')}
   </dict>
 ${when}
-  <key>StandardOutPath</key><string>${esc(out)}</string>
-  <key>StandardErrorPath</key><string>${esc(out)}</string>
+  <key>StandardOutPath</key><string>${escXml(out)}</string>
+  <key>StandardErrorPath</key><string>${escXml(out)}</string>
 </dict>
 </plist>
 `;
@@ -340,22 +290,6 @@ export function installedJobs(stateDir: string, home = homedir()): Map<string, s
  *  sent with the chat's own token and held to the profile's rules, never with the owner's. */
 /** `source`: who posted, for the chat's agent at its next turn: `job <name>` for every line a job sends. */
 export interface Deliver { (kind: 'send' | 'turn', key: string, text: string, asChat?: boolean, source?: string): Promise<void> }
-
-/** Is the profile's agent held by an OS sandbox? Then so is its `run:` job: the script it runs sits
- *  in a folder that agent may write, and a timer outside the sandbox would run whatever it wrote. */
-export function jobSandboxed(p: Profile): boolean {
-  return p.backend === 'claude-code' ? !!p.sandbox : p.backend === 'codex' ? codexSandboxed(p) : p.backend === 'pi' || p.backend === 'agy' ? p.sandbox !== false : false;
-}
-
-/** Is any chat of the profile held by an OS sandbox? Then every `run:` job of the profile is (ADR 0019,
- *  point 7): the scripts sit in the one profile folder, so a job aimed at an unsandboxed sibling chat
- *  (a grok route) must not run outside the sandbox what a sandboxed agent there could write. */
-export function profileJobSandboxed(cfg: Config, profile: string): boolean {
-  const p = cfg.profiles[profile];
-  if (!p) return false;
-  if (jobSandboxed(p)) return true;
-  return cfg.routes.some((r) => r.profile === profile && jobSandboxed(effectiveProfile(p, r)));
-}
 
 /** The sandbox a profile's job runs in: the deny rules its agent is held to, writes only in the folders
  *  its agent writes (its own, add_dirs, the extra folders compile gave it) and temp, Angelia's tmux
@@ -397,8 +331,9 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   if (!j) throw new Error(`profile ${profile} has no job "${name}"`);
   // A timer installed before scripts were pinned carries the definition's hash alone: it still runs, and
   // the next install pins its scripts too. One installed since carries the pin, and a changed script
-  // fails it.
-  if (opts.hash && opts.hash !== jobPin(j, cfg.profiles[profile]) && opts.hash !== jobHash(j)) {
+  // fails it. A job its agent wrote was always installed with the pin, so only the pin passes.
+  const pin = jobPin(j, cfg.profiles[profile]);
+  if (opts.hash && opts.hash !== pin && (j.by === 'agent' || opts.hash !== jobHash(j))) {
     throw new Error(`job ${profile}/${name}, or a script it runs, changed since it was installed; if that change was yours, run angelia jobs install ${profile}`);
   }
   if (j.at) {
@@ -407,17 +342,27 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
     // Only a timer is held to the grace: a run by hand is the owner asking for it now.
     if (opts.hash && late > AT_GRACE_MS) throw new JobMissed(`job ${profile}/${name} was due at ${j.at}; its timer fired more than ${AT_GRACE_MS / 3600_000} h after that (the Mac was asleep, off or logged out then), so it does not run`);
   }
+  // The table's limits hold at every run, not only when the agent wrote the job: the owner may have
+  // lowered one, or taken the profile's run: jobs away, since.
+  const mine = j.by === 'agent';
+  if (mine) {
+    const problem = agentJobProblem(cfg, profile, j, name, jobs, opts.now);
+    if (problem) throw new Error(`job ${name} was written by the profile's agent and is past what the table allows now: ${problem}`);
+  }
   const chat = jobChat(cfg, profile, name, j);
   const source = `job ${name}`;
-  if (j.send) { await deliver('send', chat, j.send, undefined, source); return `sent to ${chat}`; }
-  // Named as the job's: the chat's agent is told who asked.
-  if (j.turn) { await deliver('turn', chat, j.turn, undefined, source); return `turn queued in ${chat}`; }
+  // A job the agent wrote says what the agent wrote: with the chat's own token, as the agent's own
+  // angelia send and turn would (MEDIA: lines held to the profile's rules, a turn never a CLI command,
+  // and labelled as the agent's, not as the owner's scheduled prompt).
+  if (j.send) { await deliver('send', chat, j.send, mine || undefined, source); return `sent to ${chat}`; }
+  if (j.turn) { await deliver('turn', chat, j.turn, mine || undefined, source); return `turn queued in ${chat}`; }
   // What the profile's agent gets: no bot token, no billing variable, and only its own secrets.
   const env = profileEnv(opts.env ?? process.env, opts.secrets ?? {}, tableSecrets(cfg), capabilityEnv(cfg, profile)).env;
   const sandbox = profileJobSandboxed(cfg, profile) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;
   // Inside the sandbox the owner's token file is closed: the chat's own token lets a script reach its
-  // chat. Outside, a script keeps the owner's file, as it always had.
-  if (sandbox && opts.chatToken) Object.assign(env, { ANGELIA_API_TOKEN: opts.chatToken(chat), ANGELIA_SESSION_KEY: chat });
+  // chat. Outside, a script keeps the owner's file, as it always had; one the agent wrote is handed
+  // the chat's token too, so its own angelia send speaks as the agent and not as the owner.
+  if ((sandbox || mine) && opts.chatToken) Object.assign(env, { ANGELIA_API_TOKEN: opts.chatToken(chat), ANGELIA_SESSION_KEY: chat });
   const r = await runCommand(j.run!, cfg.profiles[profile].cwd, j.timeout_seconds * 1000, env, sandbox);
   if (r.code !== 0) {
     const why = r.timedOut ? `stopped after ${j.timeout_seconds} s` : `exit ${r.code}`;
@@ -547,11 +492,6 @@ export function logJob(stateDir: string, line: string): void {
 
 // ---- launchd -----------------------------------------------------------------------------------
 
-const domain = (): string => `gui/${userInfo().uid}`;
-function launchctl(args: string[]): { code: number; out: string } {
-  const r = spawnSync('launchctl', args, { encoding: 'utf8' });
-  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
-}
 export function loadJob(label: string, home = homedir()): void {
   launchctl(['bootout', `${domain()}/${label}`]);
   const r = launchctl(['bootstrap', domain(), jobPlistPath(label, home)]);

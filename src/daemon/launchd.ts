@@ -19,9 +19,11 @@ export function plistPath(home = homedir()): string {
   return join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
 }
 
-const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/** A value inside a plist's XML, escaped. */
+export const escXml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-const unesc = (s: string): string => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+/** A plist value as written, from its XML. */
+export const unescXml = (s: string): string => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 export function buildPlist(i: ServiceInput): string {
   const env: Record<string, string> = { PATH: i.path, HOME: i.home, ANGELIA_STATE_DIR: i.stateDir };
@@ -35,26 +37,27 @@ export function buildPlist(i: ServiceInput): string {
   <key>Label</key><string>${LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-${[i.node, i.entry, 'daemon', i.config].map((a) => `    <string>${esc(a)}</string>`).join('\n')}
+${[i.node, i.entry, 'daemon', i.config].map((a) => `    <string>${escXml(a)}</string>`).join('\n')}
   </array>
-  <key>WorkingDirectory</key><string>${esc(i.stateDir)}</string>
+  <key>WorkingDirectory</key><string>${escXml(i.stateDir)}</string>
   <key>EnvironmentVariables</key>
   <dict>
-${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${esc(v)}</string>`).join('\n')}
+${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${escXml(v)}</string>`).join('\n')}
   </dict>
   <key>RunAtLoad</key><true/>
   <!-- Back after a crash; a clean stop (SIGTERM, exit 0) stays stopped. -->
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>${esc(out)}</string>
-  <key>StandardErrorPath</key><string>${esc(out)}</string>
+  <key>StandardOutPath</key><string>${escXml(out)}</string>
+  <key>StandardErrorPath</key><string>${escXml(out)}</string>
 </dict>
 </plist>
 `;
 }
 
-const domain = (): string => `gui/${userInfo().uid}`;
+/** The launchd domain of this user's agents: the daemon's service and the jobs. */
+export const domain = (): string => `gui/${userInfo().uid}`;
 
 /** Run a command, its output and errors as one trimmed string; a missing command is exit 1. */
 export function exec(cmd: string, args: string[]): { code: number; out: string } {
@@ -62,13 +65,14 @@ export function exec(cmd: string, args: string[]): { code: number; out: string }
   return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
 }
 
-const launchctl = (args: string[]): { code: number; out: string } => exec('launchctl', args);
+/** One launchctl call: its exit code, and what it printed on either stream. */
+export const launchctl = (args: string[]): { code: number; out: string } => exec('launchctl', args);
 
 /** The routing table a written plist runs: the last argument after `daemon`. */
 export function plistConfig(plist: string): string | undefined {
   const args = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)?.[1];
   if (!args) return undefined;
-  const items = [...args.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unesc(m[1]));
+  const items = [...args.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unescXml(m[1]));
   const i = items.indexOf('daemon');
   return i === -1 ? undefined : items[i + 1];
 }
@@ -77,7 +81,7 @@ export function plistConfig(plist: string): string | undefined {
 export function plistProgram(plist: string): { node: string; entry: string } | undefined {
   const args = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)?.[1];
   if (!args) return undefined;
-  const items = [...args.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unesc(m[1]));
+  const items = [...args.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unescXml(m[1]));
   const i = items.indexOf('daemon');
   return i >= 2 ? { node: items[i - 2], entry: items[i - 1] } : undefined;
 }
@@ -85,7 +89,7 @@ export function plistProgram(plist: string): { node: string; entry: string } | u
 /** The instance a written plist belongs to. */
 export function plistStateDir(plist: string): string | undefined {
   const m = /<key>ANGELIA_STATE_DIR<\/key><string>([^<]*)<\/string>/.exec(plist);
-  return m ? unesc(m[1]) : undefined;
+  return m ? unescXml(m[1]) : undefined;
 }
 
 export function sleepSync(ms: number): void {
