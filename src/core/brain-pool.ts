@@ -17,7 +17,7 @@ export interface PoolHost {
   queue: KeyedQueue;
   /** The message each chat's running turn answers. */
   running: ReadonlyMap<string, Inbound>;
-  makeBrain(key: string, name: string, row: SessionRow): Brain;
+  makeBrain(key: string, name: string, row: SessionRow): Brain | Promise<Brain>;
   profileName(key: string): string | undefined;
   profileFor(key: string): Profile | undefined;
   binFor(profile: Profile): string | undefined;
@@ -56,7 +56,7 @@ export class BrainPool {
     const b = this.brains.get(key);
     if (b?.alive) return b;
     const backend = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name].backend;
-    const next = this.h.makeBrain(key, name, this.h.map.ensureActive(key, '', backend));
+    const next = await this.h.makeBrain(key, name, this.h.map.ensureActive(key, '', backend));
     next.start();
     this.brains.set(key, next);
     this.parked.delete(key); // the same pane, reattached by name
@@ -210,7 +210,7 @@ export class BrainPool {
     if (!name || !row || row.id !== session) return undefined;
     const held = this.brains.get(key);
     if (held?.alive && this.h.running.has(key)) return undefined;
-    const b = held?.alive ? held : this.h.makeBrain(key, name, row);
+    const b = held?.alive ? held : await this.h.makeBrain(key, name, row);
     if (!b.adopt || !b.follow || !(await b.adopt(since).catch(() => false))) return undefined; // never started: nothing to end
     // Too late (restoreTurns gave the chat the cut line): never in place of a brain made since.
     if (!inTime()) return undefined;

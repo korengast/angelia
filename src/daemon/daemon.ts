@@ -42,7 +42,10 @@ import { clearRunning, installWatchdog, markRunning, restartUnderWay, watchdogLo
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
 import { KEPT_DIR } from '../core/session/kept-file.js';
+import type { AppCommand } from '../core/commands.js';
 import type { Inbound } from '../core/types.js';
+import { loadPlugins } from '../plugin/loader.js';
+import type { DaemonRuntime } from '../plugin/types.js';
 
 export const STATE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.angelia');
 
@@ -134,6 +137,22 @@ export async function runDaemon(configPath: string): Promise<void> {
   const adapters: { stop(): Promise<void> }[] = [];
 
   const table = resolve(configPath);
+  const socket = join(STATE_DIR, API_SOCKET);
+  // The owner's API token; each agent gets one derived from it that works only for its own chat.
+  const apiToken = loadOrMintToken(join(STATE_DIR, 'api.token'), (mode) => logLine(`api.token was mode ${mode.toString(8)}; set back to 600`));
+  let notifyOwnerRef: (text: string) => Promise<boolean> = async () => false;
+  let emitEventRef: (key: string, event: Record<string, unknown>) => void = () => {};
+  const plugins = await loadPlugins(cfg, {
+    mode: 'daemon',
+    stateDir: STATE_DIR,
+    configPath: table,
+    log: logLine,
+    apiSocket: socket,
+    apiToken,
+    notifyOwner: (text) => notifyOwnerRef(text),
+    emitEvent: (key, event) => emitEventRef(key, event),
+  });
+  for (const w of await plugins.configWarnings(cfg, STATE_DIR)) logLine(`config warning: ${w}`);
   const self = (profile: string) => selfPrompt({ profile, table, instance: STATE_DIR });
   const overridden = selfOverrideWarning(STATE_DIR);
   if (overridden) logLine(`config warning: ${overridden}`);
@@ -160,8 +179,6 @@ export async function runDaemon(configPath: string): Promise<void> {
   // A connectors check's settings files that a daemon killed mid-check left (connectors-check.ts).
   try { clearMcpListFiles(STATE_DIR); } catch (e) { logLine(`connectors check: old settings files not removed: ${(e as Error).message}`); }
 
-  // The owner's API token; each agent gets one derived from it that works only for its own chat.
-  const apiToken = loadOrMintToken(join(STATE_DIR, 'api.token'), (mode) => logLine(`api.token was mode ${mode.toString(8)}; set back to 600`));
   const restart = {
     // Checked by the code the new daemon will run: after `angelia update` this process is the old
     // version, and a key the update added (answer_from) would refuse every /restart. The installed
@@ -214,7 +231,8 @@ export async function runDaemon(configPath: string): Promise<void> {
   };
   // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
   const addApproveRule = (profile: string, rule: string) => addProfileApproveRule({ table, cfg, profile, rule, instance: STATE_DIR });
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, plugins });
+  emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
   // older build still carries the bot token and hands it to every new pane: take the secrets out.
   if (anyTui(cfg)) {
@@ -231,7 +249,15 @@ export async function runDaemon(configPath: string): Promise<void> {
   let telegram: TelegramAdapter | undefined;
   const tgState = () => telegram?.state ?? 'off';
   let waState = 'off';
-  const statusNow = () => ({ pid: process.pid, at: new Date().toISOString(), config: resolve(configPath), node: process.versions.node, nodePath: process.execPath, nodeStart: started, tg: tgState(), wa: waState, sessions: orch.status() });
+  const statusNow = () => {
+    const pluginList = plugins.statusList();
+    return {
+      pid: process.pid, at: new Date().toISOString(), config: resolve(configPath),
+      node: process.versions.node, nodePath: process.execPath, nodeStart: started,
+      tg: tgState(), wa: waState, sessions: orch.status(),
+      ...(pluginList.length ? { plugins: pluginList } : {}),
+    };
+  };
   // `angelia restart` from a chat's own agent waits for that turn to end (deferred-restart.ts); asked
   // over the API with the agent's own token.
   const deferred: DeferredRestart = new DeferredRestart({
@@ -273,8 +299,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   // An agent's own jobs (angelia jobs add|edit|rm): the daemon writes the file and the timer, never the
   // agent's process (jobs/jobs-edit.ts).
   const jobWiring = { timers: launchdTimers(STATE_DIR), plist: (profile: string, name: string, j: Job) => jobPlistFor(cfg, table, STATE_DIR, profile, name, j), log: logLine };
-  const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring), restartAfterTurn: (key) => deferred.request(key) }, apiToken);
-  const socket = join(STATE_DIR, API_SOCKET);
+  const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring), restartAfterTurn: (key) => deferred.request(key) }, apiToken, plugins);
   await claimSocket(socket);
   await api.listen(socket);
   adapters.push({ stop: () => api.close() });
@@ -303,6 +328,37 @@ export async function runDaemon(configPath: string): Promise<void> {
     waState = wa.connected ? 'connected' : 'connecting (pairing code on the terminal if not paired yet)';
   }
   platformsUp();
+
+  notifyOwnerRef = (text: string): Promise<boolean> => {
+    const chat = orch.ownerChat('telegram') ?? orch.ownerChat('whatsapp');
+    if (!chat) return Promise.resolve(false);
+    return new Promise<boolean>((resolveOwner) => {
+      whenUp(chat, () => {
+        void orch.notify(chat, text, undefined, { source: 'angelia' })
+          .then(() => resolveOwner(true))
+          .catch((e) => { logLine(`owner notice failed: ${(e as Error).message}`); resolveOwner(false); });
+      });
+    });
+  };
+  plugins.setOwnerAlert((id, error) => { void notifyOwnerRef(`Plugin ${id} was disabled after an error: ${error}`); });
+  const pluginRuntime: DaemonRuntime = {
+    cfg,
+    stateDir: STATE_DIR,
+    workspaceDir: workspaceDir(STATE_DIR),
+    configPath: table,
+    apiSocket: socket,
+    apiToken,
+    log: logLine,
+    notifyOwner: notifyOwnerRef,
+    emitEvent: emitEventRef,
+    routed: (key) => orch.routed(key),
+    profileFor: (key) => orch.profileFor(key),
+    send: (key, text, o) => orch.notify(key, text, o?.fromKey, o),
+    turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner'),
+    command: (key, name) => orch.appCommand(key, name as AppCommand),
+  };
+  await plugins.startAll(pluginRuntime);
+  adapters.push({ stop: () => plugins.stopAll() });
 
   // Written aside and renamed into place: a reader (angelia status, a restart looking for the table
   // it should use) must never catch half a file. A failure is logged once, not every ten seconds.
@@ -441,6 +497,12 @@ export function readStatus(): string {
   // The daemon's own Node, which launchd picks from the plist: not always the one this command runs on.
   lines.push(nodeLine(s));
   for (const x of s.sessions ?? []) lines.push(`  ${x.key} ${x.alive ? 'warm' : 'cold'} queued=${x.queued}`);
+  if (Array.isArray(s.plugins) && s.plugins.length) {
+    lines.push(`plugins (${s.plugins.length}):`);
+    for (const pl of s.plugins as { id: string; version?: string; state: string; error?: string }[]) {
+      lines.push(`  ${pl.id}${pl.version ? `@${pl.version}` : ''} ${pl.state}${pl.error ? ` — ${pl.error}` : ''}`);
+    }
+  }
   return lines.join('\n');
 }
 

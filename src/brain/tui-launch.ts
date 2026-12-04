@@ -167,10 +167,13 @@ export async function tuiLaunchProblem(bin: string, cwd: string, env: NodeJS.Pro
  *  PermissionRequest hook that carries each request to the chat (tui-permissions.ts). `--settings` is
  *  merged with the user's and the project's settings, not a replacement for them (claude-code#11392):
  *  a Stop hook of their own also runs on every Angelia turn. `otherStopHooks` names those files. */
-export function hookSettings(hook = HOOK, permission = PERMISSION_HOOK, pretool: string | null = null): unknown {
+export function hookSettings(hook = HOOK, permission = PERMISSION_HOOK, pretool: string | null = null, checksFile?: string): unknown {
+  const stopCmd = checksFile
+    ? `node ${JSON.stringify(hook)} --checks ${JSON.stringify(checksFile)}`
+    : `node ${JSON.stringify(hook)}`;
   return {
     hooks: {
-      Stop: [{ hooks: [{ type: 'command', command: `node ${JSON.stringify(hook)}`, timeout: 150 }] }],
+      Stop: [{ hooks: [{ type: 'command', command: stopCmd, timeout: 150 }] }],
       PermissionRequest: [{ hooks: [{ type: 'command', command: `node ${JSON.stringify(permission)}`, timeout: PERMISSION_HOOK_TIMEOUT_S }] }],
       // The lock that keeps a permission dialog from opening under the Enter of a chat message typed into
       // a running turn (scripts/tui-pretool-hook.mjs). Only where that is on (`midturn`): it runs before

@@ -8,6 +8,7 @@ import { locateBin, profileBin, type BackendName } from '../brain/index.js';
 import { agyCatalogFromIds, catalog as askCatalog, effortsFor, LABELS, type Catalog } from '../brain/catalog.js';
 import type { ChildEnv } from './env.js';
 import type { BrainPool } from './brain-pool.js';
+import type { ResolvedRoute } from '../plugin/types.js';
 import type { Switched } from '../instance/switch-backend.js';
 
 /** The backends /backend offers. */
@@ -29,7 +30,7 @@ export function backendBin(p: Profile, b: BackendName): string {
 }
 
 /** Executable profile `p` (optionally overridden by `r`) would run on CLI `b`. */
-export function routeBackendBin(p: Profile, r: Route | undefined, b: BackendName): string {
+export function routeBackendBin(p: Profile, r: ResolvedRoute | undefined, b: BackendName): string {
   if (r?.backend === undefined) return backendBin(p, b);
   const eff = effectiveProfile(p, r);
   return b === eff.backend ? profileBin(eff) : profileBin({ ...p, backend: b, bin: r.backends?.[b]?.bin });
@@ -48,7 +49,7 @@ export interface CommandHost {
     catalog?: typeof askCatalog;
     switchBackend?: (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => Switched | Promise<Switched>;
   };
-  routeOf(key: string): Route | undefined;
+  routeOf(key: string): ResolvedRoute | undefined;
   profileFor(key: string): Profile | undefined;
   binFor(profile: Profile): string | undefined;
   childEnv(profileName: string): ChildEnv;
@@ -165,7 +166,11 @@ export class ChatCommands {
     if (!installed(b)) return this.h.reply(i, `${LABELS[b]} is not installed on this computer, so nothing changed.`);
     if (!this.h.opts.switchBackend) return this.h.reply(i, 'This daemon cannot change the routing table. Edit backend in routing.yaml, then angelia compile and angelia restart.');
     const from = cur;
-    const targetRoute = routeScoped ? { platform: route!.platform, chat: route!.chat, ...(route!.thread !== undefined ? { thread: route!.thread } : {}) } : undefined;
+    const isCorePlatform = route?.platform === 'whatsapp' || route?.platform === 'telegram';
+    if (routeScoped && !isCorePlatform) return this.h.reply(i, 'This virtual platform chat cannot switch backend via /backend.');
+    const targetRoute = routeScoped && isCorePlatform
+      ? { platform: route!.platform as Route['platform'], chat: route!.chat, ...(route!.thread !== undefined ? { thread: route!.thread } : {}) }
+      : undefined;
     let done: Switched;
     try { done = await this.h.opts.switchBackend(profileName, b, targetRoute); }
     catch (e) {

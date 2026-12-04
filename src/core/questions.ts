@@ -12,6 +12,7 @@ import { profileBin } from '../brain/index.js';
 import { placedPermissions } from '../capabilities/compile.js';
 import type { ChildEnv } from './env.js';
 import { agentText } from './envelope.js';
+import type { ResolvedRoute } from '../plugin/types.js';
 import { GroupMembers, platformOwners } from './members.js';
 
 /** Questions (`angelia ask`) one chat answers at the same time; each is a CLI process. */
@@ -29,7 +30,7 @@ export interface QuestionHost {
     selfPrompt?: (profileName: string) => string;
   };
   chatKey(key: string): string | undefined;
-  routeOf(i: Inbound): Route | undefined;
+  routeOf(i: Inbound): ResolvedRoute | undefined;
   profileName(key: string): string | undefined;
   peerAllowed(kind: 'ask' | 'turn', from: string, to: string): string | undefined;
   binFor(profile: Profile): string | undefined;
@@ -175,7 +176,7 @@ export class Questions {
    * or the route's owners, or a group whose every person is one (GroupMembers, asked of the
    * platform). A chat nobody can place stays quiet.
    */
-  private async heard(k: { platform: Platform; chat: string }, route: Route): Promise<boolean> {
+  private async heard(k: { platform: Platform; chat: string }, route: Pick<ResolvedRoute, 'owners'>): Promise<boolean> {
     const owners = platformOwners(this.h.cfg, k.platform, route);
     if (!isGroupChat(k.platform, k.chat)) return owners.includes(k.chat.replace(/@.*$/, ''));
     return this.members.ownersOnly(k.platform, k.chat, owners);

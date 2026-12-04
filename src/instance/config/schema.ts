@@ -368,7 +368,10 @@ export type ProfilePluginEntry = z.infer<typeof ProfilePluginEntry>;
  *  `model`, `effort`, `tui`, `bin`, `backends`). When `route.backend` differs from `profile.backend`,
  *  the profile's own `model`, `effort`, `tui`, `bin` and `backends` are not inherited; the route takes
  *  instead what `profile.backends.<route.backend>` saved for its CLI. */
-export function effectiveProfile(profile: Profile, route?: Route): Profile {
+export function effectiveProfile(
+  profile: Profile,
+  route?: Pick<Route, 'backend' | 'model' | 'effort' | 'tui' | 'bin' | 'backends'>,
+): Profile {
   if (!route || (route.backend === undefined && route.model === undefined && route.effort === undefined
     && route.tui === undefined && route.bin === undefined && route.backends === undefined)) {
     return profile;

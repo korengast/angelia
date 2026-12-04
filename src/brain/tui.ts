@@ -810,6 +810,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   private get markerPath(): string { return join(this.dir, 'turn.json'); }
   private get launchPath(): string { return join(this.dir, 'launch.sha256'); }
   private get envPath(): string { return join(this.dir, 'env'); }
+  private get stopChecksPath(): string { return join(this.dir, 'stop-checks.json'); }
 
   /** The tmux server this pane is on: Angelia's own, unless the caller named another (the canary). */
   private get socket(): string { return this.opts.tmuxSocket ?? TMUX_SOCKET; }
@@ -829,7 +830,16 @@ export class TuiBrain extends EventEmitter implements Brain {
     // The MCP keys of the settings file too (connectors, tuiSettings), only when there are any, as the sandbox flag.
     const mcp = (this.opts.mcp ?? mcpLaunch(this.profile.cwd)).settings;
     const compiled = rec ? JSON.stringify([rec.deny, rec.additionalDirectories, rec.mcpServers, rec.mcpStrict, ...(rec.sandbox ? ['sandbox'] : []), ...(Object.keys(mcp).length ? [mcp] : [])]) : 'none';
-    return launchFingerprint(this.argv(resume), HOOK, [`granted=${(this.opts.granted ?? []).join(',')}`, `withheld=${(this.opts.withheld ?? []).join(',')}`, `compiled=${compiled}`, `env=${Object.entries(CLAUDE_ENV).map(([k, v]) => `${k}=${v}`).join(',')}`, `permission-hook=${PERMISSION_HOOK}`]);
+    const extra = [
+      `granted=${(this.opts.granted ?? []).join(',')}`,
+      `withheld=${(this.opts.withheld ?? []).join(',')}`,
+      `compiled=${compiled}`,
+      `env=${Object.entries(CLAUDE_ENV).map(([k, v]) => `${k}=${v}`).join(',')}`,
+      `permission-hook=${PERMISSION_HOOK}`,
+    ];
+    if (this.opts.stopChecks?.length) extra.push(`stop-checks=${JSON.stringify(this.opts.stopChecks)}`);
+    if (this.opts.extraSettings && Object.keys(this.opts.extraSettings).length) extra.push(`extra-settings=${JSON.stringify(this.opts.extraSettings)}`);
+    return launchFingerprint(this.argv(resume), HOOK, extra);
   }
 
   start(): void { this.ready = this.ensure().then((r) => { if (r === null) void this.checkConnectors(); return r; }); }
@@ -895,7 +905,17 @@ export class TuiBrain extends EventEmitter implements Brain {
     const refused = await tuiLaunchProblem(this.opts.bin ?? 'claude', this.profile.cwd, env);
     if (refused) return refused;
     mkdirSync(this.dir, { recursive: true });
-    writeFileSync(this.settingsPath, JSON.stringify(tuiSettings(this.profile, hookSettings(HOOK, PERMISSION_HOOK, this.midturn ? PRETOOL_HOOK : null), this.opts.mcp), null, 2));
+    let checksFile: string | undefined;
+    if (this.opts.stopChecks?.length) {
+      checksFile = this.stopChecksPath;
+      writeFileSync(checksFile, JSON.stringify(this.opts.stopChecks), { mode: 0o600 });
+    } else {
+      rmSync(this.stopChecksPath, { force: true });
+    }
+    writeFileSync(
+      this.settingsPath,
+      JSON.stringify(tuiSettings(this.profile, hookSettings(HOOK, PERMISSION_HOOK, this.midturn ? PRETOOL_HOOK : null, checksFile), this.opts.mcp, this.opts.extraSettings), null, 2),
+    );
     this.relay.reset();
     // A new pane: no PreToolUse hook of an earlier one runs, and its marks and its last end are not this one's.
     rmSync(join(this.dir, 'pretool'), { recursive: true, force: true });
@@ -997,7 +1017,10 @@ export class TuiBrain extends EventEmitter implements Brain {
   }
 
   private argv(resume: boolean): string[] {
-    return claudeTuiArgv(this.profile, { ...this.session, started: resume }, this.opts.bin ?? 'claude', this.settingsPath, this.name, tuiSystem(this.opts.system), this.opts.mcp);
+    const extra = this.opts.deny?.length || this.opts.extraArgs?.length
+      ? { ...(this.opts.deny?.length ? { deny: this.opts.deny } : {}), ...(this.opts.extraArgs?.length ? { extraArgs: this.opts.extraArgs } : {}) }
+      : undefined;
+    return claudeTuiArgv(this.profile, { ...this.session, started: resume }, this.opts.bin ?? 'claude', this.settingsPath, this.name, tuiSystem(this.opts.system), this.opts.mcp, extra);
   }
 
   private launchedWith(): string | undefined {
@@ -2005,6 +2028,7 @@ export class TuiBrain extends EventEmitter implements Brain {
           const st = background ? 'ok' : proofs[k] ?? 'ok';
           if (st === 'after') return;
           if (st === 'not') { dropped = true; if (pending) lines.push(pending); pending = null; return; }
+          if (ev.kind === 'retract') { pending = null; return; }
           if (ev.kind === 'api-error') { if (pending) lines.push(pending); pending = null; apiFailed = ev.text; return; }
           apiFailed = null; // the turn went on after it
           if (ev.kind === 'text') {
@@ -2330,7 +2354,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         this.noteBackground(line);
         // ADR 0018: what proves the turn is judged at each row, so text written before the row that
         // proves it (a turn that began before Angelia's Enter, read in the same poll) is never this turn's.
-        const ev = transcriptEvents(line);
+        const ev = transcriptEvents(line, this.opts.onStreamRow);
         if (ev.length) {
           events.push(...ev);
           const st = this.turnClosed ? 'after' : this.proofWhy() ? 'not' : 'ok';
@@ -3485,15 +3509,20 @@ export function turnRows(chunk: string, state: TurnRows = 'none'): TurnRows {
   return state;
 }
 
-/** `api-error`: Claude Code's own row for a failed API call (api-error.ts), never the agent's words. */
-export type TranscriptEvent = { kind: 'text'; text: string } | { kind: 'tool' } | { kind: 'api-error'; text: string };
+/** `retract`: a plugin Stop-hook feedback row sent the answer back to be rewritten; drop text before it.
+ *  `api-error`: Claude Code's own row for a failed API call (api-error.ts), never the agent's words. */
+export type TranscriptEvent = { kind: 'text'; text: string } | { kind: 'tool' } | { kind: 'retract' } | { kind: 'api-error'; text: string };
 
 /** Assistant text and tool calls, in order, from a slice of a Claude Code transcript. */
-export function transcriptEvents(chunk: string): TranscriptEvent[] {
+export function transcriptEvents(
+  chunk: string,
+  onRow?: (row: Record<string, unknown>) => { retract?: boolean } | void,
+): TranscriptEvent[] {
   const out: TranscriptEvent[] = [];
   for (const line of chunk.split('\n')) {
     let row: { type?: string; message?: { content?: unknown } };
     try { row = JSON.parse(line); } catch { continue; }
+    if (onRow?.(row as Record<string, unknown>)?.retract) { out.push({ kind: 'retract' }); continue; }
     const content = row?.message?.content;
     const failed = apiErrorText(row);
     if (failed !== null) { out.push({ kind: 'api-error', text: failed }); continue; }

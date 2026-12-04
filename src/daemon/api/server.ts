@@ -13,6 +13,8 @@ import type { ChatListener } from '../../core/events.js';
 import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TURN_FILES_MAX } from './routes.js';
 import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult } from '../../jobs/jobs-edit.js';
 import { openApiDocument } from './openapi.js';
+import type { ApiRouteEntry, PluginRegistry } from '../../plugin/registry.js';
+import type { ApiCaller, ApiRequestContext, TokenPrincipal, TokenVerifier } from '../../plugin/types.js';
 
 export interface ApiDeps {
   /** Post a line into a chat. `fromKey`: another profile's agent posted it, and the line says so. */
@@ -98,7 +100,7 @@ export const STREAM_MAX_BUFFER = 1 << 20;
 export class ApiServer {
   private server?: Server;
   readonly token: string;
-  constructor(private readonly d: ApiDeps, token: string) {
+  constructor(private readonly d: ApiDeps, token: string, private readonly plugins?: PluginRegistry) {
     this.token = token;
   }
 
@@ -126,11 +128,17 @@ export class ApiServer {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://x');
-    // Only what the published route table lists (routes.ts), so the contract and the server agree.
-    if (!routeFor(req.method, url.pathname)) return json(res, { error: 'not found' }, 404);
-    if (url.pathname === '/healthz') return json(res, { ok: true, api: DESK_API_VERSION, features: DESK_FEATURES });
+    if (!routeFor(req.method, url.pathname)) {
+      const pluginRoute = this.plugins?.matchApiRoute(req.method, url.pathname);
+      if (!pluginRoute) return json(res, { error: 'not found' }, 404);
+      return this.handlePluginRoute(pluginRoute, req, res, url);
+    }
+    if (url.pathname === '/healthz') {
+      const features = this.plugins ? [...new Set([...DESK_FEATURES, ...this.plugins.healthFeatures()])] : DESK_FEATURES;
+      return json(res, { ok: true, api: DESK_API_VERSION, features });
+    }
     // The contract of this very daemon, for a client or an agent that reads it before calling.
-    if (url.pathname === '/openapi.json') return json(res, openApiDocument());
+    if (url.pathname === '/openapi.json') return json(res, openApiDocument(this.plugins));
     if (req.method === 'GET') return this.read(req, res, url);
     const route = url.pathname;
     const body = await readJson(req);
@@ -286,10 +294,92 @@ export class ApiServer {
     return json(res, { ok: true, queued: true, turn });
   }
 
-  /** GET with the owner's token in `Authorization: Bearer`. An agent's token reads nothing: a chat's
-   *  agent must not read other chats' history, and its own it already has. */
+  /** Dispatch a plugin-registered HTTP route inside fault isolation. */
+  private async handlePluginRoute(entry: ApiRouteEntry, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const { pluginId, route } = entry;
+    const body = req.method === 'GET' ? {} : await readJson(req);
+    const given = bearer(req) ?? String(body.token ?? '');
+    let who: ApiCaller | undefined;
+    if (route.token === 'none') {
+      who = { kind: 'none' };
+    } else if (route.token === 'owner') {
+      if (same(this.token, given)) who = { kind: 'owner' };
+    } else if (route.token === 'chat') {
+      const rk = String(body.key ?? url.searchParams.get('key') ?? '');
+      if (rk && same(sessionToken(this.token, rk), given)) who = { kind: 'chat', key: rk };
+    } else if (route.token === 'any') {
+      const rk = String(body.key ?? url.searchParams.get('key') ?? '');
+      const from = String(body.from ?? '');
+      const matched = this.who(given, rk, from);
+      if (matched === 'owner') who = { kind: 'owner' };
+      else if (matched === 'chat') who = { kind: 'chat', key: rk };
+      else if (matched === 'peer') who = { kind: 'peer', from };
+    } else if (same(this.token, given)) {
+      who = { kind: 'owner' };
+    } else if (this.plugins) {
+      const principal = await this.plugins.verifyToken(route.token, given, req);
+      if (principal) who = principal;
+    }
+    if (!who) return json(res, { error: 'bad token' }, 403);
+
+    if (route.query) {
+      const q = route.query.safeParse(Object.fromEntries(url.searchParams));
+      if (!q.success) {
+        const issue = q.error.issues[0];
+        return json(res, { error: issue?.path.length ? `${issue.path.join('.')}: ${issue.message}` : (issue?.message ?? 'invalid query') }, 400);
+      }
+    }
+    if (route.body) {
+      const b = route.body.safeParse(body);
+      if (!b.success) {
+        const issue = b.error.issues[0];
+        return json(res, { error: issue?.path.length ? `${issue.path.join('.')}: ${issue.message}` : (issue?.message ?? 'invalid body') }, 400);
+      }
+    }
+
+    const ctx: ApiRequestContext = {
+      req,
+      res,
+      url,
+      query: url.searchParams,
+      body,
+      token: given,
+      who,
+      json: (data, status = 200, headers = {}) => {
+        if (res.writableEnded) return;
+        res.writeHead(status, { 'content-type': 'application/json', ...headers });
+        res.end(JSON.stringify(data));
+      },
+    };
+    try {
+      const out = await route.handler(ctx);
+      if (out !== undefined && !res.writableEnded) {
+        if (out && typeof out === 'object' && 'body' in out && 'status' in out && typeof (out as { status?: unknown }).status === 'number') {
+          const typed = out as { status: number; headers?: Record<string, string>; body: unknown };
+          res.writeHead(typed.status, { 'content-type': 'application/json', ...typed.headers });
+          res.end(JSON.stringify(typed.body));
+        } else {
+          json(res, out, 200);
+        }
+      }
+    } catch (e) {
+      this.plugins?.fail(pluginId, `api:${route.method} ${route.path}`, e);
+      if (!res.headersSent) json(res, { error: 'plugin error' }, 500);
+      else if (!res.writableEnded) res.destroy();
+    }
+  }
+
+  /** GET with the owner's token in `Authorization: Bearer` (or a plugin token verifier on `/events`). */
   private async read(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-    if (!same(this.token, bearer(req) ?? '')) return json(res, { error: 'bad token: reads take the owner\'s token' }, 403);
+    const given = bearer(req) ?? '';
+    let streamAuth: { pluginId: string; principal: TokenPrincipal; verifier: TokenVerifier } | undefined;
+    if (!same(this.token, given)) {
+      if (url.pathname === '/events' && this.plugins && given) {
+        const verified = await this.plugins.verifyAnyToken(given, req);
+        if (verified) streamAuth = verified;
+      }
+      if (!streamAuth) return json(res, { error: 'bad token: reads take the owner\'s token' }, 403);
+    }
     const key = url.searchParams.get('key') ?? '';
     const d = this.d;
     switch (url.pathname) {
@@ -347,7 +437,16 @@ export class ApiServer {
         // A client that stops reading is cut off rather than buffered for: it reconnects and reads
         // what it missed from /history.
         const write = (chunk: string) => { if (res.writableLength > STREAM_MAX_BUFFER) res.destroy(); else res.write(chunk); };
-        const off = d.events((e) => { if (!key || e.key === key) write(`data: ${JSON.stringify(e)}\n\n`); });
+        const off = d.events((e) => {
+          if (key && e.key !== key) return;
+          if (streamAuth?.verifier.filterEvent) {
+            void Promise.resolve(streamAuth.verifier.filterEvent(streamAuth.principal, e))
+              .then((allow) => { if (allow && !res.destroyed) write(`data: ${JSON.stringify(e)}\n\n`); })
+              .catch((err) => { this.plugins?.fail(streamAuth.pluginId, 'filterEvent', err); res.destroy(); });
+            return;
+          }
+          write(`data: ${JSON.stringify(e)}\n\n`);
+        });
         const ping = setInterval(() => write(': ping\n\n'), PING_MS);
         req.on('close', () => { off(); clearInterval(ping); });
         return;

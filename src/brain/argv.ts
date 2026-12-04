@@ -1,7 +1,8 @@
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainSession } from './brain.js';
 import { homedir } from 'node:os';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { mcpLaunch, readRecord, type McpLaunch } from '../capabilities/compile.js';
 
 /** Variables that switch a CLI from the user's subscription to per-token API billing, or send it
@@ -23,17 +24,53 @@ export const MIN_CLAUDE_VERSION = '2.1.270';
  *  eating the next argument. */
 export const NO_SCREEN_TOOLS = '--disallowed-tools=AskUserQuestion';
 
-/** tmux mode's settings file: the hooks the pane runs (tui.ts) and the profile's MCP keys (mcpLaunch),
- *  in the one --settings the pane is started with. Of two --settings flags only the last counts
- *  (measured on claude 2.1.332: an allow list in the first was dropped). */
-export function tuiSettings(p: Profile, hooks: unknown, mcp: McpLaunch = mcpLaunch(p.cwd)): Record<string, unknown> {
-  return { ...mcp.settings, ...(hooks as Record<string, unknown>) };
+export const STOP_HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));
+
+export interface ClaudeExtraLaunch {
+  deny?: string[];
+  extraArgs?: string[];
+  extraSettings?: Record<string, unknown>;
+  stopChecksFile?: string;
+}
+
+/** Print-mode settings with a Stop hook that runs plugin-registered checks (`--checks <file>`). */
+export function printHookSettings(
+  checksFile: string,
+  extra: Record<string, unknown> = {},
+  hook = STOP_HOOK,
+): Record<string, unknown> {
+  return {
+    ...extra,
+    hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: `node ${JSON.stringify(hook)} --print --checks ${JSON.stringify(checksFile)}`, timeout: 30 }] }],
+    },
+  };
+}
+
+/** tmux mode's settings file: the hooks the pane runs (tui.ts), plugin extra settings, and the
+ *  profile's MCP keys (mcpLaunch), in the one --settings the pane is started with. Of two --settings
+ *  flags only the last counts (measured on claude 2.1.332: an allow list in the first was dropped). */
+export function tuiSettings(
+  _p: Profile,
+  hooks: unknown,
+  mcp: McpLaunch = mcpLaunch(_p.cwd),
+  extraSettings?: Record<string, unknown>,
+): Record<string, unknown> {
+  return { ...mcp.settings, ...extraSettings, ...(hooks as Record<string, unknown>) };
 }
 
 /** `mcp`: the MCP launch the daemon took from the profile's guard (guardMcpLaunch); unset, it is read
  *  from the record in the profile's folder (mcpLaunch). `settingsFile`: the compile's copy of its keys
  *  (BrainOptions.mcpSettingsFile), passed by path when it holds exactly them; else they go inline. */
-export function claudeArgv(p: Profile, s: BrainSession, bin = 'claude', system?: string, mcp: McpLaunch = mcpLaunch(p.cwd), settingsFile?: string): string[] {
+export function claudeArgv(
+  p: Profile,
+  s: BrainSession,
+  bin = 'claude',
+  system?: string,
+  mcp: McpLaunch = mcpLaunch(p.cwd),
+  settingsFile?: string,
+  extra?: ClaudeExtraLaunch,
+): string[] {
   const a = [bin, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio'];
   if (p.permission_mode === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', p.permission_mode);
@@ -43,10 +80,22 @@ export function claudeArgv(p: Profile, s: BrainSession, bin = 'claude', system?:
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
   a.push(NO_SCREEN_TOOLS);
-  // Print mode passes no other --settings: the MCP keys get one of their own, only when there are any,
-  // so a launch with none (a strict profile with no connector) is the exact argv it was.
+  for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push(...mcp.args);
-  if (Object.keys(mcp.settings).length) a.push('--settings', settingsFile && sameKeys(settingsFile, mcp.settings) ? settingsFile : JSON.stringify(mcp.settings));
+  if (extra?.extraArgs?.length) a.push(...extra.extraArgs);
+  const baseSettings = { ...mcp.settings, ...extra?.extraSettings };
+  const settingsObj = extra?.stopChecksFile ? printHookSettings(extra.stopChecksFile, baseSettings) : baseSettings;
+  if (Object.keys(settingsObj).length) {
+    if (!extra?.stopChecksFile && !Object.keys(extra?.extraSettings ?? {}).length && settingsFile && sameKeys(settingsFile, mcp.settings)) {
+      a.push('--settings', settingsFile);
+    } else if (settingsFile && Object.keys(mcp.settings).length && sameKeys(settingsFile, mcp.settings)) {
+      const out = `${settingsFile.replace(/\.json$/, '')}.${s.id.slice(0, 8)}.print.json`;
+      try { writeFileSync(out, JSON.stringify(settingsObj), { mode: 0o600 }); a.push('--settings', out); }
+      catch { a.push('--settings', JSON.stringify(settingsObj)); }
+    } else {
+      a.push('--settings', JSON.stringify(settingsObj));
+    }
+  }
   if (system) a.push('--append-system-prompt', system);
   return a;
 }
@@ -68,7 +117,16 @@ export function remoteControlName(p: Profile, s: BrainSession): string {
  *  session is the only kind Remote Control registers, so this is what puts a chat in the Claude
  *  app; it also keeps MCP servers warm between turns and lets background tasks outlive a turn.
  *  The answer comes back through the Stop hook in `settings`, not through stdout. */
-export function claudeTuiArgv(p: Profile, s: BrainSession, bin: string, settings: string, name: string, system?: string, mcp: McpLaunch = mcpLaunch(p.cwd)): string[] {
+export function claudeTuiArgv(
+  p: Profile,
+  s: BrainSession,
+  bin: string,
+  settings: string,
+  name: string,
+  system?: string,
+  mcp: McpLaunch = mcpLaunch(p.cwd),
+  extra?: { deny?: string[]; extraArgs?: string[] },
+): string[] {
   const a = [bin];
   if (p.permission_mode === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', p.permission_mode);
@@ -79,9 +137,11 @@ export function claudeTuiArgv(p: Profile, s: BrainSession, bin: string, settings
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
   a.push(NO_SCREEN_TOOLS);
+  for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push('--remote-control', name);
   // The MCP keys are in the settings file (tuiSettings); the flags here.
   a.push(...mcp.args);
+  if (extra?.extraArgs?.length) a.push(...extra.extraArgs);
   if (system) a.push('--append-system-prompt', system);
   return a;
 }
