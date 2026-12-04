@@ -138,11 +138,14 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
 /** `safe.bareRepository=explicit` for every git a child starts outside a sandbox (an agent, a reviewer,
  *  a job): a folder a sandboxed agent made into a bare repo (HEAD, objects, refs, config) is then not
  *  read as one, so its config (diff.external, core.pager) runs nothing. Added through GIT_CONFIG_COUNT,
- *  after any entries already there; given once. */
+ *  after any entries already there; added unless the last such entry already says explicit. */
 export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const n = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
   const count = Number.isInteger(n) && n >= 0 ? n : 0;
-  for (let i = 0; i < count; i++) if (env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase() === 'safe.barerepository' && env[`GIT_CONFIG_VALUE_${i}`] === 'explicit') return env;
+  // Git takes the last entry for a key: a later `all` beats an earlier `explicit` (recheck L3).
+  let last: string | undefined;
+  for (let i = 0; i < count; i++) if (env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase() === 'safe.barerepository') last = env[`GIT_CONFIG_VALUE_${i}`];
+  if (last?.toLowerCase() === 'explicit') return env;
   env[`GIT_CONFIG_KEY_${count}`] = 'safe.bareRepository';
   env[`GIT_CONFIG_VALUE_${count}`] = 'explicit';
   env.GIT_CONFIG_COUNT = String(count + 1);

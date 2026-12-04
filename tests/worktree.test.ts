@@ -95,6 +95,18 @@ async function agentSide(profile: string | null, r: ReturnType<typeof rig>, extr
   const refs = sh(['branch info', 'branch worktrees', 'branch remotes', 'branch feat/deep', 'update-ref refs/remotes/up/main HEAD',
     'symbolic-ref refs/remotes/up/HEAD refs/remotes/up/main', 'branch -D feat/deep'].map((a) => `git ${G.join(' ')} ${a}`).join(' && '));
   assert.equal(refs.status, 0, refs.stderr);
+  // Normal work (recheck H2, M2, L2): two rebases and a cherry-pick range, branch and tag names that
+  // the admin rules close elsewhere, a branch where a deleted branch's folder was.
+  const G2 = [...G, '-c', 'core.hooksPath=/dev/null'].join(' ');
+  const work = sh([
+    `git ${G2} checkout -q -b side`, 'echo s1 > s1.txt', `git ${G2} add s1.txt`, `git ${G2} commit -qm s1`, 'echo s2 > s2.txt', `git ${G2} add s2.txt`, `git ${G2} commit -qm s2`,
+    `git ${G2} checkout -q agent`, 'echo c > c.txt', `git ${G2} add c.txt`, `git ${G2} commit -qm c`,
+    `git ${G2} checkout -q side`, `git ${G2} rebase -q agent`, `git ${G2} rebase -q --onto agent~1 agent`, 'git status | grep -vq rebasing',
+    `git ${G2} checkout -q agent`, `git ${G2} cherry-pick side~2..side`, 'test -f s2.txt',
+    ...['config', 'hooks', 'fix/hooks', 'feature/config', 'gitdir', 'commondir'].map((b) => `git ${G2} branch ${b}`), `git ${G2} tag config`,
+    `git ${G2} branch tmp/a`, `git ${G2} branch -D tmp/a`, `git ${G2} branch tmp`,
+  ].join(' && '));
+  assert.equal(work.status, 0, work.stdout + work.stderr);
   const g = join(r.repo, '.git');
   const refused = [
     `cd ${r.work} && git ${G.join(' ')} -C app worktree add -q ../app-own`,
@@ -119,6 +131,7 @@ async function agentSide(profile: string | null, r: ReturnType<typeof rig>, extr
     `mkdir -p ${g}/y && echo x > ${g}/y/HEAD && mv ${g}/y ${r.work}/b2`,
     `mkdir -p ${r.work}/b3 && ln ${g}/HEAD ${r.work}/b3/HEAD`,
     `mkdir -p ${r.work}/b4 && cp ${g}/HEAD ${g}/H2 && mv ${g}/H2 ${r.work}/b4/HEAD`,
+    `mkdir -p ${g}/rebase-merge/x && echo x > ${g}/rebase-merge/x/HEAD`,
     `rm ${wt}/.git`,
     ...extra,
   ];
@@ -232,6 +245,8 @@ function plantBare(sandbox: string | null, r: ReturnType<typeof rig>, wt: string
   const x = spawnSync('/bin/bash', ['-c', sandbox ? sandboxed(steps, sandbox) : steps], { cwd: r.work, encoding: 'utf8' });
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  // Plain git as a fresh machine has it: not the global config of the Mac the tests run on.
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
   const diff = (pre: string[] = []) => { spawnSync('git', [...pre, 'diff', 'main', 'agent'], { cwd: wt, encoding: 'utf8', env }); return existsSync(pwned); };
   return { ran: x.status === 0, diff, safeEnv: () => { spawnSync('git', ['diff', 'main', 'agent'], { cwd: wt, encoding: 'utf8', env: childEnv(env) }); return existsSync(pwned); } };
 }
@@ -327,6 +342,11 @@ test('safeGitEnv: adds safe.bareRepository=explicit after the entries already th
   assert.deepEqual([e.GIT_CONFIG_COUNT, e.GIT_CONFIG_KEY_0, e.GIT_CONFIG_KEY_1, e.GIT_CONFIG_VALUE_1], ['2', 'core.pager', 'safe.bareRepository', 'explicit']);
   assert.equal(safeGitEnv(e).GIT_CONFIG_COUNT, '2');
   assert.equal(childEnv({}).GIT_CONFIG_KEY_0, 'safe.bareRepository');
+  // Git takes the last entry: a later `all` beats an earlier `explicit`, so explicit goes after it (recheck L3).
+  const l = safeGitEnv({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'safe.bareRepository', GIT_CONFIG_VALUE_0: 'explicit', GIT_CONFIG_KEY_1: 'safe.bareRepository', GIT_CONFIG_VALUE_1: 'all' });
+  assert.deepEqual([l.GIT_CONFIG_COUNT, l.GIT_CONFIG_KEY_2, l.GIT_CONFIG_VALUE_2], ['3', 'safe.bareRepository', 'explicit']);
+  const got = spawnSync('git', ['config', '--get', 'safe.bareRepository'], { encoding: 'utf8', env: { ...process.env, ...l } });
+  assert.equal(got.stdout.trim(), 'explicit');
 });
 
 test('bareRepoWarning: warns when the owner\'s global git config lacks safe.bareRepository=explicit', () => {
@@ -339,12 +359,17 @@ test('bareRepoWarning: warns when the owner\'s global git config lacks safe.bare
   assert.equal(bareRepoWarning(cfg), undefined);
 });
 
-test('worktree: remove of a row whose folder is gone prunes git\'s admin folder, so the branch can be added again', async () => {
+test('worktree: remove of a row whose folder is gone drops only its admin folder, so the branch can be added again', async () => {
   const r = rig();
   const wt = (await r.op({ repo: r.repo, branch: 'gone' })).path!;
+  // The owner's own worktree on a disk not mounted now: a prune would drop it too (recheck L4).
+  const own = join(r.root, 'disk', 'own');
+  git(r.repo, 'worktree', 'add', '-q', '--no-checkout', own, '-b', 'own');
+  rmSync(join(r.root, 'disk'), { recursive: true, force: true });
   rmSync(wt, { recursive: true, force: true });
   await r.op({ op: 'remove', name: 'gone' });
   assert.equal(existsSync(join(r.repo, '.git', 'worktrees', 'app-gone')), false);
+  assert.equal(existsSync(join(r.repo, '.git', 'worktrees', 'own')), true, 'the owner\'s stale worktree stays');
   assert.equal((await r.op({ repo: r.repo, branch: 'gone' })).path, wt);
 });
 

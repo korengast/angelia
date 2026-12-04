@@ -105,9 +105,10 @@ export async function worktreeOp(req: WorktreeReq, stateFile: string): Promise<W
       const r = await git(row.repo, ['worktree', 'remove', ...(fresh ? ['--force'] : []), '--', row.path]);
       if (!r.ok) throw new WorktreeError(`git worktree remove: ${r.err} (commit or drop the changes first)`);
     } else {
-      // The folder is gone: git's admin folder for it stays until a prune, and the agent cannot prune
-      // (.git/worktrees is closed to it), so a new add of that branch would fail.
-      await git(row.repo, ['worktree', 'prune']);
+      // The folder is gone: git's admin folder for it stays, and the agent cannot remove it (.git/worktrees
+      // is closed to it), so a new add of that branch would fail. `remove --force` drops only this one;
+      // a prune would drop every stale worktree of the repo, the owner's on an unmounted disk too (recheck L4).
+      await git(row.repo, ['worktree', 'remove', '--force', '--', row.path]);
     }
     // Read again and saved at once (sync, so no other call runs between): git ran unlocked, and a
     // slow git in one profile holds no other call (recheck L5).

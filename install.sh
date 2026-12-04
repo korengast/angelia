@@ -136,7 +136,21 @@ stop_anim
 command -v angelia >/dev/null 2>&1 || die "installed, but 'angelia' is not on PATH; add $(npm prefix -g)/bin to PATH"
 say "installed angelia $(node -e "console.log(require('$(npm root -g)/angelia-gateway/dist/build.json').commit.slice(0,7))" 2>/dev/null || true)"
 
+# Git's safe.bareRepository=explicit keeps your own git from reading a folder a sandboxed agent planted
+# as a bare repo (docs/security.md). Asked, never set silently; with no terminal, only said.
+offer_safe_git() {
+  [ "$(git config --global --get safe.bareRepository 2>/dev/null | tr 'A-Z' 'a-z')" = explicit ] && return 0
+  say "your git reads any folder as a bare repo, so a folder a sandboxed agent planted can run a command when you run git there."
+  if (exec </dev/tty >/dev/tty) 2>/dev/null; then
+    printf 'Set git config --global safe.bareRepository explicit now? [Y/n] ' >/dev/tty
+    read -r a </dev/tty || a=n
+    case "$a" in ''|y|Y|yes|YES) git config --global safe.bareRepository explicit && say "set." && return 0 ;; esac
+  fi
+  say "not set. Run: git config --global safe.bareRepository explicit"
+}
+
 if [ -e "$STATE/workspace/routing.yaml" ]; then
+  offer_safe_git
   say "an instance already exists at $STATE; left as it is. The running daemon keeps the old code until: angelia restart (or /restart in a chat)."
   exit 0
 fi
