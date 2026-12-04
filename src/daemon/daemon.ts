@@ -273,14 +273,14 @@ export async function runDaemon(configPath: string): Promise<void> {
   if (cfg.telegram) {
     const token = process.env[cfg.telegram.token_env] ?? secrets[cfg.telegram.token_env];
     if (!token) throw new Error(`telegram: ${cfg.telegram.token_env} is not set`);
-    const tg = new TelegramAdapter({ token, log: logLine, inboxFor, onInbound, onJoined: (chat, by, at) => orch.joined('telegram', chat, by, at), onPress: (i, id, allow) => orch.pressed(i, id, allow), menuChats: cfg.routes.filter((r) => r.platform === 'telegram').map((r) => r.chat) });
+    const tg = new TelegramAdapter({ token, log: logLine, inboxFor, onInbound, onJoined: (chat, by, at) => orch.joined('telegram', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('telegram', chat), onPress: (i, id, allow) => orch.pressed(i, id, allow), menuChats: cfg.routes.filter((r) => r.platform === 'telegram').map((r) => r.chat) });
     senders.telegram = tg;
     telegram = tg;
     adapters.push(tg);
     await startPlatform('telegram', () => tg.start());
   }
   if (cfg.whatsapp) {
-    const wa = new WhatsAppAdapter({ authDir: cfg.whatsapp.auth_dir, pairing: cfg.whatsapp.pairing, phone: cfg.whatsapp.phone, log: logLine, inboxFor, onInbound, onJoined: (chat, by, at) => orch.joined('whatsapp', chat, by, at) });
+    const wa = new WhatsAppAdapter({ authDir: cfg.whatsapp.auth_dir, pairing: cfg.whatsapp.pairing, phone: cfg.whatsapp.phone, log: logLine, inboxFor, onInbound, onJoined: (chat, by, at) => orch.joined('whatsapp', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('whatsapp', chat) });
     senders.whatsapp = wa;
     waAdapter = wa;
     wa.on('open', () => { waState = 'connected'; });

@@ -36,6 +36,9 @@ export interface WhatsAppAdapterOptions {
    *  when the add was seen (ms). Baileys gives the event no time of its own, so an add that arrives while
    *  the socket catches up on what it missed (a replay) is not passed on at all. */
   onJoined?: (chat: string, by: string[], at: number) => Promise<void>;
+  /** A group's people changed (someone joined, left or was removed): what core keeps of them is
+   *  stale. No chat: any group may have changed (a new socket, which heard nothing while none listened). */
+  onMembersChanged?: (chat?: string) => void;
   log?: (line: string) => void;
   /** Pairing only: exit once the socket is open and credentials are saved. */
   pairOnly?: boolean;
@@ -247,9 +250,10 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     this.retire(old);
     // A change made while no socket listened was never heard: a new socket starts with no cached group.
     this.groups.clear();
+    this.opts.onMembersChanged?.();
     sock.ev.on('groups.update', (us) => { for (const u of us) this.groups.drop(u.id); });
     // The cached members only: an add of the bot is read from its stub message below, which has a time.
-    sock.ev.on('group-participants.update', (u) => { this.groups.drop(u.id); });
+    sock.ev.on('group-participants.update', (u) => { this.groups.drop(u.id); this.opts.onMembersChanged?.(u.id); });
     sock.ev.on('creds.update', () => { if (sock !== this.sock) return; void saveCreds(); this.lids.reload(); });
     sock.ev.on('connection.update', (u) => { if (sock === this.sock) void this.onConnection(u as Record<string, any>, sock); });
     sock.ev.on('messages.upsert', ({ messages, type }) => {
@@ -512,8 +516,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   private async groupMeta(chat: string): Promise<GroupMetadata> {
     const hit = this.groups.get(chat);
     if (hit) return hit;
+    const stamp = this.groups.stamp(chat);
     const meta = await this.sock!.groupMetadata(chat);
-    this.groups.set(chat, meta);
+    this.groups.set(chat, meta, stamp);
     return meta;
   }
 
@@ -530,6 +535,30 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   async chatName(chat: string): Promise<string | undefined> {
     if (!this.sock || !chat.endsWith('@g.us')) return undefined;
     return (await this.groupMeta(chat)).subject || undefined;
+  }
+
+  /** A group's people from its metadata: each by phone when WhatsApp or the lid files know it (as a
+   *  sender is named), else by its bare id; this linked device's own account left out. Undefined for
+   *  a list WhatsApp gives in part. */
+  async people(chat: string): Promise<string[] | undefined> {
+    if (!this.sock || !this.connected || !chat.endsWith('@g.us')) return undefined;
+    // Always asked of the server: who reads a line is decided on this (core/members.ts keeps it its
+    // own short while). The answer fills the cache that tags and Baileys' own group sends read.
+    // A change heard while asking wins: the old answer is not put back in the cache.
+    const stamp = this.groups.stamp(chat);
+    const meta = await this.sock.groupMetadata(chat);
+    this.groups.set(chat, meta, stamp);
+    // A community's announcement group lists only some of the people who read it, and a list shorter
+    // than the group's own count is missing someone: neither can say everyone is an owner.
+    if (meta.isCommunityAnnounce || (meta.size !== undefined && meta.size !== meta.participants.length)) return undefined;
+    const ours = new Set(this.ourIds().map(bareId));
+    const out: string[] = [];
+    for (const p of meta.participants) {
+      const ids = [p.id, p.lid, p.phoneNumber].filter((x): x is string => !!x);
+      if (ids.some((x) => ours.has(bareId(x)))) continue;
+      out.push(p.phoneNumber ? bareId(p.phoneNumber) : this.lids.phoneFor(p.id));
+    }
+    return out;
   }
 
   /** Attach a file. Baileys streams it from disk, so a large document never sits in this process's heap. */

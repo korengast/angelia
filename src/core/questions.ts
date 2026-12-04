@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
-import type { Inbound } from './types.js';
+import type { Inbound, Platform } from './types.js';
 import { cleanText, isGroupChat, parseSessionKey } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
 import { AskError, claudeAskArgv, codexAskArgv, fileAnswer, piAskArgv, piSessionFile, runAsk, textAnswer, type AskReader } from '../brain/ask.js';
@@ -12,6 +12,7 @@ import { profileBin } from '../brain/index.js';
 import { placedPermissions } from '../capabilities/compile.js';
 import type { ChildEnv } from './env.js';
 import { agentText } from './envelope.js';
+import { GroupMembers, platformOwners } from './members.js';
 
 /** Questions (`angelia ask`) one chat answers at the same time; each is a CLI process. */
 const ASK_MAX = 2;
@@ -34,6 +35,8 @@ export interface QuestionHost {
   binFor(profile: Profile): string | undefined;
   childEnv(profileName?: string): ChildEnv;
   notify(key: string, text: string): Promise<void>;
+  /** A group's people, from its platform's adapter (Sender.people). */
+  people(platform: Platform, chat: string): Promise<string[] | undefined> | undefined;
   log(line: string): void;
 }
 
@@ -54,14 +57,20 @@ export class Questions {
   /** Questions being answered per chat (`ask`), each in its own read-only copy. */
   private readonly asking = new Map<string, number>();
 
-  constructor(private readonly h: QuestionHost) {}
+  /** Who is in a group, for the line a question leaves there. */
+  private readonly members: GroupMembers;
+
+  constructor(private readonly h: QuestionHost) {
+    this.members = new GroupMembers((p, chat) => this.h.people(p, chat));
+  }
 
   /**
    * Read-only question for a routed chat (`angelia ask`). Runs a one-shot copy of the chat's active
    * session outside its queue, so a busy chat answers right away, a long question does not make chat
    * wait behind a long turn, and the copy changes nothing the turn could trip on. At most ASK_MAX at
-   * once per chat and ASK_TOTAL in all. The chat hears one line only in a DM with one of the
-   * instance's or the route's owners.
+   * once per chat and ASK_TOTAL in all. The chat hears one line only where nobody but the
+   * instance's owners reads it (heard()); anywhere else the question stays in the log, so one
+   * profile's topic does not reach other people.
    */
   async ask(key: string, text: string, fromKey?: string, signal?: AbortSignal): Promise<string> {
     // Counted on the chat the key reaches: a made-up thread on a chat-wide route is the same chat.
@@ -138,16 +147,13 @@ export class Questions {
     this.h.log(`ask key=${canon} from=${fromKey ?? 'owner'} session=${row?.started ? row.id.slice(0, 8) : 'fresh'}`);
     try {
       const answer = await runAsk(argv, profile.cwd, env, agentText(i, false), undefined, stop.signal, read);
-      // A DM is with an owner when its chat id (the person's id, without the platform's suffix) is one
-      // of the instance's or the route's owners. A DM nobody can place stays quiet.
-      const bare = k.chat.replace(/@.*$/, '');
-      const owner = [...(this.h.cfg.onboard?.owners ?? []), ...route.owners].map(String).includes(bare);
-      if (fromKey && !i.isGroup && owner) {
+      if (fromKey) {
         // Format characters (bidi overrides, zero-width) out, cut by character, never mid-emoji.
         const short = Array.from(new Intl.Segmenter().segment(i.text.replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim()), (g) => g.segment);
         const line = `📨 ${this.h.profileName(fromKey) ?? 'another profile'} asked: ${short.length > 80 ? `${short.slice(0, 79).join('')}…` : short.join('')} (answered)`;
-        // Not awaited: a paced outbox must not hold the answer.
-        void this.h.notify(canon, line).catch((e) => this.h.log(`ask note failed key=${canon} ${(e as Error).message}`));
+        // Not awaited: a group's member lookup and a paced outbox must not hold the answer.
+        void this.heard(k, route).then((yes) => (yes ? this.h.notify(canon, line) : this.h.log(`ask note skipped key=${canon} reason=${i.isGroup ? 'group-not-owners-only' : 'dm-not-owner'}`)))
+          .catch((e) => this.h.log(`ask note failed key=${canon} ${(e as Error).message}`));
       }
       return answer;
     } catch (e) {
@@ -160,6 +166,44 @@ export class Questions {
       const n = (this.asking.get(canon) ?? 1) - 1;
       if (n > 0) this.asking.set(canon, n); else this.asking.delete(canon);
     }
+  }
+
+  /**
+   * May the chat hear that a question was asked? Only where nobody but the instance's owners reads
+   * it: a DM whose chat id (the person's id, without the platform's suffix) is one of the instance's
+   * or the route's owners, or a group whose every person is one (GroupMembers, asked of the
+   * platform). A chat nobody can place stays quiet.
+   */
+  private async heard(k: { platform: Platform; chat: string }, route: Route): Promise<boolean> {
+    const owners = platformOwners(this.h.cfg, k.platform, route);
+    if (!isGroupChat(k.platform, k.chat)) return owners.includes(k.chat.replace(/@.*$/, ''));
+    return this.members.ownersOnly(k.platform, k.chat, owners);
+  }
+
+  /** Is every person in this group one of its owners (platformOwners, as heard() counts them)? From
+   *  what is kept, without waiting (GroupMembers.ownersOnlyNow); false when not known. */
+  ownersOnlyNow(platform: Platform, chat: string, route?: Route): boolean {
+    return this.members.ownersOnlyNow(platform, chat, platformOwners(this.h.cfg, platform, route));
+  }
+
+  /** Ask the platform who is in a group now, in the background. */
+  warm(platform: Platform, chat: string): void {
+    this.members.warm(platform, chat);
+  }
+
+  /** A group's people changed (an adapter heard a join or a leave): forget what was kept of them.
+   *  No chat: every group of the platform. */
+  forget(platform: Platform, chat?: string): void {
+    if (chat === undefined) this.members.forgetAll(platform);
+    else this.members.forget(platform, chat);
+  }
+
+  /** A message in a group: from anyone but an owner, the group's kept members are forgotten, since
+   *  that person may have joined in a way no adapter told. */
+  spoke(i: Pick<Inbound, 'platform' | 'chat' | 'sender' | 'isGroup'>, route?: Route): void {
+    if (!i.isGroup) return;
+    const owners = platformOwners(this.h.cfg, i.platform, route);
+    if (!owners.includes(i.sender)) this.members.forget(i.platform, i.chat);
   }
 
   abortAll(): void {

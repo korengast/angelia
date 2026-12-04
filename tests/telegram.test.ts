@@ -182,6 +182,39 @@ test('the command menu goes to routed chats only: the global one is cleared', as
   assert.ok((calls[1].payload.commands as { command: string }[]).some((c) => c.command === 'sh'));
   assert.deepEqual(logs, []);
 });
+
+test('people: known only when every member but this bot is an admin; the bot itself is no person, another bot is one', async () => {
+  const tg = new TelegramAdapter({ token: '000:fake', botInfo: ME, inboxFor: () => undefined, onInbound: async () => {} });
+  let count = 2;
+  let admins: unknown[] = [{ status: 'creator', user: { id: 7, is_bot: false, first_name: 'Sam' } }];
+  tg.bot.api.config.use(async (_prev, method) => {
+    if (method === 'getChatMemberCount') return { ok: true, result: count } as never;
+    if (method === 'getChatAdministrators') return { ok: true, result: admins } as never;
+    return { ok: true, result: true } as never;
+  });
+  assert.deepEqual(await tg.people('-100'), ['7'], 'the owner and this bot');
+  count = 3;
+  assert.equal(await tg.people('-100'), undefined, 'a member who is no admin: a person or a bot, the count cannot tell');
+  admins = [...admins, { status: 'administrator', user: { id: 99, is_bot: true, first_name: 'Other' } }, { status: 'administrator', user: { id: 42, is_bot: true, first_name: 'Angelia' } }];
+  count = 3;
+  assert.deepEqual(await tg.people('-100'), ['7', '99'], 'a bot in the admin list (return_bots) is a person; this one as an admin counted once');
+  // Without return_bots Telegram leaves other bots out of the list but counts them: unknown.
+  admins = admins.filter((a) => (a as { user: { id: number } }).user.id !== 99);
+  assert.equal(await tg.people('-100'), undefined, 'another bot not listed but counted');
+  assert.equal(await tg.people('7'), undefined, 'a DM is no group');
+});
+
+test('members changed: a join or a leave message tells core the group changed; a plain message does not', async () => {
+  const told: string[] = [];
+  const tg = new TelegramAdapter({ token: '000:fake', botInfo: ME, inboxFor: () => undefined, onInbound: async () => {}, onMembersChanged: (chat) => told.push(chat) });
+  tg.bot.api.config.use(async () => ({ ok: true, result: true } as never));
+  const chat = { id: -100, type: 'supergroup', title: 'Trip' }, from = { id: 7, is_bot: false, first_name: 'Sam' };
+  await tg.bot.handleUpdate(update({ chat, from, new_chat_members: [{ id: 555, is_bot: false, first_name: 'New' }] }));
+  await tg.bot.handleUpdate(update({ chat, from, left_chat_member: { id: 555, is_bot: false, first_name: 'New' } }));
+  await tg.bot.handleUpdate(group('hi all'));
+  assert.deepEqual(told, ['-100', '-100']);
+});
+
 test('#35: a failed download is said to the agent, with or without a caption; so is a getFile answer with no path', async () => {
   const inbox = mkdtempSync(join(tmpdir(), 'angelia-tg-'));
   const r = rig(inbox);

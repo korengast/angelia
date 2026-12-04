@@ -13,6 +13,7 @@ import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
 import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
+import { platformOwners } from './members.js';
 import { BrainPool } from './brain-pool.js';
 import { Outbound } from './deliver/outbound.js';
 import { ChatCommands } from './chat-commands.js';
@@ -72,6 +73,9 @@ export interface Sender {
   /** The request a line was sent for with `ask` is over (answered anywhere, timed out, its turn ended):
    *  the controls under that line go. Absent on an adapter that shows none; never throws. */
   askDone?(chat: string, id: string): void;
+  /** A group's people (bare ids, as routes write owners; the instance's own account and bots left
+   *  out), or undefined when the platform cannot tell everyone. Absent where it cannot ask. */
+  people?(chat: string): Promise<string[] | undefined>;
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
@@ -499,6 +503,7 @@ export class Orchestrator {
       binFor: (profile) => this.binFor(profile),
       childEnv: (profileName) => this.childEnv(profileName),
       notify: (key, text) => this.notify(key, text),
+      people: (p, chat) => this.senders[p]?.people?.(chat),
       log: (line) => this.log(line),
     });
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
@@ -533,7 +538,10 @@ export class Orchestrator {
     // The quote is someone else's text as much as the message is: cleaned the same way, so a `\r` in it
     // cannot start a line of its own when the turn is pasted into a pane.
     const i = { ...raw, text: cleanText(raw.text), ...(raw.senderName !== undefined ? { senderName: cleanText(raw.senderName) } : {}), ...(raw.quoted !== undefined ? { quoted: cleanText(raw.quoted) } : {}) };
-    const g = gate(i, matchRoute(this.cfg, i));
+    const matched = matchRoute(this.cfg, i);
+    const g = gate(i, matched);
+    // Even a message the gate drops says who is in a group (the line a question leaves there).
+    this.questioner.spoke(i, matched);
     const key = sessionKey(i);
     if (!g.ok) {
       // An owner armed a profile for this chat's platform: the chat goes to it, whatever unmatched says.
@@ -589,7 +597,9 @@ export class Orchestrator {
     if (why && await this.denyWithReason(i, key, route, why)) return;
     // No await for any other message: its place in the chat's queue is taken at once, as before.
     const word = perm || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
-    if (word !== null && await this.bareAnswer(i, key, route, word)) return;
+    // bareAnswer gives a promise only when the word is taken; "not an answer" is known with no await.
+    const taking = word !== null ? this.bareAnswer(i, key, route, word) : false;
+    if (taking) { await taking; return; }
     const cmd = parseCommand(i.text);
     if (cmd && OWNER_COMMANDS.has(cmd.name) && !isOwner(i, route)) {
       this.log(`${cmd.name} refused key=${key} sender=${i.sender} reason=not-owner`);
@@ -951,14 +961,17 @@ export class Orchestrator {
    *   adapter read it and only when the message is ours; never by the quoted text, which is the sender's
    *   to write. A reply to the line of a request that is over is told so. A reply to anything else (a
    *   person's message, the agent's question) is a message for the agent.
-   * - With no reply, only where the word can be meant for nobody but Angelia: a private chat, or a
-   *   message that mentions the bot. Then: not while a request of
+   * - With no reply, only where the word can be meant for nobody but Angelia: a private chat, a group
+   *   whose people are all owners, or a message that mentions the bot. Then: not while a request of
    *   the chat ended a moment ago without the chat's answer (BARE_AFTER_CLOSE_MS); not with several
    *   open; and only when the one open was in the chat BARE_ANSWER_MIN_MS before the word was sent, by
    *   the platform's time for the message (none: not taken). What it was taken for is said back.
    */
-  private async bareAnswer(i: Inbound, key: string, route: Route, allow: boolean): Promise<boolean> {
+  private bareAnswer(i: Inbound, key: string, route: Route, allow: boolean): false | Promise<true> {
     if (!isOwner(i, route)) return false;
+    // Every "not an answer" is decided with no await, so the message takes its place in the chat's
+    // queue at once (handle); only an answer, or a line about it, is waited on.
+    const done = (p: Promise<unknown>): Promise<true> => p.then(() => true as const);
     const waiting = () => { const b = this.brains.get(key); return [...(this.asks.get(key)?.values() ?? [])].filter((a) => b?.hasPendingPermission(a.id)); };
     const take = async (ask: WaitingPermission) => {
       if (this.brains.get(key)?.answerPermission(ask.id, allow)) { this.answered(key, ask.id, allow, 'chat', undefined, i.sender); return true; }
@@ -969,9 +982,9 @@ export class Orchestrator {
       const id = i.reply?.ours && i.reply.id !== undefined ? this.lines.get(key)?.get(i.reply.id) : undefined;
       if (id === undefined) return false;
       const ask = waiting().find((a) => a.id === id);
-      if (ask) await take(ask);
-      else { this.log(`permission reply ignored key=${key} reason=replied-to-request-not-open id=${shortId(id)}`); await this.reply(i, LATE_ANSWER_LINE); }
-      return true;
+      if (ask) return done(take(ask));
+      this.log(`permission reply ignored key=${key} reason=replied-to-request-not-open id=${shortId(id)}`);
+      return done(this.reply(i, LATE_ANSWER_LINE));
     }
     const open = () => waiting().filter((a) => this.posted.has(a));
     const recent = () => this.justClosed(key);
@@ -979,28 +992,26 @@ export class Orchestrator {
     // bare word may be meant for one of them, so it is never passed to the agent, nor taken for another.
     const kept = [...(this.restoredAsks.get(key)?.values() ?? [])].filter((a) => this.asksFile.fresh(a));
     if (!open().length && !recent() && !kept.length) return false;
-    // In a group a bare word may be said to someone, and is not Angelia's unless it names her.
-    if (i.isGroup && !i.mentioned) return false;
+    // In a group with other people a bare word is said to someone, and not to Angelia unless it names her.
+    // Decided from what is kept, never awaited: a later message from this chat must not pass this one.
+    if (i.isGroup && !i.mentioned && !this.questioner.ownersOnlyNow(i.platform, i.chat, route)) return false;
     if (kept.length && !recent()) {
       const all = [...open(), ...kept];
-      if (all.length > 1) { await this.reply(i, whichOneLine(all)); return true; }
+      if (all.length > 1) return done(this.reply(i, whichOneLine(all)));
       this.log(`permission reply ignored key=${key} reason=kept-request-not-offered-again id=${shortId(kept[0].id)}`);
-      await this.reply(i, KEPT_NOT_AGAIN_LINE);
-      return true;
+      return done(this.reply(i, KEPT_NOT_AGAIN_LINE));
     }
     const now = open();
     if (recent()) {
       this.log(`permission reply ignored key=${key} reason=a-request-just-ended`);
-      await this.reply(i, afterCloseLine(now.length > 0, !!this.senders[i.platform]?.askDone));
-      return true;
+      return done(this.reply(i, afterCloseLine(now.length > 0, !!this.senders[i.platform]?.askDone)));
     }
     if (!now.length) return false;
-    if (now.length > 1) { await this.reply(i, whichOneLine(now)); return true; }
+    if (now.length > 1) return done(this.reply(i, whichOneLine(now)));
     const at = this.posted.get(now[0])!;
     if (at.noBare) {
       this.log(`permission reply ignored key=${key} reason=request-beside-one-that-ended id=${shortId(now[0].id)}`);
-      await this.reply(i, followsCloseLine(!!this.senders[i.platform]?.askDone));
-      return true;
+      return done(this.reply(i, followsCloseLine(!!this.senders[i.platform]?.askDone)));
     }
     // The message's time by its platform, never later than now (a clock ahead of ours), against the
     // line's time by the same platform where the send gave it: that is in whole seconds, so the line
@@ -1008,12 +1019,10 @@ export class Orchestrator {
     // was typed: not taken.
     if (i.at === undefined || Math.min(i.at, Date.now()) - (at.platform !== undefined ? at.platform + 999 : at.local) < (this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS)) {
       this.log(`permission reply ignored key=${key} reason=${i.at === undefined ? 'message-has-no-time' : 'request-just-posted'} id=${shortId(now[0].id)}`);
-      await this.reply(i, READ_FIRST_LINE);
-      return true;
+      return done(this.reply(i, READ_FIRST_LINE));
     }
     // The word named no request: the chat is told which one it was taken for.
-    if (await take(now[0])) await this.reply(i, answeredLine(allow, now[0])).catch((e) => this.log(`permission receipt failed key=${key} ${(e as Error).message}`));
-    return true;
+    return done(take(now[0]).then((ok) => ok ? this.reply(i, answeredLine(allow, now[0])).catch((e) => this.log(`permission receipt failed key=${key} ${(e as Error).message}`)) : undefined));
   }
 
   /** A refusal with a reason (handle): true when it answered a request, or was told why it did not. */
@@ -1366,6 +1375,7 @@ export class Orchestrator {
       const line = await this.post(chat, `${lead}\n${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.warmMembers(key);
       this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
     } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
     this.saveAsks();
@@ -1672,6 +1682,7 @@ export class Orchestrator {
             const line = await this.post(i, `${lead ? `${lead}\n` : ''}${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
             const platform = line.at(-1)?.at;
             this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+            this.warmMembers(key);
             this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
           } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
           this.saveAsks();
@@ -2117,14 +2128,21 @@ export class Orchestrator {
    *  one by being there: a route may give someone else a private chat with a profile. */
   private instanceOwner(key: string, sender: string): boolean {
     const k = parseSessionKey(key);
-    const route = matchRoute(this.cfg, k);
-    // An id means something only on its own platform: onboard.owners counts here only where a route of
-    // this platform names that id an owner, or is that id's own private chat.
-    const bare = (x: string) => x.replace(/@.*$/, '');
-    const here = this.cfg.routes.filter((r) => r.platform === k.platform);
-    const known = new Set(here.flatMap((r) => [...r.owners.map(String), ...(!isGroupChat(r.platform, String(r.chat)) ? [bare(String(r.chat))] : [])]));
-    const owners = [...(this.cfg.onboard?.owners ?? []).map(String).filter((o) => known.has(o) || known.has(bare(o))), ...(route?.owners ?? []).map(String)];
-    return owners.includes(sender) || owners.includes(bare(sender));
+    const owners = platformOwners(this.cfg, k.platform, matchRoute(this.cfg, k));
+    return owners.includes(sender) || owners.includes(sender.replace(/@.*$/, ''));
+  }
+
+  /** A permission request went to a chat: if a group, ask who is in it now, so the owner's bare yes
+   *  finds it known (bareAnswer does not wait). */
+  private warmMembers(key: string): void {
+    const k = parseSessionKey(key);
+    if (isGroupChat(k.platform, k.chat)) this.questioner.warm(k.platform, k.chat);
+  }
+
+  /** An adapter heard a group's people change (a join, a leave): what was kept of them is forgotten.
+   *  No chat: any group of the platform may have changed. */
+  membersChanged(platform: Platform, chat?: string): void {
+    this.questioner.forget(platform, chat);
   }
 
   /**
@@ -2234,6 +2252,7 @@ export class Orchestrator {
       const line = await this.post(this.chatOf(key), permissionLine(j.id, j.tool, j.preview), false, false, j.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.warmMembers(key);
       this.keepLines(key, j.id, line);
     } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
     this.saveAsks();

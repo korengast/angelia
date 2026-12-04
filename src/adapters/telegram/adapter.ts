@@ -21,6 +21,9 @@ export interface TelegramAdapterOptions {
   onInbound: (i: Inbound) => Promise<void> | void;
   /** The bot was added to a group: the chat, and the id of the one who added it. */
   onJoined?: (chat: string, by: string[], at?: number) => Promise<void>;
+  /** A group's people changed: Telegram's service message for a join (new_chat_members) or a leave
+   *  (left_chat_member). What core keeps of the group's people is stale. */
+  onMembersChanged?: (chat: string) => void;
   /** A press on Yes or No under a permission request (Orchestrator.pressed); `id` is the request the
    *  pressed message was sent for, in full (none: a message this adapter put no buttons under since
    *  it started). Gives what to tell the person who pressed, and whether the
@@ -82,6 +85,8 @@ const ASKED_MAX = 200;
 export class TelegramAdapter implements Sender {
   readonly bot: Bot;
   private username = '';
+  /** The bot's own user id, once known: it is in every group it serves, and is no person. */
+  private botId?: number;
   private typingTimers = new Map<string, NodeJS.Timeout>();
   private log: (line: string) => void;
   private chains = new ChatChains();
@@ -105,7 +110,7 @@ export class TelegramAdapter implements Sender {
 
   constructor(private readonly opts: TelegramAdapterOptions) {
     this.bot = new Bot(opts.token, opts.botInfo ? { botInfo: opts.botInfo } : undefined);
-    if (opts.botInfo) this.username = opts.botInfo.username ?? '';
+    if (opts.botInfo) { this.username = opts.botInfo.username ?? ''; this.botId = opts.botInfo.id; }
     this.log = opts.log ?? (() => {});
     this.bot.on('message', (ctx) => this.onMessage(ctx));
     // callback_query is among the update types polling asks for by default (grammY passes an empty
@@ -133,6 +138,7 @@ export class TelegramAdapter implements Sender {
       throw e;
     }
     this.username = me.username ?? '';
+    this.botId = me.id;
     const menus = await this.setMenu(this.opts.menuChats ?? []);
     this.log(`telegram: polling as @${this.username}, ${COMMANDS.length} commands in the menu of ${menus} routed chat${menus === 1 ? '' : 's'}`);
     // Installed here, after anything the tests put in front of the Bot API, so it sees every answer.
@@ -239,6 +245,7 @@ export class TelegramAdapter implements Sender {
   private onMessage(ctx: Context): void {
     const m = ctx.message!;
     const chat = String(m.chat.id);
+    if (m.new_chat_members?.length || m.left_chat_member) this.opts.onMembersChanged?.(chat);
     if (standIn(m)) { this.log(`telegram: drop chat=${chat} reason=sent-as-channel-or-anonymous-admin`); return; }
     const isGroup = m.chat.type === 'group' || m.chat.type === 'supergroup';
     if (this.kinds.size >= 1000) this.kinds.clear();
@@ -373,6 +380,21 @@ export class TelegramAdapter implements Sender {
   async chatName(chat: string): Promise<string | undefined> {
     const c = await this.bot.api.getChat(chat);
     return ('title' in c && c.title) || ('first_name' in c && c.first_name) || undefined;
+  }
+
+  /**
+   * A group's people. A bot cannot list a group's members, only count them and name its admins: the
+   * people are known only when every member but this bot is an admin (a group of the owner and the
+   * bot, say). Otherwise undefined. getChatAdministrators lists this bot when it is an admin (left out
+   * below) but omits every other bot unless return_bots is passed; getChatMemberCount counts them. So
+   * another bot in the group makes the count larger than the list, and the group is unknown, never
+   * owners-only.
+   */
+  async people(chat: string): Promise<string[] | undefined> {
+    if (this.botId === undefined || !chat.startsWith('-')) return undefined;
+    const [count, admins] = await Promise.all([this.bot.api.getChatMemberCount(chat), this.bot.api.getChatAdministrators(chat)]);
+    const people = admins.filter((a) => a.user.id !== this.botId).map((a) => String(a.user.id));
+    return count === 1 + people.length ? people : undefined;
   }
 
   /** `o.ask`: the text is a permission request's line; Yes and No go under it, each carrying the answer
