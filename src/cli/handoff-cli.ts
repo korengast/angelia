@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { loadConfig } from '../instance/config/load.js';
 import { configPath } from '../instance/instance.js';
-import { handoffTarget, pickChat, type HandoffTarget } from '../core/handoff.js';
+import { handoffMode, handoffTarget, pickChat, type HandoffTarget } from '../core/handoff.js';
 
 const USAGE = 'usage: angelia handoff [N | platform:chat] [--where] [--session <id>]   (summary line, then the brief, on stdin)';
 
@@ -17,8 +17,10 @@ export async function handoffCommand(argv: string[], env: NodeJS.ProcessEnv = pr
   // A chat's agent has its own token; a handoff picks a chat and moves sessions, which is the owner's.
   if (env.ANGELIA_API_TOKEN) throw new Error('angelia handoff runs from a terminal session, not from a chat\'s agent');
   if (where) {
-    const t = handoffTarget(loadConfig(configPath(undefined, env)), cwd);
-    return whereText(t, pickChat(t, chat));
+    const cfg = loadConfig(configPath(undefined, env));
+    const t = handoffTarget(cfg, cwd);
+    const key = pickChat(t, chat);
+    return whereText({ ...t, mode: handoffMode(cfg, t, key) }, key);
   }
   const text = stdin().replace(/\r/g, '');
   const lines = text.split('\n');

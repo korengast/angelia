@@ -722,3 +722,14 @@ test('the instruction view of a profile with a codex chat finds AGENTS.md (revie
   assert.equal(r.found, true);
   assert.equal(r.file, 'AGENTS.md');
 });
+
+test('handoffMode decides by the chat\'s own CLI (review L6)', async () => {
+  const { handoffMode, handoffTarget } = await import('../src/core/handoff.js');
+  const dir = scratch();
+  const cwd = join(dir, 'work');
+  mkdirSync(cwd, { recursive: true });
+  const cfg = loadConfigText(`profiles:\n  p: {cwd: ${cwd}}\nroutes:\n  - {platform: telegram, chat: "1", profile: p}\n  - {platform: telegram, chat: "2", profile: p, backend: grok}\ntelegram: {}\n`, join(dir, 'routing.yaml'));
+  const t = handoffTarget(cfg, cwd);
+  assert.equal(handoffMode(cfg, t, 'telegram:1'), 'session');
+  assert.equal(handoffMode(cfg, t, 'telegram:2'), 'brief');
+});

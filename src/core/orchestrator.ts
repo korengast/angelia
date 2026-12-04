@@ -35,7 +35,7 @@ import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest }
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
-import { briefTurn, handoffTarget, HandoffError, pickChat } from './handoff.js';
+import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
@@ -2438,8 +2438,8 @@ export class Orchestrator {
   async handoff(r: HandoffRequest): Promise<HandoffResult> {
     const t = handoffTarget(this.cfg, r.cwd);
     const key = pickChat(t, r.chat);
-    const targetBackend = this.profileFor(key)?.backend ?? this.cfg.profiles[t.profile]?.backend;
-    const mode: 'session' | 'brief' = t.via === 'folder' && targetBackend === 'claude-code' ? 'session' : 'brief';
+    const targetBackend = chatBackend(this.cfg, t.profile, key);
+    const mode = handoffMode(this.cfg, t, key);
     const summary = r.summary.split(/\s+/).join(' ').trim().replace(/[.\s]+$/, '');
     if (!summary) throw new HandoffError('a one-line summary is needed');
     if (mode === 'session') {
