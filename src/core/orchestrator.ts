@@ -14,7 +14,7 @@ import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
 import { platformOwners } from './members.js';
-import { BrainPool } from './brain-pool.js';
+import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound } from './deliver/outbound.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
@@ -485,7 +485,8 @@ export class Orchestrator {
       map: this.map,
       queue: this.queue,
       running: this.running,
-      makeBrain: (key, name, row) => this.makeBrain(key, name, row),
+      prepareBrain: (key, name, row) => this.prepareBrain(key, name, row),
+      makeBrain: (key, name, row, prepared) => this.makeBrain(key, name, row, prepared),
       profileName: (key) => this.profileName(key),
       profileFor: (key) => this.profileFor(key),
       binFor: (profile) => this.binFor(profile),
@@ -1281,14 +1282,25 @@ export class Orchestrator {
     return mcp ? { mcp, settingsFile: launchSettingsFile(state, name, mcp.settings) } : {};
   }
 
+  /** Async plugin preparation resolved before synchronous `makeBrain`. */
+  private async prepareBrain(key: string, name: string, row: SessionRow): Promise<PreparedBrain> {
+    const plugins = this.opts.plugins;
+    if (!plugins) return { customPatches: [], launchPatches: [] };
+    const profile = this.profileFor(key) ?? this.cfg.profiles[name];
+    const session: { id: string; started: boolean } = { id: row.id, started: row.started };
+    const customPatches = await plugins.customizeBrain({ key, profileName: name, profile, session }, this.cfg);
+    const launchPatches = await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, session });
+    return { customPatches, launchPatches };
+  }
+
   /** A brain for one session of a chat, with its listeners, not started. */
-  private async makeBrain(key: string, name: string, row: SessionRow): Promise<Brain> {
+  private makeBrain(key: string, name: string, row: SessionRow, prepared?: PreparedBrain): Brain {
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const plugins = this.opts.plugins;
     const session: { id: string; started: boolean } = { id: row.id, started: row.started };
     const turnOverride = this.turnOverrides.get(key);
-    const customPatches = plugins ? await plugins.customizeBrain({ key, profileName: name, profile, session }, this.cfg) : [];
-    const launchPatches = plugins ? await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, session }) : [];
+    const customPatches = prepared?.customPatches ?? [];
+    const launchPatches = prepared?.launchPatches ?? [];
 
     let baseProfile = profile;
     for (const p of customPatches) if (p.profile) baseProfile = { ...baseProfile, ...p.profile };
@@ -2639,7 +2651,8 @@ export class Orchestrator {
     for (const { key, row } of this.map.background()) {
       const name = this.profileName(key);
       const since = Date.parse(row.background_since ?? '');
-      const b = name ? await this.makeBrain(key, name, row) : undefined;
+      const prepared = name ? await this.prepareBrain(key, name, row) : undefined;
+      const b = name ? this.makeBrain(key, name, row, prepared) : undefined;
       if (b?.adopt && !Number.isNaN(since) && (await b.adopt(since).catch(() => false))) {
         this.log(`background restored key=${key} session=${row.id.slice(0, 8)}`);
         this.toBackground(key, row.id, b, since);
