@@ -219,7 +219,7 @@ test('every text counted is one the daemon still writes', () => {
     "none: 'has no turn', command: 'has a slash command only'", 'but its transcript shows the turn open;', '`tmux: the pane reads idle ']) assert.ok(tui.includes(text), text);
   assert.ok(src('daemon/daemon.ts').includes('logLine(`daemon up pid='));
   assert.ok(src('adapters/whatsapp/adapter.ts').includes('`whatsapp: closed code='));
-  assert.ok(src('core/orchestrator.ts').includes('`send failed, again in '));
+  assert.ok(src('core/deliver/outbound.ts').includes('`send failed, again in '));
 });
 
 test('a marker dropped on a prompt key miss is counted per profile and day, and one is enough for --alert', () => {

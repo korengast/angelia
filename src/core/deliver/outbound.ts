@@ -1,0 +1,245 @@
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import type { Config, Profile, Route } from '../../instance/config/schema.js';
+import type { Inbound, Platform } from '../types.js';
+import { parseSessionKey, sessionKey } from '../types.js';
+import { chunk, LIMITS } from './chunk.js';
+import { extractMediaTags, resolveMedia, snapshotMedia, MediaError, type MediaRequest } from './media.js';
+import { finalSendError, RateLimiter } from './rate.js';
+import { OwedStore } from '../session/owed.js';
+import { KEPT_DIR } from '../session/kept-file.js';
+import { agentDenyRules } from '../../capabilities/compile.js';
+import type { ChatEventBody } from '../events.js';
+import type { SendOptions, Sender, Sent } from '../orchestrator.js';
+
+/** More parts than this: send the start as text and the whole answer as an attached file (post). */
+const LONG_ANSWER_PARTS = 4;
+/** Waits between attempts at a send that failed (retrySend). */
+const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+/** Backoff between connect rounds for a chat whose kept answer failed to send (flushOwedOn). */
+const OWED_RETRY_MS = 60_000;
+const OWED_RETRY_MAX_MS = 30 * 60_000;
+
+/** What outbound delivery needs of the orchestrator. */
+export interface OutboundHost {
+  cfg: Config;
+  senders: Partial<Record<Platform, Sender>>;
+  stateDir: string;
+  now: () => number;
+  opts: {
+    stateDir?: string;
+    sendRetryMs?: number[];
+    owedGapMs?: number;
+    chunkGapMs?: [number, number];
+  };
+  routeOf(i: Inbound): Route | undefined;
+  profileName(key: string): string | undefined;
+  profileFor(key: string): Profile | undefined;
+  chatOf(key: string): Inbound;
+  emit(key: string, body: ChatEventBody): void;
+  keepSent(key: string, text: string, fromKey?: string, source?: string | null): void;
+  log(line: string): void;
+}
+
+/** Outbound text, media, chunking, rate limiting, send retries, and kept (owed) answers. */
+export class Outbound {
+  private readonly rates = new Map<Platform, RateLimiter>();
+  private readonly owed: OwedStore;
+  private readonly flushing = new Set<string>();
+  private readonly owedRetry = new Map<string, { n: number; at: number; final: boolean }>();
+  private readonly lateSent = new Map<Platform, number>();
+
+  constructor(private readonly h: OutboundHost) {
+    this.owed = new OwedStore(join(h.stateDir, KEPT_DIR, 'answers.json'), {
+      log: (line) => h.log(line),
+      now: h.now,
+      routed: (key) => !!h.profileFor(key),
+    });
+  }
+
+  rateFor(p: Platform): RateLimiter {
+    let r = this.rates.get(p);
+    if (!r) this.rates.set(p, r = new RateLimiter(this.h.cfg.defaults.max_out_per_min, this.h.opts.chunkGapMs));
+    return r;
+  }
+
+  /** Send a file to a routed chat (`angelia send-media`, or a `MEDIA:` line in the agent's text). */
+  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null): Promise<void> {
+    const { platform: p, chat, thread } = parseSessionKey(key);
+    const sender = this.h.senders[p];
+    if (!sender?.sendMedia) throw new MediaError(`${p}: this adapter cannot send files`);
+    let deny: string[] | undefined;
+    if (!byOwner) {
+      const name = this.h.profileName(key);
+      if (!name) throw new MediaError('not a routed chat');
+      deny = agentDenyRules(this.h.cfg, name, this.h.opts.stateDir ?? join(homedir(), '.angelia'));
+    }
+    const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny });
+    const snap = snapshotMedia(m);
+    try {
+      await this.rateFor(p).acquire(true);
+      await sender.sendMedia(chat, snap.media, thread);
+    } finally { snap.cleanup(); }
+    this.h.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}`);
+    this.h.keepSent(key, `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`, undefined, source);
+  }
+
+  /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
+   *  own words, which may tag group members (SendOptions); every other line goes as written. */
+  async reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> {
+    await this.post(i, text, held, mentions, undefined, plain);
+  }
+
+  /** A line of Angelia's own that ends or replaces a turn's answer: said to the chat and recorded as `angelia`. */
+  async told(i: Inbound, text: string): Promise<void> {
+    await this.reply(i, text);
+    this.h.keepSent(sessionKey(i), text, undefined, 'angelia');
+  }
+
+  /** `reply`, giving back what each part's send said of its message (nothing for a line that went to
+   *  no platform). `ask`: the line is that permission request's (SendOptions). */
+  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> {
+    const made: Sent[] = [];
+    // `held` is a batch of progress lines, which a client already saw as they came.
+    if (!held) this.h.emit(sessionKey(i), { type: 'out', text });
+    if (i.surface === 'app') return made;
+    const sender = this.h.senders[i.platform];
+    if (!sender) throw new Error(`${i.platform} is not set up in the routing table`);
+    const all = chunk(text, LIMITS[i.platform]);
+    let parts = all;
+    // A very long answer as a hundred messages would hold the platform's bucket for minutes, every
+    // other chat behind it: the start goes as text, the whole of it as a file.
+    const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia && !plain ? text : undefined;
+    if (whole) parts = [...all.slice(0, LONG_ANSWER_PARTS - 1), `… ${all.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
+    const failed = (e: unknown, sentParts: number): unknown => {
+      const err = e as { unsent?: string; sentParts?: number };
+      err.unsent = sentParts ? all.slice(whole ? Math.min(sentParts, LONG_ANSWER_PARTS - 1) : sentParts).join('\n\n') : text;
+      err.sentParts = sentParts;
+      return e;
+    };
+    const send = <T>(f: () => Promise<T>) => (held ? f() : this.retrySend(f));
+    for (let n = 0; n < parts.length; n++) {
+      if (!(held && n === 0)) await this.rateFor(i.platform).acquire(n === 0);
+      const o: SendOptions = ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions };
+      try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
+      catch (e) { throw failed(e, n); }
+    }
+    if (whole) {
+      const dir = mkdtempSync(join(tmpdir(), 'angelia-answer-'));
+      const path = join(dir, 'answer.md');
+      try {
+        writeFileSync(path, sender.hidePhones?.(i.chat, whole) ?? whole, { mode: 0o600 });
+        await this.rateFor(i.platform).acquire(true);
+        await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread));
+      } catch (e) { throw failed(e, parts.length); }
+      finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+    this.owedRetry.delete(sessionKey(i));
+    if (!held) await this.flushOwed(i);
+    return made;
+  }
+
+  /** The answers kept for this chat, oldest first, each under "An answer that could not be delivered earlier". */
+  async flushOwed(i: Inbound): Promise<{ sent: number; ok: boolean; final?: boolean }> {
+    const key = sessionKey(i);
+    if (!this.owed.count(key)) { this.owedRetry.delete(key); return { sent: 0, ok: true }; }
+    if (this.flushing.has(key)) return { sent: 0, ok: true };
+    this.flushing.add(key);
+    let sent = 0;
+    try {
+      const route = this.h.routeOf(i);
+      for (let item = this.owed.first(key); item; item = this.owed.first(key)) {
+        const late = `An answer that could not be delivered earlier:\n\n${item.text}`;
+        try { await (route ? this.replyFromAgent(i, late, this.h.cfg.profiles[route.profile], false, true) : this.reply(i, late, false, false, true)); }
+        catch (e) {
+          const { unsent, sentParts } = e as { unsent?: string; sentParts?: number };
+          if (unsent && sentParts) this.owed.update(item.id, unsent);
+          this.h.log(`late answer failed key=${key} ${(e as Error).message}`);
+          return { sent, ok: false, final: finalSendError(e) };
+        }
+        this.owed.remove(item.id);
+        sent++;
+        this.lateSent.set(i.platform, (this.lateSent.get(i.platform) ?? 0) + 1);
+        this.h.log(`late answer delivered key=${key} chars=${item.text.length}`);
+      }
+      this.owedRetry.delete(key);
+      return { sent, ok: true };
+    } finally { this.flushing.delete(key); }
+  }
+
+  /** The platform is connected: every chat of it with answers kept gets them now. */
+  async flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> {
+    const gapMs = o.gapMs ?? this.h.opts.owedGapMs ?? 1_000;
+    if (o.fresh) for (const k of this.owedRetry.keys()) if (parseSessionKey(k).platform === p) this.owedRetry.delete(k);
+    for (const k of this.owedRetry.keys()) if (!this.owed.count(k)) this.owedRetry.delete(k);
+    let n = 0, first = true;
+    for (const key of this.owed.keys()) {
+      if (parseSessionKey(key).platform !== p) continue;
+      const wait = this.owedRetry.get(key);
+      if (wait && (wait.final || wait.at > this.h.now())) continue;
+      if (o.up && !o.up()) break;
+      if (!first && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+      first = false;
+      const r = await this.flushOwed(this.h.chatOf(key));
+      n += r.sent;
+      if (!r.ok) {
+        const k = (r.sent ? 0 : wait?.n ?? 0) + 1;
+        this.owedRetry.set(key, { n: k, at: this.h.now() + Math.min(OWED_RETRY_MS * 2 ** (k - 1), OWED_RETRY_MAX_MS), final: !!r.final });
+        if (r.final) this.h.log(`late answers held key=${key}: the platform refused the chat; tried again with its next message or the platform's next connect`);
+      }
+    }
+    return n;
+  }
+
+  /** Answers a connect round may try now (flushOwedOn), for one platform's chats. */
+  owedDue(p: Platform): number {
+    const now = this.h.now();
+    return this.owed.keys().filter((k) => parseSessionKey(k).platform === p).filter((k) => { const w = this.owedRetry.get(k); return !w || (!w.final && w.at <= now); }).length;
+  }
+
+  /** Keep an answer the chat could not be sent. */
+  keepOwed(key: string, text: string): void {
+    if (!this.owed.count(key)) this.owedRetry.delete(key);
+    this.owed.add(key, text);
+  }
+
+  /** Answers kept, for one platform's chats or in all. */
+  owedCount(p?: Platform): number {
+    return p ? this.owed.keys().filter((k) => parseSessionKey(k).platform === p).reduce((n, k) => n + this.owed.count(k), 0) : this.owed.count();
+  }
+
+  /** Kept answers sent on a platform since the daemon started. */
+  lateSentCount(p: Platform): number { return this.lateSent.get(p) ?? 0; }
+
+  /** One send, tried again when the platform is down for a moment. */
+  private async retrySend<T>(send: () => Promise<T>): Promise<T> {
+    const waits = this.h.opts.sendRetryMs ?? SEND_RETRY_MS;
+    for (let n = 0; ; n++) {
+      try { return await send(); }
+      catch (e) {
+        const err = e as { parameters?: { retry_after?: number } };
+        if (finalSendError(e) || n >= waits.length) throw e;
+        const wait = err.parameters?.retry_after ? Math.min(err.parameters.retry_after * 1000, 300_000) : waits[n];
+        this.h.log(`send failed, again in ${Math.round(wait / 1000)} s: ${(e as Error).message}`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+
+  /** The agent's own words, with optional `MEDIA:<path>` extraction. */
+  async replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
+    const mentions = !held;
+    if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions, plain);
+    const { text: rest, media } = extractMediaTags(text);
+    if (rest) await this.reply(i, rest, held, mentions, plain);
+    for (const req of media) {
+      try { await this.sendMediaTo(sessionKey(i), req); }
+      catch (e) {
+        this.h.log(`media failed key=${sessionKey(i)} ${(e as Error).message}`);
+        await this.reply(i, e instanceof MediaError ? `Could not attach that file: ${e.message}` : 'Could not attach that file.')
+          .catch((err) => this.h.log(`media failure line not sent key=${sessionKey(i)} ${(err as Error).message}`));
+      }
+    }
+  }
+}

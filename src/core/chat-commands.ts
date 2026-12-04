@@ -1,0 +1,176 @@
+import type { Config, Profile } from '../instance/config/schema.js';
+import type { Inbound } from './types.js';
+import { parseSessionKey } from './types.js';
+import type { SessionMap } from './session/map.js';
+import type { RecentLog } from './session/recent.js';
+import { locateBin, profileBin, type BackendName } from '../brain/index.js';
+import { agyCatalogFromIds, catalog as askCatalog, effortsFor, LABELS, type Catalog } from '../brain/catalog.js';
+import type { ChildEnv } from './env.js';
+import type { BrainPool } from './brain-pool.js';
+import type { Switched } from '../instance/switch-backend.js';
+
+const SWITCHABLE: BackendName[] = ['claude-code', 'grok', 'codex', 'pi', 'agy'];
+export const AGY_LACKS = 'agy lacks, next to Claude Code: tmux mode (tui: true), chrome: true, the prompt cache, and permission asks for the work of its subagents, swarms, workflows and schedules (they run unasked; each use is logged).';
+/** The limit of agy's sandbox, said with AGY_LACKS (red team round 2, docs/security.md). */
+export const AGY_TOKEN_NOTE = 'One limit to know: agy must read its own sign-in file, a copy of your Google sign-in for agy (an access token and a long-lived refresh token, for the access Antigravity asked when you signed in), and the network stays open, so a command agy runs can read that token and send it anywhere. Sign out of agy (or revoke it in your Google account) if a profile on agy may have been misused.';
+const CATALOG_MS = 10 * 60_000;
+/** A /backend that failed: nothing changed, and the reason is in the daemon log only. */
+export const BACKEND_FAILED_LINE = 'Nothing changed: the backend could not be switched. The daemon log says why; try again in a moment.';
+
+/** The executable profile `p` would run on CLI `b`: its own `bin` on its CLI; on another, the one /backend
+ *  kept under `backends.<cli>.bin` when the profile last left that CLI (switch-backend.ts), else the
+ *  default name. A CLI reachable only through that kept path would otherwise count as not installed. */
+export function backendBin(p: Profile, b: BackendName): string {
+  return b === p.backend ? profileBin(p) : profileBin({ ...p, backend: b, bin: p.backends?.[b]?.bin });
+}
+
+/** What /model, /effort and /backend need of the orchestrator. */
+export interface CommandHost {
+  cfg: Config;
+  map: SessionMap;
+  pool: BrainPool;
+  recent: RecentLog;
+  briefs: Map<string, string>;
+  opts: {
+    bins?: Partial<Record<BackendName, string>>;
+    env?: NodeJS.ProcessEnv;
+    catalog?: typeof askCatalog;
+    switchBackend?: (profile: string, backend: BackendName) => Switched | Promise<Switched>;
+  };
+  binFor(profile: Profile): string | undefined;
+  childEnv(profileName: string): ChildEnv;
+  reply(i: Inbound, text: string): Promise<void>;
+  log(line: string): void;
+}
+
+/** /model, /effort and /backend command handlers and CLI model catalog cache. */
+export class ChatCommands {
+  private readonly catalogs = new Map<string, { at: number; c: Catalog }>();
+
+  constructor(private readonly h: CommandHost) {}
+
+  /** The backend's catalog, asked of the CLI at most every ten minutes. Kept per profile: a CLI lists
+   *  the models its keys reach, and each profile is given its own keys. */
+  async catalogFor(profileName: string, key?: string): Promise<Catalog> {
+    const p = this.h.cfg.profiles[profileName];
+    const bin = this.h.binFor(p);
+    const k = `${profileName} ${p.backend} ${bin ?? ''}`;
+    if (p.backend === 'agy' && key) {
+      const b = this.h.pool.brains.get(key) ?? this.h.pool.parked.get(key);
+      const ids = (b as { availableModels?: string[] } | undefined)?.availableModels;
+      if (ids?.length) { const c = agyCatalogFromIds(ids); this.catalogs.set(k, { at: Date.now(), c }); return c; }
+    }
+    const hit = this.catalogs.get(k);
+    if (hit && Date.now() - hit.at < CATALOG_MS) return hit.c;
+    const c = await (this.h.opts.catalog ?? askCatalog)(p.backend, bin, this.h.childEnv(profileName).env);
+    if (c.models.length) this.catalogs.set(k, { at: Date.now(), c });
+    return c;
+  }
+
+  /** What this chat runs with now, and where that comes from. */
+  private current(key: string, profileName: string, what: 'model' | 'effort'): { value?: string; from: string } {
+    const row = this.h.map.getActive(key);
+    if (row?.[what]) return { value: row[what], from: 'this session' };
+    const v = this.h.cfg.profiles[profileName]?.[what];
+    return v ? { value: v, from: `profile ${profileName}` } : { from: 'default' };
+  }
+
+  async modelCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
+    const p = this.h.cfg.profiles[profileName];
+    const c = await this.catalogFor(profileName, key);
+    const cli = LABELS[p.backend];
+    if (!value) {
+      const cur = this.current(key, profileName, 'model');
+      const def = c.models.find((m) => m.isDefault)?.id;
+      const now = cur.value ? `${cur.value} (${cur.from})` : `${cli}'s default${def ? `, ${def}` : ''}`;
+      const list = c.models.length ? c.models.map((m) => `• ${m.id}${m.isDefault ? ' (default)' : ''}`).join('\n') : `(${cli} did not list its models)`;
+      return this.h.reply(i, [`Model: ${now}`, '', `${cli} models:`, list, ...(c.note ? [c.note] : []), '', 'Set for this session: /model <name>. Back to the profile\'s: /model default'].join('\n'));
+    }
+    const clear = /^(default|reset|none)$/i.test(value);
+    let effort: string | undefined;
+    if (p.backend === 'agy' && !clear) {
+      const m = /^(.+)-(low|medium|high|xhigh)$/.exec(value);
+      if (m && (c.anyModel || c.models.some((x) => x.id === m[1]))) { value = m[1]; effort = m[2]; }
+    }
+    if (!clear && !c.anyModel && !c.models.some((m) => m.id === value)) {
+      return this.h.reply(i, `${cli} has no model ${value}. Choose one of: ${c.models.map((m) => m.id).join(', ')}.`);
+    }
+    if (effort) {
+      const { levels } = effortsFor(c, value);
+      if (!levels.includes(effort)) return this.h.reply(i, `${cli} has no ${value} at effort ${effort}. Its efforts: ${levels.join(', ')}.`);
+    }
+    this.h.map.ensureActive(key);
+    this.h.map.setOverride(key, { model: clear ? null : value, ...(effort ? { effort } : {}) });
+    await this.h.pool.dropBrain(key);
+    return this.h.reply(i, clear ? 'model back to the profile default.' : `model set to ${value}${effort ? ` at effort ${effort}` : ''} for this session.`);
+  }
+
+  async effortCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
+    const p = this.h.cfg.profiles[profileName];
+    const c = await this.catalogFor(profileName, key);
+    const model = this.current(key, profileName, 'model').value;
+    const { levels, defaultLevel } = effortsFor(c, model);
+    const forWhat = model ?? c.models.find((m) => m.isDefault)?.id ?? `${LABELS[p.backend]}'s default model`;
+    if (!value) {
+      const cur = this.current(key, profileName, 'effort');
+      const list = levels.map((l) => `${l}${l === defaultLevel ? ' (default)' : ''}`).join(', ');
+      return this.h.reply(i, [`Effort: ${cur.value ? `${cur.value} (${cur.from})` : `the default${defaultLevel ? `, ${defaultLevel}` : ''}`}`, `Levels for ${forWhat}: ${list}`, '', 'Set for this session: /effort <level>. Back to the profile\'s: /effort default'].join('\n'));
+    }
+    const clear = /^(default|reset|none)$/i.test(value);
+    const level = value.toLowerCase();
+    if (!clear && !levels.includes(level)) return this.h.reply(i, `effort for ${forWhat} is one of ${levels.join(', ')}, or default.`);
+    this.h.map.ensureActive(key);
+    this.h.map.setOverride(key, { effort: clear ? null : level });
+    await this.h.pool.dropBrain(key);
+    return this.h.reply(i, clear ? 'effort back to the profile default.' : `effort set to ${level} for this session.`);
+  }
+
+  async backendCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
+    const p = this.h.cfg.profiles[profileName];
+    const installed = (b: BackendName) => !!(this.h.opts.bins?.[b] ?? locateBin(backendBin(p, b), this.h.opts.env ?? process.env));
+    const others = this.h.cfg.routes.filter((r) => r.profile === profileName).length - 1;
+    if (!value) {
+      const rows = SWITCHABLE.map((b) => `• ${b} (${LABELS[b]})${b === p.backend ? ' — now' : installed(b) ? '' : ' — not installed'}`);
+      return this.h.reply(i, [`Backend of profile ${profileName}: ${p.backend} (${LABELS[p.backend]})`, '', ...rows, '', `Switch: /backend <name>. It changes the profile${others > 0 ? ` for all ${others + 1} chats that use it` : ''} and starts a fresh session.`].join('\n'));
+    }
+    const b = value.toLowerCase() as BackendName;
+    if (!SWITCHABLE.includes(b)) return this.h.reply(i, `No backend ${value}. Choose one of: ${SWITCHABLE.join(', ')}.`);
+    if (b === p.backend) return this.h.reply(i, `Profile ${profileName} already runs on ${LABELS[b]}.`);
+    if (!installed(b)) return this.h.reply(i, `${LABELS[b]} is not installed on this computer, so nothing changed.`);
+    if (!this.h.opts.switchBackend) return this.h.reply(i, 'This daemon cannot change the routing table. Edit backend in routing.yaml, then angelia compile and angelia restart.');
+    const from = p.backend;
+    let done: Switched;
+    try { done = await this.h.opts.switchBackend(profileName, b); }
+    catch (e) {
+      this.h.log(`backend switch failed key=${key} profile=${profileName} to=${b} ${(e as Error).message}`);
+      return this.h.reply(i, BACKEND_FAILED_LINE);
+    }
+    this.h.log(`backend switched key=${key} profile=${profileName} to=${b} sender=${i.sender}`);
+    const chats = new Set(this.h.cfg.routes.filter((r) => r.profile === profileName).map((r) => `${r.platform}:${r.chat}`));
+    for (const k of new Set([...this.h.pool.brains.keys(), ...this.h.pool.parked.keys()])) {
+      const s = parseSessionKey(k);
+      if (chats.has(`${s.platform}:${s.chat}`)) await this.h.pool.dropBrain(k);
+    }
+    for (const k of this.h.map.keys()) {
+      const s = parseSessionKey(k);
+      if (chats.has(`${s.platform}:${s.chat}`) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null });
+    }
+    const row = this.h.map.startNew(key);
+    if (this.h.cfg.defaults.session_brief) {
+      for (const k of this.h.recent.keys()) {
+        const s = parseSessionKey(k);
+        if (!chats.has(`${s.platform}:${s.chat}`)) continue;
+        if (this.h.recent.of(k).length) this.h.briefs.set(k, `the profile moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
+      }
+    }
+    return this.h.reply(i, [
+      `Profile ${profileName} now runs on ${LABELS[b]}. New session ${row.id.slice(0, 8)} started.${this.h.briefs.has(key) ? ' Its first turn gets the last messages of this chat as a brief.' : ''}`,
+      ...(done.removed.length ? [`Taken off the profile, they belonged to ${LABELS[from]}: ${done.removed.join(', ')}.`] : []),
+      ...(done.restored.length ? [`Put back on the profile, as it was on ${LABELS[b]} before: ${done.restored.join(', ')}.`] : []),
+      ...(others > 0 ? [`${others} other chat${others > 1 ? 's on this profile switch' : ' on this profile switches'} at their next message.`] : []),
+      ...(b === 'pi' ? ['Pick a model with /model: pi\'s own default may be a provider with no login here.'] : []),
+      ...(b === 'agy' ? [AGY_LACKS, AGY_TOKEN_NOTE] : []),
+      ...done.notes.map((n) => `Note: ${n}`),
+    ].join('\n'));
+  }
+}

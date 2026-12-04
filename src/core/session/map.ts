@@ -174,3 +174,8 @@ export class SessionMap {
 function cleanLabel(s: string): string {
   return s.split(/\s+/).join(' ').trim().slice(0, LABEL_MAX);
 }
+
+/** The profile as one session runs it: its /model and /effort overrides on top. */
+export function withOverrides(p: import('../../instance/config/schema.js').Profile, row: SessionRow): import('../../instance/config/schema.js').Profile {
+  return { ...p, ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort as import('../../instance/config/schema.js').Profile['effort'] } : {}) };
+}
