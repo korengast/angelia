@@ -21,6 +21,9 @@ export interface TelegramAdapterOptions {
   onInbound: (i: Inbound) => Promise<void> | void;
   /** The bot was added to a group: the chat, and the id of the one who added it. */
   onJoined?: (chat: string, by: string[], at?: number) => Promise<void>;
+  /** A group's people changed: Telegram's service message for a join (new_chat_members) or a leave
+   *  (left_chat_member). What core keeps of the group's people is stale. */
+  onMembersChanged?: (chat: string) => void;
   /** A press on Yes or No under a permission request (Orchestrator.pressed); `id` is the request the
    *  pressed message was sent for, in full (none: a message this adapter put no buttons under since
    *  it started). Gives what to tell the person who pressed, and whether the
@@ -242,6 +245,7 @@ export class TelegramAdapter implements Sender {
   private onMessage(ctx: Context): void {
     const m = ctx.message!;
     const chat = String(m.chat.id);
+    if (m.new_chat_members?.length || m.left_chat_member) this.opts.onMembersChanged?.(chat);
     if (standIn(m)) { this.log(`telegram: drop chat=${chat} reason=sent-as-channel-or-anonymous-admin`); return; }
     const isGroup = m.chat.type === 'group' || m.chat.type === 'supergroup';
     if (this.kinds.size >= 1000) this.kinds.clear();
@@ -381,8 +385,10 @@ export class TelegramAdapter implements Sender {
   /**
    * A group's people. A bot cannot list a group's members, only count them and name its admins: the
    * people are known only when every member but this bot is an admin (a group of the owner and the
-   * bot, say). Otherwise undefined. Another bot counts as a person: as an admin it gets every message
-   * in the group, and its id is no owner's, so the group is not owners-only.
+   * bot, say). Otherwise undefined. getChatAdministrators lists this bot when it is an admin (left out
+   * below) but omits every other bot unless return_bots is passed; getChatMemberCount counts them. So
+   * another bot in the group makes the count larger than the list, and the group is unknown, never
+   * owners-only.
    */
   async people(chat: string): Promise<string[] | undefined> {
     if (this.botId === undefined || !chat.startsWith('-')) return undefined;
