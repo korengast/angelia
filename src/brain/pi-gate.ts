@@ -517,10 +517,14 @@ export function sandboxProfile(deny: string[], home = homedir(), o: SandboxOptio
     const reText = (t: string) => reAscii(t).replace(/\[kK\]/g, '[kK\u212a]').replace(/\[sS\]/g, '[sS\u017f]').replace(/\[fF\]\[iI\]/g, '([fF][iI]|\ufb01)');
     const g = reText('.git');
     // The repo's own admin folder or a submodule's (`modules/<m>/`, nested, and a name with a slash such
-    // as `vendor/lib`; recheck L1), never a name under `refs/heads`, `refs/tags` or `refs/remotes` (and
-    // their logs): a branch or tag may be called `config`, `hooks`, `info` or `fix/hooks` (recheck M2).
+    // as `vendor/lib`; recheck L1), never a name in the repo's own ref store (`refs/heads`, `refs/tags`,
+    // `refs/remotes`, their logs, and a linked worktree's): a branch or tag may be called `config`,
+    // `hooks`, `info` or `fix/hooks` (recheck M2). Anchored right below the `.git` (or its
+    // `worktrees/<id>`): a submodule may be named `refs/heads/x`, and `git submodule update --init`
+    // takes a folder planted at `.git/modules/refs/heads/x` as that submodule's repo (review 3, H1).
+    // A submodule's own branches get no exception: a branch there named `config` fails in the sandbox.
     const mod = `(${reText('modules')}/.+/)?`;
-    const named = `/${g}/(.*/)?${reText('refs')}/(${reText('heads')}|${reText('tags')}|${reText('remotes')})/`;
+    const named = `/${g}/(${reText('worktrees')}/[^/]+/)?(${reText('logs')}/)?${reText('refs')}/(${reText('heads')}|${reText('tags')}|${reText('remotes')})/`;
     const notRef = (re: string) => `(deny file-write* (require-all (regex ${sbpl(re)}) (require-not (regex ${sbpl(named)}))))`;
     last.add(`(deny file-write* (regex ${sbpl(`/${g}$`)}))`);
     for (const re of [

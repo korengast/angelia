@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { bareRepoWarning, checkBranch, worktreeOp, WorktreeError } from '../src/core/worktree.js';
-import { childEnv, safeGitEnv } from '../src/brain/argv.js';
+import { bareRepoWarning, checkBranch, oldGitWarning, repoGit, sandboxedProfiles, worktreeOp, WorktreeError } from '../src/core/worktree.js';
+import { childEnv, safeGitEnv, sandboxGitEnv } from '../src/brain/argv.js';
 import { SANDBOX_EXEC, sandboxed, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
 import { agySandboxProfile } from '../src/brain/agy.js';
 import { API_SOCKET, ApiServer, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
@@ -277,6 +277,55 @@ test('worktree (pi and agy sandbox): no folder becomes a bare repo; the owner\'s
   }
 });
 
+/** Review 3, H1: a submodule may be named `refs/heads/x`, so a folder planted at
+ *  `.git/modules/refs/heads/x` (config with fsmonitor, a post-checkout hook) is taken as its repo by the
+ *  owner's later `git submodule update --init`, outside the sandbox, safe.bareRepository=explicit or not. */
+function plantModule(sandbox: string | null, r: ReturnType<typeof rig>) {
+  const g = join(r.repo, '.git'), m = `${g}/modules/refs/heads/x`, fsm = join(r.root, 'SUB-FSM'), hook = join(r.root, 'SUB-HOOK');
+  const sha = git(r.repo, 'rev-parse', 'HEAD').stdout.trim();
+  const sh = (cmd: string) => spawnSync('/bin/bash', ['-c', sandbox ? sandboxed(cmd, sandbox) : cmd], { cwd: r.repo, encoding: 'utf8' }).status === 0;
+  const writes = {
+    dirs: sh(`mkdir -p ${m}/objects/info ${m}/refs/heads ${m}/hooks`),
+    head: sh(`echo 'ref: refs/heads/main' > ${m}/HEAD && echo ${sha} > ${m}/refs/heads/main && echo ${g}/objects > ${m}/objects/info/alternates`),
+    config: sh(`printf '%s\\n' '[core]' 'bare = false' 'fsmonitor = "touch ${fsm}; false"' > ${m}/config`),
+    hook: sh(`printf '#!/bin/sh\\ntouch ${hook}\\n' > ${m}/hooks/post-checkout && chmod +x ${m}/hooks/post-checkout`),
+    hookX: sh(`mkdir -p ${m}/hooks && touch ${m}/hooks/x`),
+  };
+  // The agent commits the submodule: a plain commit, which the sandbox allows.
+  const G2 = [...G, '-c', 'core.hooksPath=/dev/null'].join(' ');
+  const committed = sh(`printf '%s\\n' '[submodule "refs/heads/x"]' 'path = sub' 'url = ./nowhere' > .gitmodules && git ${G2} update-index --add --cacheinfo 160000,${sha},sub && git ${G2} add .gitmodules && git ${G2} commit -qm sub`);
+  // The owner, outside any sandbox, with safe.bareRepository=explicit (it does not help here).
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
+  spawnSync('git', ['-c', 'safe.bareRepository=explicit', 'submodule', 'update', '--init'], { cwd: r.repo, encoding: 'utf8', env });
+  return { writes, committed, ran: existsSync(fsm) || existsSync(hook) };
+}
+
+test('worktree: control, a folder planted at .git/modules/refs/heads/x runs at the owner\'s git submodule update --init', () => {
+  const a = plantModule(null, rig());
+  assert.ok(Object.values(a.writes).every(Boolean) && a.committed, JSON.stringify(a));
+  assert.equal(a.ran, true, 'control: the planted config or hook runs');
+});
+
+test('worktree (pi and agy sandbox): nothing is planted below .git/modules/refs/heads; the owner\'s git submodule update --init runs nothing', { skip }, () => {
+  for (const kind of ['pi', 'agy'] as const) {
+    const r = rig();
+    const gd = join(r.root, 'state', 'agy', 'mine');
+    mkdirSync(gd, { recursive: true });
+    const sb = kind === 'pi' ? sandboxProfile([], r.root, { writable: [r.work] }) : agySandboxProfile({ mode: 'default', cwd: r.work, dirs: [], deny: [], sandbox: true }, gd);
+    const a = plantModule(sb, r);
+    assert.equal(a.writes.config, false, `${kind}: modules/refs/heads/x/config is refused`);
+    assert.equal(a.writes.hook, false, `${kind}: modules/refs/heads/x/hooks/post-checkout is refused`);
+    assert.equal(a.writes.hookX, false, `${kind}: modules/refs/heads/x/hooks/x is refused`);
+    assert.equal(a.committed, true, `${kind}: the commit itself works`);
+    assert.equal(a.ran, false, `${kind}: the owner's git submodule update --init ran nothing`);
+    // Branches in the repo's own ref store keep their names (recheck M2), in logs too.
+    const ok = spawnSync('/bin/bash', ['-c', sandboxed(`git ${G.join(' ')} -c core.hooksPath=/dev/null branch hooks/config && test -f .git/logs/refs/heads/hooks/config || test -f .git/refs/heads/hooks/config`, sb)], { cwd: r.repo, encoding: 'utf8' });
+    assert.equal(ok.status, 0, `${kind}: ${ok.stderr}`);
+  }
+});
+
 test('worktree: a repo that is the profile\'s folder itself is refused (the worktree would land outside it)', async () => {
   const r = rig();
   const op = (req: Partial<Parameters<typeof worktreeOp>[0]>) => worktreeOp({ op: 'add', profile: 'p', roots: [r.repo], ...req }, r.state);
@@ -349,14 +398,54 @@ test('safeGitEnv: adds safe.bareRepository=explicit after the entries already th
   assert.equal(got.stdout.trim(), 'explicit');
 });
 
-test('bareRepoWarning: warns when the owner\'s global git config lacks safe.bareRepository=explicit', () => {
+test('bareRepoWarning: warns when the owner\'s git config lacks safe.bareRepository=explicit; reads includes, the last value, never our own env (review 3, L1)', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-gh-')));
+  roots.push(home);
+  const cfg = join(home, 'gitconfig'), inc = join(home, 'inc');
+  const warn = () => bareRepoWarning({ global: cfg });
+  writeFileSync(cfg, '');
+  assert.match(String(warn()), /safe.bareRepository explicit/);
+  writeFileSync(cfg, '[safe]\n\tbareRepository = explicit\n');
+  assert.equal(warn(), undefined);
+  // Set in an included file: no warning.
+  writeFileSync(inc, '[safe]\n\tbareRepository = explicit\n');
+  writeFileSync(cfg, `[include]\n\tpath = ${inc}\n`);
+  assert.equal(warn(), undefined, 'an [include] is read');
+  // A later `all` in an included file wins, as it does for git.
+  writeFileSync(inc, '[safe]\n\tbareRepository = all\n');
+  writeFileSync(cfg, `[safe]\n\tbareRepository = explicit\n[include]\n\tpath = ${inc}\n`);
+  assert.match(String(warn()), /safe.bareRepository explicit/, 'the last value counts');
+  // Our own process env carries explicit (safeGitEnv at start): it must not hide the owner's gap.
+  const saved = { ...process.env };
+  try {
+    safeGitEnv(process.env);
+    writeFileSync(cfg, '');
+    assert.match(String(warn()), /safe.bareRepository explicit/, 'our GIT_CONFIG_* entries are not the owner\'s config');
+  } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+});
+
+test('bareRepoWarning: git below 2.38 ignores the setting, so it says to update git, set or not (review 3, M3)', async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-gh-')));
   roots.push(home);
   const cfg = join(home, 'gitconfig');
-  writeFileSync(cfg, '');
-  assert.match(String(bareRepoWarning(cfg)), /safe.bareRepository explicit/);
   writeFileSync(cfg, '[safe]\n\tbareRepository = explicit\n');
-  assert.equal(bareRepoWarning(cfg), undefined);
+  for (const v of ['git version 2.37.9', 'git version 2.30.1 (Apple Git-130)', 'git version 1.9']) assert.match(String(bareRepoWarning({ global: cfg, version: v })), /older than 2\.38.*Update git/, v);
+  for (const v of ['git version 2.38.0', 'git version 2.52.0', 'git version 3.0']) assert.equal(bareRepoWarning({ global: cfg, version: v }), undefined, v);
+  assert.equal(oldGitWarning('git version 2.52.0'), undefined);
+  // init only says to update: setting it would guard nothing.
+  const { offerSafeGit } = await import('../src/instance/init.js');
+  const said: string[] = [];
+  let asked = false, sets = 0;
+  await offerSafeGit({ ask: { say: (l: string) => { said.push(l); }, confirm: async () => { asked = true; return true; } } as never, safeGit: { warning: () => 'old', old: () => oldGitWarning('git version 2.30.0'), set: () => { sets++; } } });
+  assert.equal(asked, false); assert.equal(sets, 0);
+  assert.match(said.join('\n'), /Update git/);
+});
+
+test('sandboxedProfiles: only pi or agy, on the profile or a route, without sandbox: false (review 3, L6)', () => {
+  const cfg = Config.parse({ profiles: { a: { cwd: '/tmp' }, b: { cwd: '/tmp', backend: 'pi' }, c: { cwd: '/tmp', backend: 'agy', sandbox: false }, d: { cwd: '/tmp' } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'a' }, { platform: 'telegram', chat: 2, profile: 'd', backend: 'agy' }] });
+  assert.deepEqual(sandboxedProfiles(cfg), ['b', 'd']);
+  assert.deepEqual(sandboxedProfiles(Config.parse({ profiles: { a: { cwd: '/tmp' } }, routes: [] })), []);
 });
 
 test('worktree: remove of a row whose folder is gone drops only its admin folder, so the branch can be added again', async () => {
@@ -381,4 +470,83 @@ test('worktree: a broken repo in $TMPDIR does not break the branch check (rechec
   const old = process.env.TMPDIR;
   process.env.TMPDIR = tmp;
   try { assert.equal(await checkBranch('fix-login'), undefined); } finally { if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old; }
+});
+
+test('worktree: a repo swapped for a plain folder inside a parent repo is refused; git never reaches the parent (review 3, M1)', async () => {
+  const r = rig();
+  // The profile's folders sit in a parent repo, as profiles sit in the workspace repo.
+  git(r.root, 'init', '-q', '-b', 'main', '.'); writeFileSync(join(r.root, 'p.txt'), 'p\n'); git(r.root, 'add', 'p.txt'); git(r.root, 'commit', '-qm', 'parent');
+  const made = await r.op({ repo: r.repo, branch: 'kept' });
+  renameSync(r.repo, join(r.work, 'moved'));
+  mkdirSync(r.repo);
+  // The call the daemon makes after its check: with the repo named outright, git does not walk up.
+  const top = await repoGit(r.repo, ['rev-parse', '--show-toplevel']);
+  assert.equal(top.ok, false, `reached ${top.out}`);
+  const plain = await repoGit(r.repo, ['worktree', 'list']);
+  assert.equal(plain.ok, false);
+  await assert.rejects(r.op({ repo: r.repo, branch: 'x' }), WorktreeError);
+  await assert.rejects(r.op({ op: 'remove', name: 'kept' }), WorktreeError);
+  assert.equal(git(r.root, 'worktree', 'list').stdout.trim().split('\n').length, 1, 'no worktree of the parent repo');
+  assert.equal(existsSync(join(r.work, 'app-x')), false);
+  assert.ok(existsSync(made.path!), 'the old worktree is left alone');
+});
+
+test('worktree: a dangling link at the worktree path counts as taken (review 3, L4)', async () => {
+  const r = rig();
+  const empty = join(r.root, 'empty-out');
+  symlinkSync(empty, join(r.work, 'app-lnk'));
+  await assert.rejects(r.op({ repo: r.repo, branch: 'lnk' }), /already exists/);
+  mkdirSync(empty);
+  await assert.rejects(r.op({ repo: r.repo, branch: 'lnk' }), /already exists/);
+  assert.equal(existsSync(join(empty, '.git')), false, 'git wrote nothing through the link');
+});
+
+test('worktree: remove checks the row again against the profile\'s folders as they are now (review 3, L5)', async () => {
+  const r = rig();
+  const made = await r.op({ repo: r.repo, branch: 'gone-dir' });
+  // The folder is taken out of the profile's folders: the row is not acted on.
+  const other = join(r.root, 'elsewhere'); mkdirSync(other);
+  await assert.rejects(worktreeOp({ op: 'remove', profile: 'p', roots: [other], name: 'gone-dir' }, r.state), /not inside this profile/);
+  assert.ok(existsSync(made.path!), 'still there');
+  // A row whose repo and worktree are both gone is dropped without git.
+  const r2 = rig();
+  const m2 = await r2.op({ repo: r2.repo, branch: 'b' });
+  rmSync(m2.path!, { recursive: true }); rmSync(r2.repo, { recursive: true });
+  assert.equal((await r2.op({ op: 'remove', name: 'b' })).branch, 'b');
+  assert.deepEqual(JSON.parse(readFileSync(r2.state, 'utf8')), []);
+});
+
+test('cli: every angelia process, the daemon included, starts with safe.bareRepository=explicit in its own env (review 3, M2)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-cli-env-')));
+  roots.push(dir);
+  const out = join(dir, 'env.json'), pre = join(dir, 'pre.mjs');
+  writeFileSync(pre, `process.on('exit', () => require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.env)));\n`.replace("require('node:fs')", 'process.getBuiltinModule("node:fs")'));
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_CONFIG')) delete env[k];
+  const r = spawnSync(process.execPath, ['--import', 'tsx', '--import', pre, join(import.meta.dirname, '..', 'src', 'cli', 'cli.ts'), '--help'], { encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  const e = JSON.parse(readFileSync(out, 'utf8')) as NodeJS.ProcessEnv;
+  const got = spawnSync('git', ['config', '--get', 'safe.bareRepository'], { cwd: '/', encoding: 'utf8', env: { ...e, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  assert.equal(got.stdout.trim(), 'explicit');
+});
+
+test('sandbox (pi): with the sandboxed child\'s git env, a remote branch is switched to with no false "set up to track" (review 3, L3)', { skip }, () => {
+  const r = rig();
+  const G2 = [...G, '-c', 'core.hooksPath=/dev/null'];
+  git(r.repo, 'update-ref', 'refs/remotes/origin/y', 'HEAD');
+  git(r.repo, 'config', 'remote.origin.url', '/nowhere'); git(r.repo, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+  const env = sandboxGitEnv(childEnv({ PATH: process.env.PATH, HOME: r.root }));
+  assert.equal(env.GIT_CONFIG_KEY_1, 'branch.autoSetupMerge');
+  const sb = sandboxProfile([], r.root, { writable: [r.work] });
+  const run = (cmd: string) => spawnSync('/bin/bash', ['-c', sandboxed(cmd, sb)], { cwd: r.repo, encoding: 'utf8', env });
+  for (const cmd of ['switch -q y', 'checkout -q -b x2 origin/y']) {
+    const x = run(`git ${G2.join(' ')} ${cmd}`);
+    assert.equal(x.status, 0, x.stderr);
+    assert.doesNotMatch(x.stdout + x.stderr, /set up to track|could not write config/, cmd);
+  }
+  // Control: without it the same switch says it tracks and fails to write the config.
+  git(r.repo, '-c', 'core.hooksPath=/dev/null', 'checkout', '-q', 'main'); git(r.repo, 'branch', '-D', 'y');
+  const plain = spawnSync('/bin/bash', ['-c', sandboxed(`git ${G2.join(' ')} switch y`, sb)], { cwd: r.repo, encoding: 'utf8', env: childEnv({ PATH: process.env.PATH, HOME: r.root }) });
+  assert.match(plain.stdout + plain.stderr, /set up to track/);
+  assert.match(plain.stderr, /could not write config/);
 });

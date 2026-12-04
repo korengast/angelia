@@ -146,10 +146,25 @@ export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   let last: string | undefined;
   for (let i = 0; i < count; i++) if (env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase() === 'safe.barerepository') last = env[`GIT_CONFIG_VALUE_${i}`];
   if (last?.toLowerCase() === 'explicit') return env;
-  env[`GIT_CONFIG_KEY_${count}`] = 'safe.bareRepository';
-  env[`GIT_CONFIG_VALUE_${count}`] = 'explicit';
+  return addGitConfig(env, 'safe.bareRepository', 'explicit');
+}
+
+/** One more GIT_CONFIG_* entry, after those already there. */
+function addGitConfig(env: NodeJS.ProcessEnv, key: string, value: string): NodeJS.ProcessEnv {
+  const n = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
+  const count = Number.isInteger(n) && n >= 0 ? n : 0;
+  env[`GIT_CONFIG_KEY_${count}`] = key;
+  env[`GIT_CONFIG_VALUE_${count}`] = value;
   env.GIT_CONFIG_COUNT = String(count + 1);
   return env;
+}
+
+/** For an agent in Angelia's sandbox (pi, agy), where the repo's config is closed: no branch tracking
+ *  set up on its own. `git switch <remote branch>` and `git checkout -b x origin/y` would print "set up
+ *  to track" and write nothing; with this they track nothing and say nothing (review 3, L3). An explicit
+ *  `git branch -u` still prints that line: the guide says so. */
+export function sandboxGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return addGitConfig(env, 'branch.autoSetupMerge', 'false');
 }
 
 export function versionAtLeast(actual: string, min: string): boolean {

@@ -51,7 +51,7 @@ export interface InitDeps {
   startService?(configPath: string): Promise<void>;
   /** The owner's global git: why it reads any folder as a bare repo (bareRepoWarning), and how to set
    *  safe.bareRepository=explicit there. Absent in tests, so none touches a real global config. */
-  safeGit?: { warning(): string | undefined; set(): void };
+  safeGit?: { warning(): string | undefined; set(): void; old?(): string | undefined };
 }
 
 type Backend = 'claude-code' | 'grok' | 'pi' | 'codex' | 'agy';
@@ -567,6 +567,9 @@ export function readEnvToken(envPath: string): string | undefined {
  *  main guard against a folder a sandboxed agent made into a bare repo (docs/security.md). */
 export async function offerSafeGit(d: Pick<InitDeps, 'ask' | 'safeGit'>): Promise<void> {
   if (!d.safeGit?.warning()) return;
+  // Git below 2.38 ignores the setting: setting it guards nothing, so only say to update git (review 3, M3).
+  const old = d.safeGit.old?.();
+  if (old) { d.ask.say(old.charAt(0).toUpperCase() + old.slice(1)); return; }
   d.ask.say('Your git reads any folder as a bare repo, so a folder a sandboxed agent planted can run a command when you run git there.');
   if (!(await d.ask.confirm('Set git config --global safe.bareRepository explicit now?', true))) {
     d.ask.say('Not set. angelia status warns until it is: git config --global safe.bareRepository explicit');

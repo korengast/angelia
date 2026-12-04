@@ -8,7 +8,7 @@ import { readPlainText } from '../core/paths.js';
 import type { Profile } from '../instance/config/schema.js';
 import type { ToolRequest } from '../core/permission-rules.js';
 import { matches, parseRule } from '../core/permission-rules.js';
-import { agyArgv, agyModel } from './argv.js';
+import { agyArgv, agyModel, sandboxGitEnv } from './argv.js';
 import type { BrainOptions, BrainSession } from './brain.js';
 import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js';
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
@@ -390,6 +390,7 @@ export class AgyBrain extends AcpBrain {
     if (!this.sandbox) return env;
     // The ssh agent would sign as the owner for a sandboxed command that cannot read ~/.ssh.
     delete env.SSH_AUTH_SOCK;
+    sandboxGitEnv(env);
     return { ...env, ANGELIA_SANDBOX: 'agy', ...(this.cache ? cacheEnv(this.cache) : {}) };
   }
 

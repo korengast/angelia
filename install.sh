@@ -137,13 +137,25 @@ command -v angelia >/dev/null 2>&1 || die "installed, but 'angelia' is not on PA
 say "installed angelia $(node -e "console.log(require('$(npm root -g)/angelia-gateway/dist/build.json').commit.slice(0,7))" 2>/dev/null || true)"
 
 # Git's safe.bareRepository=explicit keeps your own git from reading a folder a sandboxed agent planted
-# as a bare repo (docs/security.md). Asked, never set silently; with no terminal, only said.
+# as a bare repo (docs/security.md). Asked, never set silently; with no terminal, in CI or with
+# ANGELIA_NO_PROMPT set, only said. Read as git reads it outside any repo: includes, last value wins.
+# Git below 2.38 ignores the setting, so then only "update git" is said.
 offer_safe_git() {
-  [ "$(git config --global --get safe.bareRepository 2>/dev/null | tr 'A-Z' 'a-z')" = explicit ] && return 0
+  v=$(git version 2>/dev/null | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+  if [ -n "$v" ]; then
+    set -- $v
+    if [ "$1" -lt 2 ] || { [ "$1" -eq 2 ] && [ "$2" -lt 38 ]; }; then
+      say "your git is $1.$2, older than 2.38, and ignores safe.bareRepository: a folder a sandboxed agent planted as a bare repo can run a command when you run git there. Update git."
+      return 0
+    fi
+  fi
+  [ "$(cd / && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CEILING_DIRECTORIES=/ git config --includes --get safe.bareRepository 2>/dev/null | tr 'A-Z' 'a-z')" = explicit ] && return 0
   say "your git reads any folder as a bare repo, so a folder a sandboxed agent planted can run a command when you run git there."
-  if (exec </dev/tty >/dev/tty) 2>/dev/null; then
+  if [ -z "${CI:-}" ] && [ -z "${ANGELIA_NO_PROMPT:-}" ] && (exec </dev/tty >/dev/tty) 2>/dev/null; then
     printf 'Set git config --global safe.bareRepository explicit now? [Y/n] ' >/dev/tty
-    read -r a </dev/tty || a=n
+    # A terminal that opens but nobody answers (an update over ssh -t, a daemon started from one): a
+    # minute, then no. A shell whose read has no -t fails the read, which is a no as well.
+    read -t 60 -r a </dev/tty 2>/dev/null || a=n
     case "$a" in ''|y|Y|yes|YES) git config --global safe.bareRepository explicit && say "set." && return 0 ;; esac
   fi
   say "not set. Run: git config --global safe.bareRepository explicit"

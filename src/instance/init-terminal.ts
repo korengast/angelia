@@ -11,7 +11,7 @@ import { banner } from '../cli/banner.js';
 import { packageRoot } from '../daemon/update.js';
 import { trustFolder } from '../brain/grok.js';
 import { runInit, type Ask, type PairedChat } from './init.js';
-import { bareRepoWarning } from '../core/worktree.js';
+import { bareRepoWarning, oldGitWarning } from '../core/worktree.js';
 
 /** Terminal implementation of the wizard's questions. */
 export function terminalAsk(): Ask {
@@ -88,6 +88,7 @@ export async function initCommand(): Promise<void> {
     cloneAngelia,
     safeGit: {
       warning: () => bareRepoWarning(),
+      old: () => oldGitWarning(),
       set: () => { execFileSync('git', ['config', '--global', 'safe.bareRepository', 'explicit'], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 5000 }); },
     },
     startService: process.platform === 'darwin'

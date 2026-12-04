@@ -81,7 +81,9 @@ By hand:
    run \`git reset -q --hard\` there first, then edit and commit as usual. \`angelia worktree list\`
    and \`angelia worktree remove <branch>\` see only this profile's. Other git work that writes
    config or a new .git also fails there: push without -u (\`git push origin <branch>\`), no
-   clone, init, submodule add or sparse-checkout; ask the owner for those. No file named HEAD is
+   upstream tracking (\`git branch -u\` prints "set up to track" but writes nothing: name the
+   remote and branch in pull and push), no clone, init, submodule add or sparse-checkout; ask
+   the owner for those. No file named HEAD is
    written outside a .git, and no folder inside a .git is moved or removed (a bare repo's marks).
    \`angelia worktree remove\` of a worktree with no index (never checked out) removes it even
    with files in it: run \`git reset -q --hard\` before editing, or commit, so nothing is lost.
