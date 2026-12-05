@@ -1,0 +1,15 @@
+{
+  "name": "angelia-plugin-language-guard",
+  "version": "0.1.0",
+  "description": "Angelia plugin: ask Claude Code to retry once in Hebrew when a Hebrew prompt is answered in English",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "angelia": {
+    "apiVersion": 1,
+    "name": "language-guard"
+  }
+}

@@ -31,7 +31,8 @@ const L = {
   ask: '  ask <platform:chat> <text|-|@file>     ask that chat\'s agent; a read-only copy answers, here',
   handoff: '  handoff [N | platform:chat] [--where] [--session <id>]   move a terminal Claude Code session to its chat (/angelia-handoff)',
   worktree: '  worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>   a git worktree, made by the daemon (sandboxed agents)',
-  api: '  api spec                               the local API as an OpenAPI 3.1 document',
+  api: '  api spec [--plugins] [--config <routing.yaml>]   the local API as an OpenAPI 3.1 document',
+  plugin: '  plugin install|list|enable|disable|rm   manage in-process plugins (~/.angelia/plugins)',
   export: '  export <platform:chat> [--all | --session <id>] [--tools]   the chat\'s turns as JSONL',
   pair: '  pair | unpair                          link or unlink WhatsApp',
   transcribe: '  transcribe <audio> [--language xx] [--model name]   the bundled transcriber (run by agents)',
@@ -76,7 +77,18 @@ export const COMMANDS: Record<string, Spec> = {
   ask: { line: L.ask, text: true },
   handoff: { line: L.handoff, flags: { '--where': false, '--session': true, '--cwd': true } },
   worktree: { line: L.worktree, usage: 'usage: angelia worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>', flags: { '--from': true, '--repo': true } },
-  api: { line: L.api },
+  api: { line: L.api, flags: { '--plugins': false, '--config': true } },
+  plugin: {
+    line: L.plugin,
+    usage: [
+      'usage: angelia plugin install <source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
+      '       angelia plugin list [--json] [--config <routing.yaml>]',
+      '       angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
+      '       angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
+      '       angelia plugin rm <id> [--force] [--config <routing.yaml>]',
+    ].join('\n'),
+    flags: { '--name': true, '--ref': true, '--force': false, '--no-install': false, '--json': false, '--profile': true, '--accept': false, '--config': true },
+  },
   export: { line: L.export, flags: { '--all': false, '--tools': false, '--session': true } },
   pair: { line: L.pair },
   unpair: { line: L.pair },
@@ -116,10 +128,11 @@ const isFlag = (a: string) => a === '-h' || /^--[A-Za-z]/.test(a);
 
 export type ArgCheck = { ok: true } | { help: true; text: string } | { error: string; text: string };
 
-/** Read `argv` (the words after the command) against the command's spec. Unknown commands pass: the caller handles them. */
-export function checkArgs(cmd: string, argv: string[]): ArgCheck {
-  const spec = COMMANDS[cmd];
-  if (!spec) return { ok: true };
+export function checkSpec(
+  cmd: string,
+  spec: Pick<Spec, 'line' | 'usage' | 'flags' | 'text'>,
+  argv: string[],
+): ArgCheck {
   const text = spec.usage ?? `usage: angelia ${spec.line.trim().replace(/\s{2,}.*$/, '')}`;
   if (spec.text) return argv.length && isHelp(argv[0]) ? { help: true, text } : { ok: true };
   const flags = spec.flags ?? {};
@@ -128,8 +141,14 @@ export function checkArgs(cmd: string, argv: string[]): ArgCheck {
     if (isHelp(a)) return { help: true, text };
     if (a in flags) { if (flags[a]) i++; continue; }
     if (!isFlag(a)) continue;
-    if (!(a in flags)) return { error: `unknown flag ${a} for angelia ${cmd}`, text };
-    if (flags[a]) i++;
+    return { error: `unknown flag ${a} for angelia ${cmd}`, text };
   }
   return { ok: true };
+}
+
+/** Read `argv` (the words after the command) against the command's spec. Unknown commands pass: the caller handles them. */
+export function checkArgs(cmd: string, argv: string[]): ArgCheck {
+  const spec = COMMANDS[cmd];
+  if (!spec) return { ok: true };
+  return checkSpec(cmd, spec, argv);
 }

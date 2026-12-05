@@ -67,6 +67,27 @@ export const BACKENDS = ['claude-code', 'grok', 'pi', 'codex', 'agy'] as const;
 // One word that cannot pass for a flag: it goes on the CLI's command line, and needs no confirm (accepted.ts).
 const Model = z.string().regex(/^[^\s-]\S*$/, 'a model name: one word, not starting with -');
 
+/** Installed plugin identifier (`~/.angelia/plugins/<id>`). */
+export const PluginId = z.string().regex(
+  /^[a-z0-9][a-z0-9_-]{0,63}$/,
+  'plugin id: lowercase letters, digits, - and _, starting with a letter or digit (max 64)',
+);
+
+/** Instance-wide plugin configuration entry in `plugins:`. `false` acts as a kill-switch even if enabled per profile. */
+export const InstancePluginEntry = z.union([
+  z.boolean(),
+  z.object({
+    enabled: z.boolean().default(true),
+    config: z.record(z.string(), z.unknown()).default({}),
+  }).strict(),
+]);
+
+/** Per-profile plugin entry in `profiles.<name>.plugins:`: `true`, `false`, or plugin-specific config object. */
+export const ProfilePluginEntry = z.union([
+  z.boolean(),
+  z.record(z.string(), z.unknown()),
+]);
+
 const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional(), bin: z.string().optional(), tui: z.boolean().optional() }).strict();
 
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
@@ -185,6 +206,8 @@ export const Profile = z.object({
     /** Most jobs the agent wrote, enabled or not. Default 10. */
     agent_jobs_max: z.number().int().min(0).max(1000).optional(),
   }).strict().optional(),
+  /** Optional per-profile plugins (`<id>: true | false | { ... }`). Covered by the accepted table guard. */
+  plugins: z.record(PluginId, ProfilePluginEntry).default({}),
 }).strict().superRefine((p, ctx) => {
   if (!p.permission_prompts || !p.permissions) return;
   const said = p.permission_prompts === 'deny' ? 'refuse' : 'ask';
@@ -329,18 +352,26 @@ export const Config = z.object({
     })
     .strict()
     .prefault({}),
+  /** Instance-level plugins (`<id>: true | false | { enabled?, config? }`), loaded once at daemon startup.
+   *  Covered by the accepted table guard. */
+  plugins: z.record(PluginId, InstancePluginEntry).default({}),
 }).strict();
 
 export type Capability = z.infer<typeof Capability>;
 export type Profile = z.infer<typeof Profile>;
 export type Route = z.infer<typeof Route>;
 export type Config = z.infer<typeof Config>;
+export type InstancePluginEntry = z.infer<typeof InstancePluginEntry>;
+export type ProfilePluginEntry = z.infer<typeof ProfilePluginEntry>;
 
 /** Effective profile settings for a route, applying any route-level CLI overrides (`backend`,
  *  `model`, `effort`, `tui`, `bin`, `backends`). When `route.backend` differs from `profile.backend`,
  *  the profile's own `model`, `effort`, `tui`, `bin` and `backends` are not inherited; the route takes
  *  instead what `profile.backends.<route.backend>` saved for its CLI. */
-export function effectiveProfile(profile: Profile, route?: Route): Profile {
+export function effectiveProfile(
+  profile: Profile,
+  route?: Pick<Route, 'backend' | 'model' | 'effort' | 'tui' | 'bin' | 'backends'>,
+): Profile {
   if (!route || (route.backend === undefined && route.model === undefined && route.effort === undefined
     && route.tui === undefined && route.bin === undefined && route.backends === undefined)) {
     return profile;

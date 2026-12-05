@@ -4,9 +4,15 @@ import type { Inbound, SessionRow } from './types.js';
 import type { SessionMap } from './session/map.js';
 import type { KeyedQueue } from './session/queue.js';
 import type { Brain } from '../brain/index.js';
+import type { BrainCustomization, BrainLaunchPatch } from '../plugin/types.js';
 import { type IdlePane, openTasksInTranscript, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { remoteControlName } from '../brain/argv.js';
 import { projectFolder, projectsDir } from '../brain/transcripts.js';
+
+export interface PreparedBrain {
+  customPatches: BrainCustomization[];
+  launchPatches: BrainLaunchPatch[];
+}
 
 /** What the pool needs of the orchestrator. `makeBrain`: a brain for one session, with its listeners, not started. */
 export interface PoolHost {
@@ -17,7 +23,8 @@ export interface PoolHost {
   queue: KeyedQueue;
   /** The message each chat's running turn answers. */
   running: ReadonlyMap<string, Inbound>;
-  makeBrain(key: string, name: string, row: SessionRow): Brain;
+  prepareBrain?(key: string, name: string, row: SessionRow): Promise<PreparedBrain>;
+  makeBrain(key: string, name: string, row: SessionRow, prepared?: PreparedBrain): Brain;
   profileName(key: string): string | undefined;
   profileFor(key: string): Profile | undefined;
   binFor(profile: Profile): string | undefined;
@@ -56,7 +63,11 @@ export class BrainPool {
     const b = this.brains.get(key);
     if (b?.alive) return b;
     const backend = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name].backend;
-    const next = this.h.makeBrain(key, name, this.h.map.ensureActive(key, '', backend));
+    const row = this.h.map.ensureActive(key, '', backend);
+    const prepared = await this.h.prepareBrain?.(key, name, row);
+    const again = this.brains.get(key);
+    if (again?.alive) return again;
+    const next = this.h.makeBrain(key, name, row, prepared);
     next.start();
     this.brains.set(key, next);
     this.parked.delete(key); // the same pane, reattached by name
@@ -210,7 +221,13 @@ export class BrainPool {
     if (!name || !row || row.id !== session) return undefined;
     const held = this.brains.get(key);
     if (held?.alive && this.h.running.has(key)) return undefined;
-    const b = held?.alive ? held : this.h.makeBrain(key, name, row);
+    let b: Brain;
+    if (held?.alive) b = held;
+    else {
+      const prepared = await this.h.prepareBrain?.(key, name, row);
+      const again = this.brains.get(key);
+      b = again?.alive ? again : this.h.makeBrain(key, name, row, prepared);
+    }
     if (!b.adopt || !b.follow || !(await b.adopt(since).catch(() => false))) return undefined; // never started: nothing to end
     // Too late (restoreTurns gave the chat the cut line): never in place of a brain made since.
     if (!inTime()) return undefined;

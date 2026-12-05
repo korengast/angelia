@@ -105,7 +105,7 @@ export interface MediaWhere {
  * from where the asking agent's deny rules keep its file tools out.
  * Throws `MediaError` with a line that is safe to show in the chat.
  */
-export function resolveMedia(req: MediaRequest, platform: Platform, where: MediaWhere = {}): Media {
+export function resolveMedia(req: MediaRequest, platform: Platform | (string & {}), where: MediaWhere = {}): Media {
   const home = where.home ?? homedir();
   const raw = (req.path ?? '').trim().replace(/^[`"']|[`"',.;:)\]}]+$/g, '').trim();
   if (!raw) throw new MediaError('no file path');
@@ -124,7 +124,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform, where: Media
   // above see the folder it was linked into, not the one it lives in.
   if (st.nlink > 1) throw new MediaError(`refusing a file with more than one name: ${short(raw)}`);
   if (st.size === 0) throw new MediaError(`empty file: ${short(raw)}`);
-  const cap = MAX_MEDIA_BYTES[platform];
+  const cap = (MAX_MEDIA_BYTES as Record<string, number>)[platform] ?? MAX_MEDIA_BYTES.telegram;
   if (st.size > cap) throw new MediaError(`too big for ${platform}: ${Math.round(st.size / 1e6)} MB, limit ${Math.round(cap / 1e6)} MB`);
   return {
     ...req,

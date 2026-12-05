@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Config, Profile, Route } from '../instance/config/schema.js';
+import type { Config, Profile } from '../instance/config/schema.js';
 import type { SessionRow } from './types.js';
 import { rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
@@ -10,6 +10,7 @@ import { grokPage, grokReplay } from '../brain/grok-history.js';
 import { agyReplay } from '../brain/agy-history.js';
 import { codexCursorFor, codexHistory } from '../brain/codex-history.js';
 import { piSessionFile } from '../brain/ask.js';
+import type { ResolvedRoute } from '../plugin/types.js';
 import type { ChildEnv } from './env.js';
 
 /** How long a replayed grok conversation is served from memory when no turn of its chat ended. */
@@ -29,7 +30,7 @@ export interface HistoryHost {
   cfg: Config;
   map: SessionMap;
   opts: { transcripts?: true | string; cliHome?: string; stateDir?: string };
-  routeOf(key: string): Route | undefined;
+  routeOf(key: string): ResolvedRoute | undefined;
   profileFor(key: string): Profile | undefined;
   binFor(profile: Profile): string | undefined;
   childEnv(profileName: string): ChildEnv;

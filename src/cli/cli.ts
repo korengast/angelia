@@ -11,7 +11,9 @@ import { tmuxWarnings, tuiHookWarnings } from '../brain/tui.js';
 import { agyWarnings, floorWarnings, nestingWarnings } from '../capabilities/compile.js';
 import { guideText } from '../instance/guide.js';
 import { profilesText, profilesJson, readSessions } from '../instance/profiles.js';
-import { checkArgs, usageLines } from './cli-args.js';
+import { checkArgs, checkSpec, usageLines } from './cli-args.js';
+import type { PluginRegistry } from '../plugin/registry.js';
+import type { CliContext, PluginMode } from '../plugin/types.js';
 import { parseSessionKey } from '../core/types.js';
 import { safeGitEnv } from '../brain/argv.js';
 import { readFileSync } from 'node:fs';
@@ -25,9 +27,49 @@ const [cmd, ...rest] = process.argv.slice(2);
 safeGitEnv(process.env);
 
 /** Asked for: exit 0. Reached by an unknown command: exit 2, so a typo in a script fails loudly. */
-function usage(code = 2): never {
-  console.log(['usage: angelia <command> [arguments]', ...usageLines()].join('\n'));
+async function usage(code = 2): Promise<never> {
+  const { registry } = await loadCliPlugins('cli', undefined, true);
+  const pluginLines = registry?.cliCommands().map((c) => c.line) ?? [];
+  console.log(['usage: angelia <command> [arguments]', ...usageLines(), ...pluginLines].join('\n'));
   process.exit(code);
+}
+
+async function loadCliPlugins(
+  mode: PluginMode,
+  explicitCfg?: string,
+  ignoreConfigErrors = false,
+): Promise<{ registry?: PluginRegistry; ctx?: CliContext }> {
+  const path = resolve(configPath(explicitCfg));
+  try {
+    // The accepted table, never the live one: a plugin an agent enabled by editing routing.yaml (or
+    // with angelia plugin enable) waits for the owner, here as in the daemon. Fails closed: no
+    // accepted table that can be read, no plugins.
+    const live = loadConfig(path);
+    const cfg = acceptedPluginTable(live);
+    if (!cfg) return {};
+    const { loadPlugins } = await import('../plugin/loader.js');
+    const registry = await loadPlugins(cfg, { mode, stateDir: STATE_DIR, configPath: path });
+    const ctx: CliContext = {
+      stateDir: STATE_DIR,
+      workspaceDir: workspaceDir(STATE_DIR),
+      configPath: path,
+      cfg,
+      log: (line) => console.error(line),
+      stdout: (text) => console.log(text),
+      stderr: (text) => console.error(text),
+    };
+    return { registry, ctx };
+  } catch (e) {
+    if (ignoreConfigErrors) return {};
+    throw e;
+  }
+}
+
+/** The table plugins load from: the accepted one (the live one only before anything was ever
+ *  accepted, as the daemon's first start). Undefined when the accepted table cannot be read. */
+function acceptedPluginTable(live: ReturnType<typeof loadConfig>): ReturnType<typeof loadConfig> | undefined {
+  try { return effectiveTable(live, STATE_DIR).cfg; }
+  catch (e) { console.error(`plugins not loaded: the accepted table cannot be read (${(e as Error).message})`); return undefined; }
 }
 
 // Before any command runs: `--help` and a flag the command does not know must never reach it.
@@ -38,7 +80,8 @@ if ('error' in checked) { console.error(`${checked.error}\n${checked.text}`); pr
 try {
   switch (cmd) {
     case '--help': case '-h': case 'help':
-      usage(0);
+      await usage(0);
+      break;
     case '--version': case '-v': case 'version': {
       // The package's version, and the commit and tag the build stamp names (none for a copy built by hand).
       const root = packageRoot();
@@ -71,6 +114,16 @@ try {
         const { pending } = effectiveTable(cfg, STATE_DIR);
         if (pending.length) warnings.push(`${pending.length} change(s) to the table not accepted yet: the daemon runs on the accepted table until /restart confirm or angelia accept (angelia accept --check lists them)`);
       } catch (e) { warnings.push(`the accepted table cannot be read: ${(e as Error).message}`); }
+      const { registry: checkPlugins } = await loadCliPlugins('check', rest[0], true);
+      if (checkPlugins) warnings.push(...(await checkPlugins.configWarnings(cfg, STATE_DIR)));
+      // Plugins the live table enables but the owner has not accepted: named, never loaded.
+      {
+        const { enabledPluginIds } = await import('../plugin/config.js');
+        const acc = acceptedPluginTable(cfg);
+        const on = new Set(acc ? enabledPluginIds(acc) : []);
+        const waiting = enabledPluginIds(cfg).filter((id) => !on.has(id));
+        if (waiting.length) warnings.push(`plugin(s) enabled but not accepted yet, not loaded: ${waiting.join(', ')} (angelia accept or /restart confirm)`);
+      }
       for (const n of configNotes(cfg)) console.log(`note: ${n}`);
       for (const w of warnings) console.log(`warning: ${w}`);
       console.log(`ok: ${Object.keys(cfg.profiles).length} profiles, ${cfg.routes.length} routes${warnings.length ? `, ${warnings.length} warning(s)` : ''}`);
@@ -95,8 +148,15 @@ try {
       break;
     }
     case 'api': {
-      if (rest[0] !== 'spec') throw new Error('usage: angelia api spec');
+      if (rest[0] !== 'spec') throw new Error('usage: angelia api spec [--plugins] [--config <routing.yaml>]');
       const { openApiDocument } = await import('../daemon/api/openapi.js');
+      if (rest.includes('--plugins')) {
+        const cfgIdx = rest.indexOf('--config');
+        const cfgArg = cfgIdx >= 0 ? rest[cfgIdx + 1] : undefined;
+        const { registry } = await loadCliPlugins('check', cfgArg, true);
+        console.log(JSON.stringify(openApiDocument(registry), null, 2));
+        break;
+      }
       console.log(JSON.stringify(openApiDocument(), null, 2));
       break;
     }
@@ -158,6 +218,18 @@ try {
       }
       if (['--hours', '--cancel', '--allow', '--owners', '--mention'].some((f) => rest.includes(f))) throw new Error('--hours, --cancel, --allow, --owners and --mention are for angelia profile connect; a chat\'s profile takes its settings from the onboard: block');
       const { platform, chat: id, thread } = parseSessionKey(chat ?? '');
+      if (sub !== 'add' || (platform !== 'whatsapp' && platform !== 'telegram')) {
+        const { registry: cliPlugins, ctx } = await loadCliPlugins('cli', undefined, true);
+        const match = cliPlugins?.matchProfileSubcommand(rest);
+        if (match && ctx) {
+          const check = checkSpec(`profile ${match.command.name}`, { line: match.command.line ?? `  profile ${match.command.name}`, ...match.command }, rest);
+          if ('help' in check) { console.log(check.text); process.exit(0); }
+          if ('error' in check) { console.error(`${check.error}\n${check.text}`); process.exit(2); }
+          const code = await match.command.run(rest, ctx);
+          if (typeof code === 'number' && code !== 0) process.exit(code);
+          break;
+        }
+      }
       if (sub !== 'add' || !id || (platform !== 'whatsapp' && platform !== 'telegram')) throw new Error('usage: angelia profile add <whatsapp|telegram:chat> [name]\n       angelia profile connect <profile> whatsapp|telegram|<platform:chat> [--hours N] (angelia profile connect --help)');
       if (thread) throw new Error('profile add takes a chat, not a topic: a topic gets its own route under the chat\'s profile, by hand (angelia guide routing)');
       const table = resolve(configPath());
@@ -243,13 +315,27 @@ try {
       const { canaryCommand } = await import('../brain/canary.js');
       process.exit(await canaryCommand(rest));
     }
+    case 'plugin': {
+      const { pluginCommand } = await import('../plugin/cli.js');
+      console.log(await pluginCommand(rest));
+      break;
+    }
     case 'service': {
       const { serviceCommand } = await import('../daemon/service.js');
       await serviceCommand(rest);
       break;
     }
-    default:
-      usage();
+    default: {
+      const { registry: cliPlugins, ctx } = await loadCliPlugins('cli', undefined, true);
+      const pluginCmd = cmd ? cliPlugins?.cliCommand(cmd) : undefined;
+      if (!pluginCmd || !ctx) { await usage(2); break; }
+      const check = checkSpec(cmd, pluginCmd.value, rest);
+      if ('help' in check) { console.log(check.text); process.exit(0); }
+      if ('error' in check) { console.error(`${check.error}\n${check.text}`); process.exit(2); }
+      const code = await pluginCmd.value.run(rest, ctx);
+      if (typeof code === 'number' && code !== 0) process.exit(code);
+      break;
+    }
   }
 } catch (e) {
   console.error(e instanceof ConfigError ? `config error: ${e.message}` : (e as Error).message);

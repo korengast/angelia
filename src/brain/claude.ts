@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainEvent } from '../core/types.js';
 import { claudeArgv, childEnv, versionAtLeast, CLAUDE_ENV, MIN_CLAUDE_VERSION } from './argv.js';
@@ -47,6 +49,8 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private deniedConnectors = 0;
   private blocked: string[] = [];
   private blockedTimer?: NodeJS.Timeout;
+  private stopChecksFile?: string;
+  private readonly retracted = new WeakSet<Line>();
 
   constructor(
     readonly profile: Profile,
@@ -76,7 +80,25 @@ export class ClaudeBrain extends EventEmitter implements Brain {
         session = { ...session, started: false };
       }
     }
-    const [bin, ...args] = claudeArgv(this.profile, session, this.opts.bin ?? 'claude', this.opts.system, this.opts.mcp, this.opts.mcpSettingsFile);
+    let stopChecksFile: string | undefined;
+    // Only in the state folder: a shared temp folder is one an agent can write, and the stop hook runs
+    // the scripts this file names. No state folder, no stop checks.
+    if (this.opts.stopChecks?.length && !this.opts.stateDir) this.emit('log', 'plugin stop checks skipped: no state folder');
+    if (this.opts.stopChecks?.length && this.opts.stateDir) {
+      stopChecksFile = join(this.opts.stateDir, 'compiled', `stop-checks-${session.id}.json`);
+      mkdirSync(dirname(stopChecksFile), { recursive: true, mode: 0o700 });
+      writeFileSync(stopChecksFile, JSON.stringify(this.opts.stopChecks), { mode: 0o600 });
+      this.stopChecksFile = stopChecksFile;
+    }
+    const extra = this.opts.deny?.length || this.opts.extraArgs?.length || this.opts.extraSettings || stopChecksFile
+      ? {
+          ...(this.opts.deny?.length ? { deny: this.opts.deny } : {}),
+          ...(this.opts.extraArgs?.length ? { extraArgs: this.opts.extraArgs } : {}),
+          ...(this.opts.extraSettings ? { extraSettings: this.opts.extraSettings } : {}),
+          ...(stopChecksFile ? { stopChecksFile } : {}),
+        }
+      : undefined;
+    const [bin, ...args] = claudeArgv(this.profile, session, this.opts.bin ?? 'claude', this.opts.system, this.opts.mcp, this.opts.mcpSettingsFile, extra);
     this.deniedConnectors = deniedConnectorCount((this.opts.mcp ?? mcpLaunch(this.profile.cwd)).settings);
     const child = spawn(bin, args, { cwd: this.profile.cwd, env: { ...childEnv(this.opts.env), ...CLAUDE_ENV }, stdio: ['pipe', 'pipe', 'pipe'], ...CHILD_GROUP });
     this.child = child;
@@ -84,6 +106,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       if (this.exited) return;
       this.exited = true;
       clearTimeout(this.blockedTimer); // a child gone before the check says nothing about its connectors
+      this.cleanupStopFiles();
       this.permissions.clear();
       this.tasks.clear(); // the child's tasks go with it
       this.openTools.clear();
@@ -93,7 +116,13 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     wireChild(child, {
       exit: done,
       failure: (t) => { this.failure = t; },
-      line: (obj: Line) => { this.lastOutputAt = Date.now(); this.noteTasks(obj); this.noteUsage(obj); this.lines.emit('line', obj); },
+      line: (obj: Line) => {
+        this.lastOutputAt = Date.now();
+        this.noteTasks(obj);
+        this.noteUsage(obj);
+        if (this.opts.onStreamRow?.(obj)?.retract) this.retracted.add(obj);
+        this.lines.emit('line', obj);
+      },
       benign: (line) => { this.blocked.push(...blockedConnectorNames(line)); },
     });
     // Claude Code does not wait for the account's connector list before the first turn (docs/reference.md,
@@ -201,6 +230,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
           if (problem) { this.kill(); yield { kind: 'result', text: '', isError: true, reason: problem }; return; }
           continue;
         }
+        if (this.retracted.has(l)) { pendingText = null; continue; }
         if (l.type === 'assistant' && apiErrorText(l) !== null) {
           if (pendingText) { yield { kind: 'progress', text: pendingText }; pendingText = null; }
           failed = apiErrorText(l);
@@ -254,11 +284,17 @@ export class ClaudeBrain extends EventEmitter implements Brain {
 
   hasPendingPermission(id: string): boolean { return this.permissions.has(id); }
 
+  private cleanupStopFiles(): void {
+    if (this.stopChecksFile) { rmSync(this.stopChecksFile, { force: true }); this.stopChecksFile = undefined; }
+    if (this.opts.mcpSettingsFile) rmSync(`${this.opts.mcpSettingsFile.replace(/\.json$/, '')}.${this.session.id.slice(0, 8)}.print.json`, { force: true });
+  }
+
   /** Graceful stop: close stdin, then SIGTERM, then SIGKILL. */
   async stop(graceMs = 5000): Promise<void> {
     if (this.child && !this.exited) await stopChild(this.child, this.lines, () => this.exited, graceMs);
+    this.cleanupStopFiles();
   }
 
-  kill(): void { if (this.child && !this.exited) signalGroup(this.child, 'SIGKILL'); }
+  kill(): void { if (this.child && !this.exited) signalGroup(this.child, 'SIGKILL'); this.cleanupStopFiles(); }
 
 }

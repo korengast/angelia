@@ -101,6 +101,15 @@ export interface BrainOptions {
   /** agy: its `--gemini-dir`, instead of the profile's own folder in the state folder (agyGeminiDir).
    *  Tests and the live probe set a scratch one; the daemon sets none. */
   geminiDir?: string;
+  /** Extra CLI arguments appended by plugins for this session. */
+  extraArgs?: string[];
+  /** Extra Claude Code settings merged into `--settings` by plugins for this session. */
+  extraSettings?: Record<string, unknown>;
+  /** Plugin-registered Claude Code Stop-hook checks for this session. */
+  stopChecks?: { script: string; sha256: string; dir: string; config: Record<string, unknown> }[];
+  /** Stream / transcript row hook invoked once per parsed CLI row; returning `{ retract: true }`
+   *  drops pending assistant text accumulated before that row. */
+  onStreamRow?: (row: Record<string, unknown>) => { retract?: boolean } | void;
 }
 
 export interface BrainSession {

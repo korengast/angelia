@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import type { Config, Profile, Route } from '../../instance/config/schema.js';
-import type { Inbound, Platform } from '../types.js';
+import type { Config, Profile } from '../../instance/config/schema.js';
+import type { Inbound } from '../types.js';
 import { parseSessionKey, sessionKey } from '../types.js';
 import { chunk, LIMITS } from './chunk.js';
 import { extractMediaTags, resolveMedia, snapshotMedia, MediaError, type MediaRequest } from './media.js';
@@ -12,6 +12,7 @@ import { KEPT_DIR } from '../session/kept-file.js';
 import { agentDenyRules } from '../../capabilities/compile.js';
 import type { ChatEventBody } from '../events.js';
 import type { SendOptions, Sender, Sent } from '../orchestrator.js';
+import type { ResolvedRoute } from '../../plugin/types.js';
 
 /** More chunks than this and an answer goes as its start plus a file. */
 const LONG_ANSWER_PARTS = 4;
@@ -25,7 +26,7 @@ const OWED_RETRY_MAX_MS = 30 * 60_000;
 /** What outbound delivery needs of the orchestrator. */
 export interface OutboundHost {
   cfg: Config;
-  senders: Partial<Record<Platform, Sender>>;
+  senders: Partial<Record<string, Sender>>;
   stateDir: string;
   now: () => number;
   opts: {
@@ -34,7 +35,7 @@ export interface OutboundHost {
     owedGapMs?: number;
     chunkGapMs?: [number, number];
   };
-  routeOf(i: Inbound): Route | undefined;
+  routeOf(i: Inbound): ResolvedRoute | undefined;
   profileName(key: string): string | undefined;
   profileFor(key: string): Profile | undefined;
   chatOf(key: string): Inbound;
@@ -46,7 +47,7 @@ export interface OutboundHost {
 /** Outbound text, media, chunking, rate limiting, send retries, and kept (owed) answers. */
 export class Outbound {
   /** One outbound bucket per platform: a busy Telegram chat must not slow WhatsApp down. */
-  private readonly rates = new Map<Platform, RateLimiter>();
+  private readonly rates = new Map<string, RateLimiter>();
   /** Answers a chat could not be sent, kept on disk: they go out with the next thing the chat is told,
    *  or when its platform is connected again (flushOwedOn). session/owed.ts has the caps. */
   private readonly owed: OwedStore;
@@ -56,7 +57,7 @@ export class Outbound {
    *  the next round may try it, and whether the platform refused it for good (flushOwedOn). */
   private readonly owedRetry = new Map<string, { n: number; at: number; final: boolean }>();
   /** Kept answers sent, per platform, since the daemon started (the "back" line counts from it). */
-  private readonly lateSent = new Map<Platform, number>();
+  private readonly lateSent = new Map<string, number>();
 
   constructor(private readonly h: OutboundHost) {
     this.owed = new OwedStore(join(h.stateDir, KEPT_DIR, 'answers.json'), {
@@ -66,7 +67,7 @@ export class Outbound {
     });
   }
 
-  rateFor(p: Platform): RateLimiter {
+  rateFor(p: string): RateLimiter {
     let r = this.rates.get(p);
     if (!r) this.rates.set(p, r = new RateLimiter(this.h.cfg.defaults.max_out_per_min, this.h.opts.chunkGapMs));
     return r;
@@ -114,7 +115,7 @@ export class Outbound {
     if (i.surface === 'app') return made;
     const sender = this.h.senders[i.platform];
     if (!sender) throw new Error(`${i.platform} is not set up in the routing table`);
-    const all = chunk(text, LIMITS[i.platform]);
+    const all = chunk(text, (LIMITS as Record<string, number>)[i.platform] ?? 4000);
     let parts = all;
     // A very long answer as a hundred messages would hold the platform's bucket for minutes, every
     // other chat behind it: the start goes as text, the whole of it as a file.
@@ -177,7 +178,7 @@ export class Outbound {
   }
 
   /** The platform is connected: every chat of it with answers kept gets them now. */
-  async flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> {
+  async flushOwedOn(p: string, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> {
     const gapMs = o.gapMs ?? this.h.opts.owedGapMs ?? 1_000;
     if (o.fresh) for (const k of this.owedRetry.keys()) if (parseSessionKey(k).platform === p) this.owedRetry.delete(k);
     for (const k of this.owedRetry.keys()) if (!this.owed.count(k)) this.owedRetry.delete(k);
@@ -201,7 +202,7 @@ export class Outbound {
   }
 
   /** Answers a connect round may try now (flushOwedOn), for one platform's chats. */
-  owedDue(p: Platform): number {
+  owedDue(p: string): number {
     const now = this.h.now();
     return this.owed.keys().filter((k) => parseSessionKey(k).platform === p).filter((k) => { const w = this.owedRetry.get(k); return !w || (!w.final && w.at <= now); }).length;
   }
@@ -213,12 +214,12 @@ export class Outbound {
   }
 
   /** Answers kept, for one platform's chats or in all. */
-  owedCount(p?: Platform): number {
+  owedCount(p?: string): number {
     return p ? this.owed.keys().filter((k) => parseSessionKey(k).platform === p).reduce((n, k) => n + this.owed.count(k), 0) : this.owed.count();
   }
 
   /** Kept answers sent on a platform since the daemon started. */
-  lateSentCount(p: Platform): number { return this.lateSent.get(p) ?? 0; }
+  lateSentCount(p: string): number { return this.lateSent.get(p) ?? 0; }
 
   /** One send, tried again when the platform is down for a moment. */
   private async retrySend<T>(send: () => Promise<T>): Promise<T> {

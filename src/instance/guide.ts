@@ -443,6 +443,43 @@ by: agent. It posts as this chat's agent, not as the owner, and its limits are c
 every run. When the owner's chat cannot be told within 20 seconds, nothing changes. The owner's
 terminal uses the same commands with --profile <p>, without the limits.`,
   },
+  plugins: {
+    title: 'installing and configuring plugins (apiVersion: 1)',
+    body: `Plugins extend the daemon in-process against the experimental angelia-gateway/plugin
+contract (apiVersion: 1). Installed plugins live in ~/.angelia/plugins/<id> (mode 700),
+outside git, and inside every agent's deny floor so no agent can modify plugin code.
+
+CLI commands:
+  angelia plugin install <dir|tarball|git-url> [--name <id>] [--ref <git-ref>] [--force] [--no-install]
+  angelia plugin list [--json] [--config <routing.yaml>]
+  angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
+  angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
+  angelia plugin rm <id> [--force] [--config <routing.yaml>]
+
+Two-level configuration in routing.yaml (both gated by the accepted table guard):
+  plugins:
+    my-plugin: true                      # or { enabled: true, config: { ... } }
+  profiles:
+    work:
+      plugins:
+        my-plugin: { option: value }     # profile override merges over top-level config
+
+Top-level plugins.<id>: false (or { enabled: false }) acts as an instance kill-switch even if a
+profile enables it. Without a top-level entry, enabling it on any profile loads the plugin into
+the daemon: its turn and brain hooks and stop checks then run for that profile only, but its
+routes, CLI commands, platforms and event listeners serve the whole instance.
+
+The owner accepts both the table and the plugin code. Table writes by the CLI or a plugin wait
+until angelia accept or /restart confirm (--accept works only from a host terminal when no
+unrelated edits wait), and plugins load from the accepted table only, in the daemon and the CLI.
+Each accept also pins a hash of every enabled plugin folder: after plugin install --force (or any
+change to the folder) the plugin stays off until the owner runs angelia accept again.
+angelia plugin install, rm, enable and disable refuse to run inside an agent's session; that
+is a courtesy, not a boundary (the variable can be unset). The pins and the accepted table are
+the boundary: angelia accept --check and /restart list changed plugin code as a change.
+A plugin enabled for the whole instance (angelia plugin enable <id>) runs its hooks and its
+Stop check on every profile that does not set it false.`,
+  },
   api: {
     title: 'the local API, for scripts and agents',
     body: `The daemon answers HTTP on a Unix socket, ~/.angelia/api.sock (mode 600), never a network port.
