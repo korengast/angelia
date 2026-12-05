@@ -167,19 +167,21 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
 
   pinPlugins(cfg, dir);
 
-  // M2: Route-only plugin cannot widen enablement to instance, profile, or an unconfigured route.
-  assert.throws(
-    () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'instance' }, value: true, instance: dir }),
-    /not enabled at instance level/,
-  );
-  assert.throws(
-    () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'profile', profile: 'work' }, value: true, instance: dir }),
-    /not enabled on profile/,
-  );
-  assert.throws(
-    () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'route', profile: 'work', route: { platform: 'telegram', chat: '99' } }, value: true, instance: dir }),
-    /not enabled on this route or profile/,
-  );
+  // M2/N1: Route-only plugin cannot widen or pre-seed entries at instance, profile, or unconfigured route (including false/null).
+  for (const val of [true, false, null] as const) {
+    assert.throws(
+      () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'instance' }, value: val, instance: dir }),
+      /not enabled at instance level/,
+    );
+    assert.throws(
+      () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'profile', profile: 'work' }, value: val, instance: dir }),
+      /not enabled on profile/,
+    );
+    assert.throws(
+      () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'route', profile: 'work', route: { platform: 'telegram', chat: '99' } }, value: val, instance: dir }),
+      /not enabled on this route or profile/,
+    );
+  }
 
   // Modify plugin code -> refuses because pin mismatches.
   writeFileSync(join(pDir, 'index.mjs'), 'export default { apiVersion: 1, register() { /* tampered */ } };\n');
@@ -257,6 +259,24 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
     chmodSync(accDir, 0o700);
   }
   assert.equal(readFileSync(table, 'utf8'), beforeTable);
+
+  // N1 kill-switch variant: setting instance=false is a one-way door; subsequent route/profile/instance writes refuse while globally disabled.
+  setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'instance' }, value: false, instance: dir });
+  assert.equal(cfg.plugins['demo-plg'], false);
+  for (const val of [true, false, null, { badge: 're-enable' }] as const) {
+    assert.throws(
+      () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } }, value: val, instance: dir }),
+      /disabled at instance level/,
+    );
+    assert.throws(
+      () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'profile', profile: 'work' }, value: val, instance: dir }),
+      /disabled at instance level/,
+    );
+    assert.throws(
+      () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'instance' }, value: val, instance: dir }),
+      /disabled at instance level/,
+    );
+  }
 
   // L8: Symlinked plugins root directory is refused before checking pins.
   const realRoot = join(dir, 'real-plugins');

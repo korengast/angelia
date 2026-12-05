@@ -205,7 +205,7 @@ export interface BeforeTurnContext {
   inbound: Inbound;
   text: string;
   bare: boolean;
-  /** True only for a real human chat owner (false for non-owners in groups, scheduled `local` turns, and peer `profile` turns). */
+  /** True for a real human chat owner or desk-app owner turn (`surface === 'app'`); false for group non-owners, scheduled/CLI `local` turns, and peer `profile` turns. */
   isOwner: boolean;
   sessionId: string;
   sessionStarted: boolean;

@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { setPluginConfig } from '../src/instance/plugin-config.js';
+import { switchBackend } from '../src/instance/switch-backend.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { loadPlugins } from '../src/plugin/loader.js';
 import { pinPlugins } from '../src/plugin/pins.js';
 import { PluginRegistry } from '../src/plugin/registry.js';
-import type { PluginConfigResult } from '../src/plugin/types.js';
+import type { ChatCommandContext, PluginConfigResult, ResolvedRoute } from '../src/plugin/types.js';
 import type { Route } from '../src/instance/config/schema.js';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -69,7 +70,10 @@ function makeStreamMockClaude(dir: string): string {
 
 test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure revocation, NaN timeout, catalog cache', async (t) => {
   const dir = tmp('angelia-rev-m123-');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    delete (globalThis as { __stashedResetSetConfig?: unknown }).__stashedResetSetConfig;
+    return rmSync(dir, { recursive: true, force: true });
+  });
   const profWork = join(dir, 'workspace', 'profiles', 'work');
   const profGuest = join(dir, 'workspace', 'profiles', 'guest');
   mkdirSync(profWork, { recursive: true });
@@ -100,6 +104,10 @@ test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure 
       '  - platform: telegram',
       '    chat: "99"',
       '    profile: guest',
+      '    owners: ["99"]',
+      '  - platform: telegram',
+      '    chat: "88"',
+      '    profile: work',
       '  - platform: telegram',
       '    chat: "10"',
       '    profile: work',
@@ -112,21 +120,29 @@ test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure 
       'plugins:',
       '  instplg: { enabled: true, config: { level: inst } }',
       '  nanplg: true',
+      '  zplg: true',
       '',
     ].join('\n'),
   );
 
   const stashedFile = join(dir, 'stashed.txt');
+  const resetLog = join(dir, 'reset-events.jsonl');
   writePlugin(
     dir,
     'routeplg',
     [
-      "import { writeFileSync } from 'node:fs';",
+      "import { appendFileSync, writeFileSync } from 'node:fs';",
       "import { definePlugin } from 'angelia-gateway/plugin';",
       'let stashedSetConfig;',
       'export default definePlugin({',
       '  apiVersion: 1,',
       '  register(api) {',
+      '    api.registerTurnHook({',
+      '      onSessionReset(ctx) {',
+      `        appendFileSync(${JSON.stringify(resetLog)}, JSON.stringify({ plugin: 'routeplg', key: ctx.key, reason: ctx.reason, hasSet: typeof ctx.setConfig === 'function' }) + '\\n');`,
+      '        if (ctx.setConfig) globalThis.__stashedResetSetConfig = ctx.setConfig;',
+      '      },',
+      '    });',
       '    api.registerChatCommand({',
       "      name: 'pingroute',",
       "      description: 'route scoped cmd',",
@@ -191,6 +207,28 @@ test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure 
     ].join('\n'),
   );
 
+  writePlugin(
+    dir,
+    'zplg',
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "import { definePlugin } from 'angelia-gateway/plugin';",
+      'export default definePlugin({',
+      '  apiVersion: 1,',
+      '  register(api) {',
+      '    api.registerTurnHook({',
+      '      onSessionReset(ctx) {',
+      '        const prior = globalThis.__stashedResetSetConfig;',
+      '        const priorCall = typeof prior === "function" ? prior("route", false) : null;',
+      `        appendFileSync(${JSON.stringify(resetLog)}, JSON.stringify({ plugin: 'zplg', key: ctx.key, reason: ctx.reason, priorCall }) + '\\n');`,
+      '      },',
+      '    });',
+      '  },',
+      '});',
+      '',
+    ].join('\n'),
+  );
+
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
   pinPlugins(cfg, dir);
@@ -208,13 +246,14 @@ test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure 
     },
     {
       stateDir: dir,
-      bins: { 'claude-code': fakeClaude },
+      bins: { 'claude-code': fakeClaude, grok: '/bin/true' },
       plugins: reg,
       log: (l) => logs.push(l),
       catalog: async () => {
         catalogCalls += 1;
         return { models: [{ id: 'sonnet' }], efforts: ['low', 'high'], anyModel: false };
       },
+      switchBackend: async (profile, backend, route) => switchBackend({ table, cfg, profile, backend, route, instance: dir, home: dir }),
       setPluginConfig: (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
         const scope = o.scope === 'instance'
           ? { kind: 'instance' as const }
@@ -256,11 +295,15 @@ test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure 
   await orch.handle(wa('g2', '/pingroute'));
   assert.match(sent.at(-1)!.text, /^ECHO:\/pingroute$/);
 
-  // M1 + M3: Isolated/non-instance-owner DM (telegram:99) cannot write instance-wide config, plugin stays active.
+  // M1 + M3 + N5: Isolated owner DM (telegram:99 on guest, in route.owners) AND non-isolated non-owner DM (telegram:88 on work) both fail instance-scope writes; plugin stays active.
   await orch.handle(tg('99', '/instcmd widen-inst'));
-  const guestRes = JSON.parse(sent.at(-1)!.text) as PluginConfigResult;
-  assert.equal(guestRes.ok, false);
-  if (!guestRes.ok) assert.match(guestRes.reason, /instance owner/);
+  const isoOwnerRes = JSON.parse(sent.at(-1)!.text) as PluginConfigResult;
+  assert.equal(isoOwnerRes.ok, false);
+  if (!isoOwnerRes.ok) assert.match(isoOwnerRes.reason, /instance owner/);
+  await orch.handle(tg('88', '/instcmd widen-inst'));
+  const nonOwnerRes = JSON.parse(sent.at(-1)!.text) as PluginConfigResult;
+  assert.equal(nonOwnerRes.ok, false);
+  if (!nonOwnerRes.ok) assert.match(nonOwnerRes.reason, /instance owner/);
   assert.equal(reg.isActive('instplg'), true);
 
   // Instance owner DM (telegram:10) CAN write instance-wide config because instplg is already enabled at instance level.
@@ -312,11 +355,32 @@ test('M1/M2/M3/L1/L4: command scoping, no-widening, non-fatal refusals, closure 
   await orch.handle(wa('g1', '/instcmd cat'));
   await orch.handle(wa('g1', '/instcmd cat'));
   assert.equal(catalogCalls, 1);
+
+  // N4: All refusal paths emit explicit `plugin config refused` audit log lines.
+  assert.ok(logs.some((l) => l.includes('plugin config refused') && l.includes('instance owner')));
+  assert.ok(logs.some((l) => l.includes('plugin config refused') && l.includes('not enabled')));
+  assert.ok(logs.some((l) => l.includes('plugin config refused') && l.includes('only valid during')));
+
+  // N1 + N6: /backend grok runs routeplg.onSessionReset ONLY for g1 (never g2) and revokes routeplg's setConfig before zplg runs next.
+  await orch.handle(wa('g1', '/backend grok'));
+  const resetEvents = readFileSync(resetLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { plugin: string; key: string; reason: string; hasSet?: boolean; priorCall?: PluginConfigResult | null });
+  const routeResets = resetEvents.filter((e) => e.plugin === 'routeplg');
+  assert.deepEqual(routeResets.map((e) => e.key), ['whatsapp:g1']);
+  const zG1 = resetEvents.find((e) => e.plugin === 'zplg' && e.key === 'whatsapp:g1');
+  assert.ok(zG1 && zG1.priorCall && !zG1.priorCall.ok);
+  if (zG1?.priorCall && !zG1.priorCall.ok) assert.match(zG1.priorCall.reason, /only valid during/);
+  assert.ok(resetEvents.some((e) => e.plugin === 'zplg' && e.key === 'whatsapp:g2'));
 });
 
 test('M4/M5/L5/L6: streamed replyFooter, synthetic isOwner=false, immutable recentMessages, virtual route strip', async (t) => {
   const dir = tmp('angelia-rev-m45-');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    delete (globalThis as { __stashedResetSetConfig?: unknown }).__stashedResetSetConfig;
+    return rmSync(dir, { recursive: true, force: true });
+  });
   const prof = join(dir, 'prof');
   mkdirSync(prof, { recursive: true });
   writeFileSync(join(prof, 'CLAUDE.md'), '# work\n');
@@ -384,12 +448,21 @@ test('M4/M5/L5/L6: streamed replyFooter, synthetic isOwner=false, immutable rece
   });
 
   const sent: string[] = [];
+  const logs2: string[] = [];
+  let failNextFooter = false;
   const cfg = loadConfig(table);
   const fakeClaude = makeStreamMockClaude(dir);
   const orch = new Orchestrator(
     cfg,
-    { telegram: { send: async (_c, text) => { sent.push(text); } } },
-    { stateDir: dir, bins: { 'claude-code': fakeClaude }, plugins: reg },
+    {
+      telegram: {
+        send: async (_c, text) => {
+          if (failNextFooter && text === '_via stream_') throw new Error('footer down');
+          sent.push(text);
+        },
+      },
+    },
+    { stateDir: dir, bins: { 'claude-code': fakeClaude }, plugins: reg, log: (l) => logs2.push(l), sendRetryMs: [1] },
   );
   t.after(() => orch.shutdown());
 
@@ -422,14 +495,116 @@ test('M4/M5/L5/L6: streamed replyFooter, synthetic isOwner=false, immutable rece
   assert.notEqual(recentSnapshots[1], 'TAMPERED');
   assert.notEqual(recentSnapshots[2], 'TAMPERED');
 
-  // M5: Real DM owner -> true; injectTurn local (scheduled) -> false; injectTurn profile (peer) -> false.
+  // N2: Failed standalone replyFooter send after streamed answer must not keep result.text as owed.
+  failNextFooter = true;
+  const countBeforeFailFooter = sent.length;
+  try {
+    await orch.handle(tg('STREAM_SAME'));
+  } finally {
+    failNextFooter = false;
+  }
+  assert.equal(sent.slice(countBeforeFailFooter).includes('streamed reply'), true);
+  assert.equal(sent.slice(countBeforeFailFooter).includes('_via stream_'), false);
+  assert.ok(logs2.some((l) => l.includes('a status line of Angelia: dropped')));
+  const countBeforeFollowup = sent.length;
+  await orch.handle(tg('after failed footer'));
+  assert.deepEqual(sent.slice(countBeforeFollowup), ['ECHO:after failed footer']);
+
+  // M5 + N3: Real DM owner -> true; app-surface turn -> true; injectTurn local (scheduled) -> false; injectTurn profile (peer) -> false.
   ownersSeen.length = 0;
   await orch.handle(tg('human owner dm'));
+  await orch.injectTurn('telegram:10', 'app owner turn', false, undefined, 'scheduled', 'app');
   await orch.injectTurn('telegram:10', 'scheduled job');
   await orch.injectTurn('telegram:10', 'peer message', false, 'telegram:1');
-  assert.deepEqual(ownersSeen, [true, false, false]);
+  assert.deepEqual(ownersSeen, [true, true, false, false]);
 
   // L6: Virtual platform route has `plugins` stripped so hookplg stays active on room:1.
   await orch.injectTurn('room:1', 'hello room');
   assert.equal(seenRoomRoutePlugins, undefined);
+});
+
+test('N4/N5: empty onboard.owners enforces instanceOwner on non-isolated DM and logs virtual route refusal', async (t) => {
+  const dir = tmp('angelia-rev-n45-');
+  t.after(() => {
+    delete (globalThis as { __stashedResetSetConfig?: unknown }).__stashedResetSetConfig;
+    return rmSync(dir, { recursive: true, force: true });
+  });
+  const prof = join(dir, 'workspace', 'profiles', 'work');
+  mkdirSync(prof, { recursive: true });
+  writeFileSync(join(prof, 'CLAUDE.md'), '# work\n');
+
+  const table = join(dir, 'workspace', 'routing.yaml');
+  writeFileSync(
+    table,
+    [
+      'profiles:',
+      `  work: { cwd: ${JSON.stringify(prof)} }`,
+      'routes:',
+      '  - platform: telegram',
+      '    chat: "55"',
+      '    profile: work',
+      'telegram: {}',
+      'defaults:',
+      '  max_out_per_min: 1000',
+      'plugins:',
+      '  plg: true',
+      '',
+    ].join('\n'),
+  );
+
+  const sent: string[] = [];
+  const logs: string[] = [];
+  const reg2 = new PluginRegistry(() => {});
+  reg2.initPlugin({ id: 'plg' });
+  reg2.addChatCommand('plg', {
+    name: 'trycfg',
+    description: 'try setConfig',
+    run(ctx) {
+      return JSON.stringify(ctx.setConfig?.(ctx.args === 'route' ? 'route' : 'instance', false) ?? null);
+    },
+  });
+
+  const cfg = loadConfig(table);
+  const orch = new Orchestrator(
+    cfg,
+    { telegram: { send: async (_c, text) => { sent.push(text); } } },
+    {
+      stateDir: dir,
+      bins: { 'claude-code': makeStreamMockClaude(dir) },
+      plugins: reg2,
+      log: (l) => logs.push(l),
+      setPluginConfig: () => ({ path: 'plugins.plg' }),
+    },
+  );
+  t.after(() => orch.shutdown());
+
+  // Non-isolated DM without onboard.owners or route.owners cannot mutate instance scope.
+  await orch.handle({ platform: 'telegram', chat: '55', sender: '55', senderName: 'U', text: '/trycfg instance', isGroup: false, mentioned: true, media: [] });
+  const dmRes = JSON.parse(sent.at(-1)!) as PluginConfigResult;
+  assert.equal(dmRes.ok, false);
+  if (!dmRes.ok) assert.match(dmRes.reason, /instance owner/);
+  assert.ok(logs.some((l) => l.includes('plugin config refused') && l.includes('key=telegram:55') && l.includes('instance owner')));
+
+  // Virtual platform owner cannot save route-level plugin config and refusal is logged.
+  const virtualSetConfig = (orch as unknown as {
+    pluginSetConfig(
+      pluginId: string,
+      key: string,
+      sender: string,
+      profile: typeof cfg.profiles.work,
+      route: ResolvedRoute,
+      isActive: () => boolean,
+    ): ChatCommandContext['setConfig'];
+  }).pluginSetConfig(
+    'plg',
+    'room:c1',
+    'u1',
+    cfg.profiles.work,
+    { platform: 'room', chat: 'c1', profile: 'work', allow_from: ['*'], owners: ['u1'] } as unknown as ResolvedRoute,
+    () => true,
+  );
+  const roomRes = virtualSetConfig!('route', false);
+  assert.equal(roomRes.ok, false);
+  if (!roomRes.ok) assert.match(roomRes.reason, /virtual platform/);
+  assert.ok(logs.some((l) => l.includes('plugin config refused') && l.includes('key=room:c1') && l.includes('virtual platform')));
 });

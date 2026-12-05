@@ -776,21 +776,27 @@ export class PluginRegistry {
   async runSessionReset(
     cfg: Config,
     ctx: Omit<SessionResetContext, 'config' | 'setConfig'>,
-    setConfigFor?: (pluginId: string) => SessionResetContext['setConfig'],
+    setConfigFor?: (pluginId: string, isActive: () => boolean) => SessionResetContext['setConfig'],
   ): Promise<string[]> {
     const notes: string[] = [];
     for (const h of this.turnHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onSessionReset) continue;
+      if (!pluginScopedToRoute(cfg, ctx.profileName, h.pluginId, ctx.route)) continue;
       const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
-      const setConfig = setConfigFor ? setConfigFor(h.pluginId) : undefined;
-      const res = await this.runAsync(
-        h.pluginId,
-        'onSessionReset',
-        () => h.value.onSessionReset!({ ...ctx, config: pluginCfg, ...(setConfig ? { setConfig } : {}) }),
-        undefined,
-      );
-      const note = res?.note?.trim();
-      if (note) notes.push(note);
+      let hookActive = true;
+      const setConfig = setConfigFor ? setConfigFor(h.pluginId, () => hookActive) : undefined;
+      try {
+        const res = await this.runAsync(
+          h.pluginId,
+          'onSessionReset',
+          () => h.value.onSessionReset!({ ...ctx, config: pluginCfg, ...(setConfig ? { setConfig } : {}) }),
+          undefined,
+        );
+        const note = res?.note?.trim();
+        if (note) notes.push(note);
+      } finally {
+        hookActive = false;
+      }
     }
     return notes;
   }

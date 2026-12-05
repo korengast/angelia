@@ -66,7 +66,7 @@ test('AgyBrain live switchModel updates model in place without restarting proces
   writeFileSync(join(prof, 'CLAUDE.md'), '# work\n');
 
   const cfg = Config.parse({
-    plugins: { router: true },
+    plugins: { switcher: true },
     profiles: {
       work: { cwd: prof, backend: 'agy', sandbox: false, model: 'gemini-4-hydrogen', effort: 'high' },
     },
@@ -75,8 +75,8 @@ test('AgyBrain live switchModel updates model in place without restarting proces
   });
 
   const reg = new PluginRegistry(() => {});
-  reg.initPlugin({ id: 'router' });
-  reg.addTurnHook('router', {
+  reg.initPlugin({ id: 'switcher' });
+  reg.addTurnHook('switcher', {
     beforeTurn(ctx) {
       if (ctx.text.includes('T1')) return { model: 'gemini-4-hydrogen', effort: 'low' };
       if (ctx.text.includes('T2')) return { model: 'gemini-4-neon', effort: 'high' };
@@ -162,7 +162,7 @@ test('Claude/TUI backends fall back to --resume relaunch and pinned /model overr
   const fakeBin = makeSpawnCountingClaude(dir, countFile);
 
   const cfg = Config.parse({
-    plugins: { router: true },
+    plugins: { switcher: true },
     profiles: {
       work: { cwd: prof, backend: 'claude-code', model: 'sonnet', effort: 'high' },
     },
@@ -173,8 +173,8 @@ test('Claude/TUI backends fall back to --resume relaunch and pinned /model overr
   });
 
   const reg = new PluginRegistry(() => {});
-  reg.initPlugin({ id: 'router' });
-  reg.addTurnHook('router', {
+  reg.initPlugin({ id: 'switcher' });
+  reg.addTurnHook('switcher', {
     beforeTurn(ctx) {
       if (ctx.text.includes('USE_HAIKU')) return { model: 'haiku', effort: 'low' };
       if (ctx.text.includes('USE_OPUS')) return { model: 'opus', effort: 'high' };

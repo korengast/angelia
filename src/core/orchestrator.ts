@@ -573,32 +573,27 @@ export class Orchestrator {
       onBackendSwitch: async (keys, from, to, sender) => {
         if (!this.opts.plugins) return [];
         const notes: string[] = [];
-        let active = true;
-        try {
-          for (const k of keys) {
-            const route = this.resolveRoute(k);
-            const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
-            if (!route || !profile) continue;
-            const got = await this.opts.plugins.runSessionReset(
-              this.cfg,
-              {
-                key: k,
-                profileName: route.profile,
-                profile,
-                route,
-                reason: 'backend',
-                fromBackend: from,
-                toBackend: to,
-                catalog: (backend) => this.pluginCatalog(k, route.profile, backend),
-              },
-              (pluginId) => this.pluginSetConfig(pluginId, k, sender, profile, route, () => active),
-            );
-            notes.push(...got);
-          }
-          return [...new Set(notes)];
-        } finally {
-          active = false;
+        for (const k of keys) {
+          const route = this.resolveRoute(k);
+          const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
+          if (!route || !profile) continue;
+          const got = await this.opts.plugins.runSessionReset(
+            this.cfg,
+            {
+              key: k,
+              profileName: route.profile,
+              profile,
+              route,
+              reason: 'backend',
+              fromBackend: from,
+              toBackend: to,
+              catalog: (backend) => this.pluginCatalog(k, route.profile, backend),
+            },
+            (pluginId, isHookActive) => this.pluginSetConfig(pluginId, k, sender, profile, route, isHookActive),
+          );
+          notes.push(...got);
         }
+        return [...new Set(notes)];
       },
     });
     // session_brief off: messages kept by an earlier run go too.
@@ -1407,14 +1402,18 @@ export class Orchestrator {
   ): ChatCommandContext['setConfig'] {
     if (!this.opts.setPluginConfig) return undefined;
     return (scope, value): PluginConfigResult => {
+      const refuse = (reason: string): PluginConfigResult => {
+        this.log(`plugin config refused key=${key} sender=${sender} plugin=${pluginId} scope=${scope}: ${reason}`);
+        return { ok: false, reason };
+      };
       if (!isActive()) {
-        return { ok: false, reason: 'setConfig is only valid during the owner command invocation' };
+        return refuse('setConfig is only valid during the owner command invocation');
       }
-      if (scope === 'instance' && (profile.isolated || ((this.cfg.onboard?.owners?.length ?? 0) > 0 && !this.instanceOwner(key, sender)))) {
-        return { ok: false, reason: 'instance-wide plugin config requires an instance owner on a non-isolated profile' };
+      if (scope === 'instance' && (profile.isolated || !this.instanceOwner(key, sender))) {
+        return refuse('instance-wide plugin config requires an instance owner on a non-isolated profile');
       }
       if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
-        return { ok: false, reason: 'This virtual platform chat cannot save route-level plugin config.' };
+        return refuse('This virtual platform chat cannot save route-level plugin config.');
       }
       try {
         const res = this.opts.setPluginConfig!({
@@ -1429,9 +1428,7 @@ export class Orchestrator {
         this.log(`plugin config updated key=${key} sender=${sender} plugin=${pluginId} scope=${scope}${res?.path ? ` path=${res.path}` : ''}`);
         return { ok: true, ...(res?.path ? { path: res.path } : {}) };
       } catch (e) {
-        const reason = e instanceof Error ? e.message : String(e);
-        this.log(`plugin config refused key=${key} sender=${sender} plugin=${pluginId} scope=${scope}: ${reason}`);
-        return { ok: false, reason };
+        return refuse(e instanceof Error ? e.message : String(e));
       }
     };
   }
@@ -1504,8 +1501,15 @@ export class Orchestrator {
       }
     }
     const stopChecks = plugins?.stopChecksForProfile(name, this.cfg, route);
+    const isCoreRoute = route?.platform === 'whatsapp' || route?.platform === 'telegram';
     const onStreamRow = plugins
-      ? (streamRow: Record<string, unknown>) => plugins.dispatchStreamRow(this.cfg, { key, profileName: name, backend: effective.backend, route: this.resolveRoute(key), row: streamRow })
+      ? (streamRow: Record<string, unknown>) => plugins.dispatchStreamRow(this.cfg, {
+          key,
+          profileName: name,
+          backend: effective.backend,
+          route: isCoreRoute ? matchRoute(this.cfg, parseSessionKey(key)) : route,
+          row: streamRow,
+        })
       : undefined;
 
     // The MCP launch from the guard, never from the record in the agent's own folder (connectors fix2 N1),
@@ -1778,7 +1782,7 @@ export class Orchestrator {
         inbound: i,
         text: agentText(i, bare),
         bare,
-        isOwner: !!route && humanSender && isOwner(i, route),
+        isOwner: !!route && (app || (humanSender && isOwner(i, route))),
         sessionId: row.id,
         sessionStarted: row.started,
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
@@ -2170,7 +2174,7 @@ export class Orchestrator {
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
       } else if (result.text && fresh) await this.replyFromAgent(i, withFooter([...tail, result.text].join('\n\n')), profile);
       else if (tail.length) await this.replyFromAgent(i, withFooter(tail.join('\n\n')), profile);
-      else if (footer && result.text && !fresh) await this.reply(i, footer);
+      else if (footer && result.text && !fresh) { own = true; await this.reply(i, footer); }
       // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, so
       // never the no-answer line, nor a bare command's "done" line. One adopted whose model wrote after the
       // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,
