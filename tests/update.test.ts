@@ -167,6 +167,16 @@ test('more than one angelia on PATH is a warning that names each copy, the first
   const noexec = tmp();
   writeFileSync(join(noexec, 'angelia'), '');
   assert.equal(pathCopiesWarning([noexec, current].join(':')), undefined);
+  // Another package's `angelia` (or one with no name) is not a copy, and its name is never the advice.
+  for (const name of ['some-other-tool', undefined]) {
+    const root = tmp(), bin = tmp();
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ ...(name ? { name } : {}), version: '9.9.9' }));
+    writeFileSync(join(root, 'bin', 'angelia'), '');
+    chmodSync(join(root, 'bin', 'angelia'), 0o755);
+    symlinkSync(join(root, 'bin', 'angelia'), join(bin, 'angelia'));
+    assert.equal(pathCopiesWarning([bin, current].join(':')), undefined, String(name));
+  }
 });
 
 test('update says when the copy it updated is not the one the service runs', () => {

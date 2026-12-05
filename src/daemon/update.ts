@@ -42,13 +42,18 @@ export function packageOf(script: string): string | undefined {
  * shell runs, so a stale copy there (an old 0.2.1 under nvm, say) answers `angelia update` with its
  * own old code and old keys, while the copy the user meant sits further down, never asked.
  */
+function ownPackage(root: string): boolean {
+  try { return (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: unknown }).name === 'angelia-gateway'; } catch { return false; }
+}
+
 export function pathCopiesWarning(path = process.env.PATH ?? ''): string | undefined {
   const copies: { bin: string; root: string }[] = [];
   for (const dir of path.split(delimiter).filter(Boolean)) {
     const bin = join(dir, 'angelia');
     try { if (!statSync(bin).isFile()) continue; accessSync(bin, constants.X_OK); } catch { continue; }
     const root = packageOf(bin);
-    if (root && !copies.some((c) => c.root === root)) copies.push({ bin, root });
+    // Only Angelia's own package: another tool's `angelia` is no copy of it.
+    if (root && ownPackage(root) && !copies.some((c) => c.root === root)) copies.push({ bin, root });
   }
   if (copies.length < 2) return undefined;
   const version = (root: string) => { try { return (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: string }).version ?? '?'; } catch { return '?'; } };
@@ -168,6 +173,9 @@ export function verifyTag(repo: string, tag: string, signers: string): string | 
  * The keys that sign Angelia releases, by fingerprint, as in README.md. A copy that does not carry
  * one cannot check what it signs: copies installed before 0.3.15 have no release workflow key, and
  * every release from 0.3.16 on is signed with it. No update can fix such a copy; only a reinstall.
+ * Known limit: the hint reaches only a copy with this code, and such a copy already carries both
+ * keys in allowed_signers, so it is close to dead code until a new key is added. It only adds text:
+ * verification still rests on allowed_signers alone.
  */
 export const RELEASE_KEYS: Record<string, string> = {
   'SHA256:74hZgwt/ABiUQz6C9A1r7hpHZtCRq1KfC1KvvCR1ys0': 'the release key',
