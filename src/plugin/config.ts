@@ -97,3 +97,22 @@ export function effectivePluginConfig(
   if (profObj !== undefined) return { ...inst.config, ...profObj };
   return inst.enabled ? { ...inst.config } : undefined;
 }
+
+/**
+ * True when plugin `id` belongs to `(profileName, route)` — i.e. enabled there or configured on
+ * that route or profile (excluding explicit profile `false` or global kill-switches). Used to gate
+ * per-route commands and runtime config toggles even while toggled `false` on that route.
+ */
+export function pluginScopedToRoute(
+  cfg: Pick<Config, 'plugins' | 'profiles'>,
+  profileName: string,
+  id: string,
+  route?: Pick<Route, 'plugins'>,
+): boolean {
+  if (isPluginGloballyDisabled(cfg, id)) return false;
+  if (effectivePluginConfig(cfg, profileName, id, route) !== undefined) return true;
+  if (route?.plugins && Object.hasOwn(route.plugins, id)) return true;
+  const profRaw = cfg.profiles[profileName]?.plugins?.[id];
+  if (profRaw !== undefined && profRaw !== false) return true;
+  return normalizeInstancePlugin(cfg.plugins[id]).enabled && profRaw !== false;
+}

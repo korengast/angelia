@@ -289,8 +289,8 @@ test('/backend invokes onSessionReset with catalog, owner setConfig, and reply N
       '          models,',
       '        }) + "\\n");',
       '        if (ctx.reason === "backend" && ctx.config && ctx.setConfig) {',
-      '          ctx.setConfig("route", false);',
-      '          return { note: `Router turned off for ${ctx.toBackend}; run /router set.` };',
+      '          const r = ctx.setConfig("route", false);',
+      '          return { note: `Plugin disabled for ${ctx.toBackend} (ok=${r.ok}); reconfigure before enabling.` };',
       '        }',
       '      },',
       '    });',
@@ -338,7 +338,7 @@ test('/backend invokes onSessionReset with catalog, owner setConfig, and reply N
       plugins: reg,
       catalog: async (backend) => ({ models: [{ id: `${backend}-m1` }], efforts: ['low', 'high'], anyModel: false }),
       setPluginConfig: (o) => {
-        setPluginConfig({
+        return setPluginConfig({
           table,
           cfg,
           pluginId: o.pluginId,
@@ -391,7 +391,7 @@ test('/backend invokes onSessionReset with catalog, owner setConfig, and reply N
   assert.equal(backendEvt.hasCatalog, true);
   assert.deepEqual(backendEvt.models, ['grok-m1']);
 
-  assert.ok(sent.at(-1)!.includes('Note: Router turned off for grok; run /router set.'));
+  assert.ok(sent.at(-1)!.includes('Note: Plugin disabled for grok (ok=true); reconfigure before enabling.'));
   assert.equal(cfg.routes[0].plugins?.compat, false);
   assert.equal(loadConfig(table).routes[0].plugins?.compat, false);
   assert.equal(pendingRefusal(loadConfig(table), dir), undefined);

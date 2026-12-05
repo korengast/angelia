@@ -249,7 +249,7 @@ export async function runDaemon(configPath: string): Promise<void> {
       : o.scope === 'profile'
         ? { kind: 'profile' as const, profile: o.profile }
         : { kind: 'route' as const, profile: o.profile, route: o.route! };
-    setProfilePluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: STATE_DIR });
+    return setProfilePluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: STATE_DIR });
   };
   const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveTable, tableChanges, writeAccepted } from '../src/instance/accepted.js';
@@ -79,7 +79,7 @@ test('route-only plugins are tracked by pins, plugin list, and accepted.ts', asy
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const prof = join(dir, 'workspace', 'profiles', 'home');
   mkdirSync(prof, { recursive: true });
-  writeInstalledPlugin(dir, 'router-demo', '1.4.0');
+  writeInstalledPlugin(dir, 'route-demo', '1.4.0');
 
   const table = join(dir, 'workspace', 'routing.yaml');
   writeFileSync(
@@ -92,7 +92,7 @@ test('route-only plugins are tracked by pins, plugin list, and accepted.ts', asy
       '    chat: "77"',
       '    profile: home',
       '    plugins:',
-      '      router-demo: true',
+      '      route-demo: true',
       'telegram: {}',
       '',
     ].join('\n'),
@@ -103,38 +103,41 @@ test('route-only plugins are tracked by pins, plugin list, and accepted.ts', asy
 
   // accepted.ts detects routes.<key>.plugins changes.
   const diff = tableChanges(base, live);
-  assert.ok(diff.some((l) => l.startsWith('routes.telegram:77.plugins.router-demo')), diff.join('\n'));
+  assert.ok(diff.some((l) => l.startsWith('routes.telegram:77.plugins.route-demo')), diff.join('\n'));
   writeAccepted(base, dir);
   assert.ok(effectiveTable(live, dir).pending.length >= 1);
 
   // pluginCodeState and pinPlugins include route-only plugins.
   const stateBefore = pluginCodeState(live, dir);
-  assert.deepEqual(stateBefore.lines, [`plugin router-demo: code not accepted yet (sha256 ${pluginHash(join(dir, 'plugins', 'router-demo')).slice(0, 12)})`]);
+  assert.deepEqual(stateBefore.lines, [`plugin route-demo: code not accepted yet (sha256 ${pluginHash(join(dir, 'plugins', 'route-demo')).slice(0, 12)})`]);
   const pins = pinPlugins(live, dir, stateBefore.hashes);
-  assert.ok(pins['router-demo']);
+  assert.ok(pins['route-demo']);
   assert.deepEqual(pluginCodeState(live, dir).lines, []);
 
   // plugin list reports routes both in JSON and text.
   const json = JSON.parse(await pluginCommand(['list', '--json'], { stateDir: dir, configPath: table, env: {} })) as Record<string, unknown>[];
   assert.deepEqual(json[0].routes, ['telegram:77']);
   const text = await pluginCommand(['list'], { stateDir: dir, configPath: table, env: {} });
-  assert.match(text, /router-demo@1\.4\.0.*routes: telegram:77/);
+  assert.match(text, /route-demo@1\.4\.0.*routes: telegram:77/);
 });
 
-test('setPluginConfig updates route, profile, and instance scopes atomically with pin, pending, alias, and rollback checks', (t) => {
+test('setPluginConfig updates route, profile, and instance scopes atomically with pin, pending, alias, scope-widening, symlink, and rollback checks', (t) => {
   const dir = tmp('angelia-plg-setcfg-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const prof = join(dir, 'workspace', 'profiles', 'work');
   const other = join(dir, 'workspace', 'profiles', 'other');
   mkdirSync(prof, { recursive: true });
   mkdirSync(other, { recursive: true });
-  const pDir = writeInstalledPlugin(dir, 'model-router');
+  const pDir = writeInstalledPlugin(dir, 'demo-plg');
+  writeInstalledPlugin(dir, 'route-only-plg');
 
   const table = join(dir, 'workspace', 'routing.yaml');
   // Include a YAML anchor & alias to verify editing `work.plugins` never mutates `other.plugins`.
   writeFileSync(
     table,
     [
+      'plugins:',
+      '  demo-plg: true',
       'profiles:',
       `  other: { cwd: ${JSON.stringify(other)}, plugins: &shared_plg { helper: true } }`,
       `  work: { cwd: ${JSON.stringify(prof)}, plugins: *shared_plg }`,
@@ -142,6 +145,8 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
       '  - platform: whatsapp',
       '    chat: "group1"',
       '    profile: work',
+      '    plugins:',
+      '      route-only-plg: true',
       '  - platform: telegram',
       '    chat: "99"',
       '    profile: work',
@@ -156,73 +161,86 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
 
   // Refuses when plugin code is unpinned.
   assert.throws(
-    () => setPluginConfig({ table, cfg, pluginId: 'model-router', scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } }, value: true, instance: dir }),
+    () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } }, value: true, instance: dir }),
     /not pinned/,
   );
 
-  // Pin code by enabling temporarily or writing pins via pinPlugins on a config enabling it.
-  const cfgWithPin = Config.parse({ ...cfg, plugins: { 'model-router': false }, profiles: { ...cfg.profiles, work: { ...cfg.profiles.work, plugins: { 'model-router': true } } } });
-  pinPlugins({ plugins: {}, profiles: cfgWithPin.profiles }, dir);
+  pinPlugins(cfg, dir);
+
+  // M2: Route-only plugin cannot widen enablement to instance, profile, or an unconfigured route.
+  assert.throws(
+    () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'instance' }, value: true, instance: dir }),
+    /not enabled at instance level/,
+  );
+  assert.throws(
+    () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'profile', profile: 'work' }, value: true, instance: dir }),
+    /not enabled on profile/,
+  );
+  assert.throws(
+    () => setPluginConfig({ table, cfg, pluginId: 'route-only-plg', scope: { kind: 'route', profile: 'work', route: { platform: 'telegram', chat: '99' } }, value: true, instance: dir }),
+    /not enabled on this route or profile/,
+  );
 
   // Modify plugin code -> refuses because pin mismatches.
   writeFileSync(join(pDir, 'index.mjs'), 'export default { apiVersion: 1, register() { /* tampered */ } };\n');
   assert.throws(
-    () => setPluginConfig({ table, cfg, pluginId: 'model-router', scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } }, value: true, instance: dir }),
+    () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } }, value: true, instance: dir }),
     /code changed/,
   );
   // Restore original code matching pin.
   writeFileSync(join(pDir, 'index.mjs'), 'export default { apiVersion: 1, register() {} };\n');
 
   // 1. Route scope write: activates immediately, updates accepted.json and live cfg.routes.
-  setPluginConfig({
+  const routeRes = setPluginConfig({
     table,
     cfg,
-    pluginId: 'model-router',
+    pluginId: 'demo-plg',
     scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } },
     value: { default: 'fast', badge: 'switch' },
     instance: dir,
   });
-  assert.deepEqual(cfg.routes[0].plugins?.['model-router'], { default: 'fast', badge: 'switch' });
+  assert.equal(routeRes.path, 'routes.whatsapp:group1.plugins.demo-plg');
+  assert.deepEqual(cfg.routes[0].plugins?.['demo-plg'], { default: 'fast', badge: 'switch' });
   assert.deepEqual(effectiveTable(loadConfig(table), dir).pending, []);
 
-  // 2. Profile scope write with YAML alias unwrapping: `work` gets model-router, `other` stays `{ helper: true }`.
+  // 2. Profile scope write with YAML alias unwrapping: `work` gets demo-plg, `other` stays `{ helper: true }`.
   setPluginConfig({
     table,
     cfg,
-    pluginId: 'model-router',
+    pluginId: 'demo-plg',
     scope: { kind: 'profile', profile: 'work' },
     value: true,
     instance: dir,
   });
-  assert.deepEqual(cfg.profiles.work.plugins, { helper: true, 'model-router': true });
+  assert.deepEqual(cfg.profiles.work.plugins, { helper: true, 'demo-plg': true });
   assert.deepEqual(cfg.profiles.other.plugins, { helper: true });
 
   // 3. Instance scope write (object normalized to { enabled: true, config }) and deletion with null.
   setPluginConfig({
     table,
     cfg,
-    pluginId: 'model-router',
+    pluginId: 'demo-plg',
     scope: { kind: 'instance' },
     value: { badge: 'always' },
     instance: dir,
   });
-  assert.deepEqual(cfg.plugins['model-router'], { enabled: true, config: { badge: 'always' } });
+  assert.deepEqual(cfg.plugins['demo-plg'], { enabled: true, config: { badge: 'always' } });
 
   setPluginConfig({
     table,
     cfg,
-    pluginId: 'model-router',
+    pluginId: 'demo-plg',
     scope: { kind: 'route', profile: 'work', route: { platform: 'whatsapp', chat: 'group1' } },
     value: null,
     instance: dir,
   });
-  assert.equal(cfg.routes[0].plugins?.['model-router'], undefined);
+  assert.equal(cfg.routes[0].plugins?.['demo-plg'], undefined);
 
   // 4. Pending unaccepted edit on routing.yaml refuses setPluginConfig.
   const dirty = readFileSync(table, 'utf8').replace('chat: "99"', 'chat: "100"');
   writeFileSync(table, dirty);
   assert.throws(
-    () => setPluginConfig({ table, cfg, pluginId: 'model-router', scope: { kind: 'instance' }, value: false, instance: dir }),
+    () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'instance' }, value: false, instance: dir }),
     /not accepted/,
   );
 
@@ -233,10 +251,22 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
   chmodSync(accDir, 0o500);
   try {
     assert.throws(
-      () => setPluginConfig({ table, cfg, pluginId: 'model-router', scope: { kind: 'instance' }, value: false, instance: dir }),
+      () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'instance' }, value: false, instance: dir }),
     );
   } finally {
     chmodSync(accDir, 0o700);
   }
   assert.equal(readFileSync(table, 'utf8'), beforeTable);
+
+  // L8: Symlinked plugins root directory is refused before checking pins.
+  const realRoot = join(dir, 'real-plugins');
+  const pluginsRoot = join(dir, 'plugins');
+  rmSync(pluginsRoot, { recursive: true, force: true });
+  mkdirSync(realRoot, { recursive: true });
+  symlinkSync(realRoot, pluginsRoot);
+  assert.throws(
+    () => setPluginConfig({ table, cfg, pluginId: 'demo-plg', scope: { kind: 'instance' }, value: { badge: 'x' }, instance: dir }),
+    /symbolic link/,
+  );
+  assert.equal(existsSync(table), true);
 });

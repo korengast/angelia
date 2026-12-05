@@ -2,9 +2,11 @@
  * `angelia-gateway/plugin` (apiVersion 1, experimental).
  *
  * Plugins write instance configuration through `withTableLock` and `writeTable`, and compile/profile
- * helpers below; routing table edits stay pending until the owner accepts them (`angelia accept` or
- * `/restart confirm`). It intentionally omits any helper to mark table changes accepted, and `arm`
- * (connect.ts), whose later bind writes the accepted table (ADR 0020 item 4).
+ * helpers below; direct table edits stay pending until the owner accepts them (`angelia accept` or
+ * `/restart confirm`). It intentionally omits `writeAccepted` and `arm` (connect.ts). Owner-initiated
+ * runtime commands and `/backend` resets may receive a scoped, revoked-on-settle `ctx.setConfig`
+ * callback that updates only that plugin's own already-scoped config under `setPluginConfig`
+ * guardrails (pin verification, `pendingRefusal`, `beyond()`, and no scope widening).
  */
 export { PLUGIN_API_VERSION, definePlugin } from './types.js';
 export type {
@@ -29,6 +31,7 @@ export type {
   PluginApiRoute,
   PluginChatCommand,
   PluginCliCommand,
+  PluginConfigResult,
   PluginManifest,
   PluginMode,
   PluginPackageMeta,

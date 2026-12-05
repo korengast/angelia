@@ -40,7 +40,7 @@ import { redactLog } from '../daemon/redact.js';
 import { COMMANDS as CHAT_COMMANDS } from '../core/commands.js';
 import { COMMANDS } from '../cli/cli-args.js';
 import { routeFor } from '../daemon/api/routes.js';
-import { effectivePluginConfig } from './config.js';
+import { effectivePluginConfig, pluginScopedToRoute } from './config.js';
 
 const PLATFORM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const COMMAND_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -52,6 +52,7 @@ const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 
 
 export const CHAT_COMMAND_MAX_TIMEOUT_MS = 30_000;
 export const TURN_HOOK_MAX_TIMEOUT_MS = 30_000;
+const CHAT_CMD_FAILED = Symbol('chatCommandFailed');
 
 function errorText(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -549,7 +550,8 @@ export class PluginRegistry {
         this.fail(p.pluginId, 'resolveRoute', new Error(`platform ${id} resolved ${key} to unknown profile "${String(route.profile)}"`));
         return undefined;
       }
-      return { pluginId: p.pluginId, platform: p.value, route };
+      const { plugins: _ignored, ...cleanRoute } = route;
+      return { pluginId: p.pluginId, platform: p.value, route: cleanRoute };
     }
     return undefined;
   }
@@ -663,30 +665,40 @@ export class PluginRegistry {
 
   // ---- Chat commands & status ----
 
-  chatCommands(): PluginChatCommand[] {
-    return this.chatCommandsList.filter((c) => this.isActive(c.pluginId)).map((c) => c.value);
+  chatCommands(cfg?: Config, profileName?: string, route?: Pick<Route, 'plugins'>): PluginChatCommand[] {
+    return this.chatCommandsList
+      .filter((c) => this.isActive(c.pluginId) && (!cfg || !profileName || pluginScopedToRoute(cfg, profileName, c.pluginId, route)))
+      .map((c) => c.value);
   }
 
-  matchChatCommand(text: string): ChatCommandMatch | undefined {
+  matchChatCommand(text: string, cfg?: Config, profileName?: string, route?: Pick<Route, 'plugins'>): ChatCommandMatch | undefined {
     const m = /^\/([a-z0-9][a-z0-9_-]{0,63})(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text.trim());
     if (!m) return undefined;
     const name = m[1].toLowerCase();
-    const entry = this.chatCommandsList.find((c) => this.isActive(c.pluginId) && c.value.name === name);
+    const entry = this.chatCommandsList.find(
+      (c) => this.isActive(c.pluginId) && c.value.name === name && (!cfg || !profileName || pluginScopedToRoute(cfg, profileName, c.pluginId, route)),
+    );
     if (!entry) return undefined;
     return { pluginId: entry.pluginId, command: entry.value, args: (m[2] ?? '').trim() };
   }
 
-  async runChatCommand(entry: ChatCommandMatch, ctx: ChatCommandContext): Promise<string | void> {
-    const timeoutMs = entry.command.timeoutMs !== undefined
-      ? Math.min(Math.max(entry.command.timeoutMs, 100), CHAT_COMMAND_MAX_TIMEOUT_MS)
+  async runChatCommand(
+    entry: ChatCommandMatch,
+    ctx: ChatCommandContext,
+  ): Promise<{ ok: true; reply?: string } | { ok: false }> {
+    const rawTimeout = entry.command.timeoutMs;
+    const timeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)
+      ? Math.min(Math.max(rawTimeout, 100), CHAT_COMMAND_MAX_TIMEOUT_MS)
       : this.timeouts.hookMs;
-    return this.runAsync(
+    const out = await this.runAsync<string | void | typeof CHAT_CMD_FAILED>(
       entry.pluginId,
       `chatCommand:${entry.command.name}`,
       () => entry.command.run(ctx),
-      undefined,
+      CHAT_CMD_FAILED,
       timeoutMs,
     );
+    if (out === CHAT_CMD_FAILED) return { ok: false };
+    return { ok: true, ...(typeof out === 'string' && out ? { reply: out } : {}) };
   }
 
   chatStatusLines(cfg: Config, ctx: Omit<ChatStatusContext, 'config'>): string[] {
@@ -694,6 +706,7 @@ export class PluginRegistry {
     for (const h of this.chatStatusHooks) {
       if (!this.isActive(h.pluginId)) continue;
       const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
+      if (!pluginCfg) continue;
       const res = this.runSync(
         h.pluginId,
         'chatStatus',
@@ -724,8 +737,9 @@ export class PluginRegistry {
       if (!this.isActive(h.pluginId) || !h.value.beforeTurn) continue;
       const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
-      const timeoutMs = h.value.timeoutMs !== undefined
-        ? Math.min(Math.max(h.value.timeoutMs, 100), TURN_HOOK_MAX_TIMEOUT_MS)
+      const rawTimeout = h.value.timeoutMs;
+      const timeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)
+        ? Math.min(Math.max(rawTimeout, 100), TURN_HOOK_MAX_TIMEOUT_MS)
         : this.timeouts.hookMs;
       const res = await this.runAsync(
         h.pluginId,

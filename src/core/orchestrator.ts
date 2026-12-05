@@ -16,7 +16,7 @@ import { Questions } from './questions.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound } from './deliver/outbound.js';
-import { ChatCommands, routeBackendBin } from './chat-commands.js';
+import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
 import { KeyedQueue } from './session/queue.js';
@@ -38,11 +38,11 @@ import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAG
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
-import { LABELS, catalog as askCatalog, type Catalog } from '../brain/catalog.js';
+import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import { effectivePluginConfig } from '../plugin/config.js';
 import type { PluginRegistry } from '../plugin/registry.js';
-import type { BeforeTurnResult, ChatCommandContext, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
+import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
@@ -182,7 +182,7 @@ export interface OrchestratorOptions {
     profile: string;
     route?: Pick<Route, 'platform' | 'chat' | 'thread'>;
     value: boolean | Record<string, unknown> | null;
-  }) => void;
+  }) => { path: string } | void;
 }
 
 /** `sent`: the lines posted into the chat past the agent since its last turn, already taken from the
@@ -570,30 +570,35 @@ export class Orchestrator {
       childEnv: (profileName) => this.childEnv(profileName),
       reply: (i, text) => this.reply(i, text),
       log: (line) => this.log(line),
-      onBackendSwitch: async (keys, from, to) => {
+      onBackendSwitch: async (keys, from, to, sender) => {
         if (!this.opts.plugins) return [];
         const notes: string[] = [];
-        for (const k of keys) {
-          const route = this.resolveRoute(k);
-          const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
-          if (!route || !profile) continue;
-          const got = await this.opts.plugins.runSessionReset(
-            this.cfg,
-            {
-              key: k,
-              profileName: route.profile,
-              profile,
-              route,
-              reason: 'backend',
-              fromBackend: from,
-              toBackend: to,
-              catalog: (backend) => this.pluginCatalog(route.profile, route, backend),
-            },
-            (pluginId) => this.pluginSetConfig(pluginId, route),
-          );
-          notes.push(...got);
+        let active = true;
+        try {
+          for (const k of keys) {
+            const route = this.resolveRoute(k);
+            const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
+            if (!route || !profile) continue;
+            const got = await this.opts.plugins.runSessionReset(
+              this.cfg,
+              {
+                key: k,
+                profileName: route.profile,
+                profile,
+                route,
+                reason: 'backend',
+                fromBackend: from,
+                toBackend: to,
+                catalog: (backend) => this.pluginCatalog(k, route.profile, backend),
+              },
+              (pluginId) => this.pluginSetConfig(pluginId, k, sender, profile, route, () => active),
+            );
+            notes.push(...got);
+          }
+          return [...new Set(notes)];
+        } finally {
+          active = false;
         }
-        return [...new Set(notes)];
       },
     });
     // session_brief off: messages kept by an earlier run go too.
@@ -681,7 +686,7 @@ export class Orchestrator {
     }
     if (cmd?.name === 'sh') return this.shell(i, key, route.profile, profile, cmd.script);
     if (cmd) return this.command(i, key, route.profile, cmd, isOwner(i, route));
-    const pluginCmd = this.opts.plugins?.matchChatCommand(i.text);
+    const pluginCmd = this.opts.plugins?.matchChatCommand(i.text, this.cfg, route.profile, route);
     if (pluginCmd) {
       const owner = isOwner(i, route);
       if (pluginCmd.command.ownerOnly !== false && !owner) {
@@ -689,6 +694,7 @@ export class Orchestrator {
         return this.reply(i, NOT_OWNER_LINE);
       }
       const pluginCfg = effectivePluginConfig(this.cfg, route.profile, pluginCmd.pluginId, route);
+      let active = true;
       const ctx: ChatCommandContext = {
         key,
         profileName: route.profile,
@@ -698,12 +704,15 @@ export class Orchestrator {
         args: pluginCmd.args,
         isOwner: owner,
         config: pluginCfg,
-        setConfig: owner ? this.pluginSetConfig(pluginCmd.pluginId, route) : undefined,
-        catalog: (backend) => this.pluginCatalog(route.profile, route, backend),
+        setConfig: owner ? this.pluginSetConfig(pluginCmd.pluginId, key, i.sender, profile, route, () => active) : undefined,
+        catalog: (backend) => this.pluginCatalog(key, route.profile, backend),
         reply: (text: string) => this.reply(i, text),
       };
-      const out = await this.opts.plugins!.runChatCommand(pluginCmd, ctx);
-      if (out) await this.reply(i, out);
+      let res: Awaited<ReturnType<PluginRegistry['runChatCommand']>>;
+      try { res = await this.opts.plugins!.runChatCommand(pluginCmd, ctx); }
+      finally { active = false; }
+      if (!res.ok) await this.reply(i, 'That command failed; check the daemon log.');
+      else if (res.reply) await this.reply(i, res.reply);
       return;
     }
     // A slash at the start goes to the CLI as its own command (`/compact`, `/clear`, `/add-dir`, a
@@ -733,7 +742,7 @@ export class Orchestrator {
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
     switch (cmd.name) {
       case 'help': {
-        const extra = (this.opts.plugins?.chatCommands() ?? [])
+        const extra = (this.opts.plugins?.chatCommands(this.cfg, profileName, this.resolveRoute(key)) ?? [])
           .map((c) => `/${c.name}${c.args ? ` ${c.args}` : ''} — ${c.description}`);
         return this.reply(i, extra.length ? `${HELP}\n${extra.join('\n')}` : HELP);
       }
@@ -1387,30 +1396,48 @@ export class Orchestrator {
     return mcp ? { mcp, settingsFile: launchSettingsFile(state, name, mcp.settings) } : {};
   }
 
-  /** Return an owner-only plugin config updater bound strictly to `pluginId` on `route`. */
-  private pluginSetConfig(pluginId: string, route: ResolvedRoute): ChatCommandContext['setConfig'] {
+  /** Return an owner-only, revocable plugin config updater bound strictly to `pluginId` on `route`. */
+  private pluginSetConfig(
+    pluginId: string,
+    key: string,
+    sender: string,
+    profile: Profile,
+    route: ResolvedRoute,
+    isActive: () => boolean,
+  ): ChatCommandContext['setConfig'] {
     if (!this.opts.setPluginConfig) return undefined;
-    return (scope, value) => {
-      if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
-        throw new Error('This virtual platform chat cannot save route-level plugin config.');
+    return (scope, value): PluginConfigResult => {
+      if (!isActive()) {
+        return { ok: false, reason: 'setConfig is only valid during the owner command invocation' };
       }
-      this.opts.setPluginConfig!({
-        pluginId,
-        scope,
-        profile: route.profile,
-        ...(scope === 'route'
-          ? { route: { platform: route.platform as Route['platform'], chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) } }
-          : {}),
-        value,
-      });
+      if (scope === 'instance' && (profile.isolated || ((this.cfg.onboard?.owners?.length ?? 0) > 0 && !this.instanceOwner(key, sender)))) {
+        return { ok: false, reason: 'instance-wide plugin config requires an instance owner on a non-isolated profile' };
+      }
+      if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
+        return { ok: false, reason: 'This virtual platform chat cannot save route-level plugin config.' };
+      }
+      try {
+        const res = this.opts.setPluginConfig!({
+          pluginId,
+          scope,
+          profile: route.profile,
+          ...(scope === 'route'
+            ? { route: { platform: route.platform as Route['platform'], chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) } }
+            : {}),
+          value,
+        });
+        this.log(`plugin config updated key=${key} sender=${sender} plugin=${pluginId} scope=${scope}${res?.path ? ` path=${res.path}` : ''}`);
+        return { ok: true, ...(res?.path ? { path: res.path } : {}) };
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        this.log(`plugin config refused key=${key} sender=${sender} plugin=${pluginId} scope=${scope}: ${reason}`);
+        return { ok: false, reason };
+      }
     };
   }
 
-  private pluginCatalog(profileName: string, route: ResolvedRoute, backend: BackendName): Promise<Catalog> {
-    const baseProfile = this.cfg.profiles[profileName];
-    const bin = this.opts.bins?.[backend]
-      ?? (baseProfile ? locateBin(routeBackendBin(baseProfile, route, backend), this.opts.env ?? process.env) : undefined);
-    return (this.opts.catalog ?? askCatalog)(backend, bin, this.childEnv(profileName).env);
+  private pluginCatalog(key: string, profileName: string, backend: BackendName): Promise<Catalog> {
+    return this.chatCommands.catalogForBackend(profileName, backend, key);
   }
 
   /** Async plugin preparation resolved before synchronous `makeBrain`. */
@@ -1478,7 +1505,7 @@ export class Orchestrator {
     }
     const stopChecks = plugins?.stopChecksForProfile(name, this.cfg, route);
     const onStreamRow = plugins
-      ? (streamRow: Record<string, unknown>) => plugins.dispatchStreamRow(this.cfg, { key, profileName: name, backend: effective.backend, route, row: streamRow })
+      ? (streamRow: Record<string, unknown>) => plugins.dispatchStreamRow(this.cfg, { key, profileName: name, backend: effective.backend, route: this.resolveRoute(key), row: streamRow })
       : undefined;
 
     // The MCP launch from the guard, never from the record in the agent's own folder (connectors fix2 N1),
@@ -1742,6 +1769,7 @@ export class Orchestrator {
       const alive = this.brains.get(key);
       const effAlive = alive?.alive ? alive : undefined;
       const currentBrain = effAlive ?? this.pool.parked.get(key);
+      const humanSender = i.sender !== '' && i.sender !== 'local' && i.sender !== 'profile';
       pluginTurn = await this.opts.plugins.runBeforeTurn(this.cfg, {
         key,
         profileName: name,
@@ -1750,10 +1778,10 @@ export class Orchestrator {
         inbound: i,
         text: agentText(i, bare),
         bare,
-        isOwner: route ? isOwner(i, route) : false,
+        isOwner: !!route && humanSender && isOwner(i, route),
         sessionId: row.id,
         sessionStarted: row.started,
-        recentMessages: [...this.recent.of(key)],
+        recentMessages: this.recent.of(key).map((m) => ({ ...m })),
         activeModel: currentBrain ? currentBrain.profile.model : (row.model ?? profile.model),
         activeEffort: currentBrain ? currentBrain.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
         hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
@@ -2142,6 +2170,7 @@ export class Orchestrator {
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
       } else if (result.text && fresh) await this.replyFromAgent(i, withFooter([...tail, result.text].join('\n\n')), profile);
       else if (tail.length) await this.replyFromAgent(i, withFooter(tail.join('\n\n')), profile);
+      else if (footer && result.text && !fresh) await this.reply(i, footer);
       // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, so
       // never the no-answer line, nor a bare command's "done" line. One adopted whose model wrote after the
       // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,

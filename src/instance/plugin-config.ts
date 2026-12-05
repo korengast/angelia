@@ -6,6 +6,7 @@ import { PluginId, type Config, type Route } from './config/schema.js';
 import { withTableLock } from './init.js';
 import { INSTANCE_DIR, pluginsDir } from './instance.js';
 import { beyond, pendingRefusal, routeTableKey, tablePath, writeAccepted } from './accepted.js';
+import { effectivePluginConfig, isPluginGloballyDisabled, normalizeInstancePlugin, pluginScopedToRoute } from '../plugin/config.js';
 import { pluginHash, readPins } from '../plugin/pins.js';
 
 export type PluginConfigScope =
@@ -67,10 +68,14 @@ function normalizeInstanceValue(value: boolean | Record<string, unknown>): boole
 }
 
 function assertPinnedCode(pluginId: string, state: string): void {
+  const root = pluginsDir(state);
+  if (!existsSync(root) || lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) {
+    throw new Error('not updating plugin config: plugins directory is missing or a symbolic link');
+  }
   const pins = readPins(state);
   const expected = pins[pluginId];
   if (!expected) throw new Error(`not updating plugin config: plugin "${pluginId}" is not pinned; run angelia accept or /restart confirm`);
-  const dir = join(pluginsDir(state), pluginId);
+  const dir = join(root, pluginId);
   if (!existsSync(dir) || lstatSync(dir).isSymbolicLink() || !lstatSync(dir).isDirectory()) {
     throw new Error(`not updating plugin config: plugin "${pluginId}" directory is missing or a link`);
   }
@@ -83,15 +88,16 @@ function assertPinnedCode(pluginId: string, state: string): void {
 /**
  * Owner-confirmed atomic plugin config edit (`plugins:`, `profiles.<name>.plugins:`, or
  * `routes[].plugins:`): runs under the routing table lock, requires an already-accepted table and
- * matching code pin, validates the table, verifies no unrelated diff via `beyond()`, writes a 0600
- * backup + atomic table write + `accepted.json` (rolling back on error), and mutates `o.cfg` in place.
+ * matching code pin, refuses widening enablement beyond already-accepted scopes, validates the table,
+ * verifies no unrelated diff via `beyond()`, writes a 0600 backup + atomic table write +
+ * `accepted.json` (rolling back on error), and mutates `o.cfg` in place.
  */
-export function setPluginConfig(o: SetPluginConfigOpts): void {
+export function setPluginConfig(o: SetPluginConfigOpts): { path: string } {
   PluginId.parse(o.pluginId);
   return withTableLock(o.table, 'updating plugin config', () => setPluginConfigLocked(o));
 }
 
-function setPluginConfigLocked(o: SetPluginConfigOpts): void {
+function setPluginConfigLocked(o: SetPluginConfigOpts): { path: string } {
   const state = o.instance ?? INSTANCE_DIR;
   if (o.checkPin !== false) assertPinnedCode(o.pluginId, state);
 
@@ -180,6 +186,19 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): void {
     }
   }
 
+  if (isPluginGloballyDisabled(live, o.pluginId) && !isPluginGloballyDisabled(fresh, o.pluginId)) {
+    throw new Error(`not updating plugin config: plugin "${o.pluginId}" is disabled at instance level; edit routing.yaml and run angelia accept or /restart confirm`);
+  }
+  if (o.scope.kind === 'instance' && !normalizeInstancePlugin(live.plugins[o.pluginId]).enabled && normalizeInstancePlugin(fresh.plugins[o.pluginId]).enabled) {
+    throw new Error(`not updating plugin config: plugin "${o.pluginId}" is not enabled at instance level; edit routing.yaml and run angelia accept or /restart confirm`);
+  }
+  if (o.scope.kind === 'profile' && effectivePluginConfig(live, o.scope.profile, o.pluginId) === undefined && effectivePluginConfig(fresh, o.scope.profile, o.pluginId) !== undefined) {
+    throw new Error(`not updating plugin config: plugin "${o.pluginId}" is not enabled on profile "${o.scope.profile}"; edit routing.yaml and run angelia accept or /restart confirm`);
+  }
+  if (o.scope.kind === 'route' && !pluginScopedToRoute(live, o.scope.profile, o.pluginId, live.routes[routeIdx]) && effectivePluginConfig(fresh, o.scope.profile, o.pluginId, fresh.routes[routeIdx]) !== undefined) {
+    throw new Error(`not updating plugin config: plugin "${o.pluginId}" is not enabled on this route or profile; edit routing.yaml and run angelia accept or /restart confirm`);
+  }
+
   const allowedPath = o.scope.kind === 'instance'
     ? tablePath('plugins', o.pluginId)
     : o.scope.kind === 'profile'
@@ -219,6 +238,7 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): void {
   } else {
     o.cfg.routes.splice(0, o.cfg.routes.length, ...fresh.routes);
   }
+  return { path: allowedPath };
 }
 
 function writeAtomic(path: string, text: string, mode: number): void {

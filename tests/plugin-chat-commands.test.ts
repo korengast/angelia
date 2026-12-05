@@ -36,9 +36,9 @@ test('collision guard refuses core chat commands and duplicate plugin chat comma
       /collides with a built-in command/,
     );
   }
-  reg.addChatCommand('p1', { name: 'router', description: 'route', run: () => 'ok' });
+  reg.addChatCommand('p1', { name: 'demo', description: 'demo command', run: () => 'ok' });
   assert.throws(
-    () => reg.addChatCommand('p2', { name: 'ROUTER', description: 'dup', run: () => 'no' }),
+    () => reg.addChatCommand('p2', { name: 'DEMO', description: 'dup', run: () => 'no' }),
     /already registered/,
   );
 });
@@ -55,7 +55,7 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
     table,
     [
       'profiles:',
-      `  work: { cwd: ${JSON.stringify(prof)}, plugins: { cmdplg: { tier: from-prof } } }`,
+      `  work: { cwd: ${JSON.stringify(prof)}, plugins: { cmdplg: { mode: from-prof } } }`,
       'routes:',
       '  - platform: whatsapp',
       '    chat: "group1"',
@@ -63,7 +63,7 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
       '    owners: ["15550000001"]',
       '    allow_from: ["*"]',
       '    plugins:',
-      '      cmdplg: { tier: from-route, badge: switch }',
+      '      cmdplg: { mode: from-route, badge: switch }',
       '  - platform: telegram',
       '    chat: "77"',
       '    profile: work',
@@ -72,7 +72,7 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
       'defaults:',
       '  max_out_per_min: 1000',
       'plugins:',
-      '  cmdplg: { enabled: true, config: { tier: from-inst, base: true } }',
+      '  cmdplg: { enabled: true, config: { mode: from-inst, base: true } }',
       '  openplg: true',
       '  badplg: true',
       '',
@@ -88,9 +88,9 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
       '  apiVersion: 1,',
       '  register(api) {',
       '    api.registerChatCommand({',
-      "      name: 'router',",
+      "      name: 'demo',",
       "      args: '[on|off|set]',",
-      "      description: 'configure routing tiers',",
+      "      description: 'configure demo modes',",
       '      async run(ctx) {',
       '        if (ctx.args === "boom") throw new Error("kaboom");',
       '        if (ctx.args.startsWith("cat ")) {',
@@ -99,22 +99,22 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
       '          return `cat:${b}:${c.models.map((m) => m.id).join(",")}`;',
       '        }',
       '        if (ctx.args === "enable-route") {',
-      '          ctx.setConfig("route", { tier: "updated", badge: "always" });',
-      '          return "route-updated";',
+      '          const r = ctx.setConfig("route", { mode: "updated", badge: "always" });',
+      '          return `route-updated:${r.ok}`;',
       '        }',
       '        if (ctx.args === "enable-profile") {',
-      '          ctx.setConfig("profile", true);',
-      '          return "profile-updated";',
+      '          const r = ctx.setConfig("profile", true);',
+      '          return `profile-updated:${r.ok}`;',
       '        }',
       '        if (ctx.args === "enable-instance") {',
-      '          ctx.setConfig("instance", { tier: "inst-new" });',
-      '          return "instance-updated";',
+      '          const r = ctx.setConfig("instance", { mode: "inst-new" });',
+      '          return `instance-updated:${r.ok}`;',
       '        }',
       '        return `args=${ctx.args}|owner=${ctx.isOwner}|cfg=${JSON.stringify(ctx.config)}|hasSet=${Boolean(ctx.setConfig)}`;',
       '      },',
       '    });',
       '    api.registerChatStatus((ctx) => {',
-      '      return `Router: ${ctx.config ? String(ctx.config.tier) : "off"} (owner=${ctx.owner})`;',
+      '      return `Demo: ${ctx.config ? String(ctx.config.mode) : "off"} (owner=${ctx.owner})`;',
       '    });',
       '  },',
       '});',
@@ -186,7 +186,7 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
           : o.scope === 'profile'
             ? { kind: 'profile' as const, profile: o.profile }
             : { kind: 'route' as const, profile: o.profile, route: o.route! };
-        setPluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: dir });
+        return setPluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: dir });
       },
     },
   );
@@ -214,50 +214,51 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
   });
 
   // 1. Non-owner blocked on ownerOnly (default) command, allowed on ownerOnly: false without setConfig.
-  await orch.handle(groupMsg('15550000002', '/router'));
+  await orch.handle(groupMsg('15550000002', '/demo'));
   assert.equal(sent.at(-1)?.text, NOT_OWNER_LINE);
 
   await orch.handle(groupMsg('15550000002', '/ping'));
   assert.equal(sent.at(-1)?.text, 'pong:owner=false:hasSet=false');
 
-  // 2. Owner invokes /router -> receives 3-level merged config (route > profile > instance).
-  await orch.handle(groupMsg('15550000001', '/router status'));
-  assert.equal(sent.at(-1)?.text, 'args=status|owner=true|cfg={"tier":"from-route","base":true,"badge":"switch"}|hasSet=true');
+  // 2. Owner invokes /demo -> receives 3-level merged config (route > profile > instance).
+  await orch.handle(groupMsg('15550000001', '/demo status'));
+  assert.equal(sent.at(-1)?.text, 'args=status|owner=true|cfg={"mode":"from-route","base":true,"badge":"switch"}|hasSet=true');
 
   // 3. Owner queries catalog for another backend (agy) via ctx.catalog.
-  await orch.handle(groupMsg('15550000001', '/router cat agy'));
+  await orch.handle(groupMsg('15550000001', '/demo cat agy'));
   assert.equal(sent.at(-1)?.text, 'cat:agy:gemini-4-hydrogen');
 
   // 4. /help lists registered plugin commands; /status includes plugin status lines with route-resolved config.
   await orch.handle(groupMsg('15550000001', '/help'));
-  assert.match(sent.at(-1)!.text, /\/router \[on\|off\|set\] — configure routing tiers/);
+  assert.match(sent.at(-1)!.text, /\/demo \[on\|off\|set\] — configure demo modes/);
   assert.match(sent.at(-1)!.text, /\/ping — public plugin ping/);
 
   await orch.handle(groupMsg('15550000001', '/status'));
-  assert.match(sent.at(-1)!.text, /Router: from-route \(owner=true\)/);
+  assert.match(sent.at(-1)!.text, /Demo: from-route \(owner=true\)/);
   await orch.handle(groupMsg('15550000002', '/status'));
-  assert.match(sent.at(-1)!.text, /Router: from-route \(owner=false\)/);
+  assert.match(sent.at(-1)!.text, /Demo: from-route \(owner=false\)/);
   await orch.handle(dmMsg('/status'));
-  assert.match(sent.at(-1)!.text, /Router: from-prof \(owner=true\)/);
+  assert.match(sent.at(-1)!.text, /Demo: from-prof \(owner=true\)/);
 
   // 5. setConfig updates route, profile, and instance scopes cleanly and immediately updates live cfg.
-  await orch.handle(groupMsg('15550000001', '/router enable-route'));
-  assert.equal(sent.at(-1)?.text, 'route-updated');
-  assert.deepEqual(cfg.routes[0].plugins?.cmdplg, { tier: 'updated', badge: 'always' });
+  await orch.handle(groupMsg('15550000001', '/demo enable-route'));
+  assert.equal(sent.at(-1)?.text, 'route-updated:true');
+  assert.deepEqual(cfg.routes[0].plugins?.cmdplg, { mode: 'updated', badge: 'always' });
 
-  await orch.handle(groupMsg('15550000001', '/router enable-profile'));
-  assert.equal(sent.at(-1)?.text, 'profile-updated');
+  await orch.handle(groupMsg('15550000001', '/demo enable-profile'));
+  assert.equal(sent.at(-1)?.text, 'profile-updated:true');
   assert.equal(cfg.profiles.work.plugins.cmdplg, true);
 
-  await orch.handle(groupMsg('15550000001', '/router enable-instance'));
-  assert.equal(sent.at(-1)?.text, 'instance-updated');
-  assert.deepEqual(cfg.plugins.cmdplg, { enabled: true, config: { tier: 'inst-new' } });
+  await orch.handle(groupMsg('15550000001', '/demo enable-instance'));
+  assert.equal(sent.at(-1)?.text, 'instance-updated:true');
+  assert.deepEqual(cfg.plugins.cmdplg, { enabled: true, config: { mode: 'inst-new' } });
 
-  // 6. Fault isolation: a throwing plugin command disables only that plugin; other plugins and core /help keep working.
+  // 6. Fault isolation: a throwing plugin command sends generic failure line and disables only that plugin.
   await orch.handle(groupMsg('15550000001', '/broken'));
+  assert.equal(sent.at(-1)?.text, 'That command failed; check the daemon log.');
   assert.equal(registry.isActive('badplg'), false);
   assert.equal(registry.isActive('cmdplg'), true);
   await orch.handle(groupMsg('15550000001', '/help'));
   assert.doesNotMatch(sent.at(-1)!.text, /\/broken/);
-  assert.match(sent.at(-1)!.text, /\/router/);
+  assert.match(sent.at(-1)!.text, /\/demo/);
 });

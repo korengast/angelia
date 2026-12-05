@@ -160,6 +160,8 @@ export interface PluginProfileSubcommand {
   run(argv: string[], ctx: CliContext): number | void | Promise<number | void>;
 }
 
+export type PluginConfigResult = { ok: true; path?: string } | { ok: false; reason: string };
+
 export interface ChatCommandContext {
   key: string;
   profileName: string;
@@ -169,8 +171,8 @@ export interface ChatCommandContext {
   args: string;
   isOwner: boolean;
   config: Record<string, unknown> | undefined;
-  /** Available only to chat owners when the daemon manages the routing table; bound to the calling plugin ID. */
-  setConfig?: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => void;
+  /** Available only to chat owners when the daemon manages the routing table; bound to the calling plugin ID and revoked after this call settles. */
+  setConfig?: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => PluginConfigResult;
   catalog?: (backend: Profile['backend']) => Promise<Catalog>;
   reply(text: string): Promise<void>;
 }
@@ -203,6 +205,7 @@ export interface BeforeTurnContext {
   inbound: Inbound;
   text: string;
   bare: boolean;
+  /** True only for a real human chat owner (false for non-owners in groups, scheduled `local` turns, and peer `profile` turns). */
   isOwner: boolean;
   sessionId: string;
   sessionStarted: boolean;
@@ -248,8 +251,8 @@ export interface SessionResetContext {
   reason: 'new' | 'resume' | 'backend';
   fromBackend?: Profile['backend'];
   toBackend?: Profile['backend'];
-  /** Available only on owner-initiated `/backend` switches; bound strictly to the calling plugin ID. */
-  setConfig?: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => void;
+  /** Available only on owner-initiated `/backend` switches; bound strictly to the calling plugin ID and revoked after this call settles. */
+  setConfig?: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => PluginConfigResult;
   catalog?: (backend: Profile['backend']) => Promise<Catalog>;
   /** Resolved plugin config for this route, or undefined when disabled on this route (hooks may still clear per-chat state). */
   config: Record<string, unknown> | undefined;
