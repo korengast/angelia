@@ -43,8 +43,8 @@ test('three-level plugin config merges instance -> profile -> route and respects
       b: { cwd: pB, plugins: { shared: false } },
     },
     routes: [
-      { platform: 'whatsapp', chat: '111@g.us', profile: 'a', plugins: { shared: { badge: 'off' }, route_only: { z: 9 }, killed: true } },
-      { platform: 'whatsapp', chat: '222@g.us', profile: 'a', plugins: { shared: false, prof_only: false } },
+      { platform: 'whatsapp', chat: '1@g.us', profile: 'a', plugins: { shared: { badge: 'off' }, route_only: { z: 9 }, killed: true } },
+      { platform: 'whatsapp', chat: '2@g.us', profile: 'a', plugins: { shared: false, prof_only: false } },
       { platform: 'telegram', chat: '333', profile: 'b', plugins: { shared: true, inst_off_by_route: false } },
       { platform: 'telegram', chat: '444', profile: 'a' },
     ],
