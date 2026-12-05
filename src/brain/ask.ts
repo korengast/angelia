@@ -142,7 +142,7 @@ export const grokSessionFolder = (grok: string, cwd: string): string => join(gro
  * still read: only grok's own deny (grokAskArgv) keeps them from its tools. Every tmux server of the
  * user (`tmuxDirs`) and programs started outside the sandbox (`open`, Apple Events) are out of reach,
  * and nothing anywhere is writable but the above. The network stays open (grok needs it for its
- * model) but for this Mac's own services on localhost; /usr/bin/security is not started (the keychain).
+ * model) but for this Mac's own services on localhost; /usr/bin/security is not started (the `security` command-line tool, not the keychain itself).
  * Left readable, and known: `logs` (read and write: grok writes there and was not measured with it
  * write-only, so it stays as measured; it holds the telemetry and MCP stderr of every profile's grok
  * that shares this GROK_HOME), the names of every project folder under `sessions` (the literal: an

@@ -62,7 +62,7 @@ angelia service install</code></pre>
   <li>Tested on macOS only. Angelia also runs on Linux as experimental, measured with Claude Code (<a href="/guides/claude-code-linux-server/">Claude Code on a Linux server</a>). The Mac must be on and awake: while it sleeps, nothing answers.</li>
   <li>Approvals from the chat need Angelia 0.3.23 or newer.</li>
   <li>No sandbox, as above.</li>
-  <li><code>angelia ask</code> (one profile asking another's agent) reaches a Grok Build profile on macOS only: a read-only copy of its session answers inside macOS's sandbox. On Linux, give it a task with <code>angelia turn</code> instead.</li>
+  <li><code>angelia ask</code> (one profile asking another's agent) reaches a Grok Build profile on macOS only: a read-only copy of its session answers inside macOS's sandbox. On Linux, give it a task with <code>angelia turn</code> instead. That sandbox closes this Mac's own services on localhost, so these setups stop answering <code>angelia ask</code>: a model <code>base_url</code> or proxy on localhost, an auth helper that calls <code>security</code> or a local service, and a DNS stub on 127.0.0.1.</li>
   <li>API key variables (<code>XAI_API_KEY</code>, <code>GROK_CODE_XAI_API_KEY</code>) are kept out of the agent's environment.</li>
   <li>Prompt injection is not solved. A web page or a forwarded message can still talk the agent into what its mode allows. Read the <a href="/docs/security/">security model</a> before you give the bot to anyone but yourself.</li>
   <li>It is a young project (v0.3), maintained by one person.</li>
