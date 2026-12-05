@@ -338,7 +338,7 @@ export function checkConfigWarnings(cfg) {
 
   const checkEntry = (where, raw) => {
     if (raw === undefined) return;
-    if (!Object.hasOwn(raw, 'router') && !Object.hasOwn(raw, 'tiers')) {
+    if (!Object.keys(raw).length) {
       out.push(`${PLUGIN_ID} at ${where} has no router/tiers configured yet; run /router set in the chat or add router + tiers`);
       return;
     }

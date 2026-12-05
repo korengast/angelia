@@ -81,3 +81,4 @@ Tiers are ordered cheapest to heaviest in `tiers:`:
 - The classifier runs in an empty throwaway scratch folder with zero tools, stripped API-key env vars, no profile files, and all ACP permission requests rejected.
 - Per-chat routing state and counters live in `~/.angelia/model-router/state.json` (`0600`, atomic writes, symlink-refused).
 - Classifier outages trip a 3-failure / 5-minute cooldown circuit breaker and fail open cleanly.
+- Using `router.backend: agy` requires an active host `agy` sign-in (macOS Keychain or `~/.gemini/antigravity-cli/antigravity-oauth-token`), matching core `agy` profiles.
