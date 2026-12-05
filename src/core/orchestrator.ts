@@ -470,8 +470,10 @@ export class Orchestrator {
 
   constructor(private readonly cfg: Config, senders: Partial<Record<string, Sender>>, private readonly opts: OrchestratorOptions = {}) {
     // Plugin platform senders are looked up at send time: one registered in onStart has a sender, and
-    // a plugin that failed since loses its own. Core senders always win.
-    const base: Partial<Record<string, Sender>> = { ...senders };
+    // a plugin that failed since loses its own. Core senders always win. `senders` is kept by reference,
+    // never copied: the daemon builds the orchestrator first and adds WhatsApp and Telegram to this same
+    // object once they connect (0.4.24 copied it, and no chat could be answered).
+    const base: Partial<Record<string, Sender>> = senders;
     const plugins = opts.plugins;
     this.senders = plugins
       ? new Proxy(base, {
