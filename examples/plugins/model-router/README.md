@@ -1,0 +1,83 @@
+# Angelia `model-router` Plugin
+
+Routes each incoming turn across tiers on your chat's backend using a separate one-shot zero-tool classifier (optionally on another CLI backend, such as `agy` or `claude-code`), while keeping warm prompt caches sticky.
+
+## Install and Enable
+
+```bash
+angelia plugin install ./examples/plugins/model-router
+angelia accept
+angelia restart
+```
+
+## Example Configuration (`routing.yaml`)
+
+Define global defaults under `plugins:` and enable or customize per profile or per route (`routes[].plugins:`):
+
+```yaml
+plugins:
+  model-router:
+    enabled: true
+    config:
+      router:
+        backend: agy
+        model: gemini-4-hydrogen
+        effort: low
+      tiers:
+        fast:
+          model: haiku
+          effort: low
+        medium:
+          model: sonnet
+          effort: medium
+        heavy:
+          model: opus
+          effort: high
+      default: medium
+      badge: switch
+
+profiles:
+  work:
+    cwd: ~/.angelia/workspace/profiles/work
+    backend: claude-code
+
+routes:
+  - platform: whatsapp
+    chat: 1@g.us
+    profile: work
+    owners: ["15550000001"]
+    allow_from: ["*"]
+  - platform: whatsapp
+    chat: 2@g.us
+    profile: work
+    owners: ["15550000001"]
+    allow_from: ["*"]
+    plugins:
+      model-router: false
+```
+
+Standard tier names (`fast`, `medium`, `heavy`) include built-in `when:` descriptions automatically. Custom tier names may supply their own `when:` prompt hint.
+
+## Cache-Aware Stickiness
+
+Tiers are ordered cheapest to heaviest in `tiers:`:
+
+1. **Open tasks or manual pin:** Skips classification and keeps the current or pinned model.
+2. **Cold cache:** Session just started, idle past cache TTL (default 5 min, or 1 h / 5 m from Claude `usage.cache_creation`), or under the tiny-context threshold (`tiny_context_tokens: 5000`, `tiny_context_turns: 2`). Picks any tier freely.
+3. **Hot cache on heaviest tier:** Skips classification completely with zero latency.
+4. **Hot cache on a lower tier:** Never downgrades; upgrades only with high confidence.
+
+## Chat Commands (Owners Only)
+
+- `/router` — status, active tier, cache liveness, session and cumulative counters
+- `/router on` / `/router off` — toggle routing on the current route atomically
+- `/router <tier>` / `/router auto` — pin one tier for the current session or resume auto-routing
+- `/router set [global] [preferences]` — isolated guided setup using Angelia's live model catalogs (never writes executable `bin` paths)
+- `/router confirm` / `/router cancel` — apply or discard staged setup
+- `/router help` — command summary
+
+## Security Notes
+
+- The classifier runs in an empty throwaway scratch folder with zero tools, stripped API-key env vars, no profile files, and all ACP permission requests rejected.
+- Per-chat routing state and counters live in `~/.angelia/model-router/state.json` (`0600`, atomic writes, symlink-refused).
+- Classifier outages trip a 3-failure / 5-minute cooldown circuit breaker and fail open cleanly.
