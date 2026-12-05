@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Config } from '../instance/config/schema.js';
 import { PluginId } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
@@ -18,11 +18,46 @@ import {
 } from './types.js';
 
 let contractHookInstalled = false;
+/** Real paths of the plugin roots this process loaded from (tests use several). */
+const pluginRoots = new Set<string>();
+
+/**
+ * The plugin folder (`<root>/<id>`) that holds `file`, when `file` is inside a known plugins root.
+ * Exported for tests.
+ */
+export function pluginFolderOf(file: string, roots: Iterable<string> = pluginRoots): string | undefined {
+  for (const root of roots) {
+    const rel = relative(root, file);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+    const id = rel.split(sep)[0];
+    if (id && id !== 'node_modules') return join(root, id);
+  }
+  return undefined;
+}
+
+/**
+ * Whether a module that `parentURL` imports may resolve to `url`: code inside a plugin folder may load
+ * only `node:` builtins, the contract, and files inside its own folder (its pinned node_modules among
+ * them). A bare import that Node finds higher up (`~/.angelia/node_modules`, `~/node_modules`, a
+ * package the plugin did not declare) is outside the pin, so it is refused. Exported for tests.
+ */
+export function pluginImportProblem(parentURL: string | undefined, url: string, roots: Iterable<string> = pluginRoots): string | undefined {
+  if (!parentURL?.startsWith('file:') || !url.startsWith('file:')) return undefined;
+  let parent: string;
+  try { parent = realpathSync(fileURLToPath(parentURL)); } catch { parent = fileURLToPath(parentURL); }
+  const folder = pluginFolderOf(parent, roots);
+  if (!folder) return undefined;
+  let target: string;
+  try { target = realpathSync(fileURLToPath(url)); } catch { target = fileURLToPath(url); }
+  if (isInside(target, folder)) return undefined;
+  return `plugin code may import only node: builtins, angelia-gateway/plugin and files in its own folder; refused ${target}`;
+}
 
 /**
  * Map `import 'angelia-gateway/plugin'` inside loaded plugins to this runtime's own contract
  * entrypoint (working both from `src/` under `tsx` and from `dist/` after install/build without
- * planting symlinks inside `~/.angelia/plugins/`).
+ * planting symlinks inside `~/.angelia/plugins/`), and keep every other import of plugin code inside
+ * its own folder (pluginImportProblem).
  */
 export function ensurePluginContractHook(): void {
   if (contractHookInstalled) return;
@@ -35,7 +70,10 @@ export function ensurePluginContractHook(): void {
       if (specifier === 'angelia-gateway/plugin') {
         return { url: selfUrl, shortCircuit: true };
       }
-      return nextResolve(specifier, context);
+      const out = nextResolve(specifier, context);
+      const problem = pluginRoots.size ? pluginImportProblem(context.parentURL, out.url) : undefined;
+      if (problem) throw new Error(problem);
+      return out;
     },
   });
 }
@@ -217,6 +255,7 @@ export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promis
       return registry;
     }
     rootReal = realpathSync(root);
+    pluginRoots.add(rootReal);
   } catch {
     for (const id of ids) registry.fail(id, 'load', new Error(`plugin "${id}" is enabled in routing.yaml, but no plugins are installed in ${root}`));
     return registry;

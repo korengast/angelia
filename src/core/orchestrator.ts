@@ -21,6 +21,7 @@ export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
 import { KeyedQueue } from './session/queue.js';
 import { createBrain, locateBin, profileBin, type Brain, type BackendName } from '../brain/index.js';
+import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
@@ -40,7 +41,7 @@ import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import type { PluginRegistry } from '../plugin/registry.js';
-import type { BeforeTurnResult, ResolvedRoute } from '../plugin/types.js';
+import type { BeforeTurnResult, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
@@ -267,6 +268,11 @@ const JOINED_TOLD_MAX = 500;
  *  sender, time and text. */
 function joinedId(i: Inbound): string {
   return createHash('sha256').update(JSON.stringify([i.platform, i.chat, i.thread ?? '', i.sender, i.at ?? 0, i.text])).digest('hex').slice(0, 32);
+}
+
+/** The stop checks a brain writes for its Stop hook: with each script's hash, or the hook refuses to run it. */
+export function brainStopChecks(checks: readonly ResolvedStopCheck[]): NonNullable<BrainOptions['stopChecks']> {
+  return checks.map((c) => ({ script: c.script, sha256: c.sha256, dir: c.dir, config: c.config }));
 }
 
 export class Orchestrator {
@@ -1386,7 +1392,7 @@ export class Orchestrator {
       ...(extraDeny.length ? { deny: extraDeny } : {}),
       ...(extraArgs.length ? { extraArgs } : {}),
       ...(extraSettings ? { extraSettings } : {}),
-      ...(stopChecks?.length ? { stopChecks: stopChecks.map((c) => ({ script: c.script, config: c.config })) } : {}),
+      ...(stopChecks?.length ? { stopChecks: brainStopChecks(stopChecks) } : {}),
       ...(onStreamRow ? { onStreamRow } : {}),
       ...(this.opts.blockedCheckMs !== undefined ? { blockedCheckMs: this.opts.blockedCheckMs } : {}),
     });

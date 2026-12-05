@@ -18,6 +18,14 @@ const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix))
 const FAKE = join(here, 'fake-claude.mjs');
 const FAST = { startMs: 200, hookMs: 200 };
 
+/** Plugin time limits are unref'd timers (they must not keep the daemon alive). While a test awaits a
+ *  hook that never settles, nothing else holds the event loop (seen on CI), and node --test would end
+ *  the test as still pending: a ref'd interval holds it for the test, cleared in finally. */
+async function holdingLoop<T>(fn: () => Promise<T>): Promise<T> {
+  const hold = setInterval(() => {}, 1_000);
+  try { return await fn(); } finally { clearInterval(hold); }
+}
+
 function writePlugin(dir: string, id: string, body: string): string {
   const pdir = join(dir, 'plugins', id);
   mkdirSync(pdir, { recursive: true });
@@ -60,7 +68,7 @@ function runtime(dir: string, cfg: Config): DaemonRuntime {
 
 const inbound = (chat: string, text: string) => ({ platform: 'telegram' as const, chat, sender: '9', text, isGroup: false, mentioned: true, media: [] });
 
-test('H2: a register, onStart or beforeTurn that never settles disables only that plugin, and the chat answers', async (t) => {
+test('H2: a register, onStart or beforeTurn that never settles disables only that plugin, and the chat answers', (t) => holdingLoop(async () => {
   const dir = tmp('angelia-rv-h2-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const prof = join(dir, 'prof');
@@ -99,7 +107,7 @@ test('H2: a register, onStart or beforeTurn that never settles disables only tha
   assert.equal(reg.isActive('hang-turn'), false);
   assert.ok(sent.some((s) => s.includes('hello after hang') && s.includes('FINE-PREFACE')), sent.join('\n'));
   assert.equal(reg.isActive('fine'), true);
-});
+}));
 
 test('M2: a plugin platform is asked only for its own keys, and a bad answer disables it instead of throwing', async (t) => {
   const dir = tmp('angelia-rv-m2-');

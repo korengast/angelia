@@ -26,7 +26,7 @@ import { backupConfig, withTableLock, writeTable } from '../instance/init.js';
 import { INSTANCE_DIR, configPath as resolveConfigPath, pluginsDir } from '../instance/instance.js';
 import { enabledPluginIds, isPluginGloballyDisabled, profilePluginConfig } from './config.js';
 import { readPluginManifest } from './loader.js';
-import { pinPlugins, pluginCodeChanges } from './pins.js';
+import { pinPlugins, pluginCodeState } from './pins.js';
 
 export const PLUGIN_USAGE = [
   'usage: angelia plugin install <source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
@@ -405,10 +405,14 @@ function toggleCommand(
           throw new Error(`refused --accept: routing table has unexpected changes (${extra.join('; ')})`);
         }
         // Pinning pins every enabled plugin: refuse when another one's code is not the accepted code.
-        const code = pluginCodeChanges(fresh, stateDir).filter((l) => !l.startsWith(`plugin ${id}: `));
-        if (code.length) throw new Error(`refused --accept: other plugin code is not accepted (${code.join('; ')}); run angelia accept --check`);
+        // Only a first enable may take the named plugin's code unseen (`code not accepted yet`); its
+        // changed code, or code that cannot be pinned, goes through angelia accept --check like any other.
+        const state = pluginCodeState(fresh, stateDir);
+        const ownWarn = state.warnings.filter((l) => l.startsWith(`plugin ${id}: `));
+        const code = [...ownWarn, ...state.lines.filter((l) => !(enable && l.startsWith(`plugin ${id}: code not accepted yet`)))];
+        if (code.length) throw new Error(`refused --accept: plugin code is not accepted (${code.join('; ')}); run angelia accept --check`);
         writeAccepted(fresh, stateDir);
-        pinPlugins(fresh, stateDir);
+        pinPlugins(fresh, stateDir, state.hashes);
       }
     } catch (e) {
       copyFileSync(backup, table);

@@ -260,6 +260,8 @@ export interface ResolvedStopCheck {
   script: string;
   /** sha256 of the script as registered at daemon start; the Stop hook refuses a script that differs. */
   sha256: string;
+  /** The plugin's real folder: the hook lets the script import only files inside it (and node: builtins). */
+  dir: string;
   config: Record<string, unknown>;
 }
 

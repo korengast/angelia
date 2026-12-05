@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { Config } from '../src/instance/config/schema.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const sha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const repo = join(here, '..');
 const EXAMPLE_PLUGIN = join(repo, 'examples', 'plugins', 'language-guard');
 const STOP_HOOK = join(repo, 'scripts', 'tui-stop-hook.mjs');
@@ -143,7 +145,8 @@ test('scripts/tui-stop-hook.mjs enforces language-guard once in both --print and
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const checksFile = join(dir, 'checks.json');
-  writeFileSync(checksFile, JSON.stringify([{ script: join(EXAMPLE_PLUGIN, 'guard.mjs'), config: { min_answer_letters: 25 } }]));
+  const guardScript = join(EXAMPLE_PLUGIN, 'guard.mjs');
+  writeFileSync(checksFile, JSON.stringify([{ script: guardScript, sha256: sha(guardScript), dir: EXAMPLE_PLUGIN, config: { min_answer_letters: 25 } }]));
 
   const transcript = join(dir, 'transcript.jsonl');
   const englishReply = 'This reply is completely in English even though the user asked in Hebrew right above it.';
@@ -310,7 +313,7 @@ test('review L10: language-guard warns for profiles on another CLI, and a failin
   const broken = join(dir, 'broken.mjs');
   writeFileSync(broken, 'export function check() { throw new Error("guard exploded"); }\n');
   const checksFile = join(dir, 'checks.json');
-  writeFileSync(checksFile, JSON.stringify([{ script: broken, config: {} }]));
+  writeFileSync(checksFile, JSON.stringify([{ script: broken, sha256: sha(broken), dir, config: {} }]));
   const r = spawnSync(process.execPath, [STOP_HOOK, '--print', '--checks', checksFile], {
     input: JSON.stringify({ hook_event_name: 'Stop', last_assistant_message: 'hello there', stop_hook_active: false }),
     encoding: 'utf8',

@@ -20,6 +20,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(here, '..', 'scripts', 'tui-stop-hook.mjs');
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
+/** Plugin time limits are unref'd timers (they must not keep the daemon alive). While a test awaits a
+ *  hook that never settles, nothing else holds the event loop (seen on CI), and node --test would end
+ *  the test as still pending: a ref'd interval holds it for the test, cleared in finally. */
+async function holdingLoop<T>(fn: () => Promise<T>): Promise<T> {
+  const hold = setInterval(() => {}, 1_000);
+  try { return await fn(); } finally { clearInterval(hold); }
+}
+
 function writePlugin(dir: string, id: string, body = 'export default { apiVersion: 1, register() {} };\n', extra: Record<string, unknown> = {}): string {
   const pdir = join(dir, 'plugins', id);
   mkdirSync(pdir, { recursive: true });
@@ -36,11 +44,11 @@ test('M1: changed plugin code is listed by accept --check and in the fingerprint
   writeFileSync(table, 'plugins:\n  p1: true\nprofiles:\n  a: { cwd: /tmp }\nroutes: []\n');
   const cfg = Config.parse({ plugins: { p1: true }, profiles: { a: { cwd: '/tmp' } }, routes: [] });
   writeAccepted(cfg, dir);
-  assert.deepEqual(pluginCodeChanges(cfg, dir), ['plugin p1: code not accepted yet']);
+  assert.deepEqual(pluginCodeChanges(cfg, dir), [`plugin p1: code not accepted yet (sha256 ${pluginHash(pdir).slice(0, 12)})`]);
   pinPlugins(cfg, dir);
   assert.deepEqual(pluginCodeChanges(cfg, dir), []);
   writeFileSync(join(pdir, 'index.mjs'), 'export default { apiVersion: 1, register() { /* swapped */ } };\n');
-  assert.deepEqual(pluginCodeChanges(cfg, dir), ['plugin p1: code changed']);
+  assert.deepEqual(pluginCodeChanges(cfg, dir), [`plugin p1: code changed (sha256 ${pluginHash(pdir).slice(0, 12)})`]);
 
   // The real CLI, in its own process (INSTANCE_DIR is read at import).
   const cli = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', '-e',
@@ -73,7 +81,7 @@ test('M1: enable --accept refuses when another plugin\'s code is not the accepte
   pinPlugins(cfg, dir);
   const pinned = readPins(dir).other;
   writeFileSync(join(other, 'index.mjs'), 'export default { apiVersion: 1, register() { /* agent */ } };\n');
-  await assert.rejects(() => pluginCommand(['enable', 'mine', '--accept'], { stateDir: dir, configPath: table, env: {} }), /other plugin code is not accepted \(plugin other: code changed\)/);
+  await assert.rejects(() => pluginCommand(['enable', 'mine', '--accept'], { stateDir: dir, configPath: table, env: {} }), /plugin code is not accepted \(plugin other: code changed \(sha256 [0-9a-f]{12}\)\)/);
   assert.equal(readPins(dir).other, pinned);
   assert.equal(readAccepted(dir)?.plugins.mine, undefined, 'the table is not accepted either');
   assert.doesNotMatch(readFileSync(table, 'utf8'), /mine/, 'the table is restored');
@@ -145,7 +153,7 @@ test('L2: the Stop hook refuses a check script that changed since the daemon reg
   writeFileSync(script, body);
   const sha256 = createHash('sha256').update(body).digest('hex');
   const checks = join(dir, 'checks.json');
-  writeFileSync(checks, JSON.stringify([{ pluginId: 'p', script, sha256, config: {} }]));
+  writeFileSync(checks, JSON.stringify([{ pluginId: 'p', script, sha256, dir, config: {} }]));
   const run = () => spawnSync(process.execPath, [HOOK, '--print', '--checks', checks], {
     input: JSON.stringify({ hook_event_name: 'Stop', last_assistant_message: 'an answer' }), encoding: 'utf8', env: { ...process.env, ANGELIA_TUI_MARKER: '' },
   });
@@ -156,11 +164,12 @@ test('L2: the Stop hook refuses a check script that changed since the daemon reg
   assert.match(r.stderr, /changed since the daemon started/);
 });
 
-test('L4 + L5: a slow hook disables only after repeated timeouts, and a failed plugin gets its onStop', async () => {
+test('L4 + L5: a slow hook disables only after repeated timeouts, and a failed plugin gets its onStop', () => holdingLoop(async () => {
   const reg = new PluginRegistry(() => {}, { timeouts: { hookMs: 30 } });
   reg.initPlugin({ id: 'slow' });
   let stopped = 0;
   reg.addStopHook('slow', () => { stopped++; });
+  await reg.startAll({} as never);
   for (let i = 1; i < PLUGIN_TIMEOUT_STRIKES; i++) {
     assert.equal(await reg.runAsync('slow', 'hook', () => new Promise<number>(() => {}), -1), -1);
     assert.equal(reg.isActive('slow'), true, `still on after ${i} timeout(s)`);
@@ -173,7 +182,7 @@ test('L4 + L5: a slow hook disables only after repeated timeouts, and a failed p
   reg.fail('slow', 'again', new Error('x'));
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(stopped, 1, 'onStop runs once');
-});
+}));
 
 test('L7: an envelope whose sender name holds ] still marks where the user words start', () => {
   const text = 'An English preface line here.\n[whatsapp group 120363000000000000@g.us · Dana [home]]\nשלום מה שלומך';

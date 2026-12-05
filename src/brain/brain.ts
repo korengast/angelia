@@ -106,7 +106,7 @@ export interface BrainOptions {
   /** Extra Claude Code settings merged into `--settings` by plugins for this session. */
   extraSettings?: Record<string, unknown>;
   /** Plugin-registered Claude Code Stop-hook checks for this session. */
-  stopChecks?: { script: string; config: Record<string, unknown> }[];
+  stopChecks?: { script: string; sha256: string; dir: string; config: Record<string, unknown> }[];
   /** Stream / transcript row hook invoked once per parsed CLI row; returning `{ retract: true }`
    *  drops pending assistant text accumulated before that row. */
   onStreamRow?: (row: Record<string, unknown>) => { retract?: boolean } | void;

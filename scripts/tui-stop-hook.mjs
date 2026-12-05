@@ -20,9 +20,11 @@
  * With no marker in the environment and no `--print`, the session belongs to whoever started it by
  * hand, so the hook does nothing at all.
  */
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import * as nodeModule from 'node:module';
+import { isAbsolute, relative } from 'node:path';
 import { rowShapes, turnJoins, turnOrigin } from './turn-origin.mjs';
 
 const print = process.argv.includes('--print');
@@ -76,12 +78,36 @@ for (let i = 0; i < 40 && !text && transcript; i++) {
 if (checksFile && !payload.stop_hook_active && text) {
   let checks = [];
   try { checks = JSON.parse(readFileSync(checksFile, 'utf8')); } catch { checks = []; }
+  // A check script may import only node: builtins and files inside its own plugin folder (its pinned
+  // node_modules among them): a bare import Node would find higher up (~/node_modules) is outside the pin.
+  const folders = [];
+  const inside = (file, dir) => { const r = relative(dir, file); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
+  const realOf = (url) => { const p = fileURLToPath(url); try { return realpathSync(p); } catch { return p; } };
+  const hooked = typeof nodeModule.registerHooks === 'function';
+  if (hooked) {
+    nodeModule.registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const out = nextResolve(specifier, context);
+        if (!context.parentURL?.startsWith('file:') || !out.url.startsWith('file:')) return out;
+        const parent = realOf(context.parentURL);
+        const own = folders.find((d) => inside(parent, d));
+        if (own && !inside(realOf(out.url), own)) throw new Error(`a stop check may import only files in its plugin folder; refused ${realOf(out.url)}`);
+        return out;
+      },
+    });
+  }
   if (Array.isArray(checks)) {
     for (const entry of checks) {
       if (!entry?.script) continue;
       try {
-        // The script the daemon registered at start (after the plugin pin check): a swap since then is refused.
-        if (typeof entry.sha256 === 'string' && createHash('sha256').update(readFileSync(String(entry.script))).digest('hex') !== entry.sha256) {
+        // The script the daemon registered at start (after the plugin pin check): a swap since then, or
+        // an entry with no hash to compare, is refused.
+        if (typeof entry.sha256 !== 'string' || !entry.sha256) throw new Error('no sha256 for the script; not run');
+        if (typeof entry.dir !== 'string' || !entry.dir || !hooked) throw new Error(hooked ? 'no plugin folder for the script; not run' : 'this Node cannot hold the script to its folder; not run');
+        const dir = realOf(pathToFileURL(entry.dir).href);
+        if (!inside(realOf(pathToFileURL(String(entry.script)).href), dir)) throw new Error('script is outside its plugin folder; not run');
+        if (!folders.includes(dir)) folders.push(dir);
+        if (createHash('sha256').update(readFileSync(String(entry.script))).digest('hex') !== entry.sha256) {
           throw new Error('script changed since the daemon started; not run');
         }
         const mod = await import(pathToFileURL(String(entry.script)).href);

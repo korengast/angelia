@@ -146,9 +146,12 @@ export class PluginRegistry {
   private readonly configCheckers: Tagged<(cfg: Config, stateDir: string) => string[] | Promise<string[]>>[] = [];
   private readonly turnHooks: Tagged<TurnHook>[] = [];
   private readonly brainHooks: Tagged<BrainHook>[] = [];
-  private readonly stopChecks: Tagged<{ spec: StopCheckSpec; realScript: string; sha256: string }>[] = [];
-  private readonly timeoutStrikes = new Map<string, number>();
+  private readonly stopChecks: Tagged<{ spec: StopCheckSpec; realScript: string; sha256: string; dir: string }>[] = [];
+  /** Timeouts in a row per `id:phase`, and when the last one was counted. */
+  private readonly timeoutStrikes = new Map<string, { n: number; at: number }>();
   private readonly stoppedOnFail = new Set<string>();
+  /** startAll ran: before it, a plugin that fails (in register, say) had no onStart, so it gets no onStop. */
+  private startedAll = false;
   private readonly alerted = new Set<string>();
   private ownerAlert?: (id: string, error: string) => void | Promise<void>;
   readonly timeouts: PluginTimeouts;
@@ -245,9 +248,10 @@ export class PluginRegistry {
     return msg;
   }
 
-  /** A plugin that failed while loaded gets its own `onStop` once, so its timers and sockets end. */
+  /** A plugin that failed while loaded gets its own `onStop` once, so its timers and sockets end. Only
+   *  after startAll: a plugin that fails during register (or before the start) never had its onStart. */
   private stopFailed(id: string): void {
-    if (this.stoppedOnFail.has(id)) return;
+    if (!this.startedAll || this.stoppedOnFail.has(id)) return;
     this.stoppedOnFail.add(id);
     for (const h of this.stopHooks) {
       if (h.pluginId !== id) continue;
@@ -271,15 +275,22 @@ export class PluginRegistry {
    *  (one-shot start callbacks pass 1). */
   async runAsync<T>(id: string, phase: string, fn: () => T | Promise<T>, fallback: T, timeoutMs = this.timeouts.hookMs, strikes = PLUGIN_TIMEOUT_STRIKES): Promise<T> {
     if (!this.isActive(id)) return fallback;
+    // Counted per hook: a fast hook of the same plugin does not hide one that always hangs.
+    const strikeKey = `${id}:${phase}`;
+    const started = performance.now();
     try {
       const out = await withTimeout(Promise.resolve().then(fn), timeoutMs, `plugin ${id} ${phase}`);
-      this.timeoutStrikes.delete(id);
+      this.timeoutStrikes.delete(strikeKey);
       return out;
     } catch (e) {
       // One slow call (a busy disk, a GC pause) only gives the fallback; several in a row disable it.
       if (e instanceof PluginTimeoutError) {
-        const n = (this.timeoutStrikes.get(id) ?? 0) + 1;
-        this.timeoutStrikes.set(id, n);
+        const prev = this.timeoutStrikes.get(strikeKey);
+        // Calls that ran side by side (one burst of events) are one slow moment: only a call started
+        // after the last counted timeout adds a strike.
+        if (prev && started < prev.at) return fallback;
+        const n = (prev?.n ?? 0) + 1;
+        this.timeoutStrikes.set(strikeKey, { n, at: performance.now() });
         if (n < strikes) {
           this.log(`plugin ${id} ${phase}: ${errorText(e)} (${n} of ${strikes} before it is disabled)`);
           return fallback;
@@ -403,12 +414,13 @@ export class PluginRegistry {
       throw new Error(`stop check script escapes plugin folder: ${spec.script}`);
     }
     const sha256 = createHash('sha256').update(readFileSync(realScript)).digest('hex');
-    this.stopChecks.push({ pluginId, value: { spec, realScript, sha256 } });
+    this.stopChecks.push({ pluginId, value: { spec, realScript, sha256, dir: realpathSync(dir) } });
   }
 
   // ---- Lifecycle & inspection ----
 
   async startAll(runtime: DaemonRuntime): Promise<void> {
+    this.startedAll = true;
     for (const h of this.startHooks) {
       await this.runAsync(h.pluginId, 'onStart', () => h.value(runtime), undefined, this.timeouts.startMs, 1);
     }
@@ -733,7 +745,7 @@ export class PluginRegistry {
       const config = s.value.spec.configForProfile
         ? this.runSync(s.pluginId, 'stopCheck.configForProfile', () => s.value.spec.configForProfile!(profileName, cfg), {})
         : this.hookConfig(cfg, profileName, s.pluginId) ?? {};
-      out.push({ pluginId: s.pluginId, script: s.value.realScript, sha256: s.value.sha256, config });
+      out.push({ pluginId: s.pluginId, script: s.value.realScript, sha256: s.value.sha256, dir: s.value.dir, config });
     }
     return out;
   }

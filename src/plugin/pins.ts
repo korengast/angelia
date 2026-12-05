@@ -45,26 +45,46 @@ export function pluginHash(dir: string): string {
   return h.digest('hex');
 }
 
+/** Short form of a code hash in a change line: the owner and the fingerprint see which code is pinned. */
+export const shortHash = (h: string): string => h.slice(0, 12);
+
+export interface PluginCodeState {
+  /** One line per enabled plugin whose code is not the accepted code, with its short hash
+   *  (`plugin <id>: code changed (sha256 1a2b3c4d5e6f)`): the /restart list and its fingerprint. */
+  lines: string[];
+  /** Plugins whose code cannot be pinned at all (a link out of the folder): no change, nothing to accept. */
+  warnings: string[];
+  /** The hash of every enabled, installed plugin, computed once: an accept pins exactly these. */
+  hashes: Record<string, string>;
+}
+
 /**
- * The enabled plugins whose installed code is not the code the owner accepted, one line each
- * (`plugin <id>: code changed`), for `angelia accept --check`, the /restart list and its fingerprint.
- * Without these lines an accept of an unrelated table change would pin changed code nobody saw.
+ * The installed code of every enabled plugin against the pins, for `angelia accept --check`, the /restart
+ * list and its fingerprint. Without these lines an accept of an unrelated table change would pin changed
+ * code nobody saw; with the hash in the line, a second change after the owner looked changes the
+ * fingerprint, and the accept pins the hashes computed here, not a fresh read.
  */
-export function pluginCodeChanges(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): string[] {
+export function pluginCodeState(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): PluginCodeState {
   const root = pluginsDir(stateDir);
   const pins = readPins(stateDir);
-  const out: string[] = [];
+  const out: PluginCodeState = { lines: [], warnings: [], hashes: {} };
   for (const id of enabledPluginIds(cfg)) {
     const dir = join(root, id);
     let hash: string | undefined;
     try {
       if (existsSync(dir) && !lstatSync(dir).isSymbolicLink() && lstatSync(dir).isDirectory()) hash = pluginHash(dir);
-    } catch (e) { out.push(`plugin ${id}: code cannot be accepted (${(e as Error).message})`); continue; }
+    } catch (e) { out.warnings.push(`plugin ${id}: code cannot be accepted (${(e as Error).message})`); continue; }
     if (!hash) continue; // not installed: nothing to pin, the loader says so
-    if (!pins[id]) out.push(`plugin ${id}: code not accepted yet`);
-    else if (pins[id] !== hash) out.push(`plugin ${id}: code changed`);
+    out.hashes[id] = hash;
+    if (!pins[id]) out.lines.push(`plugin ${id}: code not accepted yet (sha256 ${shortHash(hash)})`);
+    else if (pins[id] !== hash) out.lines.push(`plugin ${id}: code changed (sha256 ${shortHash(hash)})`);
   }
   return out;
+}
+
+/** The change lines of `pluginCodeState`. */
+export function pluginCodeChanges(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): string[] {
+  return pluginCodeState(cfg, stateDir).lines;
 }
 
 export function readPins(stateDir: string): Record<string, string> {
@@ -74,11 +94,13 @@ export function readPins(stateDir: string): Record<string, string> {
   } catch { return {}; }
 }
 
-/** Pin the installed code of every plugin `cfg` enables (and drop pins of the ones it does not). */
-export function pinPlugins(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): Record<string, string> {
+/** Pin the installed code of every plugin `cfg` enables (and drop pins of the ones it does not). With
+ *  `hashes` (from `pluginCodeState`), pin exactly those values: the code the owner was shown. */
+export function pinPlugins(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string, hashes?: Record<string, string>): Record<string, string> {
   const root = pluginsDir(stateDir);
   const pins: Record<string, string> = {};
   for (const id of enabledPluginIds(cfg)) {
+    if (hashes) { if (hashes[id]) pins[id] = hashes[id]; continue; }
     const dir = join(root, id);
     try {
       if (existsSync(dir) && !lstatSync(dir).isSymbolicLink() && lstatSync(dir).isDirectory()) pins[id] = pluginHash(dir);
