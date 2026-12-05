@@ -8,6 +8,7 @@ import {
   openSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -59,11 +60,59 @@ export function resolveAgyModelId(desired, available) {
   return available.find((id) => id.startsWith(`${desired}-`) && AGY_EFFORTS.has(id.slice(desired.length + 1))) ?? desired;
 }
 
-export function resolveBin(backend, bins, env = process.env) {
+const GROK_ALL_DISALLOWED = [
+  'read_file',
+  'list_dir',
+  'grep',
+  'run_terminal_cmd',
+  'run_terminal_command',
+  'search_replace',
+  'write_file',
+  'todo_write',
+  'web_search',
+  'web_fetch',
+  'x_search',
+  'image_gen',
+  'image_edit',
+  'image_to_video',
+  'Agent',
+].join(',');
+
+function tomlTable(entries) {
+  const del = String.fromCharCode(0x7f);
+  const q = (x) => JSON.stringify(x).split(del).join('\\u007F');
+  return `{${Object.entries(entries).map(([k, v]) => `${q(k)}=${q(v)}`).join(',')}}`;
+}
+
+function codexUserMcpServers(home, env = process.env) {
+  const text = readPlainNoFollow(join(env.CODEX_HOME || join(home, '.codex'), 'config.toml')) ?? '';
+  const names = new Set();
+  for (const m of text.matchAll(/^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*[\].]/gm)) {
+    names.add(m[1] ?? m[2] ?? m[3]);
+  }
+  const table = /^\s*\[\s*mcp_servers\s*\]\s*$([\s\S]*?)(?=^\s*\[|(?![\s\S]))/m.exec(text);
+  if (table) {
+    for (const m of table[1].matchAll(/^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*=/gm)) {
+      names.add(m[1] ?? m[2] ?? m[3]);
+    }
+  }
+  const sorted = [...names].sort();
+  for (const n of sorted) {
+    if (!/^[A-Za-z0-9_-]+$/.test(n)) {
+      throw new Error(`Codex MCP server "${n}" cannot be switched off safely from model-router`);
+    }
+  }
+  return sorted;
+}
+
+export function resolveBin(backend, bins, env = process.env, cfg = undefined) {
   if (bins && typeof bins[backend] === 'string' && bins[backend].trim()) return bins[backend].trim();
   const envKey = `ANGELIA_MODEL_ROUTER_BIN_${backend.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
   const envVal = env?.[envKey];
   if (typeof envVal === 'string' && envVal.trim()) return envVal.trim();
+  for (const p of Object.values(cfg?.profiles ?? {})) {
+    if (p?.backend === backend && typeof p?.bin === 'string' && p.bin.trim()) return p.bin.trim();
+  }
   return DEFAULT_BINS[backend] ?? backend;
 }
 
@@ -108,11 +157,11 @@ function refreshTokenOf(text) {
   try { return JSON.parse(text ?? '')?.token?.refresh_token; } catch { return undefined; }
 }
 
-function readOwnerAgyLogin(home = homedir()) {
+function readOwnerAgyLogin(home = homedir(), keychainTimeoutMs = 3000) {
   if (process.platform === 'darwin') {
     const r = spawnSync(SECURITY_BIN, ['find-generic-password', '-s', 'gemini', '-w'], {
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: Math.max(500, Math.min(3000, keychainTimeoutMs)),
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const raw = r.status === 0 ? String(r.stdout ?? '').trim() : '';
@@ -125,9 +174,9 @@ function readOwnerAgyLogin(home = homedir()) {
   return fileText?.trim() || undefined;
 }
 
-function seedScratchAgyLogin(geminiDir, home = homedir()) {
+function seedScratchAgyLogin(geminiDir, home = homedir(), keychainTimeoutMs = 3000) {
   mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
-  const login = readOwnerAgyLogin(home);
+  const login = readOwnerAgyLogin(home, keychainTimeoutMs);
   if (!login) return;
   const sub = join(geminiDir, dirname(AGY_TOKEN));
   mkdirSync(sub, { recursive: true, mode: 0o700 });
@@ -145,20 +194,39 @@ function seedScratchAgyLogin(geminiDir, home = homedir()) {
   }
 }
 
-function killGroup(child) {
-  if (!child || child.exitCode !== null || child.killed) return;
-  const pid = child.pid;
-  const send = (sig) => {
-    try {
-      if (process.platform !== 'win32' && pid && pid > 0) process.kill(-pid, sig);
-      else child.kill(sig);
-    } catch {
-      try { child.kill(sig); } catch { /* gone */ }
-    }
-  };
-  send('SIGTERM');
-  const killTimer = setTimeout(() => send('SIGKILL'), 500);
-  killTimer.unref?.();
+function sendGroupSignal(child, sig) {
+  const pid = child?.pid;
+  try {
+    if (process.platform !== 'win32' && pid && pid > 0) process.kill(-pid, sig);
+    else child.kill(sig);
+  } catch {
+    try { child.kill(sig); } catch { /* gone */ }
+  }
+}
+
+function stopChildAndWait(child, graceMs = 300) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    let sigkillTimer;
+    let finalTimer;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(sigkillTimer);
+      clearTimeout(finalTimer);
+      child.off('close', finish);
+      resolve();
+    };
+    child.once('close', finish);
+    sendGroupSignal(child, 'SIGTERM');
+    sigkillTimer = setTimeout(() => {
+      sendGroupSignal(child, 'SIGKILL');
+      finalTimer = setTimeout(finish, graceMs);
+      finalTimer.unref?.();
+    }, graceMs);
+    sigkillTimer.unref?.();
+  });
 }
 
 function appendBounded(current, chunk) {
@@ -179,33 +247,30 @@ function runSpawnedText({ bin, args, cwd, env, stdinText, timeoutMs }) {
     let stderr = '';
     let settled = false;
 
-    const finish = (err, out) => {
+    const finish = async (err, out) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (err) {
-        killGroup(child);
-        reject(err);
-      } else {
-        resolve(out);
-      }
+      await stopChildAndWait(child);
+      if (err) reject(err);
+      else resolve(out);
     };
 
     const timer = setTimeout(() => {
-      finish(new Error(`${basename(bin)} timed out after ${timeoutMs} ms`));
+      void finish(new Error(`${basename(bin)} timed out after ${timeoutMs} ms`));
     }, timeoutMs);
     timer.unref?.();
 
     child.stdout.on('data', (chunk) => { stdout = appendBounded(stdout, chunk); });
     child.stderr.on('data', (chunk) => { stderr = appendBounded(stderr, chunk); });
-    child.on('error', (err) => finish(err));
+    child.on('error', (err) => { void finish(err); });
     child.on('close', (code, signal) => {
       if (settled) return;
       if (code === 0) {
-        finish(null, stdout);
+        void finish(null, stdout);
       } else {
         const tail = stderr.trim().split('\n').slice(-3).join(' | ');
-        finish(new Error(`${basename(bin)} exited ${code ?? signal}${tail ? `: ${tail}` : ''}`));
+        void finish(new Error(`${basename(bin)} exited ${code ?? signal}${tail ? `: ${tail}` : ''}`));
       }
     });
 
@@ -232,19 +297,19 @@ function runAcpOneShot({ backend, bin, args, cwd, env, model, effort, prompt, ti
     let sessionId = '';
     const pending = new Map();
 
-    const cleanup = (err, text) => {
+    const cleanup = async (err, text) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       for (const p of pending.values()) p.reject(err ?? new Error('closed'));
       pending.clear();
-      killGroup(child);
+      await stopChildAndWait(child);
       if (err) reject(err);
       else resolve(text);
     };
 
     const timer = setTimeout(() => {
-      cleanup(new Error(`${backend} ACP timed out after ${timeoutMs} ms`));
+      void cleanup(new Error(`${backend} ACP timed out after ${timeoutMs} ms`));
     }, timeoutMs);
     timer.unref?.();
 
@@ -312,11 +377,11 @@ function runAcpOneShot({ backend, bin, args, cwd, env, model, effort, prompt, ti
       }
     });
 
-    child.on('error', (err) => cleanup(err));
+    child.on('error', (err) => { void cleanup(err); });
     child.on('close', (code, signal) => {
       if (settled) return;
       const tail = stderr.trim().split('\n').slice(-3).join(' | ');
-      cleanup(new Error(`${backend} exited ${code ?? signal} unexpectedly${tail ? `: ${tail}` : ''}`));
+      void cleanup(new Error(`${backend} exited ${code ?? signal} unexpectedly${tail ? `: ${tail}` : ''}`));
     });
 
     (async () => {
@@ -335,21 +400,21 @@ function runAcpOneShot({ backend, bin, args, cwd, env, model, effort, prompt, ti
         const desired = formatAgyModel(model, effort);
         const modelId = resolveAgyModelId(desired, avail);
         await call('session/set_model', { sessionId, modelId });
-        try { await call('session/set_mode', { sessionId, modeId: 'plan' }); } catch { /* optional */ }
+        await call('session/set_mode', { sessionId, modeId: 'plan' });
       }
 
       const res = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
       if (String(res?.stopReason ?? '') === 'refusal' && !promptText.trim()) {
         throw new Error(`${backend} refused classification prompt`);
       }
-      cleanup(null, promptText.trim());
-    })().catch((err) => cleanup(err));
+      await cleanup(null, promptText.trim());
+    })().catch((err) => { void cleanup(err); });
   });
 }
 
 /**
  * Run a one-shot zero-tool prompt in a throwaway scratch folder on any supported CLI backend.
- * Cleans up the scratch folder and process group regardless of outcome.
+ * Waits for child exit, clears OAuth token scratch copy, and removes temp dirs safely.
  */
 export async function runOneShot({
   backend,
@@ -360,12 +425,17 @@ export async function runOneShot({
   bins,
   env = process.env,
   home,
+  cfg,
 }) {
+  const startedAt = Date.now();
   const resolvedHome = home ?? (typeof env?.HOME === 'string' && env.HOME ? env.HOME : homedir());
   const clampedTimeout = Math.min(Math.max(Math.trunc(timeoutMs), MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
-  const bin = resolveBin(backend, bins, env);
+  const bin = resolveBin(backend, bins, env, cfg);
   const childEnv = sanitizedEnv(env);
   const scratch = mkdtempSync(join(tmpdir(), 'angelia-mr-'));
+  let seededTokenFile = '';
+
+  const remainingTimeout = () => Math.max(500, clampedTimeout - (Date.now() - startedAt));
 
   try {
     if (backend === 'claude-code') {
@@ -385,25 +455,25 @@ export async function runOneShot({
         model,
         ...(effort ? ['--effort', effort] : []),
       ];
-      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: clampedTimeout });
+      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: remainingTimeout() });
       const trimmed = out.trim();
       if (!trimmed) throw new Error('claude returned empty output');
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object') {
-          if (parsed.is_error) throw new Error(String(parsed.result ?? 'claude returned error'));
-          if (typeof parsed.result === 'string') return parsed.result.trim();
-        }
-        if (typeof parsed === 'string') return parsed.trim();
-      } catch (e) {
-        if (e instanceof Error && !/JSON/.test(e.message)) throw e;
+      let parsed;
+      try { parsed = JSON.parse(trimmed); } catch { parsed = undefined; }
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.is_error) throw new Error(String(parsed.result ?? 'claude returned error'));
+        if (typeof parsed.result === 'string') return parsed.result.trim();
+      } else if (typeof parsed === 'string') {
+        return parsed.trim();
       }
       return trimmed;
     }
 
     if (backend === 'agy') {
       const geminiDir = join(scratch, 'gemini');
-      seedScratchAgyLogin(geminiDir, resolvedHome);
+      const keychainBudget = Math.min(3000, Math.max(500, Math.floor(clampedTimeout / 3)));
+      seedScratchAgyLogin(geminiDir, resolvedHome, keychainBudget);
+      seededTokenFile = join(geminiDir, AGY_TOKEN);
       return await runAcpOneShot({
         backend: 'agy',
         bin,
@@ -413,14 +483,26 @@ export async function runOneShot({
         model,
         effort,
         prompt,
-        timeoutMs: clampedTimeout,
+        timeoutMs: remainingTimeout(),
       });
     }
 
     if (backend === 'grok') {
+      const grokHomeDir = env?.GROK_HOME || join(resolvedHome, '.grok');
       const args = [
         '--permission-mode',
-        'plan',
+        'default',
+        `--disallowed-tools=${GROK_ALL_DISALLOWED}`,
+        '--disable-web-search',
+        '--no-subagents',
+        '--deny',
+        'MCPTool',
+        '--deny',
+        `Read(${grokHomeDir}/**)`,
+        '--deny',
+        `Read(${grokHomeDir})`,
+        '--deny',
+        `Read(${resolvedHome}/**)`,
         'agent',
         '-m',
         model,
@@ -436,23 +518,44 @@ export async function runOneShot({
         model,
         effort,
         prompt,
-        timeoutMs: clampedTimeout,
+        timeoutMs: remainingTimeout(),
       });
     }
 
     if (backend === 'codex') {
+      const mcpServers = codexUserMcpServers(resolvedHome, env);
       const args = [
         'exec',
-        '--skip-git-repo-check',
         '--ephemeral',
-        '--sandbox',
-        'read-only',
+        '--skip-git-repo-check',
+        '--ignore-rules',
+        '-c',
+        'features.apps=false',
+        '-c',
+        'features.plugins=false',
+        '-c',
+        'features.hooks=false',
+        '-c',
+        'notify=[]',
+        '-c',
+        'default_permissions="angelia_router"',
+        '-c',
+        'permissions.angelia_router.extends=":read-only"',
+        '-c',
+        `permissions.angelia_router.filesystem=${tomlTable({ [resolvedHome]: 'deny' })}`,
+        '-c',
+        'permissions.angelia_router.network.enabled=false',
+        '-c',
+        'web_search="disabled"',
+        '-c',
+        'approval_policy="never"',
+        ...mcpServers.flatMap((n) => ['-c', `mcp_servers.${n}.enabled=false`]),
         '-m',
         model,
-        ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+        ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
         '-',
       ];
-      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: clampedTimeout });
+      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: remainingTimeout() });
       return out.trim();
     }
 
@@ -460,17 +563,30 @@ export async function runOneShot({
       const args = [
         '-p',
         '--no-tools',
+        '--no-extensions',
+        '--no-skills',
+        '--no-prompt-templates',
         '--no-session',
         '--model',
         model,
         ...(effort ? ['--thinking', effort] : []),
       ];
-      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: clampedTimeout });
+      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: remainingTimeout() });
       return out.trim();
     }
 
     throw new Error(`Unsupported router backend: ${backend}`);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    if (seededTokenFile) {
+      try { unlinkSync(seededTokenFile); } catch { /* absent */ }
+    }
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      const delayed = setTimeout(() => {
+        try { rmSync(scratch, { recursive: true, force: true }); } catch { /* best-effort */ }
+      }, 500);
+      delayed.unref?.();
+    }
   }
 }

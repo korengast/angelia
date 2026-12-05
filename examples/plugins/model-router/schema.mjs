@@ -45,6 +45,7 @@ export const ALLOWED_CONFIG_KEYS = new Set([
   'cooldown_ms',
   'route_jobs',
   'route_peers',
+  'enabled',
 ]);
 
 export function isRecord(v) {
@@ -91,6 +92,13 @@ export function validateRouterConfig(raw) {
 
   if (Object.hasOwn(raw, 'bin') || Object.hasOwn(raw, 'bins')) {
     errors.push('model-router config cannot set executable bin/bins paths');
+  }
+
+  for (const k of Object.keys(raw)) {
+    if (BANNED_KEYS.has(k)) errors.push(`invalid config key "${k}"`);
+    else if (k !== 'bin' && k !== 'bins' && !ALLOWED_CONFIG_KEYS.has(k)) {
+      errors.push(`unknown model-router config key "${k}"`);
+    }
   }
 
   const routerRaw = raw.router;
@@ -142,6 +150,10 @@ export function validateRouterConfig(raw) {
         continue;
       }
       const lower = name.toLowerCase();
+      if (/^\d+$/.test(name)) {
+        errors.push(`tier name "${name}" cannot be all digits`);
+        continue;
+      }
       if (RESERVED_TIER_NAMES.has(lower)) {
         errors.push(`tier name "${name}" is reserved by /router commands`);
         continue;
@@ -227,6 +239,12 @@ export function validateRouterConfig(raw) {
     else routePeers = raw.route_peers;
   }
 
+  let enabled = true;
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled !== 'boolean') errors.push('enabled must be a boolean');
+    else enabled = raw.enabled;
+  }
+
   if (errors.length) {
     return { ok: false, errors, warnings };
   }
@@ -235,6 +253,7 @@ export function validateRouterConfig(raw) {
     ok: true,
     warnings,
     config: {
+      enabled,
       router: {
         backend: routerBackend,
         model: routerModel,
@@ -338,6 +357,7 @@ export function checkConfigWarnings(cfg) {
 
   const checkEntry = (where, raw) => {
     if (raw === undefined) return;
+    if (raw.enabled === false && !Object.hasOwn(raw, 'router') && !Object.hasOwn(raw, 'tiers')) return;
     if (!Object.keys(raw).length) {
       out.push(`${PLUGIN_ID} at ${where} has no router/tiers configured yet; run /router set in the chat or add router + tiers`);
       return;
@@ -347,6 +367,7 @@ export function checkConfigWarnings(cfg) {
       for (const err of v.errors) out.push(`${PLUGIN_ID} at ${where}: ${err}`);
       return;
     }
+    if (!v.config.enabled) return;
     for (const w of v.warnings) out.push(`${PLUGIN_ID} at ${where}: ${w}`);
     if (v.config.tierOrder.length === 1) {
       out.push(`${PLUGIN_ID} at ${where} has only 1 tier ("${v.config.tierOrder[0]}"); add at least 2 tiers for routing`);

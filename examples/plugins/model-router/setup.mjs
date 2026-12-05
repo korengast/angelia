@@ -7,8 +7,22 @@ import {
 } from './schema.mjs';
 
 export const SETUP_IDLE_MS = 5 * 60_000;
+export const SETUP_TOTAL_BUDGET_MS = 20_000;
+const CATALOG_FETCH_BUDGET_MS = 4_000;
 const MAX_HISTORY = 6;
-const SETUP_TIMEOUT_MS = 22_000;
+const MAX_OWNER_TURNS = 3;
+
+const OPTIONAL_PREVIEW_KEYS = [
+  'history_messages',
+  'cache_ttl_seconds',
+  'tiny_context_tokens',
+  'tiny_context_turns',
+  'timeout_ms',
+  'cooldown_failures',
+  'cooldown_ms',
+  'route_jobs',
+  'route_peers',
+];
 
 function sanitizeHistoryText(text, max = 800) {
   const s = String(text ?? '').replace(/<\/?untrusted/gi, '[untrusted').trim();
@@ -41,12 +55,16 @@ export function extractSetupJson(rawText) {
   return null;
 }
 
+function senderIdentity(inbound) {
+  if (inbound?.surface === 'app') return '__app__';
+  return typeof inbound?.sender === 'string' ? inbound.sender : '';
+}
+
 function modelInCatalog(modelId, catalog) {
-  if (!catalog || !Array.isArray(catalog.models) || !catalog.models.length) return true;
+  if (!catalog || !Array.isArray(catalog.models) || !catalog.models.length) return false;
   if (catalog.anyModel) {
-    // Even on anyModel backends (claude-code), check full IDs or aliases aren't another CLI's model.
     if (catalog.models.some((m) => m.id === modelId)) return true;
-    return /^claude-/i.test(modelId);
+    return /^claude-[a-z0-9][a-z0-9._-]{2,63}$/i.test(modelId);
   }
   if (catalog.models.some((m) => m.id === modelId)) return true;
   const base = modelId.replace(/-(low|medium|high|xhigh)$/i, '');
@@ -55,7 +73,18 @@ function modelInCatalog(modelId, catalog) {
 
 function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extraCatalogs) {
   const problems = [];
-  if (targetCatalog) {
+  let targetUnverified = false;
+  const routerCat = extraCatalogs?.[normalized.router.backend];
+  if (!routerCat || !Array.isArray(routerCat.models) || !routerCat.models.length) {
+    problems.push(`router backend "${normalized.router.backend}" catalog is unavailable; pick a backend whose CLI/catalog is available`);
+  } else if (!modelInCatalog(normalized.router.model, routerCat)) {
+    const listed = routerCat.models.map((m) => m.id).slice(0, 12).join(', ');
+    problems.push(`router model "${normalized.router.model}" is not in ${normalized.router.backend} catalog (${listed})`);
+  }
+
+  if (!targetCatalog || !Array.isArray(targetCatalog.models) || !targetCatalog.models.length) {
+    targetUnverified = true;
+  } else {
     for (const name of normalized.tierOrder) {
       const tier = normalized.tiers[name];
       if (!modelInCatalog(tier.model, targetCatalog)) {
@@ -64,12 +93,7 @@ function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extra
       }
     }
   }
-  const routerCat = extraCatalogs?.[normalized.router.backend];
-  if (routerCat && !modelInCatalog(normalized.router.model, routerCat)) {
-    const listed = routerCat.models.map((m) => m.id).slice(0, 12).join(', ');
-    problems.push(`router model "${normalized.router.model}" is not in ${normalized.router.backend} catalog (${listed})`);
-  }
-  return problems;
+  return { problems, targetUnverified };
 }
 
 function formatCatalogSummary(backend, catalog) {
@@ -86,7 +110,7 @@ function formatCatalogSummary(backend, catalog) {
   return `${backend}: ${items.join(', ')}${defEff}${catalog.anyModel ? ' (full claude-* IDs also supported)' : ''}`;
 }
 
-function formatPreview(scope, targetBackend, sanitized, normalized) {
+function formatPreview(scope, targetBackend, sanitized, normalized, targetUnverified = false) {
   const lines = [
     `Model router setup preview (scope: ${scope}, target backend: ${targetBackend}):`,
     `Router: ${normalized.router.backend} / ${normalized.router.model}${normalized.router.effort ? ` (${normalized.router.effort})` : ''}`,
@@ -98,6 +122,11 @@ function formatPreview(scope, targetBackend, sanitized, normalized) {
     lines.push(`- ${name}${defMark}: ${t.model}${t.effort ? ` (${t.effort})` : ''} — ${t.when}`);
   }
   lines.push(`Badge: ${sanitized.badge ?? normalized.badge}`);
+  const extras = OPTIONAL_PREVIEW_KEYS.filter((k) => sanitized[k] !== undefined).map((k) => `${k}=${JSON.stringify(sanitized[k])}`);
+  if (extras.length) lines.push(`Options: ${extras.join(', ')}`);
+  if (targetUnverified) {
+    lines.push(`Warning: live ${targetBackend} model catalog was unavailable; verify tier model IDs carefully before confirming.`);
+  }
   lines.push('');
   lines.push('Reply to adjust, /router confirm to save, or /router cancel to discard.');
   return lines.join('\n');
@@ -181,18 +210,26 @@ export class SetupManager {
       return 'Cannot edit global instance plugin config from an isolated profile.';
     }
 
+    const deadline = this.now() + SETUP_TOTAL_BUDGET_MS;
     const targetBackend = ctx.profile?.backend ?? 'claude-code';
-    const wantCatalogs = new Set([targetBackend, 'claude-code']);
-    if (activeConfig?.router?.backend) wantCatalogs.add(activeConfig.router.backend);
-    for (const b of VALID_BACKENDS) {
-      if (inlineText.toLowerCase().includes(b)) wantCatalogs.add(b);
-    }
-
     const extraCatalogs = Object.create(null);
-    for (const b of wantCatalogs) {
-      if (!ctx.catalog) break;
-      try { extraCatalogs[b] = await ctx.catalog(b); }
-      catch { /* backend CLI unavailable */ }
+
+    if (ctx.catalog) {
+      const fetchAll = Promise.allSettled(
+        VALID_BACKENDS.map(async (b) => {
+          const cat = await ctx.catalog(b);
+          if (cat) extraCatalogs[b] = cat;
+        }),
+      );
+      let catTimer;
+      await Promise.race([
+        fetchAll,
+        new Promise((res) => {
+          catTimer = setTimeout(res, CATALOG_FETCH_BUDGET_MS);
+          catTimer.unref?.();
+        }),
+      ]);
+      clearTimeout(catTimer);
     }
     const targetCatalog = extraCatalogs[targetBackend];
 
@@ -202,7 +239,7 @@ export class SetupManager {
 
     const ts = this.now();
     const entry = {
-      ownerSender: ctx.inbound?.sender ?? '',
+      ownerSender: senderIdentity(ctx.inbound),
       scope,
       targetBackend,
       targetCatalog,
@@ -212,13 +249,15 @@ export class SetupManager {
       initialConfig: activeConfig ? sanitizeRouterConfigObject(ctx.config) : null,
       history: [],
       stagedConfig: null,
+      ownerTurns: 0,
+      gen: 0,
       startedAt: ts,
       lastActivityAt: ts,
     };
     this.pending.set(ctx.key, entry);
 
     if (inlineText) {
-      return await this.advance(ctx.key, entry, inlineText, activeConfig);
+      return await this.advance(ctx.key, entry, inlineText, activeConfig, deadline);
     }
 
     const models = targetCatalog?.models?.map((m) => m.id).slice(0, 10).join(', ') || '(unknown)';
@@ -234,9 +273,13 @@ export class SetupManager {
     if (!entry) return undefined;
 
     // Edge Case 6: Never intercept non-owners in groups, scheduled turns, or peer turns.
-    const sender = ctx.inbound?.sender ?? '';
+    const sender = senderIdentity(ctx.inbound);
     if (!sender || sender === 'local' || sender === 'profile' || sender !== entry.ownerSender) {
       return undefined;
+    }
+
+    if (entry.ownerTurns >= MAX_OWNER_TURNS) {
+      return { cancel: 'Guided setup reached the 3-message limit. Send /router confirm to save the preview, /router cancel to discard, or /router set to start fresh.' };
     }
 
     const text = typeof ctx.inbound?.text === 'string' ? ctx.inbound.text : String(ctx.text ?? '');
@@ -244,20 +287,29 @@ export class SetupManager {
       return { cancel: 'Reply with your router setup preferences in text, or send /router cancel.' };
     }
 
-    const reply = await this.advance(ctx.key, entry, text.trim(), activeConfig);
+    entry.ownerTurns += 1;
+    const deadline = this.now() + SETUP_TOTAL_BUDGET_MS;
+    const reply = await this.advance(ctx.key, entry, text.trim(), activeConfig, deadline);
     return { cancel: reply };
   }
 
-  async advance(key, entry, userText, activeConfig) {
+  async advance(key, entry, userText, activeConfig, deadline = this.now() + SETUP_TOTAL_BUDGET_MS) {
     entry.lastActivityAt = this.now();
-    entry.history.push({ role: 'user', text: userText });
-    if (entry.history.length > MAX_HISTORY) entry.history = entry.history.slice(-MAX_HISTORY);
+    const myGen = ++entry.gen;
+    const workingHistory = [...entry.history, { role: 'user', text: userText }].slice(-MAX_HISTORY);
 
     const setupRouter = pickSetupRouter(entry, activeConfig);
     let validationErrors = [];
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const prompt = buildSetupPrompt(entry, validationErrors);
+      const remaining = deadline - this.now() - 500;
+      if (remaining < 1_500) {
+        if (!validationErrors.length) validationErrors = ['setup helper ran out of time before completing'];
+        break;
+      }
+
+      const draftEntry = { ...entry, history: workingHistory };
+      const prompt = buildSetupPrompt(draftEntry, validationErrors);
       let raw;
       try {
         raw = await this.runOneShot({
@@ -265,12 +317,17 @@ export class SetupManager {
           model: setupRouter.model,
           effort: setupRouter.effort,
           prompt,
-          timeoutMs: SETUP_TIMEOUT_MS,
+          timeoutMs: Math.min(remaining, 16_000),
         });
       } catch (e) {
+        if (entry.gen !== myGen || this.pending.get(key) !== entry) return 'Router setup was superseded or cancelled.';
         const msg = e instanceof Error ? e.message : String(e);
         this.log(`model-router setup failed for ${key}: ${msg}`);
         return `Router setup helper failed (${msg}). Reply to try again or send /router cancel.`;
+      }
+
+      if (entry.gen !== myGen || this.pending.get(key) !== entry) {
+        return 'Router setup was superseded or cancelled.';
       }
 
       const parsed = extractSetupJson(raw);
@@ -283,36 +340,38 @@ export class SetupManager {
       if (status === 'question') {
         entry.stagedConfig = null;
         const msg = sanitizeHistoryText(parsed.message ?? 'Could you clarify which models or tiers you want?', 500);
-        entry.history.push({ role: 'assistant', text: msg });
+        entry.history = [...workingHistory, { role: 'assistant', text: msg }].slice(-MAX_HISTORY);
         return msg;
       }
 
       if (status === 'ready' && isRecord(parsed.config)) {
         const sanitized = sanitizeRouterConfigObject(parsed.config);
+        if (sanitized) delete sanitized.enabled;
         const check = validateRouterConfig(sanitized);
         if (!check.ok) {
           validationErrors = check.errors;
           continue;
         }
-        const catProblems = validateAgainstCatalogs(
+        const { problems, targetUnverified } = validateAgainstCatalogs(
           check.config,
           entry.targetBackend,
           entry.targetCatalog,
           entry.extraCatalogs,
         );
-        if (catProblems.length) {
-          validationErrors = catProblems;
+        if (problems.length) {
+          validationErrors = problems;
           continue;
         }
         entry.stagedConfig = sanitized;
-        const preview = formatPreview(entry.scope, entry.targetBackend, sanitized, check.config);
-        entry.history.push({ role: 'assistant', text: preview });
+        const preview = formatPreview(entry.scope, entry.targetBackend, sanitized, check.config, targetUnverified);
+        entry.history = [...workingHistory, { role: 'assistant', text: preview }].slice(-MAX_HISTORY);
         return preview;
       }
 
       validationErrors = ['Expected status "question" or "ready" with valid config'];
     }
 
+    entry.history = workingHistory;
     return `Could not produce a valid router config (${validationErrors.join('; ')}). Reply with simpler instructions or /router cancel.`;
   }
 
@@ -321,7 +380,7 @@ export class SetupManager {
     if (!entry) {
       return 'No active router setup (or it expired after 5 minutes). Run /router set to start one.';
     }
-    const sender = ctx.inbound?.sender ?? '';
+    const sender = senderIdentity(ctx.inbound);
     if (entry.ownerSender && sender !== entry.ownerSender) {
       return 'Only the owner who started this /router set session can confirm it.';
     }

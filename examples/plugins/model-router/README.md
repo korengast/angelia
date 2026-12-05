@@ -78,7 +78,14 @@ Tiers are ordered cheapest to heaviest in `tiers:`:
 
 ## Security Notes
 
-- The classifier runs in an empty throwaway scratch folder with zero tools, stripped API-key env vars, no profile files, and all ACP permission requests rejected.
+- Every classifier call runs in a fresh throwaway scratch directory (cleaned up after waiting for process-group exit), with stripped API-key environment variables, `safe.bareRepository=explicit`, and all ACP permission requests rejected/cancelled.
+- Per-backend tool isolation:
+  - `claude-code` (`--tools ''`, `--strict-mcp-config`, `--no-session-persistence`, hooks off) and `pi` (`--no-tools`, `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-session`) run with strictly zero tools.
+  - `codex` runs `exec --ephemeral --ignore-rules` with `:read-only` sandbox, home directory denied, network off, web search off, MCP servers/apps/plugins/hooks/notify disabled.
+  - `grok` passes `--disallowed-tools` (all built-in/web/agent tools), `--disable-web-search`, `--no-subagents`, `--deny MCPTool`, home reads denied, and ACP permission rejection.
+  - `agy` runs in `--gemini-dir <scratch>` with `mcpServers: []`, required ACP `plan` mode (fails closed if mode set fails), and ACP permission rejection.
+  - For strict zero-tool lockdown over untrusted group messages, prefer `router.backend: claude-code` or `pi`.
+- Classifier executable lookup checks env override `ANGELIA_MODEL_ROUTER_BIN_<BACKEND>` (e.g. `ANGELIA_MODEL_ROUTER_BIN_CLAUDE_CODE`), then any matching `profiles.<name>.bin` in `routing.yaml`, then the default CLI name on `PATH` (never inline plugin config `bin`/`bins`).
 - Per-chat routing state and counters live in `~/.angelia/model-router/state.json` (`0600`, atomic writes, symlink-refused).
-- Classifier outages trip a 3-failure / 5-minute cooldown circuit breaker and fail open cleanly.
+- Classifier outages trip a per-router-config 3-failure / 5-minute cooldown circuit breaker and fail open cleanly.
 - Using `router.backend: agy` requires an active host `agy` sign-in (macOS Keychain or `~/.gemini/antigravity-cli/antigravity-oauth-token`), matching core `agy` profiles.

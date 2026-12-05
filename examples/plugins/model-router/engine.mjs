@@ -120,8 +120,18 @@ function makeResult({ backend, tierName, tierCfg, showFooter }) {
   return result;
 }
 
+function preserveActiveTier(config, chat) {
+  const currentTier = findTierName(config, chat.activeTier);
+  if (!currentTier) return {};
+  const tierCfg = config.tiers[currentTier];
+  return {
+    model: tierCfg.model,
+    ...(tierCfg.effort ? { effort: tierCfg.effort } : {}),
+  };
+}
+
 /**
- * Evaluate Q4 4-case cache-aware stickiness rules, pins, special turns, and circuit breaker for one turn.
+ * Evaluate Q4 4-case cache-aware stickiness rules, pins, special turns, and per-router circuit breaker for one turn.
  */
 export async function decideTurn({ ctx, config, store, runClassifier, notifyOwner, log = () => {}, now = Date.now() }) {
   const backend = ctx.profile?.backend ?? 'claude-code';
@@ -130,6 +140,16 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
   if (ctx.pinned) return {};
 
   const chat = store.getChat(ctx.key);
+
+  // L3 + Edge Case 4: Automatic API retry or /resend reuses previous choice BEFORE pin counting.
+  if ((ctx.retried || ctx.resending) && chat.lastChoice) {
+    const reusedTier = findTierName(config, chat.lastChoice.tier);
+    if (reusedTier) {
+      const tierCfg = config.tiers[reusedTier];
+      store.recordDecision(ctx.key, { tier: reusedTier, model: tierCfg.model, effort: tierCfg.effort ?? null, countTurn: false, now });
+      return makeResult({ backend, tierName: reusedTier, tierCfg, showFooter: config.badge === 'always' });
+    }
+  }
 
   // Q12: /router <tier> pin forces that tier with zero classification calls.
   if (chat.pinnedTier) {
@@ -141,37 +161,13 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
     }
   }
 
-  // Edge Case 4: Automatic API retry or /resend reuses previous choice without re-classifying or double-counting.
-  if ((ctx.retried || ctx.resending) && chat.lastChoice) {
-    const reusedTier = findTierName(config, chat.lastChoice.tier);
-    if (reusedTier) {
-      const tierCfg = config.tiers[reusedTier];
-      store.recordDecision(ctx.key, { tier: reusedTier, model: tierCfg.model, effort: tierCfg.effort ?? null, countTurn: false, now });
-      return makeResult({ backend, tierName: reusedTier, tierCfg, showFooter: config.badge === 'always' });
-    }
-  }
-
-  // Q10: Scheduled jobs (non-app local) and peer turns skip router unless opted in.
+  // Q10 + M2: Scheduled jobs (non-app local) and peer turns skip router while preserving any active tier.
   const sender = ctx.inbound?.sender;
   const isApp = ctx.inbound?.surface === 'app';
-  if (sender === 'local' && !isApp && !config.routeJobs) return {};
-  if (sender === 'profile' && !config.routePeers) return {};
+  if (sender === 'local' && !isApp && !config.routeJobs) return preserveActiveTier(config, chat);
+  if (sender === 'profile' && !config.routePeers) return preserveActiveTier(config, chat);
 
   const currentTier = findTierName(config, chat.activeTier);
-
-  // Q10: Bare media without caption routes straight to default.
-  const rawUserText = typeof ctx.inbound?.text === 'string' ? ctx.inbound.text : String(ctx.text ?? '');
-  const quotedText = typeof ctx.inbound?.quoted === 'string' ? ctx.inbound.quoted : '';
-  const classifierText = quotedText ? `Replying to: "${quotedText.slice(0, 300)}"\n${rawUserText}` : rawUserText;
-  const media = ctx.inbound?.media;
-  if (!rawUserText.trim() && Array.isArray(media) && media.length > 0) {
-    const tierName = config.default;
-    const tierCfg = config.tiers[tierName];
-    const switched = tierName !== currentTier;
-    store.recordDecision(ctx.key, { tier: tierName, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
-    const showFooter = config.badge === 'always' || (config.badge === 'switch' && switched);
-    return makeResult({ backend, tierName, tierCfg, showFooter });
-  }
 
   // Q4 Case 1: Open background tasks / teammates -> stay put, zero classification.
   if (ctx.hasOpenTasks) {
@@ -196,14 +192,30 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
     return makeResult({ backend, tierName: heaviestTier, tierCfg, showFooter: config.badge === 'always' });
   }
 
+  const rawUserText = typeof ctx.inbound?.text === 'string' ? ctx.inbound.text : String(ctx.text ?? '');
+  const quotedText = typeof ctx.inbound?.quoted === 'string' ? ctx.inbound.quoted : '';
+  const classifierText = quotedText ? `Replying to: "${quotedText.slice(0, 300)}"\n${rawUserText}` : rawUserText;
+  const media = ctx.inbound?.media;
+
+  // M3 + Q10: Bare media respects warm cache stickiness; routes straight to default only when cold.
+  if (!rawUserText.trim() && Array.isArray(media) && media.length > 0) {
+    const tierName = isCacheHot && currentTier ? currentTier : config.default;
+    const tierCfg = config.tiers[tierName];
+    const switched = tierName !== currentTier;
+    store.recordDecision(ctx.key, { tier: tierName, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
+    const showFooter = config.badge === 'always' || (config.badge === 'switch' && switched);
+    return makeResult({ backend, tierName, tierCfg, showFooter });
+  }
+
   // Q4 Case 2 (cold) or Case 4 (hot on lower tier).
   const mode = isCacheHot && currentTier ? 'hot-lower' : 'cold';
   const fallbackTier = mode === 'hot-lower' ? currentTier : config.default;
   let chosenTier = fallbackTier;
+  const routerKey = `${config.router.backend}:${config.router.model}`;
 
-  const breaker = store.getBreaker();
+  const breaker = store.getBreaker(routerKey);
   if (breaker.cooldownUntil > now) {
-    log(`model-router cooldown active for ${ctx.key}; using ${fallbackTier}`);
+    log(`model-router cooldown active for ${ctx.key} (${routerKey}); using ${fallbackTier}`);
   } else {
     const prompt = buildClassifierPrompt({
       config,
@@ -223,7 +235,7 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
       });
       const parsed = parseClassifierOutput(raw, config.tierOrder);
       if (!parsed) throw new Error('classifier returned unparseable or unknown tier output');
-      store.recordSuccess();
+      store.recordSuccess(routerKey);
 
       if (mode === 'cold') {
         chosenTier = parsed.tier;
@@ -234,8 +246,8 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      const { shouldAlert } = store.recordFailure(e, config, now);
-      log(`model-router classifier failed (${mode}) for ${ctx.key}: ${msg}; falling back to ${fallbackTier}`);
+      const { shouldAlert } = store.recordFailure(routerKey, e, config, now);
+      log(`model-router classifier failed (${mode}) for ${ctx.key} (${routerKey}): ${msg}; falling back to ${fallbackTier}`);
       if (shouldAlert && notifyOwner) {
         const mins = Math.max(1, Math.round(config.cooldownMs / 60_000));
         void notifyOwner(

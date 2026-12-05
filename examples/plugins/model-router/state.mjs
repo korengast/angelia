@@ -17,6 +17,8 @@ import { BANNED_KEYS, isRecord } from './schema.mjs';
 const STATE_VERSION = 1;
 const FIVE_MIN_MS = 300_000;
 const ONE_HOUR_MS = 3_600_000;
+const MAX_CHATS = 500;
+const FLUSH_DEBOUNCE_MS = 1_000;
 
 function emptyStats() {
   return Object.create(null);
@@ -107,8 +109,9 @@ export class RouterStateStore {
     this.log = log;
     this.diskDisabled = false;
     this.seq = 0;
+    this.flushTimer = undefined;
     this.chats = Object.create(null);
-    this.breaker = emptyBreaker();
+    this.breakers = Object.create(null);
     this.load();
   }
 
@@ -169,28 +172,64 @@ export class RouterStateStore {
       return;
     }
     if (!isRecord(parsed)) return;
-    if (isRecord(parsed.breaker)) {
-      this.breaker.consecutiveFailures = typeof parsed.breaker.consecutiveFailures === 'number' && parsed.breaker.consecutiveFailures >= 0 ? Math.trunc(parsed.breaker.consecutiveFailures) : 0;
-      this.breaker.cooldownUntil = typeof parsed.breaker.cooldownUntil === 'number' && Number.isFinite(parsed.breaker.cooldownUntil) ? parsed.breaker.cooldownUntil : 0;
-      this.breaker.alertedForOutage = Boolean(parsed.breaker.alertedForOutage);
-      this.breaker.lastError = typeof parsed.breaker.lastError === 'string' ? parsed.breaker.lastError : null;
+    if (isRecord(parsed.breakers)) {
+      for (const rk of Object.keys(parsed.breakers)) {
+        if (BANNED_KEYS.has(rk) || !isRecord(parsed.breakers[rk])) continue;
+        const rb = parsed.breakers[rk];
+        this.breakers[rk] = {
+          consecutiveFailures: typeof rb.consecutiveFailures === 'number' && rb.consecutiveFailures >= 0 ? Math.trunc(rb.consecutiveFailures) : 0,
+          cooldownUntil: typeof rb.cooldownUntil === 'number' && Number.isFinite(rb.cooldownUntil) ? rb.cooldownUntil : 0,
+          alertedForOutage: Boolean(rb.alertedForOutage),
+          lastError: typeof rb.lastError === 'string' ? rb.lastError : null,
+        };
+      }
+    } else if (isRecord(parsed.breaker)) {
+      this.breakers.default = {
+        consecutiveFailures: typeof parsed.breaker.consecutiveFailures === 'number' && parsed.breaker.consecutiveFailures >= 0 ? Math.trunc(parsed.breaker.consecutiveFailures) : 0,
+        cooldownUntil: typeof parsed.breaker.cooldownUntil === 'number' && Number.isFinite(parsed.breaker.cooldownUntil) ? parsed.breaker.cooldownUntil : 0,
+        alertedForOutage: Boolean(parsed.breaker.alertedForOutage),
+        lastError: typeof parsed.breaker.lastError === 'string' ? parsed.breaker.lastError : null,
+      };
     }
     if (isRecord(parsed.chats)) {
       for (const key of Object.keys(parsed.chats)) {
         if (BANNED_KEYS.has(key)) continue;
         this.chats[key] = loadChatEntry(parsed.chats[key]);
       }
+      this.pruneChats();
     }
   }
 
+  scheduleFlush() {
+    if (this.flushTimer || this.diskDisabled) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      this.flush();
+    }, FLUSH_DEBOUNCE_MS);
+    this.flushTimer.unref?.();
+  }
+
+  pruneChats() {
+    const keys = Object.keys(this.chats);
+    if (keys.length <= MAX_CHATS) return;
+    keys.sort((a, b) => (this.chats[a]?.lastTurnAt ?? 0) - (this.chats[b]?.lastTurnAt ?? 0));
+    const removeCount = keys.length - MAX_CHATS;
+    for (let i = 0; i < removeCount; i++) delete this.chats[keys[i]];
+  }
+
   flush() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
     if (!this.checkLinks()) return;
     let tmp = '';
     let fd;
     try {
       mkdirSync(this.dirPath, { recursive: true, mode: 0o700 });
       if (!this.checkLinks()) return;
-      const serialized = JSON.stringify({ version: STATE_VERSION, breaker: this.breaker, chats: this.chats }, null, 2);
+      this.pruneChats();
+      const serialized = JSON.stringify({ version: STATE_VERSION, breakers: this.breakers, chats: this.chats }, null, 2);
       tmp = join(this.dirPath, `state.json.tmp-${process.pid}-${++this.seq}`);
       try { unlinkSync(tmp); } catch { /* absent */ }
       fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
@@ -267,6 +306,7 @@ export class RouterStateStore {
   /** Observe Claude Code `message.usage` / `result.usage` rows to learn actual cache TTL & prompt size. */
   observeStreamRow(key, backend, row, now = Date.now()) {
     if (backend !== 'claude-code' || !isRecord(row) || BANNED_KEYS.has(key)) return;
+    if (row.parent_tool_use_id) return;
     const usage = isRecord(row.message) && isRecord(row.message.usage)
       ? row.message.usage
       : isRecord(row.usage)
@@ -303,40 +343,61 @@ export class RouterStateStore {
       c.lastTurnAt = now;
       updated = true;
     }
-    if (updated) this.flush();
+    if (updated) this.scheduleFlush();
   }
 
-  getBreaker() {
-    return { ...this.breaker };
+  ensureBreaker(routerKey = 'default') {
+    const key = typeof routerKey === 'string' && routerKey && !BANNED_KEYS.has(routerKey) ? routerKey : 'default';
+    if (!Object.hasOwn(this.breakers, key)) this.breakers[key] = emptyBreaker();
+    return this.breakers[key];
   }
 
-  recordFailure(err, cfg, now = Date.now()) {
-    const threshold = cfg?.cooldownFailures ?? 3;
-    const cooldownMs = cfg?.cooldownMs ?? FIVE_MIN_MS;
-    this.breaker.consecutiveFailures += 1;
-    this.breaker.lastError = err instanceof Error ? err.message : String(err);
+  getBreaker(routerKey = 'default') {
+    const key = typeof routerKey === 'string' && routerKey && !BANNED_KEYS.has(routerKey) ? routerKey : 'default';
+    return Object.hasOwn(this.breakers, key) ? { ...this.breakers[key] } : emptyBreaker();
+  }
+
+  recordFailure(routerKey, err, cfg, now = Date.now()) {
+    let key = routerKey;
+    let errObj = err;
+    let conf = cfg;
+    let ts = now;
+    if (typeof key !== 'string') {
+      ts = typeof cfg === 'number' ? cfg : Date.now();
+      conf = err;
+      errObj = routerKey;
+      key = 'default';
+    }
+    const b = this.ensureBreaker(key);
+    const threshold = conf?.cooldownFailures ?? 3;
+    const cooldownMs = conf?.cooldownMs ?? FIVE_MIN_MS;
+    b.consecutiveFailures += 1;
+    b.lastError = errObj instanceof Error ? errObj.message : String(errObj);
     let shouldAlert = false;
-    if (this.breaker.consecutiveFailures >= threshold) {
-      this.breaker.cooldownUntil = now + cooldownMs;
-      if (!this.breaker.alertedForOutage) {
-        this.breaker.alertedForOutage = true;
+    if (b.consecutiveFailures >= threshold) {
+      b.cooldownUntil = ts + cooldownMs;
+      if (!b.alertedForOutage) {
+        b.alertedForOutage = true;
         shouldAlert = true;
       }
     }
     this.flush();
-    return { shouldAlert, breaker: this.getBreaker() };
+    return { shouldAlert, breaker: { ...b } };
   }
 
-  recordSuccess() {
+  recordSuccess(routerKey = 'default') {
+    const key = typeof routerKey === 'string' && routerKey && !BANNED_KEYS.has(routerKey) ? routerKey : 'default';
+    if (!Object.hasOwn(this.breakers, key)) return;
+    const b = this.breakers[key];
     if (
-      this.breaker.consecutiveFailures === 0
-      && this.breaker.cooldownUntil === 0
-      && !this.breaker.alertedForOutage
-      && this.breaker.lastError === null
+      b.consecutiveFailures === 0
+      && b.cooldownUntil === 0
+      && !b.alertedForOutage
+      && b.lastError === null
     ) {
       return;
     }
-    this.breaker = emptyBreaker();
+    delete this.breakers[key];
     this.flush();
   }
 }

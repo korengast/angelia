@@ -13,7 +13,7 @@ export default definePlugin({
     const store = new RouterStateStore(api.stateDir, (line) => api.log(line));
     let runtimeRef = null;
     const notifyOwner = (text) => (runtimeRef ? runtimeRef.notifyOwner(text) : api.notifyOwner(text));
-    const runClassifier = (opts) => runOneShot({ ...opts, env: process.env });
+    const runClassifier = (opts) => runOneShot({ ...opts, env: process.env, cfg: api.cfg });
     const setup = new SetupManager({ runOneShot: runClassifier, log: (line) => api.log(line) });
     const warnedInvalid = new Set();
 
@@ -41,13 +41,22 @@ export default definePlugin({
         const validation = validateRouterConfig(ctx.config);
         const activeConfig = validation.ok ? validation.config : undefined;
 
-        const setupTurn = await setup.handleMessage(ctx, activeConfig);
+        const setupTurn = await setup.handleMessage(ctx, activeConfig?.enabled ? activeConfig : undefined);
         if (setupTurn) return setupTurn;
+
+        if (ctx.config?.enabled === false) return {};
 
         if (!activeConfig) {
           if (Object.keys(ctx.config ?? {}).length && !warnedInvalid.has(ctx.key)) {
+            if (warnedInvalid.size >= 200) warnedInvalid.clear();
             warnedInvalid.add(ctx.key);
             api.log(`model-router invalid config for ${ctx.key}; failing open (${validation.errors.join('; ')})`);
+          }
+          if (ctx.sessionStarted && !ctx.pinned && ctx.activeModel) {
+            return {
+              model: ctx.activeModel,
+              ...(ctx.activeEffort ? { effort: ctx.activeEffort } : {}),
+            };
           }
           return {};
         }

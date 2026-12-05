@@ -210,17 +210,20 @@ test('e2e: model-router cross-backend routing, stickiness, /router commands, /ro
     { whatsapp: { send: async (chat, text) => { sent.push({ chat, text }); } } },
     {
       stateDir: dir,
-      bins: { 'claude-code': fakeClaudeBin, grok: '/bin/true', agy: fakeAgyBin },
+      bins: { 'claude-code': fakeClaudeBin, codex: '/bin/true', grok: '/bin/true', agy: fakeAgyBin },
       plugins: reg,
-      catalog: async (backend) => ({
-        models: backend === 'agy'
-          ? [{ id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high'] }]
-          : backend === 'grok'
-            ? [{ id: 'grok-m1' }]
-            : [{ id: 'haiku' }, { id: 'sonnet' }, { id: 'opus' }],
-        efforts: ['low', 'medium', 'high'],
-        anyModel: false,
-      }),
+      catalog: async (backend) => {
+        if (backend === 'codex') throw new Error('codex catalog down');
+        return {
+          models: backend === 'agy'
+            ? [{ id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high'] }]
+            : backend === 'grok'
+              ? [{ id: 'grok-m1' }]
+              : [{ id: 'haiku' }, { id: 'sonnet' }, { id: 'opus' }],
+          efforts: ['low', 'medium', 'high'],
+          anyModel: false,
+        };
+      },
       switchBackend: async (profile, backend, route) => switchBackend({ table, cfg, profile, backend, route, instance: dir, home: dir }),
       setPluginConfig: (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
         const scope = o.scope === 'instance'
@@ -267,6 +270,11 @@ test('e2e: model-router cross-backend routing, stickiness, /router commands, /ro
   await orch.handle(wa('1@g.us', '15550000001', 'WARM_TOKENS next'));
   assert.match(sent.at(-1)!.text, /"model":"opus"/);
   assert.doesNotMatch(sent.at(-1)!.text, /_via /);
+  assert.equal(agyCount(), 3);
+
+  // Scheduled turn on active heavy session preserves opus without reclassifying or reverting to base sonnet.
+  await orch.injectTurn('whatsapp:1@g.us', 'scheduled check');
+  assert.match(sent.at(-1)!.text, /"model":"opus"/);
   assert.equal(agyCount(), 3);
 
   // 2. /status and /router commands (including owner-only gate and pins).
@@ -338,13 +346,48 @@ test('e2e: model-router cross-backend routing, stickiness, /router commands, /ro
   assert.equal((cfg.routes[2].plugins?.['model-router'] as Record<string, unknown>)?.default, 'fast');
   assert.equal(pendingRefusal(loadConfig(table), dir), undefined);
 
+  // 4b. /router off -> /router on preserves custom route tiers instead of wiping them.
+  await orch.handle(wa('3@g.us', '15550000001', '/router off'));
+  assert.match(sent.at(-1)!.text, /Router disabled on this chat/);
+  const disabledRoute3 = loadConfig(table).routes[2].plugins?.['model-router'] as Record<string, unknown>;
+  assert.equal(disabledRoute3.enabled, false);
+  assert.equal(disabledRoute3.default, 'fast');
+  const agyBeforeOff = agyCount();
+  await orch.handle(wa('3@g.us', '15550000001', 'turn while custom route off'));
+  assert.match(sent.at(-1)!.text, /"model":"sonnet"/);
+  assert.equal(agyCount(), agyBeforeOff);
+
+  await orch.handle(wa('3@g.us', '15550000001', '/router on'));
+  assert.match(sent.at(-1)!.text, /Router enabled on this chat/);
+  const restoredRoute3 = loadConfig(table).routes[2].plugins?.['model-router'] as Record<string, unknown>;
+  assert.equal(restoredRoute3.enabled, undefined);
+  assert.equal(restoredRoute3.default, 'fast');
+  await orch.handle(wa('3@g.us', '15550000001', 'turn after custom route restored'));
+  assert.match(sent.at(-1)!.text, /"model":"haiku"/);
+  assert.equal(agyCount(), agyBeforeOff + 1);
+
+  // 4c. Transient catalog failure on /backend preserves custom route config safely.
+  await orch.handle(wa('3@g.us', '15550000001', '/backend codex'));
+  assert.match(sent.at(-1)!.text, /Could not fetch codex model catalog/);
+  const keptRoute3 = loadConfig(table).routes[2].plugins?.['model-router'] as Record<string, unknown>;
+  assert.equal(keptRoute3.default, 'fast');
+  assert.equal(keptRoute3.enabled, undefined);
+
+  // 4d. Incompatible backend on custom route preserves custom config with enabled: false.
+  await orch.handle(wa('3@g.us', '15550000001', '/backend grok'));
+  assert.match(sent.at(-1)!.text, /Disabled model-router on this route/);
+  const disabledAfterBackend3 = loadConfig(table).routes[2].plugins?.['model-router'] as Record<string, unknown>;
+  assert.equal(disabledAfterBackend3.enabled, false);
+  assert.equal(disabledAfterBackend3.default, 'fast');
+  assert.equal(pendingRefusal(loadConfig(table), dir), undefined);
+
   // 5. /new & /resume reset session state while keeping cumulativeStats.
   const firstSid = orch.map.getActive('whatsapp:1@g.us')!.id;
   await orch.handle(wa('1@g.us', '15550000001', '/new'));
   await orch.handle(wa('1@g.us', '15550000001', '/router'));
   assert.match(sent.at(-1)!.text, /Active: none/);
   assert.match(sent.at(-1)!.text, /Stats \(session\): none/);
-  assert.match(sent.at(-1)!.text, /Stats \(total\): fast:2, heavy:2/);
+  assert.match(sent.at(-1)!.text, /Stats \(total\): fast:2, heavy:2, medium:1(?:\n|$)/);
 
   await orch.handle(wa('1@g.us', '15550000001', `/resume ${firstSid.slice(0, 8)}`));
   await orch.handle(wa('1@g.us', '15550000001', '/router'));

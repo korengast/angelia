@@ -1,4 +1,4 @@
-import { PLUGIN_ID, findTierName, validateRouterConfig } from './schema.mjs';
+import { PLUGIN_ID, findTierName, isRecord, sanitizeRouterConfigObject, validateRouterConfig } from './schema.mjs';
 
 function formatCounters(stats) {
   const entries = Object.entries(stats ?? {});
@@ -35,12 +35,16 @@ function inheritedProfileConfig(api, profileName) {
   return top === true ? {} : undefined;
 }
 
+function hasCustomRouteConfig(routeRaw) {
+  return isRecord(routeRaw) && Object.keys(routeRaw).some((k) => k !== 'enabled');
+}
+
 function renderStatusReply({ ctx, activeConfig, validation, store, now }) {
   const chat = store.getChat(ctx.key);
-  const enabled = ctx.config !== undefined;
+  const enabled = ctx.config !== undefined && ctx.config?.enabled !== false;
   const lines = [`model-router: ${enabled ? 'on' : 'off'} (route: ${ctx.key})`];
 
-  if (enabled && validation && !validation.ok) {
+  if (validation && !validation.ok) {
     lines.push(`Config invalid: ${validation.errors.join('; ')}`);
   } else if (activeConfig) {
     const r = activeConfig.router;
@@ -72,7 +76,8 @@ function renderStatusReply({ ctx, activeConfig, validation, store, now }) {
     lines.push(`Cache: ${cacheLabel} (TTL ${Math.round(ttl / 1000)}s, ${tokLabel})`);
   }
 
-  const breaker = store.getBreaker();
+  const routerKey = activeConfig ? `${activeConfig.router.backend}:${activeConfig.router.model}` : 'default';
+  const breaker = store.getBreaker(routerKey);
   if (breaker.cooldownUntil > now) {
     lines.push(`Cooldown: paused for ${Math.ceil((breaker.cooldownUntil - now) / 1000)}s (${breaker.consecutiveFailures} failures)`);
   }
@@ -83,7 +88,7 @@ function renderStatusReply({ ctx, activeConfig, validation, store, now }) {
 }
 
 export function formatChatStatus(ctx, store) {
-  if (!ctx.config) return undefined;
+  if (!ctx.config || ctx.config.enabled === false) return undefined;
   const v = validateRouterConfig(ctx.config);
   const chat = store.getChat(ctx.key);
   if (!v.ok) return `Router: invalid config`;
@@ -96,7 +101,7 @@ export async function handleSessionReset(ctx, store, setup) {
   store.resetSession(ctx.key);
   setup.clear(ctx.key);
 
-  if (ctx.reason !== 'backend' || !ctx.config || !ctx.toBackend || ctx.toBackend === ctx.fromBackend) {
+  if (ctx.reason !== 'backend' || !ctx.config || ctx.config.enabled === false || !ctx.toBackend || ctx.toBackend === ctx.fromBackend) {
     return undefined;
   }
 
@@ -108,6 +113,13 @@ export async function handleSessionReset(ctx, store, setup) {
     try { toCatalog = await ctx.catalog(ctx.toBackend); } catch { toCatalog = undefined; }
   }
 
+  // Fail safely on transient catalog failure: preserve existing route config instead of wiping it.
+  if (!toCatalog || !Array.isArray(toCatalog.models) || !toCatalog.models.length) {
+    return {
+      note: `Could not fetch ${ctx.toBackend} model catalog to verify model-router compatibility; keeping existing config (run /router set or /router off if needed).`,
+    };
+  }
+
   const incompatible = v.config.tierOrder.filter((name) => {
     const model = v.config.tiers[name].model;
     return !modelMatchesBackend(model, ctx.toBackend, toCatalog);
@@ -115,8 +127,13 @@ export async function handleSessionReset(ctx, store, setup) {
 
   if (!incompatible.length) return undefined;
 
+  const routeRaw = ctx.route?.plugins?.[PLUGIN_ID];
+  const disableVal = hasCustomRouteConfig(routeRaw)
+    ? { ...(sanitizeRouterConfigObject(routeRaw) ?? routeRaw), enabled: false }
+    : false;
+
   if (ctx.setConfig) {
-    const res = ctx.setConfig('route', false);
+    const res = ctx.setConfig('route', disableVal);
     if (res.ok) {
       return {
         note: `Disabled model-router on this route (tiers [${incompatible.join(', ')}] do not match ${ctx.toBackend}); run /router set for ${ctx.toBackend}.`,
@@ -166,12 +183,28 @@ export function createRouterCommand({ api, store, setup, now = () => Date.now() 
 
       if (sub === 'on') {
         if (!ctx.setConfig) return 'This daemon cannot edit routing.yaml.';
-        if (activeConfig) {
-          if (ctx.route?.plugins?.[PLUGIN_ID] === true || typeof ctx.route?.plugins?.[PLUGIN_ID] === 'object') {
+        const routeRaw = ctx.route?.plugins?.[PLUGIN_ID];
+        if (hasCustomRouteConfig(routeRaw)) {
+          const restored = sanitizeRouterConfigObject(routeRaw) ?? {};
+          delete restored.enabled;
+          const inherited = inheritedProfileConfig(api, ctx.profileName) ?? {};
+          const mergedCheck = validateRouterConfig({ ...inherited, ...restored });
+          if (!mergedCheck.ok) {
+            return `Saved route router configuration is invalid (${mergedCheck.errors.join('; ')}); run /router set.`;
+          }
+          if (ctx.config?.enabled !== false && routeRaw.enabled === undefined) {
             return 'Router is already enabled on this chat.';
           }
+          const res = ctx.setConfig('route', restored);
+          return res.ok
+            ? `Router enabled on this chat (${res.path ?? 'route'}).`
+            : `Could not enable router: ${res.reason}`;
         }
-        const fallbackRaw = activeConfig
+
+        if (activeConfig && activeConfig.enabled !== false && (routeRaw === true || routeRaw === undefined)) {
+          return 'Router is already enabled on this chat.';
+        }
+        const fallbackRaw = activeConfig && activeConfig.enabled !== false
           ? ctx.config
           : inheritedProfileConfig(api, ctx.profileName);
         const fallbackCheck = fallbackRaw ? validateRouterConfig(fallbackRaw) : undefined;
@@ -187,7 +220,11 @@ export function createRouterCommand({ api, store, setup, now = () => Date.now() 
       if (sub === 'off') {
         if (!ctx.setConfig) return 'This daemon cannot edit routing.yaml.';
         setup.clear(ctx.key);
-        const res = ctx.setConfig('route', false);
+        const routeRaw = ctx.route?.plugins?.[PLUGIN_ID];
+        const offVal = hasCustomRouteConfig(routeRaw)
+          ? { ...(sanitizeRouterConfigObject(routeRaw) ?? routeRaw), enabled: false }
+          : false;
+        const res = ctx.setConfig('route', offVal);
         return res.ok
           ? `Router disabled on this chat (${res.path ?? 'route'}).`
           : `Could not disable router: ${res.reason}`;
@@ -203,7 +240,8 @@ export function createRouterCommand({ api, store, setup, now = () => Date.now() 
         const isGlobal = lowerRest === 'global' || lowerRest.startsWith('global ');
         const scope = isGlobal ? 'instance' : 'route';
         const inlineText = isGlobal ? rest.slice(6).trim() : rest;
-        return await setup.start(ctx, scope, inlineText, activeConfig);
+        const setCfgForSetup = activeConfig?.enabled === false ? undefined : activeConfig;
+        return await setup.start(ctx, scope, inlineText, setCfgForSetup);
       }
 
       if (sub === 'confirm') {
