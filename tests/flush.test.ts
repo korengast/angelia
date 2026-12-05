@@ -40,11 +40,17 @@ test('chat notes are renamed into place with no fsync: a burst of posted lines m
   assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
-test('a TUI permission file (relay beat, answer) is flushed before it is renamed into place', (t) => {
+test('a TUI permission answer is flushed before it is renamed into place; the heartbeat only renamed', (t) => {
   const relay = new PermissionRelay(join(dir(), 'permissions'));
   relay.reset();
+  fs.writeFileSync(join(relay.dir, '01a1aaaa-bbbb-4ccc-8ddd-000000000001.request.json'), JSON.stringify({ tool_name: 'Bash', at: 1 }));
+  assert.equal(relay.take().length, 1);
   const seen = steps(t);
   relay.beat(1);
-  assert.deepEqual(seen, ['fsync', 'rename']);
+  assert.deepEqual(seen, ['rename'], 'a beat every second must not wait on the disk');
   assert.equal(JSON.parse(readFileSync(join(relay.dir, 'relay.json'), 'utf8')).at, 1);
+  seen.length = 0;
+  assert.ok(relay.answer('01a1aaaa-bbbb-4ccc-8ddd-000000000001', true));
+  assert.deepEqual(seen, ['fsync', 'rename'], 'power lost after the rename never leaves an empty answer');
+  assert.deepEqual(JSON.parse(readFileSync(join(relay.dir, '01a1aaaa-bbbb-4ccc-8ddd-000000000001.answer.json'), 'utf8')), { allow: true });
 });
