@@ -24,6 +24,7 @@ import type {
   PluginStatus,
   ResolvedRoute,
   ResolvedStopCheck,
+  SessionResetContext,
   StopCheckSpec,
   StreamRowContext,
   StreamRowResult,
@@ -39,7 +40,7 @@ import { redactLog } from '../daemon/redact.js';
 import { COMMANDS as CHAT_COMMANDS } from '../core/commands.js';
 import { COMMANDS } from '../cli/cli-args.js';
 import { routeFor } from '../daemon/api/routes.js';
-import { effectivePluginConfig, instancePluginConfig, isPluginGloballyDisabled, normalizeInstancePlugin } from './config.js';
+import { effectivePluginConfig } from './config.js';
 
 const PLATFORM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const COMMAND_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -50,6 +51,7 @@ const RESERVED_TOKENS = new Set(['none', 'owner', 'any', 'chat', 'peer']);
 const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 'thinking', 'reasoning']);
 
 export const CHAT_COMMAND_MAX_TIMEOUT_MS = 30_000;
+export const TURN_HOOK_MAX_TIMEOUT_MS = 30_000;
 
 function errorText(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -720,16 +722,21 @@ export class PluginRegistry {
     let acc: BeforeTurnResult = {};
     for (const h of this.turnHooks) {
       if (!this.isActive(h.pluginId) || !h.value.beforeTurn) continue;
-      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
+      const timeoutMs = h.value.timeoutMs !== undefined
+        ? Math.min(Math.max(h.value.timeoutMs, 100), TURN_HOOK_MAX_TIMEOUT_MS)
+        : this.timeouts.hookMs;
       const res = await this.runAsync(
         h.pluginId,
         'beforeTurn',
         () => h.value.beforeTurn!({ ...ctx, config: pluginCfg }),
         undefined,
+        timeoutMs,
       );
       if (!res) continue;
       if (res.cancel !== undefined) return { ...acc, ...res };
+      const footer = res.replyFooter?.trim();
       acc = {
         ...acc,
         ...(res.model !== undefined ? { model: res.model } : {}),
@@ -737,6 +744,7 @@ export class PluginRegistry {
         ...(res.system !== undefined ? { system: res.system } : {}),
         ...(res.prompt !== undefined ? { prompt: res.prompt } : {}),
         ...(res.preface ? { preface: [acc.preface, res.preface].filter(Boolean).join('\n\n') } : {}),
+        ...(footer ? { replyFooter: [acc.replyFooter, footer].filter(Boolean).join('\n') } : {}),
       };
     }
     return acc;
@@ -745,9 +753,17 @@ export class PluginRegistry {
   async runAfterTurn(cfg: Config, ctx: Omit<AfterTurnContext, 'config'>): Promise<void> {
     for (const h of this.turnHooks) {
       if (!this.isActive(h.pluginId) || !h.value.afterTurn) continue;
-      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
       await this.runAsync(h.pluginId, 'afterTurn', () => h.value.afterTurn!({ ...ctx, config: pluginCfg }), undefined);
+    }
+  }
+
+  async runSessionReset(cfg: Config, ctx: Omit<SessionResetContext, 'config'>): Promise<void> {
+    for (const h of this.turnHooks) {
+      if (!this.isActive(h.pluginId) || !h.value.onSessionReset) continue;
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
+      await this.runAsync(h.pluginId, 'onSessionReset', () => h.value.onSessionReset!({ ...ctx, config: pluginCfg }), undefined);
     }
   }
 
@@ -755,7 +771,7 @@ export class PluginRegistry {
     const out: BrainLaunchPatch[] = [];
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.beforeLaunch) continue;
-      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
       const patch = await this.runAsync(
         h.pluginId,
@@ -772,7 +788,7 @@ export class PluginRegistry {
     let retract = false;
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onStreamRow) continue;
-      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
       const res = this.runSync(
         h.pluginId,
@@ -785,7 +801,7 @@ export class PluginRegistry {
     for (const s of this.stopChecks) {
       if (!this.isActive(s.pluginId)) continue;
       const { spec } = s.value;
-      if (!this.stopCheckActive(s.pluginId, spec, ctx.profileName, cfg)) continue;
+      if (!this.stopCheckActive(s.pluginId, spec, ctx.profileName, cfg, ctx.route)) continue;
       const hit = spec.isRetractRow
         ? this.runSync(s.pluginId, 'stopCheck.isRetractRow', () => spec.isRetractRow!(ctx.row), false)
         : spec.retractMarker
@@ -799,7 +815,7 @@ export class PluginRegistry {
   async dispatchBrainEvent(cfg: Config, ctx: Omit<BrainEventContext, 'config'>): Promise<void> {
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onBrainEvent) continue;
-      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
       await this.runAsync(h.pluginId, 'onBrainEvent', () => h.value.onBrainEvent!({ ...ctx, config: pluginCfg }), undefined);
     }
@@ -812,26 +828,28 @@ export class PluginRegistry {
     pluginId: string,
     route?: Pick<Route, 'plugins'>,
   ): Record<string, unknown> | undefined {
-    if (isPluginGloballyDisabled(cfg, pluginId)) return undefined;
-    if (route === undefined && cfg.profiles[profileName]?.plugins[pluginId] === false) return undefined;
-    const resolved = effectivePluginConfig(cfg, profileName, pluginId, route);
-    if (resolved !== undefined) return resolved;
-    return normalizeInstancePlugin(cfg.plugins[pluginId]).enabled ? instancePluginConfig(cfg, pluginId) : undefined;
+    return effectivePluginConfig(cfg, profileName, pluginId, route);
   }
 
-  private stopCheckActive(pluginId: string, spec: StopCheckSpec, profileName: string, cfg: Config): boolean {
+  private stopCheckActive(
+    pluginId: string,
+    spec: StopCheckSpec,
+    profileName: string,
+    cfg: Config,
+    route?: Pick<Route, 'plugins'>,
+  ): boolean {
     if (spec.forProfile) return this.runSync(pluginId, 'stopCheck.forProfile', () => spec.forProfile!(profileName, cfg), false);
-    return this.hookConfig(cfg, profileName, pluginId) !== undefined;
+    return this.hookConfig(cfg, profileName, pluginId, route) !== undefined;
   }
 
-  stopChecksForProfile(profileName: string, cfg: Config): ResolvedStopCheck[] {
+  stopChecksForProfile(profileName: string, cfg: Config, route?: Pick<Route, 'plugins'>): ResolvedStopCheck[] {
     const out: ResolvedStopCheck[] = [];
     for (const s of this.stopChecks) {
       if (!this.isActive(s.pluginId)) continue;
-      if (!this.stopCheckActive(s.pluginId, s.value.spec, profileName, cfg)) continue;
+      if (!this.stopCheckActive(s.pluginId, s.value.spec, profileName, cfg, route)) continue;
       const config = s.value.spec.configForProfile
         ? this.runSync(s.pluginId, 'stopCheck.configForProfile', () => s.value.spec.configForProfile!(profileName, cfg), {})
-        : this.hookConfig(cfg, profileName, s.pluginId) ?? {};
+        : this.hookConfig(cfg, profileName, s.pluginId, route) ?? {};
       out.push({ pluginId: s.pluginId, script: s.value.realScript, sha256: s.value.sha256, dir: s.value.dir, config });
     }
     return out;

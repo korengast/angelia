@@ -36,6 +36,7 @@ export type {
   PluginStatus,
   ResolvedRoute,
   ResolvedStopCheck,
+  SessionResetContext,
   StopCheckSpec,
   StreamRowContext,
   StreamRowResult,
@@ -78,6 +79,7 @@ export type {
 export type { BrainSession } from '../brain/brain.js';
 export type { Catalog } from '../brain/catalog.js';
 export type { ChatEvent, ChatListener } from '../core/events.js';
+export type { RecentItem } from '../core/session/recent.js';
 export type { Sender, SendOptions } from '../core/orchestrator.js';
 export type { BrainEvent, Inbound } from '../core/types.js';
 export type { ProfilePlan } from '../capabilities/compile.js';

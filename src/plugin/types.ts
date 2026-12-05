@@ -4,6 +4,7 @@ import type { Catalog } from '../brain/catalog.js';
 import type { BrainSession } from '../brain/brain.js';
 import type { ChatEvent, ChatListener } from '../core/events.js';
 import type { Sender, SendOptions } from '../core/orchestrator.js';
+import type { RecentItem } from '../core/session/recent.js';
 import type { BrainEvent, Inbound } from '../core/types.js';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
 
@@ -198,11 +199,20 @@ export interface BeforeTurnContext {
   key: string;
   profileName: string;
   profile: Profile;
+  route?: ResolvedRoute;
   inbound: Inbound;
   text: string;
   bare: boolean;
+  isOwner: boolean;
   sessionId: string;
   sessionStarted: boolean;
+  recentMessages: RecentItem[];
+  activeModel?: string;
+  activeEffort?: Profile['effort'];
+  hasOpenTasks: boolean;
+  pinned: boolean;
+  retried: boolean;
+  resending: boolean;
   config: Record<string, unknown>;
 }
 
@@ -212,6 +222,8 @@ export interface BeforeTurnResult {
   preface?: string;
   prompt?: string;
   system?: string;
+  /** Optional subtle footer appended to normal replies (omitted on [SILENT], usage limit, and status lines). */
+  replyFooter?: string;
   /** Cancel the turn before invoking the brain; if non-empty, posted back to the sender/chat. */
   cancel?: string;
 }
@@ -220,6 +232,7 @@ export interface AfterTurnContext {
   key: string;
   profileName: string;
   profile: Profile;
+  route?: ResolvedRoute;
   inbound: Inbound;
   ok: boolean;
   reason?: string;
@@ -227,15 +240,31 @@ export interface AfterTurnContext {
   config: Record<string, unknown>;
 }
 
+export interface SessionResetContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  route?: ResolvedRoute;
+  reason: 'new' | 'resume' | 'backend';
+  fromBackend?: Profile['backend'];
+  toBackend?: Profile['backend'];
+  /** Resolved plugin config for this route, or undefined when disabled on this route (hooks may still clear per-chat state). */
+  config: Record<string, unknown> | undefined;
+}
+
 export interface TurnHook {
+  /** Override `beforeTurn` timeout in ms (clamped to 100..30000 ms). */
+  timeoutMs?: number;
   beforeTurn?(ctx: BeforeTurnContext): BeforeTurnResult | void | Promise<BeforeTurnResult | void>;
   afterTurn?(ctx: AfterTurnContext): void | Promise<void>;
+  onSessionReset?(ctx: SessionResetContext): void | Promise<void>;
 }
 
 export interface BrainLaunchContext {
   key: string;
   profileName: string;
   profile: Profile;
+  route?: ResolvedRoute;
   session: BrainSession;
   config: Record<string, unknown>;
 }
@@ -252,6 +281,7 @@ export interface StreamRowContext {
   key: string;
   profileName: string;
   backend: string;
+  route?: ResolvedRoute;
   row: Record<string, unknown>;
   config: Record<string, unknown>;
 }
@@ -264,6 +294,7 @@ export interface StreamRowResult {
 export interface BrainEventContext {
   key: string;
   profileName: string;
+  route?: ResolvedRoute;
   event: BrainEvent;
   surface?: string;
   config: Record<string, unknown>;
