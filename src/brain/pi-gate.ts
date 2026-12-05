@@ -434,6 +434,9 @@ export interface SandboxOptions {
   /** Close the doors to programs that run outside the sandbox on the command's behalf: LaunchServices
    *  (`open` of an app the command just wrote starts it unsandboxed) and Apple Events. */
   noLaunch?: boolean;
+  /** No connection to this Mac's own network services (a browser's debug port, local dev servers):
+   *  TCP and UDP to localhost closed, the rest of the network open. */
+  noLocalNet?: boolean;
   /** Paths opened again after every rule, for a program that must itself use them under a closed
    *  folder (a grok copy of a chat: its own session, its login): read, or read and write. `subpath`
    *  is the path and all below it, `literal` the path alone, `prefix` every path that starts with it. */
@@ -492,6 +495,7 @@ export function sandboxProfile(deny: string[], home = homedir(), o: SandboxOptio
     // Strictly below the shared folder: tools such as npx look at the folders above their cache.
     out.add(`(deny file-read* file-write* (require-all (require-any ${parent.map((d) => `(regex ${sbpl(`^${reText(d)}/`)})`).join(' ')}) (require-not (require-any ${own.map((d) => `(subpath ${sbpl(d)})`).join(' ')}))))`);
   }
+  if (o.noLocalNet) lines.push('(deny network-outbound (remote ip "localhost:*"))');
   if (o.noLaunch) {
     lines.push('(deny appleevent-send)');
     // Whole prefixes: naming launchservicesd and com.apple.lsd.* alone still let `open` start an app

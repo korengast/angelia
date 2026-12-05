@@ -6,6 +6,7 @@ import type { Profile } from '../instance/config/schema.js';
 import { CODEX_PROFILE, codexFilesystem, codexUserMcpServers, tomlTable } from './codex-config.js';
 import { PI_PLAN_TOOLS } from './argv.js';
 import { SANDBOX_EXEC, sandboxProfile } from './pi-gate.js';
+import { SECURITY_BIN } from './agy.js';
 
 /**
  * A question from another profile, answered in a read-only copy of a chat's session (`angelia ask`):
@@ -140,7 +141,13 @@ export const grokSessionFolder = (grok: string, cwd: string): string => join(gro
  * (plugins, skills, agents, trusted_folders.toml, requirements.toml, sandbox.toml) the process can
  * still read: only grok's own deny (grokAskArgv) keeps them from its tools. Every tmux server of the
  * user (`tmuxDirs`) and programs started outside the sandbox (`open`, Apple Events) are out of reach,
- * and nothing anywhere is writable but the above. The network stays open: grok needs it for its model.
+ * and nothing anywhere is writable but the above. The network stays open (grok needs it for its
+ * model) but for this Mac's own services on localhost; /usr/bin/security is not started (the keychain).
+ * Left readable, and known: `logs` (read and write: grok writes there and was not measured with it
+ * write-only, so it stays as measured; it holds the telemetry and MCP stderr of every profile's grok
+ * that shares this GROK_HOME), the names of every project folder under `sessions` (the literal: an
+ * entry list, no session inside), and grok's `projects/`, `settings_cache.json` and
+ * `active_sessions.json`. A profile with secrets in its grok logs gives it a GROK_HOME of its own.
  */
 export function grokAskSandbox(deny: string[], o: { grok: string; cwd: string; session?: string; fork: string; work: string; sockets: string[]; tmuxDirs?: string[]; closed?: { dir: string; open: string[] } }, home = homedir()): string {
   const sessions = grokSessionFolder(o.grok, o.cwd);
@@ -153,7 +160,7 @@ export function grokAskSandbox(deny: string[], o: { grok: string; cwd: string; s
   // Not the shared temp folders: the copy gets a temp folder of its own in `work` (TMPDIR), so it
   // leaves nothing in /tmp for another agent to read.
   return sandboxProfile([...deny, ...closed], home, {
-    writable: [o.work], noTemp: true, sockets: o.sockets, noLaunch: true, ...(o.closed ? { closed: o.closed } : {}),
+    writable: [o.work], noTemp: true, sockets: o.sockets, noLaunch: true, noLocalNet: true, noExec: [SECURITY_BIN], ...(o.closed ? { closed: o.closed } : {}),
     open: [
       // Under the state folder's closed compiled/: the prompt file, and nothing grok keeps.
       { path: o.work, match: 'subpath', write: true },

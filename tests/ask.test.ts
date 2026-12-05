@@ -367,6 +367,54 @@ test('ask a grok chat: the sandbox refuses a write, a shell touch, another chat\
   assert.deepEqual(readdirSync(sessions), [], 'the fresh copy\'s session removed too');
 });
 
+test('ask a grok chat: a work folder that cannot be removed still gives the answer and frees the question\'s place', darwin, async (t) => {
+  const { chmodSync, readdirSync } = await import('node:fs');
+  const { o } = grokSetup(t);
+  const state = (o as unknown as { opts: { stateDir: string } }).opts.stateDir;
+  t.after(() => {
+    // Open the locked folder again, so the test's own cleanup can remove it.
+    const ask = join(state, 'compiled', 'ask');
+    for (const w of readdirSync(ask)) chmodSync(join(ask, w, 'tmp', 'locked'), 0o700);
+  });
+  for (let n = 0; n < 3; n++) {
+    const a = JSON.parse(await o.ask('telegram:3', 'LOCK', 'telegram:2')) as { prompt: string };
+    assert.match(a.prompt, /LOCK/, 'the answer, not the remove\'s error');
+  }
+  const q = (o as unknown as { questioner: { asking: Map<string, number> } }).questioner;
+  assert.equal(q.asking.size, 0, 'no question left counted: no 429 after ASK_MAX failed removes');
+});
+
+test('ask a grok chat: a profile folder given as a link finds the session grok keeps under the resolved path', darwin, async (t) => {
+  const { mkdirSync, symlinkSync, writeFileSync, readdirSync } = await import('node:fs');
+  const root = realpathSync(mkdtempSync(join(here, '..', 'node_modules', '.angelia-gask-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const grok = join(root, 'grok'), real = join(root, 'real'), link = join(root, 'link'), other = join(root, 'other');
+  for (const d of [grok, real, other]) mkdirSync(d, { recursive: true });
+  symlinkSync(real, link);
+  const cfg = Config.parse({
+    profiles: { gx: { cwd: link, backend: 'grok', answer_from: ['s'] }, s: { cwd: other } },
+    routes: [{ platform: 'telegram', chat: 3, profile: 'gx' }, { platform: 'telegram', chat: 2, profile: 's' }],
+    defaults: { max_out_per_min: 1000 }, onboard: { owners: ['3'] },
+  });
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-ask-')), bins: { grok: FAKE_GROK_ASK }, env: { ...process.env, GROK_HOME: grok } });
+  t.after(() => o.shutdown());
+  const sessions = join(grok, 'sessions', encodeURIComponent(real));
+  const id = '01a1aaaa-bbbb-7ccc-8ddd-eeeeffff0002';
+  mkdirSync(join(sessions, id), { recursive: true });
+  writeFileSync(join(sessions, id, 'chat_history.jsonl'), 'linked\n');
+  o.map.adopt('telegram:3', id, 'chat', 'grok');
+  const a = JSON.parse(await o.ask('telegram:3', 'q', 'telegram:2')) as { recalled: string };
+  assert.equal(a.recalled, 'linked');
+  assert.deepEqual(readdirSync(sessions), [id], 'the fork under the resolved path removed too');
+});
+
+test('a fork marker is followed only to a fork\'s own folder', async () => {
+  const { forkPath } = await import('../src/core/questions.js');
+  assert.ok(forkPath('/u/.grok/sessions/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa'));
+  for (const p of ['/Users/x/Documents', '/u/.grok/sessions/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/x/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa',
+    'u/.grok/sessions/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/sessions/%2Fp/../01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/sessions/%2Fp/notauuid']) assert.ok(!forkPath(p), p);
+});
+
 test('ask a grok chat: an error from grok is no answer, and a session whose folder is gone is refused', darwin, async (t) => {
   const { o } = grokSetup(t);
   await assert.rejects(o.ask('telegram:3', 'ASKFAIL', 'telegram:2'), (e: AskError) => e.status === 502);
@@ -385,6 +433,8 @@ test('ask a grok chat: its own temp folder, no shared temp or tmux socket; a for
   const { grokAskSandbox } = await import('../src/brain/ask.js');
   const sb = grokAskSandbox([], { grok, cwd, fork: 'f', work: join(root, 'w'), sockets: [], tmuxDirs: [tmux] });
   assert.ok(sb.includes(`(deny network-outbound (remote unix-socket (subpath "${tmux}")))`), 'every tmux server of the user, not only Angelia\'s');
+  assert.ok(sb.includes('(deny network-outbound (remote ip "localhost:*"))'), 'no local network service (a browser debug port, dev servers)');
+  assert.ok(sb.includes('(deny process-exec* (literal "/usr/bin/security"))'), 'no keychain tool');
   // A marker naming a fork, as a daemon stopped mid-question leaves it: removed with the fork at the
   // next start (the daemon calls recoverAsks), before any question is asked.
   const state = mkdtempSync(join(tmpdir(), 'angelia-ask-'));
@@ -397,6 +447,10 @@ test('ask a grok chat: its own temp folder, no shared temp or tmux socket; a for
   const keep = join(root, 'keep');
   mkdirSync(keep);
   writeFileSync(join(state, 'compiled', 'ask-forks', 'other'), `${keep}\n`);
+  // Nor one whose name is its path's last part but no fork's folder (a planted `Documents`).
+  const docs = join(root, 'Documents');
+  mkdirSync(docs);
+  writeFileSync(join(state, 'compiled', 'ask-forks', 'Documents'), `${docs}\n`);
   const cfg = (o as unknown as { cfg: Config }).cfg;
   const o2 = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: state, bins: { grok: FAKE_GROK_ASK }, env: { ...process.env, GROK_HOME: grok } });
   t.after(() => o2.shutdown());
@@ -405,6 +459,7 @@ test('ask a grok chat: its own temp folder, no shared temp or tmux socket; a for
   assert.ok(!existsSync(fork), 'the old fork is gone');
   assert.ok(!existsSync(join(state, 'compiled', 'ask')), 'and the old work files');
   assert.ok(existsSync(keep));
+  assert.ok(existsSync(docs), 'a folder that is no fork stays');
   const { readdirSync } = await import('node:fs');
   assert.deepEqual(readdirSync(join(state, 'compiled', 'ask-forks')), [], 'no marker left');
   // A question's own marker stays until its process group is surely gone (the SIGKILL in runAsk), and

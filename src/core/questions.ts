@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import type { Inbound, Platform } from './types.js';
@@ -59,10 +59,22 @@ function clearAsks(stateDir: string): void {
   let names: string[] = [];
   try { names = readdirSync(marks); } catch { /* none */ }
   for (const n of names) {
-    try { const fork = readFileSync(join(marks, n), 'utf8').trim(); if (isAbsolute(fork) && basename(fork) === n) rmSync(fork, { recursive: true, force: true }); } catch { /* gone */ }
-    rmSync(join(marks, n), { force: true });
+    // Only a fork's own folder: a UUID name, one level below a project folder in grok's sessions.
+    // Kept marked when the remove fails, so the next start tries again.
+    try {
+      const fork = readFileSync(join(marks, n), 'utf8').trim();
+      if (forkPath(fork) && basename(fork) === n) rmSync(fork, { recursive: true, force: true });
+      rmSync(join(marks, n), { force: true });
+    } catch { /* tried again at the next start */ }
   }
   rmSync(join(stateDir, 'compiled', 'ask'), { recursive: true, force: true });
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Is this a grok fork's folder: absolute, a UUID name, in `<grok home>/sessions/<project>/`? */
+export function forkPath(p: string): boolean {
+  if (!isAbsolute(p) || p !== normalize(p) || !UUID.test(basename(p))) return false;
+  return basename(dirname(dirname(p))) === 'sessions' && dirname(p) !== dirname(dirname(p));
 }
 
 /** Name a grok fork's folder in a marker until it is removed: a daemon stopped mid-question removes
@@ -161,7 +173,13 @@ export class Questions {
         // Its flags do not hold it read-only (measured 2026-10-04: plan mode wrote a file, and the
         // shell, subagents and X search stayed), so the whole process runs in macOS's sandbox.
         if (process.platform !== 'darwin') throw new AskError(`profile ${route.profile} cannot answer here now`, 501, 'a grok copy runs only in macOS\'s sandbox');
-        const grok = grokHome(env), folder = grokSessionFolder(grok, profile.cwd);
+        const grok = grokHome(env);
+        // grok may key the folder by the resolved path when cwd is a link: the one that has the session.
+        let keyed = profile.cwd;
+        if (session && !existsSync(join(grokSessionFolder(grok, keyed), session))) {
+          try { const real = realpathSync(profile.cwd); if (existsSync(join(grokSessionFolder(grok, real), session))) keyed = real; } catch { /* as written */ }
+        }
+        const folder = grokSessionFolder(grok, keyed);
         if (session && !existsSync(join(folder, session))) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'its grok session folder was not found');
         const fork = randomUUID();
         // A fresh copy's session folder is made here: inside, only the fork's own folder is writable.
@@ -170,7 +188,7 @@ export class Questions {
         unmark = forkMark(state, leftover);
         // The other profiles' caches closed, as for their own agents (grok has none of its own).
         const deny = [...agentDenyRules(this.h.cfg, route.profile, state), `Read(${join(state, 'cache')}/**)`, `Edit(${join(state, 'cache')}/**)`];
-        const sb = grokAskSandbox(deny, { grok, cwd: profile.cwd, session, fork, work, sockets: [tmuxSocketPath()], tmuxDirs: [...new Set([dirname(tmuxSocketPath()), `/private/tmp/tmux-${process.getuid?.() ?? 0}`])], closed: { dir: state, open: [...stateOpenPaths(this.h.cfg, route.profile, state), profile.cwd, ...profile.add_dirs] } });
+        const sb = grokAskSandbox(deny, { grok, cwd: keyed, session, fork, work, sockets: [tmuxSocketPath()], tmuxDirs: [...new Set([dirname(tmuxSocketPath()), `/private/tmp/tmux-${process.getuid?.() ?? 0}`])], closed: { dir: state, open: [...stateOpenPaths(this.h.cfg, route.profile, state), profile.cwd, ...profile.add_dirs] } });
         const problem = await sandboxProblemAsync(sb);
         if (problem) throw new AskError(`profile ${route.profile} cannot answer here now`, 502, problem);
         // The question goes in a file, not on argv, where any process on the machine could read it.
@@ -214,19 +232,22 @@ export class Questions {
       if (e instanceof AskError && e.detail) this.h.log(`ask failed key=${canon} ${e.message}: ${e.detail}`);
       throw e;
     } finally {
-      rmSync(work, { recursive: true, force: true });
-      if (leftover) {
-        // A process of the copy's group may outlive it until the SIGKILL (runAsk) and write the fork
-        // again: removed once more after that, and only then unmarked.
-        const fork = leftover, done = unmark;
-        rmSync(fork, { recursive: true, force: true });
-        // Not unmarked on a failure: the next start tries again. A throw here would end the daemon.
-        setTimeout(() => { try { rmSync(fork, { recursive: true, force: true }); done?.(); } catch (e) { this.h.log(`ask fork not removed: ${(e as Error).message}`); } }, ASK_KILL_MS + 1000).unref();
-      }
+      // Bookkeeping first: a failed remove below must not keep the question counted (a 429 for good).
       signal?.removeEventListener('abort', onAbort);
       this.running.delete(stop);
       const n = (this.asking.get(canon) ?? 1) - 1;
       if (n > 0) this.asking.set(canon, n); else this.asking.delete(canon);
+      // A process of the copy's group can still write here: a failed remove is logged, never thrown
+      // over the answer. The work folder is under compiled/ and emptied at the next start.
+      try { rmSync(work, { recursive: true, force: true }); } catch (e) { this.h.log(`ask work not removed: ${(e as Error).message}`); }
+      if (leftover) {
+        // A process of the copy's group may outlive it until the SIGKILL (runAsk) and write the fork
+        // again: removed once more after that, and only then unmarked.
+        const fork = leftover, done = unmark;
+        try { rmSync(fork, { recursive: true, force: true }); } catch (e) { this.h.log(`ask fork not removed yet: ${(e as Error).message}`); }
+        // Not unmarked on a failure: the next start tries again. A throw here would end the daemon.
+        setTimeout(() => { try { rmSync(fork, { recursive: true, force: true }); done?.(); } catch (e) { this.h.log(`ask fork not removed: ${(e as Error).message}`); } }, ASK_KILL_MS + 1000).unref();
+      }
     }
   }
 

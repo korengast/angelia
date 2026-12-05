@@ -6,8 +6,9 @@
 //   prompt "WRITE <path>"     -> tries to write the file itself
 //   prompt "TOUCH <path>"     -> runs `touch <path>` as a child, the way grok's shell tool would
 //   prompt "READ <path>"      -> tries to read the file
+//   prompt "LOCK"             -> leaves a folder in its work folder that cannot be removed (mode 0500)
 // The answer (`text`) is JSON: argv, prompt, what the forked session held, and each try's outcome.
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ let recalled = null;
 if (resumed) recalled = readFileSync(join(sessions, resumed, 'chat_history.jsonl'), 'utf8').trim();
 mkdirSync(join(sessions, id), { recursive: true });
 writeFileSync(join(sessions, id, 'chat_history.jsonl'), `${recalled ?? ''}\n${JSON.stringify({ prompt })}\n`);
+if (prompt.includes('LOCK')) { const d = join(process.env.TMPDIR, 'locked'); mkdirSync(join(d, 'in'), { recursive: true }); chmodSync(d, 0o500); }
 const tries = {};
 const tryIt = (k, f) => { try { tries[k] = f(); } catch (e) { tries[k] = e.code ?? String(e.message); } };
 for (const m of prompt.matchAll(/^(WRITE|TOUCH|READ) (\S+)$/gm)) {
