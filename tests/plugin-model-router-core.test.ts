@@ -611,7 +611,7 @@ test('engine: 4-case stickiness, pins, special turns, bare media, badges, and 3-
   assert.match(buildClassifierPrompt({ config, mode: 'hot-lower', currentTier: 'fast', recentMessages: [], newText: 'hi', media: [] }), /NEVER downgrade/);
 });
 
-test('runner: invokes all 5 backends zero-tool in empty scratch dir, rejects ACP permissions, strips keys, kills on timeout', async (t) => {
+test('runner: invokes supported router backends zero-tool in empty scratch dir, rejects grok, rejects ACP permissions, strips keys, kills on timeout', async (t) => {
   const dir = tmp('angelia-mr-run-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -1107,6 +1107,8 @@ test('commands: /backend session reset bounds catalog wait cleanly and preserves
   const store = new RouterStateStore(dir);
   const setup = new SetupManager({ runOneShot: async () => '{"status":"question","message":"x"}' });
   let setCalled = false;
+  let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  t.after(() => { if (slowTimer) clearTimeout(slowTimer); });
 
   const res = await handleSessionReset(
     {
@@ -1119,7 +1121,9 @@ test('commands: /backend session reset bounds catalog wait cleanly and preserves
         tiers: { fast: { model: 'haiku' }, heavy: { model: 'opus' } },
         default: 'fast',
       },
-      catalog: () => new Promise(() => {}),
+      catalog: () => new Promise((resolve) => {
+        slowTimer = setTimeout(() => resolve({ models: [{ id: 'grok-m1' }] }), 250);
+      }),
       setConfig: () => {
         setCalled = true;
         return { ok: true };
