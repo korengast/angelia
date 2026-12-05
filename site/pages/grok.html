@@ -38,7 +38,7 @@ angelia service install</code></pre>
 <p>Grok Build decides by itself which commands to ask about. Measured in September 2026 (grok 1.0.13 and 1.0.30): <code>touch</code> ran by itself; <code>rm</code>, <code>git init</code> and <code>curl</code> asked. The question comes to the chat as it does for <a href="/claude-code/#approvals">Claude Code</a>. <code>bypassPermissions</code> approves everything without asking.</p>
 <p>Answering a Grok Build question from the chat works from Angelia 0.3.23. In 0.3.22, a bug keeps <code>yes &lt;id&gt;</code> from reaching Grok Build's questions. The fix ships in 0.3.23. Run <code>angelia update</code> once 0.3.23 is out.</p>
 <h3 id="no-sandbox">No sandbox</h3>
-<p>Angelia has no sandbox for Grok Build: <code>sandbox: true</code> is for Claude Code, Codex and pi, and compile says it is ignored here. The deny rules stop Grok Build's file tools, not a program its shell runs. So keep the shell asking in any profile other people can talk to.</p>
+<p>Angelia has no sandbox for the chat's own Grok Build agent: <code>sandbox: true</code> is for Claude Code, Codex and pi, and compile says it is ignored here. (The read-only copy that answers <code>angelia ask</code> is the exception: it runs in macOS's sandbox.) The deny rules stop Grok Build's file tools, not a program its shell runs. So keep the shell asking in any profile other people can talk to.</p>
 <ul>
   <li>Grok Build reads a path rule only as a full path. A rule written with <code>~</code> is ignored, and compile warns about it.</li>
   <li>MCP servers set up for your whole user reach every folder, so compile denies each one the profile was not given. Compile does not write the servers a profile was given yet: add them with <code>grok mcp add --scope project</code> in the profile's folder.</li>
@@ -62,7 +62,7 @@ angelia service install</code></pre>
   <li>Tested on macOS only. Angelia also runs on Linux as experimental, measured with Claude Code (<a href="/guides/claude-code-linux-server/">Claude Code on a Linux server</a>). The Mac must be on and awake: while it sleeps, nothing answers.</li>
   <li>Approvals from the chat need Angelia 0.3.23 or newer.</li>
   <li>No sandbox, as above.</li>
-  <li><code>angelia ask</code> (one profile asking another's agent) does not reach a Grok Build profile yet. Give it a task with <code>angelia turn</code> instead.</li>
+  <li><code>angelia ask</code> (one profile asking another's agent) reaches a Grok Build profile on macOS only: a read-only copy of its session answers inside macOS's sandbox. On Linux, give it a task with <code>angelia turn</code> instead.</li>
   <li>API key variables (<code>XAI_API_KEY</code>, <code>GROK_CODE_XAI_API_KEY</code>) are kept out of the agent's environment.</li>
   <li>Prompt injection is not solved. A web page or a forwarded message can still talk the agent into what its mode allows. Read the <a href="/docs/security/">security model</a> before you give the bot to anyone but yourself.</li>
   <li>It is a young project (v0.3), maintained by one person.</li>
