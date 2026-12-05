@@ -21,7 +21,7 @@ import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 export const DESK_API_VERSION = 1;
 /** What this daemon adds to version 1, so a client can offer it or say to update. An old daemon
  *  ignores a field it does not know (files sent to it would be dropped without a word). */
-export const DESK_FEATURES = ['command', 'files', 'views', 'openapi'] as const;
+export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls'] as const;
 
 export interface Route {
   method: 'GET' | 'POST';
@@ -72,6 +72,12 @@ export const HistoryItemSchema = z.object({
   text: z.string(),
   at: z.string().optional().describe('ISO time.'),
   tools: z.array(z.string()).optional().describe('Tools the assistant used in this message, each once.'),
+  calls: z.array(z.object({
+    id: z.string().describe('The CLI\'s own id of the call.'),
+    tool: z.string(),
+    what: z.string().describe('One line on what it ran, from its input: a shell command\'s description or the command, a file path, a pattern, a URL. Never a file\'s contents or the tool\'s output. Can be empty.'),
+    state: z.enum(['running', 'background', 'done', 'failed', 'stopped']).describe('`running`: no result yet. `background`: it left a task running on its own, not ended yet. `stopped`: a background task was killed, or the call got no result and the conversation went on. New states may appear: show an unknown one as ended.'),
+  })).optional().describe('Each tool call of the message, in order, at most 200 (feature `tool-calls`, Claude Code only).'),
 });
 
 export const ChatHistorySchema = z.object({
@@ -160,7 +166,7 @@ export const ROUTES: Route[] = [
     method: 'GET', path: '/healthz', summary: 'Is the daemon up, and which API version and features it has', token: 'none', stability: 'stable',
     description: 'A client checks `api` and refuses a version it does not know. `features` lists what this daemon adds to the version.',
     response: z.object({ ok: z.literal(true), api: z.literal(1), features: z.array(z.string()) }), errors: [],
-    answer: { ok: true, api: 1, features: ['command', 'files', 'views', 'openapi'] },
+    answer: { ok: true, api: 1, features: ['command', 'files', 'views', 'openapi', 'tool-calls'] },
   },
   {
     method: 'GET', path: '/openapi.json', summary: 'This document, as the running daemon has it', token: 'none', stability: 'stable',
