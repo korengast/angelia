@@ -186,7 +186,16 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): void {
       ? tablePath('profiles', o.scope.profile, 'plugins', o.pluginId)
       : tablePath('routes', routeTableKey(fresh, routeIdx), 'plugins', o.pluginId);
 
-  const extra = beyond(state, fresh, [allowedPath]);
+  const extra = beyond(state, fresh, [allowedPath]).filter((line) => {
+    if (o.scope.kind !== 'route') return true;
+    const parent = tablePath('routes', routeTableKey(fresh, routeIdx), 'plugins');
+    const had = live.routes[routeIdx]?.plugins;
+    const has = fresh.routes[routeIdx]?.plugins;
+    if (had === undefined && has !== undefined && line === `${parent}: new`) return false;
+    if (o.value === null && has === undefined && line === `${parent}: removed`
+      && (!had || Object.keys(had).every((k) => k === o.pluginId))) return false;
+    return true;
+  });
   if (extra.length) {
     throw new Error(`not updating plugin config: the routing table changed while it was read (${extra.join('; ')})`);
   }

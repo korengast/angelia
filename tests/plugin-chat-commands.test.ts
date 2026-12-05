@@ -243,7 +243,7 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
   // 5. setConfig updates route, profile, and instance scopes cleanly and immediately updates live cfg.
   await orch.handle(groupMsg('15550000001', '/router enable-route'));
   assert.equal(sent.at(-1)?.text, 'route-updated');
-  assert.deepEqual(cfg.routes[0].plugins.cmdplg, { tier: 'updated', badge: 'always' });
+  assert.deepEqual(cfg.routes[0].plugins?.cmdplg, { tier: 'updated', badge: 'always' });
 
   await orch.handle(groupMsg('15550000001', '/router enable-profile'));
   assert.equal(sent.at(-1)?.text, 'profile-updated');

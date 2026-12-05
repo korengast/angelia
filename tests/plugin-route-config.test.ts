@@ -182,7 +182,7 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
     value: { default: 'fast', badge: 'switch' },
     instance: dir,
   });
-  assert.deepEqual(cfg.routes[0].plugins['model-router'], { default: 'fast', badge: 'switch' });
+  assert.deepEqual(cfg.routes[0].plugins?.['model-router'], { default: 'fast', badge: 'switch' });
   assert.deepEqual(effectiveTable(loadConfig(table), dir).pending, []);
 
   // 2. Profile scope write with YAML alias unwrapping: `work` gets model-router, `other` stays `{ helper: true }`.
@@ -216,7 +216,7 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
     value: null,
     instance: dir,
   });
-  assert.equal(cfg.routes[0].plugins['model-router'], undefined);
+  assert.equal(cfg.routes[0].plugins?.['model-router'], undefined);
 
   // 4. Pending unaccepted edit on routing.yaml refuses setPluginConfig.
   const dirty = readFileSync(table, 'utf8').replace('chat: "99"', 'chat: "100"');

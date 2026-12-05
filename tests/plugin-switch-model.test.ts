@@ -392,7 +392,7 @@ test('/backend invokes onSessionReset with catalog, owner setConfig, and reply N
   assert.deepEqual(backendEvt.models, ['grok-m1']);
 
   assert.ok(sent.at(-1)!.includes('Note: Router turned off for grok; run /router set.'));
-  assert.equal(cfg.routes[0].plugins.compat, false);
-  assert.equal(loadConfig(table).routes[0].plugins.compat, false);
+  assert.equal(cfg.routes[0].plugins?.compat, false);
+  assert.equal(loadConfig(table).routes[0].plugins?.compat, false);
   assert.equal(pendingRefusal(loadConfig(table), dir), undefined);
 });
