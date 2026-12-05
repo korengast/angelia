@@ -238,6 +238,8 @@ export const Route = z.object({
   tui: z.boolean().optional(),
   bin: z.string().optional(),
   backends: z.partialRecord(z.enum(BACKENDS), SavedBackend).optional(),
+  /** Optional per-route plugin overrides (`<id>: true | false | { ... }`). Covered by the accepted table guard. */
+  plugins: z.record(PluginId, ProfilePluginEntry).default({}),
 }).strict();
 
 export const Config = z.object({

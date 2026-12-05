@@ -1,4 +1,4 @@
-import type { Config, InstancePluginEntry, ProfilePluginEntry } from '../instance/config/schema.js';
+import type { Config, InstancePluginEntry, ProfilePluginEntry, Route } from '../instance/config/schema.js';
 
 export interface NormalizedInstancePlugin {
   enabled: boolean;
@@ -29,15 +29,22 @@ export function normalizeProfilePlugin(entry: ProfilePluginEntry | undefined): R
   return isRecord(entry) ? { ...entry } : undefined;
 }
 
-/** Sorted unique plugin IDs active for this table: enabled at top level (`plugins:`) OR enabled on
- *  at least one profile (`profiles.<name>.plugins:`), unless top-level explicitly disables it. */
-export function enabledPluginIds(cfg: Pick<Config, 'plugins' | 'profiles'>): string[] {
+/** Sorted unique plugin IDs active for this table: enabled at top level (`plugins:`), on at least one
+ *  profile (`profiles.<name>.plugins:`), or on at least one route (`routes[].plugins:`), unless
+ *  top-level explicitly disables it. */
+export function enabledPluginIds(cfg: Pick<Config, 'plugins' | 'profiles'> & { routes?: Pick<Route, 'plugins'>[] }): string[] {
   const active = new Set<string>();
   for (const [id, entry] of Object.entries(cfg.plugins)) {
     if (normalizeInstancePlugin(entry).enabled) active.add(id);
   }
   for (const p of Object.values(cfg.profiles)) {
     for (const [id, entry] of Object.entries(p.plugins)) {
+      if (isPluginGloballyDisabled(cfg, id)) continue;
+      if (normalizeProfilePlugin(entry) !== undefined) active.add(id);
+    }
+  }
+  for (const r of cfg.routes ?? []) {
+    for (const [id, entry] of Object.entries(r.plugins ?? {})) {
       if (isPluginGloballyDisabled(cfg, id)) continue;
       if (normalizeProfilePlugin(entry) !== undefined) active.add(id);
     }
@@ -63,4 +70,30 @@ export function profilePluginConfig(
   const perProfile = normalizeProfilePlugin(profile.plugins[id]);
   if (perProfile === undefined) return undefined;
   return { ...instancePluginConfig(cfg, id), ...perProfile };
+}
+
+/**
+ * Three-level effective config for `id` on `(profileName, route)`:
+ * instance (`plugins:`) -> profile (`profiles.<name>.plugins:`) -> route (`routes[].plugins:`).
+ * Returns `undefined` when globally disabled, disabled at the resolving level, or not enabled at all.
+ */
+export function effectivePluginConfig(
+  cfg: Pick<Config, 'plugins' | 'profiles'>,
+  profileName: string,
+  id: string,
+  route?: Pick<Route, 'plugins'>,
+): Record<string, unknown> | undefined {
+  if (isPluginGloballyDisabled(cfg, id)) return undefined;
+  const inst = normalizeInstancePlugin(cfg.plugins[id]);
+  const profRaw = cfg.profiles[profileName]?.plugins?.[id];
+  const profObj = normalizeProfilePlugin(profRaw);
+  const routeRaw = route?.plugins?.[id];
+  if (routeRaw === false) return undefined;
+  if (routeRaw !== undefined) {
+    const routeObj = normalizeProfilePlugin(routeRaw);
+    return routeObj !== undefined ? { ...inst.config, ...profObj, ...routeObj } : undefined;
+  }
+  if (profRaw === false) return undefined;
+  if (profObj !== undefined) return { ...inst.config, ...profObj };
+  return inst.enabled ? { ...inst.config } : undefined;
 }
