@@ -277,10 +277,10 @@ test('TuiBrain transcriptEvents and ClaudeBrain retract pre-retry text when lang
 });
 
 test('review L10: a real Angelia envelope after an English brief still counts as a Hebrew message', () => {
-  const env = envelope({ platform: 'whatsapp', chat: '120363000000000000@g.us', sender: '972500000000', senderName: 'Koren', text: '', isGroup: true, mentioned: true, media: [] } as Parameters<typeof envelope>[0]);
+  const env = envelope({ platform: 'whatsapp', chat: '120363000000000000@g.us', sender: '972500000000', senderName: 'Dana', text: '', isGroup: true, mentioned: true, media: [] } as Parameters<typeof envelope>[0]);
   const brief = [
     '[Angelia: the earlier conversation was not found on disk. The last messages of this chat follow, oldest first, so you can carry on.]',
-    'Koren wrote: please look at the deployment logs and tell me what failed in the release pipeline yesterday evening.',
+    'Dana wrote: please look at the deployment logs and tell me what failed in the release pipeline yesterday evening.',
     'You answered: The release pipeline failed because the signing key was not available to the runner; I fixed the secret name.',
   ].join('\n');
   const user = `${brief}\n\n${env}\nמה המצב עם השחרור? תבדוק בבקשה`;
