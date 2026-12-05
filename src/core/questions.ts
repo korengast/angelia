@@ -176,7 +176,9 @@ export class Questions {
         const grok = grokHome(env);
         // grok may key the folder by the resolved path when cwd is a link: the one that has the session.
         let keyed = profile.cwd;
-        if (session && !existsSync(join(grokSessionFolder(grok, keyed), session))) {
+        // A fresh copy: the OS gives grok the resolved path, so its fork goes under that key.
+        if (!session) { try { keyed = realpathSync(profile.cwd); } catch { /* as written */ } }
+        else if (!existsSync(join(grokSessionFolder(grok, keyed), session))) {
           try { const real = realpathSync(profile.cwd); if (existsSync(join(grokSessionFolder(grok, real), session))) keyed = real; } catch { /* as written */ }
         }
         const folder = grokSessionFolder(grok, keyed);

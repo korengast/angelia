@@ -580,3 +580,23 @@ test('ask: an unstarted row stamped for another CLI does not put that CLI\'s /mo
   const a = parsed(await o.ask('telegram:1', 'what is in the inbox?', 'telegram:2'));
   assert.equal(a.argv[a.argv.indexOf('--model') + 1], 'opus', 'the profile\'s own model, not the codex row\'s');
 });
+
+test('ask a grok chat: a fresh copy with a linked profile folder writes its fork under the resolved path, and it is removed', darwin, async (t) => {
+  const { mkdirSync, symlinkSync, readdirSync, existsSync } = await import('node:fs');
+  const root = realpathSync(mkdtempSync(join(here, '..', 'node_modules', '.angelia-gask-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const grok = join(root, 'grok'), real = join(root, 'real'), link = join(root, 'link'), other = join(root, 'other');
+  for (const d of [grok, real, other]) mkdirSync(d, { recursive: true });
+  symlinkSync(real, link);
+  const cfg = Config.parse({
+    profiles: { gx: { cwd: link, backend: 'grok', answer_from: ['s'] }, s: { cwd: other } },
+    routes: [{ platform: 'telegram', chat: 3, profile: 'gx' }, { platform: 'telegram', chat: 2, profile: 's' }],
+    defaults: { max_out_per_min: 1000 }, onboard: { owners: ['3'] },
+  });
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-ask-')), bins: { grok: FAKE_GROK_ASK }, env: { ...process.env, GROK_HOME: grok } });
+  t.after(() => o.shutdown());
+  const a = JSON.parse(await o.ask('telegram:3', 'q', 'telegram:2')) as { recalled: null };
+  assert.equal(a.recalled, null, 'a fresh copy answered: the sandbox let it write its fork under the resolved key');
+  assert.deepEqual(readdirSync(join(grok, 'sessions', encodeURIComponent(real))), [], 'the fork removed from the folder grok used');
+  assert.ok(!existsSync(join(grok, 'sessions', encodeURIComponent(link))), 'no folder made under the link\'s key');
+});
