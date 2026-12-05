@@ -64,7 +64,7 @@ export interface PluginCodeState {
  * code nobody saw; with the hash in the line, a second change after the owner looked changes the
  * fingerprint, and the accept pins the hashes computed here, not a fresh read.
  */
-export function pluginCodeState(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): PluginCodeState {
+export function pluginCodeState(cfg: Pick<Config, 'plugins' | 'profiles'> & { routes?: Config['routes'] }, stateDir: string): PluginCodeState {
   const root = pluginsDir(stateDir);
   const pins = readPins(stateDir);
   const out: PluginCodeState = { lines: [], warnings: [], hashes: {} };
@@ -83,7 +83,7 @@ export function pluginCodeState(cfg: Pick<Config, 'plugins' | 'profiles'>, state
 }
 
 /** The change lines of `pluginCodeState`. */
-export function pluginCodeChanges(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): string[] {
+export function pluginCodeChanges(cfg: Pick<Config, 'plugins' | 'profiles'> & { routes?: Config['routes'] }, stateDir: string): string[] {
   return pluginCodeState(cfg, stateDir).lines;
 }
 
@@ -96,7 +96,7 @@ export function readPins(stateDir: string): Record<string, string> {
 
 /** Pin the installed code of every plugin `cfg` enables (and drop pins of the ones it does not). With
  *  `hashes` (from `pluginCodeState`), pin exactly those values: the code the owner was shown. */
-export function pinPlugins(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string, hashes?: Record<string, string>): Record<string, string> {
+export function pinPlugins(cfg: Pick<Config, 'plugins' | 'profiles'> & { routes?: Config['routes'] }, stateDir: string, hashes?: Record<string, string>): Record<string, string> {
   const root = pluginsDir(stateDir);
   const pins: Record<string, string> = {};
   for (const id of enabledPluginIds(cfg)) {

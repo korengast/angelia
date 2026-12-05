@@ -40,8 +40,9 @@ import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickC
 import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
+import { effectivePluginConfig } from '../plugin/config.js';
 import type { PluginRegistry } from '../plugin/registry.js';
-import type { BeforeTurnResult, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
+import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
@@ -174,6 +175,14 @@ export interface OrchestratorOptions {
   catalog?: (backend: BackendName, bin: string | undefined, env: NodeJS.ProcessEnv) => Promise<Catalog>;
   /** Loaded in-process plugin registry (P0 plugin loader). */
   plugins?: PluginRegistry;
+  /** Owner-confirmed plugin config edit for plugin chat commands (instance/plugin-config.ts). */
+  setPluginConfig?: (opts: {
+    pluginId: string;
+    scope: 'route' | 'profile' | 'instance';
+    profile: string;
+    route?: Pick<Route, 'platform' | 'chat' | 'thread'>;
+    value: boolean | Record<string, unknown> | null;
+  }) => { path: string } | void;
 }
 
 /** `sent`: the lines posted into the chat past the agent since its last turn, already taken from the
@@ -182,7 +191,7 @@ export interface OrchestratorOptions {
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
-type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
+type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
 
 const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
@@ -463,9 +472,8 @@ export class Orchestrator {
   private readonly chatCommands: ChatCommands;
   private readonly senders: Partial<Record<string, Sender>>;
   private readonly turnOverrides = new Map<string, { model?: string; effort?: Profile['effort']; system?: string }>();
-  /** The plugin turn override (JSON, 'null' for none) each chat's brain was started with: a later turn
-   *  with another one, or with none, starts the brain again so an override never leaks into it. */
-  private readonly brainOverrides = new Map<string, string>();
+  /** Base model/effort (after `customizeBrain`) and plugin system override each Brain was constructed with. */
+  private readonly brainState = new WeakMap<Brain, { baseModel?: string; baseEffort?: Profile['effort']; system?: string }>();
   private readonly turnAnswers = new Map<string, string>();
 
   constructor(private readonly cfg: Config, senders: Partial<Record<string, Sender>>, private readonly opts: OrchestratorOptions = {}) {
@@ -562,6 +570,31 @@ export class Orchestrator {
       childEnv: (profileName) => this.childEnv(profileName),
       reply: (i, text) => this.reply(i, text),
       log: (line) => this.log(line),
+      onBackendSwitch: async (keys, from, to, sender) => {
+        if (!this.opts.plugins) return [];
+        const notes: string[] = [];
+        for (const k of keys) {
+          const route = this.resolveRoute(k);
+          const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
+          if (!route || !profile) continue;
+          const got = await this.opts.plugins.runSessionReset(
+            this.cfg,
+            {
+              key: k,
+              profileName: route.profile,
+              profile,
+              route,
+              reason: 'backend',
+              fromBackend: from,
+              toBackend: to,
+              catalog: (backend) => this.pluginCatalog(k, route.profile, backend),
+            },
+            (pluginId, isHookActive) => this.pluginSetConfig(pluginId, k, sender, profile, route, isHookActive),
+          );
+          notes.push(...got);
+        }
+        return [...new Set(notes)];
+      },
     });
     // session_brief off: messages kept by an earlier run go too.
     if (!cfg.defaults.session_brief) this.recent.drop();
@@ -648,6 +681,35 @@ export class Orchestrator {
     }
     if (cmd?.name === 'sh') return this.shell(i, key, route.profile, profile, cmd.script);
     if (cmd) return this.command(i, key, route.profile, cmd, isOwner(i, route));
+    const pluginCmd = this.opts.plugins?.matchChatCommand(i.text, this.cfg, route.profile, route);
+    if (pluginCmd) {
+      const owner = isOwner(i, route);
+      if (pluginCmd.command.ownerOnly !== false && !owner) {
+        this.log(`${pluginCmd.command.name} refused key=${key} sender=${i.sender} reason=not-owner`);
+        return this.reply(i, NOT_OWNER_LINE);
+      }
+      const pluginCfg = effectivePluginConfig(this.cfg, route.profile, pluginCmd.pluginId, route);
+      let active = true;
+      const ctx: ChatCommandContext = {
+        key,
+        profileName: route.profile,
+        profile,
+        route,
+        inbound: i,
+        args: pluginCmd.args,
+        isOwner: owner,
+        config: pluginCfg,
+        setConfig: owner ? this.pluginSetConfig(pluginCmd.pluginId, key, i.sender, profile, route, () => active) : undefined,
+        catalog: (backend) => this.pluginCatalog(key, route.profile, backend),
+        reply: (text: string) => this.reply(i, text),
+      };
+      let res: Awaited<ReturnType<PluginRegistry['runChatCommand']>>;
+      try { res = await this.opts.plugins!.runChatCommand(pluginCmd, ctx); }
+      finally { active = false; }
+      if (!res.ok) await this.reply(i, 'That command failed; check the daemon log.');
+      else if (res.reply) await this.reply(i, res.reply);
+      return;
+    }
     // A slash at the start goes to the CLI as its own command (`/compact`, `/clear`, `/add-dir`, a
     // custom one) only from an owner, or for a command the profile opens to everyone. From anyone else
     // it is a message like any other, in the envelope: in tmux mode the CLI's commands reach plugins,
@@ -674,7 +736,11 @@ export class Orchestrator {
 
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
     switch (cmd.name) {
-      case 'help': return this.reply(i, HELP);
+      case 'help': {
+        const extra = (this.opts.plugins?.chatCommands(this.cfg, profileName, this.resolveRoute(key)) ?? [])
+          .map((c) => `/${c.name}${c.args ? ` ${c.args}` : ''} — ${c.description}`);
+        return this.reply(i, extra.length ? `${HELP}\n${extra.join('\n')}` : HELP);
+      }
       case 'restart': {
         if (!this.opts.restart) return this.reply(i, 'This daemon cannot restart itself. Run angelia restart from a terminal.');
         const err = this.opts.restart.check();
@@ -728,6 +794,11 @@ export class Orchestrator {
         await this.dropBrain(key);
         const row = this.map.setActive(key, cmd.selector);
         if (!row) return this.reply(i, 'No such session.');
+        if (this.opts.plugins) {
+          const route = this.resolveRoute(key);
+          const profile = this.profileFor(key) ?? this.cfg.profiles[profileName];
+          if (profile) await this.opts.plugins.runSessionReset(this.cfg, { key, profileName, profile, route, reason: 'resume' });
+        }
         const bg = this.background.get(row.id);
         if (!bg || bg.key !== key || !bg.brain.follow) return this.reply(i, `Resumed ${row.id.slice(0, 8)} · ${row.label || '(no label)'}`);
         // Its turn still runs: read it here again, so a waiting permission can be answered and the answer arrives.
@@ -756,7 +827,10 @@ export class Orchestrator {
     // The plan's usage and a set resend are the owner's to see: /status is open to a group's members.
     const usage = owner ? (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`) : undefined;
     const resend = owner && this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
-    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend;
+    const pluginStatus = p
+      ? (this.opts.plugins?.chatStatusLines(this.cfg, { key, profileName, profile: p, route: this.resolveRoute(key), owner }) ?? [])
+      : [];
+    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
   }
 
   private async newSession(key: string): Promise<string> {
@@ -769,7 +843,13 @@ export class Orchestrator {
     const held = this.held.get(key);
     if (held) { this.held.delete(key); this.log(`held answers dropped key=${key} reason=new-session count=${held.list.length}`); }
     const backend = this.profileFor(key)?.backend;
-    return `New session ${this.map.startNew(key, '', backend).id.slice(0, 8)} started.`;
+    const id = this.map.startNew(key, '', backend).id;
+    if (this.opts.plugins) {
+      const route = this.resolveRoute(key);
+      const profile = this.profileFor(key) ?? (route ? this.cfg.profiles[route.profile] : undefined);
+      if (route && profile) await this.opts.plugins.runSessionReset(this.cfg, { key, profileName: route.profile, profile, route, reason: 'new' });
+    }
+    return `New session ${id.slice(0, 8)} started.`;
   }
 
   /**
@@ -821,7 +901,7 @@ export class Orchestrator {
       this.log(`resend key=${key}: the usage limit reset`);
       this.chatTurns.add(r.i);
       void this.told(r.i, 'The usage limit has reset: your message goes to the agent again now.').catch(() => {});
-      void this.queue.enqueue(key, () => this.turn(r.i, key, r.name, {}), { inbound: r.i, bare: false } satisfies AdoptWaiting).catch((e) => this.log(`resend failed key=${key}: ${(e as Error).message}`));
+      void this.queue.enqueue(key, () => this.turn(r.i, key, r.name, { resending: true }), { inbound: r.i, bare: false } satisfies AdoptWaiting).catch((e) => this.log(`resend failed key=${key}: ${(e as Error).message}`));
     }, wait);
     r.timer.unref?.();
     this.log(`resend set key=${key} at=${new Date(r.at).toISOString()}`);
@@ -1311,20 +1391,68 @@ export class Orchestrator {
     return mcp ? { mcp, settingsFile: launchSettingsFile(state, name, mcp.settings) } : {};
   }
 
+  /** Return an owner-only, revocable plugin config updater bound strictly to `pluginId` on `route`. */
+  private pluginSetConfig(
+    pluginId: string,
+    key: string,
+    sender: string,
+    profile: Profile,
+    route: ResolvedRoute,
+    isActive: () => boolean,
+  ): ChatCommandContext['setConfig'] {
+    if (!this.opts.setPluginConfig) return undefined;
+    return (scope, value): PluginConfigResult => {
+      const refuse = (reason: string): PluginConfigResult => {
+        this.log(`plugin config refused key=${key} sender=${sender} plugin=${pluginId} scope=${scope}: ${reason}`);
+        return { ok: false, reason };
+      };
+      if (!isActive()) {
+        return refuse('setConfig is only valid during the owner command invocation');
+      }
+      if (scope === 'instance' && (profile.isolated || !this.instanceOwner(key, sender))) {
+        return refuse('instance-wide plugin config requires an instance owner on a non-isolated profile');
+      }
+      if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
+        return refuse('This virtual platform chat cannot save route-level plugin config.');
+      }
+      try {
+        const res = this.opts.setPluginConfig!({
+          pluginId,
+          scope,
+          profile: route.profile,
+          ...(scope === 'route'
+            ? { route: { platform: route.platform as Route['platform'], chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) } }
+            : {}),
+          value,
+        });
+        this.log(`plugin config updated key=${key} sender=${sender} plugin=${pluginId} scope=${scope}${res?.path ? ` path=${res.path}` : ''}`);
+        return { ok: true, ...(res?.path ? { path: res.path } : {}) };
+      } catch (e) {
+        return refuse(e instanceof Error ? e.message : String(e));
+      }
+    };
+  }
+
+  private pluginCatalog(key: string, profileName: string, backend: BackendName): Promise<Catalog> {
+    return this.chatCommands.catalogForBackend(profileName, backend, key);
+  }
+
   /** Async plugin preparation resolved before synchronous `makeBrain`. */
   private async prepareBrain(key: string, name: string, row: SessionRow): Promise<PreparedBrain> {
     const plugins = this.opts.plugins;
     if (!plugins) return { customPatches: [], launchPatches: [] };
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
+    const route = this.resolveRoute(key);
     const session: { id: string; started: boolean } = { id: row.id, started: row.started };
     const customPatches = await plugins.customizeBrain({ key, profileName: name, profile, session }, this.cfg);
-    const launchPatches = await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, session });
+    const launchPatches = await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, route, session });
     return { customPatches, launchPatches };
   }
 
   /** A brain for one session of a chat, with its listeners, not started. */
   private makeBrain(key: string, name: string, row: SessionRow, prepared?: PreparedBrain): Brain {
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
+    const route = this.resolveRoute(key);
     const plugins = this.opts.plugins;
     const session: { id: string; started: boolean } = { id: row.id, started: row.started };
     const turnOverride = this.turnOverrides.get(key);
@@ -1339,7 +1467,8 @@ export class Orchestrator {
       const allowed = Object.fromEntries(Object.entries(p.profile).filter(([k]) => PLUGIN_PROFILE_KEYS.has(k)));
       baseProfile = { ...baseProfile, ...allowed };
     }
-    this.brainOverrides.set(key, JSON.stringify(turnOverride ?? null));
+    const baseModel = baseProfile.model;
+    const baseEffort = baseProfile.effort;
     if (turnOverride?.model !== undefined || turnOverride?.effort !== undefined) {
       baseProfile = {
         ...baseProfile,
@@ -1371,9 +1500,16 @@ export class Orchestrator {
         }
       }
     }
-    const stopChecks = plugins?.stopChecksForProfile(name, this.cfg);
+    const stopChecks = plugins?.stopChecksForProfile(name, this.cfg, route);
+    const isCoreRoute = route?.platform === 'whatsapp' || route?.platform === 'telegram';
     const onStreamRow = plugins
-      ? (streamRow: Record<string, unknown>) => plugins.dispatchStreamRow(this.cfg, { key, profileName: name, backend: effective.backend, row: streamRow })
+      ? (streamRow: Record<string, unknown>) => plugins.dispatchStreamRow(this.cfg, {
+          key,
+          profileName: name,
+          backend: effective.backend,
+          route: isCoreRoute ? matchRoute(this.cfg, parseSessionKey(key)) : route,
+          row: streamRow,
+        })
       : undefined;
 
     // The MCP launch from the guard, never from the record in the agent's own folder (connectors fix2 N1),
@@ -1398,6 +1534,7 @@ export class Orchestrator {
       ...(onStreamRow ? { onStreamRow } : {}),
       ...(this.opts.blockedCheckMs !== undefined ? { blockedCheckMs: this.opts.blockedCheckMs } : {}),
     });
+    this.brainState.set(b, { baseModel, baseEffort, system: turnOverride?.system });
     b.on('log', (line: string) => this.log(`${line} key=${key}`));
     b.on('connectors-short', (text: string, blocked: string[] = []) => this.connectorsShort(name, text, blocked));
     // A prompt nobody answered is denied; the chat hears it, or the turn just seems to go wrong.
@@ -1596,6 +1733,7 @@ export class Orchestrator {
             key,
             profileName: name,
             profile: effProfile,
+            route: this.resolveRoute(key),
             inbound: i,
             ok: !failed,
             ...(failed ? { reason: failed } : {}),
@@ -1630,16 +1768,30 @@ export class Orchestrator {
     const era = this.era.get(key) ?? 0;
     const row = this.map.ensureActive(key, i.text, profile.backend);
     let pluginTurn: BeforeTurnResult = {};
+    const route = this.resolveRoute(key);
     if (this.opts.plugins && !follow) {
+      const alive = this.brains.get(key);
+      const effAlive = alive?.alive ? alive : undefined;
+      const currentBrain = effAlive ?? this.pool.parked.get(key);
+      const humanSender = i.sender !== '' && i.sender !== 'local' && i.sender !== 'profile';
       pluginTurn = await this.opts.plugins.runBeforeTurn(this.cfg, {
         key,
         profileName: name,
         profile,
+        route,
         inbound: i,
         text: agentText(i, bare),
         bare,
+        isOwner: !!route && (app || (humanSender && isOwner(i, route))),
         sessionId: row.id,
         sessionStarted: row.started,
+        recentMessages: this.recent.of(key).map((m) => ({ ...m })),
+        activeModel: currentBrain ? currentBrain.profile.model : (row.model ?? profile.model),
+        activeEffort: currentBrain ? currentBrain.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
+        hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
+        pinned: row.model !== undefined || row.effort !== undefined,
+        retried: retried || (o.apiRetries ?? 0) > 0,
+        resending: o.resending === true,
       });
       if (pluginTurn.cancel !== undefined) {
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
@@ -1653,13 +1805,19 @@ export class Orchestrator {
             ...(pluginTurn.system !== undefined ? { system: pluginTurn.system } : {}),
           }
         : undefined;
-      const desiredModel = pluginTurn.model ?? row.model ?? profile.model;
-      const desiredEffort = pluginTurn.effort ?? row.effort ?? profile.effort;
       const aliveBrain = this.brains.get(key);
-      // The brain started with another override (or one when this turn has none): start it again.
-      const startedWith = this.brainOverrides.get(key) ?? 'null';
-      if (aliveBrain?.alive && (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort || startedWith !== JSON.stringify(override ?? null))) {
+      const st = aliveBrain?.alive ? this.brainState.get(aliveBrain) : undefined;
+      const desiredModel = row.model ?? pluginTurn.model ?? st?.baseModel ?? profile.model;
+      const desiredEffort = (row.effort as Profile['effort'] | undefined) ?? pluginTurn.effort ?? st?.baseEffort ?? profile.effort;
+      const systemChanged = (st?.system ?? '') !== (override?.system ?? '');
+      const modelOrEffortChanged = aliveBrain?.alive
+        ? (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort)
+        : false;
+      if (aliveBrain?.alive && systemChanged) {
         await this.pool.forget(key);
+      } else if (aliveBrain?.alive && modelOrEffortChanged) {
+        const switched = aliveBrain.switchModel ? await aliveBrain.switchModel(desiredModel, desiredEffort) : false;
+        if (!switched) await this.pool.forget(key);
       }
       if (override) this.turnOverrides.set(key, override);
       else this.turnOverrides.delete(key);
@@ -1769,7 +1927,7 @@ export class Orchestrator {
       for await (const e of events) {
         lastEvent = mono();
         // Not awaited: one slow hook must not stall the stream (dispatchBrainEvent never rejects).
-        if (this.opts.plugins) void this.opts.plugins.dispatchBrainEvent(this.cfg, { key, profileName: name, event: e, surface: i.surface });
+        if (this.opts.plugins) void this.opts.plugins.dispatchBrainEvent(this.cfg, { key, profileName: name, route, event: e, surface: i.surface });
         if (e.kind === 'progress' || e.kind === 'permission') reached = true;
         if (e.kind === 'progress') {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's
@@ -1999,6 +2157,8 @@ export class Orchestrator {
     // The CLI often sends its answer as a last progress line too: never deliver it twice.
     const tail = unsent.length && unsent[unsent.length - 1] === result.text ? unsent.slice(0, -1) : unsent;
     const fresh = unsent.length > 0 || result.text !== progress.lastSent;
+    const footer = pluginTurn.replyFooter?.trim();
+    const withFooter = (body: string) => (footer ? `${body}\n\n${footer}` : body);
     try {
       // The agent's "nothing to say" (an answer of exactly [SILENT], as a job run already takes it):
       // nothing is posted, not even the no-answer line. Progress lines sent before it stay; unsent ones still go.
@@ -2012,8 +2172,9 @@ export class Orchestrator {
         own = true; // the limit is the CLI's line, not the agent's answer
         if (fresh) await this.reply(i, result.text);
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
-      } else if (result.text && fresh) await this.replyFromAgent(i, [...tail, result.text].join('\n\n'), profile);
-      else if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
+      } else if (result.text && fresh) await this.replyFromAgent(i, withFooter([...tail, result.text].join('\n\n')), profile);
+      else if (tail.length) await this.replyFromAgent(i, withFooter(tail.join('\n\n')), profile);
+      else if (footer && result.text && !fresh) { own = true; await this.reply(i, footer); }
       // A turn held as not proven the chat's, or adopted after a restart (tmux, HELD_REASON): no failure, so
       // never the no-answer line, nor a bare command's "done" line. One adopted whose model wrote after the
       // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,

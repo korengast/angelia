@@ -207,6 +207,11 @@ export interface Brain extends EventEmitter {
   adopt?(turnSentAt: number): Promise<boolean>;
   /** When the running turn was typed in, for a background row that must survive a restart. */
   turnSentAt?: number;
+  /** Switch the running brain's model/effort in place without restarting the process (where the
+   *  backend supports live switching, e.g. ACP `session/set_model`). Returns `true` when switched
+   *  in place (updating `profile.model` / `profile.effort`); `false` means the caller should
+   *  drop and relaunch the brain with the new model/effort. */
+  switchModel?(model: string | undefined, effort: Profile['effort'] | undefined): Promise<boolean>;
   // A backend that reads its session between turns (a tui pane) also emits `unasked` with an
   // UnaskedAnswer (core/types.ts): a late answer, or the answer of a turn the CLI started by itself.
   // Only from the end of its first turn until it is released, stopped or handed off.

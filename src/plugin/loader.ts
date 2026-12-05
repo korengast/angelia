@@ -6,7 +6,7 @@ import type { Config } from '../instance/config/schema.js';
 import { PluginId } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
 import { configPath as resolveConfigPath, pluginsDir, workspaceDir } from '../instance/instance.js';
-import { enabledPluginIds, instancePluginConfig, profilePluginConfig } from './config.js';
+import { effectivePluginConfig, enabledPluginIds, instancePluginConfig, profilePluginConfig } from './config.js';
 import { PluginRegistry, withTimeout, type PluginTimeouts } from './registry.js';
 import { pluginHash, readPins } from './pins.js';
 import {
@@ -215,6 +215,7 @@ function buildPluginApi(
     ...(opts.apiSocket ? { apiSocket: opts.apiSocket } : {}),
     ...(opts.mode === 'daemon' && opts.apiToken ? { apiToken: opts.apiToken } : {}),
     profileConfig: (profileName) => profilePluginConfig(cfg, profileName, id),
+    routeConfig: (route, profileName) => effectivePluginConfig(cfg, profileName, id, route),
     log: (line) => log(`plugin[${id}]: ${line}`),
     notifyOwner: (text) => (opts.notifyOwner ? opts.notifyOwner(text) : Promise.resolve(false)),
     // Namespaced: a plugin can never forge a core event type such as turn-end on /events.
@@ -228,6 +229,8 @@ function buildPluginApi(
     onEvent: (fn) => guard('onEvent', () => registry.addEventListener(id, fn)),
     registerCliCommand: (command) => guard('registerCliCommand', () => registry.addCliCommand(id, command)),
     registerProfileSubcommand: (command) => guard('registerProfileSubcommand', () => registry.addProfileSubcommand(id, command)),
+    registerChatCommand: (command) => guard('registerChatCommand', () => registry.addChatCommand(id, command)),
+    registerChatStatus: (fn) => guard('registerChatStatus', () => registry.addChatStatus(id, fn)),
     registerStatusProvider: (fn) => guard('registerStatusProvider', () => registry.addStatusProvider(id, fn)),
     registerConfigChecker: (fn) => guard('registerConfigChecker', () => registry.addConfigChecker(id, fn)),
     registerTurnHook: (hook) => guard('registerTurnHook', () => registry.addTurnHook(id, hook)),

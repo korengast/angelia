@@ -55,6 +55,7 @@ export interface CommandHost {
   childEnv(profileName: string): ChildEnv;
   reply(i: Inbound, text: string): Promise<void>;
   log(line: string): void;
+  onBackendSwitch?(keys: string[], from: BackendName, to: BackendName, sender: string): Promise<string[] | void> | string[] | void;
 }
 
 /** /model, /effort and /backend command handlers and CLI model catalog cache. */
@@ -67,16 +68,29 @@ export class ChatCommands {
    *  the models its keys reach, and each profile is given its own keys. */
   async catalogFor(profileName: string, key?: string): Promise<Catalog> {
     const p = (key ? this.h.profileFor(key) : undefined) ?? this.h.cfg.profiles[profileName];
-    const bin = this.h.binFor(p);
-    const k = `${profileName} ${p.backend} ${bin ?? ''}`;
-    if (p.backend === 'agy' && key) {
+    return this.catalogForBackend(profileName, p.backend, key);
+  }
+
+  /** Cached catalog lookup for a specific backend on `(profileName, key)`, reusing live `agy` models and `CATALOG_MS`. */
+  async catalogForBackend(profileName: string, backend: BackendName, key?: string): Promise<Catalog> {
+    const base = this.h.cfg.profiles[profileName];
+    const route = key ? this.h.routeOf(key) : undefined;
+    const eff = (key ? this.h.profileFor(key) : undefined) ?? base;
+    const bin = this.h.opts.bins?.[backend]
+      ?? (eff && backend === eff.backend
+        ? this.h.binFor(eff)
+        : base
+          ? locateBin(routeBackendBin(base, route, backend), this.h.opts.env ?? process.env)
+          : undefined);
+    const k = `${profileName} ${backend} ${bin ?? ''}`;
+    if (backend === 'agy' && key) {
       const b = this.h.pool.brains.get(key) ?? this.h.pool.parked.get(key);
       const ids = (b as { availableModels?: string[] } | undefined)?.availableModels;
       if (ids?.length) { const c = agyCatalogFromIds(ids); this.catalogs.set(k, { at: Date.now(), c }); return c; }
     }
     const hit = this.catalogs.get(k);
     if (hit && Date.now() - hit.at < CATALOG_MS) return hit.c;
-    const c = await (this.h.opts.catalog ?? askCatalog)(p.backend, bin, this.h.childEnv(profileName).env);
+    const c = await (this.h.opts.catalog ?? askCatalog)(backend, bin, this.h.childEnv(profileName).env);
     if (c.models.length) this.catalogs.set(k, { at: Date.now(), c });
     return c;
   }
@@ -190,7 +204,9 @@ export class ChatCommands {
     for (const k of this.h.map.keys()) {
       if (affected(k) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null });
     }
+    const resetKeys = [...new Set([key, ...[...this.h.map.keys()].filter(affected)])];
     const row = this.h.map.startNew(key, '', b);
+    const hookNotes = (await this.h.onBackendSwitch?.(resetKeys, from, b, i.sender)) ?? [];
     if (this.h.cfg.defaults.session_brief) {
       for (const k of this.h.recent.keys()) {
         if (!affected(k)) continue;
@@ -208,6 +224,7 @@ export class ChatCommands {
       ...(b === 'pi' ? ['Pick a model with /model: pi\'s own default may be a provider with no login here.'] : []),
       ...(b === 'agy' ? [AGY_LACKS, AGY_TOKEN_NOTE] : []),
       ...done.notes.map((n) => `Note: ${n}`),
+      ...hookNotes.map((n) => `Note: ${n}`),
     ].join('\n'));
   }
 }

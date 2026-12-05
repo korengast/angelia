@@ -24,7 +24,7 @@ import { loadConfig, loadConfigText } from '../instance/config/load.js';
 import { PluginId, type Config } from '../instance/config/schema.js';
 import { backupConfig, withTableLock, writeTable } from '../instance/init.js';
 import { INSTANCE_DIR, configPath as resolveConfigPath, pluginsDir } from '../instance/instance.js';
-import { enabledPluginIds, isPluginGloballyDisabled, profilePluginConfig } from './config.js';
+import { enabledPluginIds, isPluginGloballyDisabled, normalizeProfilePlugin, profilePluginConfig } from './config.js';
 import { readPluginManifest } from './loader.js';
 import { pinPlugins, pluginCodeState } from './pins.js';
 
@@ -247,6 +247,7 @@ interface PluginListItem {
   manifestError?: string;
   instanceEnabled?: boolean;
   profiles?: string[];
+  routes?: string[];
   daemonState?: string;
   daemonError?: string;
 }
@@ -283,6 +284,9 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
   for (const p of Object.values(cfg?.profiles ?? {})) {
     for (const id of Object.keys(p.plugins)) configuredIds.add(id);
   }
+  for (const r of cfg?.routes ?? []) {
+    for (const id of Object.keys(r.plugins ?? {})) configuredIds.add(id);
+  }
   const allIds = [...new Set([...installedIds, ...configuredIds, ...Object.keys(daemonPlugins)])].sort();
 
   const items: PluginListItem[] = allIds.map((id) => {
@@ -305,6 +309,11 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
     const profiles = cfg
       ? Object.keys(cfg.profiles).filter((n) => profilePluginConfig(cfg, n, id) !== undefined)
       : undefined;
+    const routes = cfg && !isPluginGloballyDisabled(cfg, id)
+      ? cfg.routes
+          .filter((r) => normalizeProfilePlugin(r.plugins?.[id]) !== undefined)
+          .map((r) => `${r.platform}:${r.chat}${r.thread ? `#${r.thread}` : ''}`)
+      : undefined;
     const instanceEnabled = cfg && Object.hasOwn(cfg.plugins, id) ? !isPluginGloballyDisabled(cfg, id) : undefined;
     const live = daemonPlugins[id];
     return {
@@ -316,6 +325,7 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
       ...(manifestError ? { manifestError } : {}),
       ...(instanceEnabled !== undefined ? { instanceEnabled } : {}),
       ...(profiles?.length ? { profiles } : {}),
+      ...(routes?.length ? { routes } : {}),
       ...(live?.state ? { daemonState: live.state } : {}),
       ...(live?.error ? { daemonError: live.error } : {}),
     };
@@ -331,6 +341,7 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
     if (item.instanceEnabled === true) where.push('instance: on');
     else if (item.instanceEnabled === false) where.push('instance: off');
     if (item.profiles?.length) where.push(`profiles: ${item.profiles.join(', ')}`);
+    if (item.routes?.length) where.push(`routes: ${item.routes.join(', ')}`);
     if (!where.length) where.push('installed (not enabled)');
     if (item.daemonState) where.push(`daemon: ${item.daemonState}${item.daemonError ? ` (${item.daemonError})` : ''}`);
     return `${item.id}${ver} — ${where.join('; ')}`;

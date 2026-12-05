@@ -27,7 +27,7 @@ export function mayTalk(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Route): b
 export const EVERYONE = '*';
 
 /** May this sender run /sh or answer a permission prompt? DMs: yes. Groups: only listed owners. */
-export function isOwner(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Route): boolean {
+export function isOwner(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Pick<Route, 'owners'>): boolean {
   return !i.isGroup || route.owners.includes(i.sender);
 }
 
