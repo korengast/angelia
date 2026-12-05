@@ -1,6 +1,6 @@
 import {
   PLUGIN_ID,
-  VALID_BACKENDS,
+  VALID_ROUTER_BACKENDS,
   isRecord,
   sanitizeRouterConfigObject,
   validateRouterConfig,
@@ -60,13 +60,13 @@ function senderIdentity(inbound) {
   return typeof inbound?.sender === 'string' ? inbound.sender : '';
 }
 
-function modelInCatalog(modelId, catalog) {
+function modelInCatalog(modelId, catalog, backend) {
   if (!catalog || !Array.isArray(catalog.models) || !catalog.models.length) return false;
-  if (catalog.anyModel) {
-    if (catalog.models.some((m) => m.id === modelId)) return true;
-    return /^claude-[a-z0-9][a-z0-9._-]{2,63}$/i.test(modelId);
-  }
   if (catalog.models.some((m) => m.id === modelId)) return true;
+  if (catalog.anyModel) {
+    if (backend === 'claude-code') return /^claude-[a-z0-9][a-z0-9._-]{2,63}$/i.test(modelId);
+    if (backend === 'pi') return /^[a-z0-9][a-z0-9._-]{0,31}\/[a-z0-9][a-z0-9._:-]{1,63}$/i.test(modelId);
+  }
   const base = modelId.replace(/-(low|medium|high|xhigh)$/i, '');
   return catalog.models.some((m) => m.id === base);
 }
@@ -76,8 +76,8 @@ function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extra
   let targetUnverified = false;
   const routerCat = extraCatalogs?.[normalized.router.backend];
   if (!routerCat || !Array.isArray(routerCat.models) || !routerCat.models.length) {
-    problems.push(`router backend "${normalized.router.backend}" catalog is unavailable; pick a backend whose CLI/catalog is available`);
-  } else if (!modelInCatalog(normalized.router.model, routerCat)) {
+    problems.push(`router backend "${normalized.router.backend}" catalog is unavailable; retry or pick a backend whose CLI/catalog is available`);
+  } else if (!modelInCatalog(normalized.router.model, routerCat, normalized.router.backend)) {
     const listed = routerCat.models.map((m) => m.id).slice(0, 12).join(', ');
     problems.push(`router model "${normalized.router.model}" is not in ${normalized.router.backend} catalog (${listed})`);
   }
@@ -87,7 +87,7 @@ function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extra
   } else {
     for (const name of normalized.tierOrder) {
       const tier = normalized.tiers[name];
-      if (!modelInCatalog(tier.model, targetCatalog)) {
+      if (!modelInCatalog(tier.model, targetCatalog, targetBackend)) {
         const listed = targetCatalog.models.map((m) => m.id).slice(0, 12).join(', ');
         problems.push(`tier "${name}" model "${tier.model}" is not in ${targetBackend} catalog (${listed})`);
       }
@@ -152,7 +152,7 @@ function buildSetupPrompt(entry, validationErrors = []) {
     'Output ONLY JSON in one of two shapes:',
     '1) {"status":"question","message":"short clarifying question (under 3 sentences)"}',
     '2) {"status":"ready","message":"short note","config":{"router":{"backend":"...","model":"...","effort":"low"},"tiers":{"fast":{"model":"...","effort":"low","when":"..."},"medium":{"model":"..."},"heavy":{"model":"..."}},"default":"medium","badge":"switch"}}',
-    'Rules: `tiers` must be ordered cheapest to heaviest using ONLY valid model IDs from the catalogs above; allowed router backends: claude-code, agy, codex, grok, pi; never invent bin/bins paths; tier names cannot be on/off/auto/set/confirm/cancel/help/global.',
+    `Rules: \`tiers\` must be ordered cheapest to heaviest using ONLY valid model IDs from the catalogs above; allowed router backends: ${VALID_ROUTER_BACKENDS.join(', ')}; never invent bin/bins paths; tier names cannot be on/off/auto/set/confirm/cancel/help/global.`,
     '',
     '<untrusted_setup_history>',
     ...hist,
@@ -161,15 +161,24 @@ function buildSetupPrompt(entry, validationErrors = []) {
 }
 
 function pickSetupRouter(entry, activeConfig) {
-  if (activeConfig?.router) return activeConfig.router;
-  const fallbackModel = entry.profileModel
-    || entry.targetCatalog?.models?.[0]?.id
-    || (entry.targetBackend === 'claude-code' ? 'sonnet' : 'gemini-4-hydrogen');
-  return {
-    backend: entry.targetBackend,
-    model: fallbackModel,
-    ...(entry.profileEffort ? { effort: entry.profileEffort } : {}),
-  };
+  if (activeConfig?.router && VALID_ROUTER_BACKENDS.includes(activeConfig.router.backend)) {
+    return activeConfig.router;
+  }
+  if (VALID_ROUTER_BACKENDS.includes(entry.targetBackend)) {
+    const fallbackModel = entry.profileModel
+      || entry.targetCatalog?.models?.[0]?.id
+      || (entry.targetBackend === 'claude-code' ? 'sonnet' : 'gemini-4-hydrogen');
+    return {
+      backend: entry.targetBackend,
+      model: fallbackModel,
+      ...(entry.profileEffort ? { effort: entry.profileEffort } : {}),
+    };
+  }
+  for (const b of VALID_ROUTER_BACKENDS) {
+    const first = entry.extraCatalogs?.[b]?.models?.[0]?.id;
+    if (first) return { backend: b, model: first };
+  }
+  return { backend: 'claude-code', model: 'sonnet' };
 }
 
 /**
@@ -215,8 +224,9 @@ export class SetupManager {
     const extraCatalogs = Object.create(null);
 
     if (ctx.catalog) {
+      const fetchBackends = [...new Set([targetBackend, ...VALID_ROUTER_BACKENDS])];
       const fetchAll = Promise.allSettled(
-        VALID_BACKENDS.map(async (b) => {
+        fetchBackends.map(async (b) => {
           const cat = await ctx.catalog(b);
           if (cat) extraCatalogs[b] = cat;
         }),

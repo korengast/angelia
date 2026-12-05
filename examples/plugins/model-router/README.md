@@ -82,8 +82,8 @@ Tiers are ordered cheapest to heaviest in `tiers:`:
 - Per-backend tool isolation:
   - `claude-code` (`--tools ''`, `--strict-mcp-config`, `--no-session-persistence`, hooks off) and `pi` (`--no-tools`, `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-session`) run with strictly zero tools.
   - `codex` runs `exec --ephemeral --ignore-rules` with `:read-only` sandbox, home directory denied, network off, web search off, MCP servers/apps/plugins/hooks/notify disabled.
-  - `grok` passes `--disallowed-tools` (all built-in/web/agent tools), `--disable-web-search`, `--no-subagents`, `--deny MCPTool`, home reads denied, and ACP permission rejection.
-  - `agy` runs in `--gemini-dir <scratch>` with `mcpServers: []`, required ACP `plan` mode (fails closed if mode set fails), and ACP permission rejection.
+  - `grok` is supported as a target chat backend (routed by another classifier backend); `router.backend: grok` is rejected until zero-tool isolation is verified on a real `grok` CLI.
+  - `agy` runs in `--gemini-dir <scratch>` with `mcpServers: []` and ACP permission rejection; it also requests ACP `plan` mode (advisory in `agy`) and fails closed if `session/set_mode` fails.
   - For strict zero-tool lockdown over untrusted group messages, prefer `router.backend: claude-code` or `pi`.
 - Classifier executable lookup checks env override `ANGELIA_MODEL_ROUTER_BIN_<BACKEND>` (e.g. `ANGELIA_MODEL_ROUTER_BIN_CLAUDE_CODE`), then any matching `profiles.<name>.bin` in `routing.yaml`, then the default CLI name on `PATH` (never inline plugin config `bin`/`bins`).
 - Per-chat routing state and counters live in `~/.angelia/model-router/state.json` (`0600`, atomic writes, symlink-refused).

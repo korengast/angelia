@@ -120,7 +120,13 @@ function makeResult({ backend, tierName, tierCfg, showFooter }) {
   return result;
 }
 
-function preserveActiveTier(config, chat) {
+function preserveActiveTier(ctx, config, chat) {
+  if (ctx.sessionStarted && ctx.activeModel) {
+    return {
+      model: ctx.activeModel,
+      ...(ctx.activeEffort ? { effort: ctx.activeEffort } : {}),
+    };
+  }
   const currentTier = findTierName(config, chat.activeTier);
   if (!currentTier) return {};
   const tierCfg = config.tiers[currentTier];
@@ -161,17 +167,17 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
     }
   }
 
-  // Q10 + M2: Scheduled jobs (non-app local) and peer turns skip router while preserving any active tier.
+  // Q10 + M2: Scheduled jobs (non-app local) and peer turns skip router while preserving active model/tier.
   const sender = ctx.inbound?.sender;
   const isApp = ctx.inbound?.surface === 'app';
-  if (sender === 'local' && !isApp && !config.routeJobs) return preserveActiveTier(config, chat);
-  if (sender === 'profile' && !config.routePeers) return preserveActiveTier(config, chat);
+  if (sender === 'local' && !isApp && !config.routeJobs) return preserveActiveTier(ctx, config, chat);
+  if (sender === 'profile' && !config.routePeers) return preserveActiveTier(ctx, config, chat);
 
   const currentTier = findTierName(config, chat.activeTier);
 
   // Q4 Case 1: Open background tasks / teammates -> stay put, zero classification.
   if (ctx.hasOpenTasks) {
-    if (!currentTier) return {};
+    if (!currentTier) return preserveActiveTier(ctx, config, chat);
     const tierCfg = config.tiers[currentTier];
     store.recordDecision(ctx.key, { tier: currentTier, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
     return makeResult({ backend, tierName: currentTier, tierCfg, showFooter: config.badge === 'always' });

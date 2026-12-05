@@ -1,6 +1,7 @@
 export const PLUGIN_ID = 'model-router';
 
 export const VALID_BACKENDS = ['claude-code', 'agy', 'codex', 'grok', 'pi'];
+export const VALID_ROUTER_BACKENDS = ['claude-code', 'agy', 'codex', 'pi'];
 export const VALID_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const VALID_BADGES = ['off', 'switch', 'always'];
 export const RESERVED_TIER_NAMES = new Set(['on', 'off', 'auto', 'set', 'confirm', 'cancel', 'help', 'global']);
@@ -113,8 +114,10 @@ export function validateRouterConfig(raw) {
     if (Object.hasOwn(routerRaw, 'bin') || Object.hasOwn(routerRaw, 'bins')) {
       errors.push('router cannot set executable bin/bins paths');
     }
-    if (typeof routerRaw.backend !== 'string' || !VALID_BACKENDS.includes(routerRaw.backend)) {
-      errors.push(`router.backend must be one of: ${VALID_BACKENDS.join(', ')}`);
+    if (routerRaw.backend === 'grok') {
+      errors.push('router.backend "grok" is not supported as a classifier backend until zero-tool isolation is measured; use one of: claude-code, agy, codex, pi');
+    } else if (typeof routerRaw.backend !== 'string' || !VALID_ROUTER_BACKENDS.includes(routerRaw.backend)) {
+      errors.push(`router.backend must be one of: ${VALID_ROUTER_BACKENDS.join(', ')}`);
     } else {
       routerBackend = routerRaw.backend;
     }

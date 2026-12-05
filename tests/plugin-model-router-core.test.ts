@@ -24,6 +24,7 @@ import { RouterStateStore } from '../examples/plugins/model-router/state.mjs';
 import { buildClassifierPrompt, decideTurn, parseClassifierOutput } from '../examples/plugins/model-router/engine.mjs';
 import { runOneShot, sanitizedEnv } from '../examples/plugins/model-router/runner.mjs';
 import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager } from '../examples/plugins/model-router/setup.mjs';
+import { handleSessionReset } from '../examples/plugins/model-router/commands.mjs';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
@@ -73,6 +74,15 @@ test('schema: validates defaults, rejects reserved names and bin paths, and repo
   });
   assert.equal(disabledValid.ok, true);
   if (disabledValid.ok) assert.equal(disabledValid.config.enabled, false);
+
+  const grokRouterInvalid = validateRouterConfig({
+    router: { backend: 'grok', model: 'grok-fast' },
+    tiers: { fast: { model: 'haiku' } },
+  });
+  assert.equal(grokRouterInvalid.ok, false);
+  if (!grokRouterInvalid.ok) {
+    assert.ok(grokRouterInvalid.errors.some((e) => e.includes('grok')));
+  }
 
   // sanitizeRouterConfigObject strips unknown keys and unsafe prototype properties.
   const payload = JSON.parse('{"__proto__":{"polluted":true},"bin":"/usr/bin/id","router":{"backend":"agy","model":"gemini-4-hydrogen","bin":"/bin/sh"},"tiers":{"fast":{"model":"haiku","bin":"/bin/sh"}},"extra":123}');
@@ -412,6 +422,22 @@ test('engine: 4-case stickiness, pins, special turns, bare media, badges, and 3-
     }),
     { model: 'opus', effort: 'high' },
   );
+  assert.deepEqual(
+    await decideTurn({
+      ctx: baseCtx({
+        sessionStarted: true,
+        activeModel: 'haiku',
+        activeEffort: 'low',
+        inbound: { sender: 'local', text: 'cron on active haiku session', media: [] },
+      }),
+      config,
+      store,
+      runClassifier,
+      notifyOwner,
+      now: 931_500,
+    }),
+    { model: 'haiku', effort: 'low' },
+  );
   assert.equal(calls, 5);
   assert.equal(store.getChat('whatsapp:1@g.us').sessionTurns, turnsBeforeJob);
 
@@ -439,6 +465,17 @@ test('engine: 4-case stickiness, pins, special turns, bare media, badges, and 3-
       now: 11_000,
     }),
     {},
+  );
+  assert.deepEqual(
+    await decideTurn({
+      ctx: baseCtx({ sessionStarted: true, activeModel: 'haiku', hasOpenTasks: true }),
+      config,
+      store: coldStore,
+      runClassifier,
+      notifyOwner,
+      now: 12_000,
+    }),
+    { model: 'haiku' },
   );
 
   // Bare media preserves warm lower tier or open-task tier, and routes to default only when cold.
@@ -706,7 +743,6 @@ test('runner: invokes all 5 backends zero-tool in empty scratch dir, rejects ACP
     codex: makeCli('fake-codex', stdinScript(false)),
     pi: makeCli('fake-pi', stdinScript(false)),
     agy: makeCli('fake-agy', acpScript('agy')),
-    grok: makeCli('fake-grok', acpScript('grok')),
   };
 
   const dirtyEnv = {
@@ -720,6 +756,7 @@ test('runner: invokes all 5 backends zero-tool in empty scratch dir, rejects ACP
   const clean = sanitizedEnv(dirtyEnv);
   assert.equal('ANTHROPIC_API_KEY' in clean, false);
   assert.equal('GEMINI_API_KEY' in clean, false);
+  assert.equal('XAI_API_KEY' in clean, false);
 
   const claudeOut = JSON.parse(await runOneShot({ backend: 'claude-code', model: 'haiku', effort: 'low', prompt: 'classify', bins, env: dirtyEnv }));
   assert.deepEqual(claudeOut.cwdFiles, []);
@@ -770,17 +807,14 @@ test('runner: invokes all 5 backends zero-tool in empty scratch dir, rejects ACP
     /plan mode unsupported/,
   );
 
-  const allowOnlyGrok = makeCli('fake-grok-allowonly', acpScript('grok', { allowOnlyPerm: true }));
-  const allowOnlyOut = JSON.parse((await runOneShot({ backend: 'grok', model: 'grok-fast', effort: 'low', prompt: 'classify', bins: { grok: allowOnlyGrok }, env: dirtyEnv, home: fakeHome })).replace('\u2028', '').trim());
+  const allowOnlyAgy = makeCli('fake-agy-allowonly', acpScript('agy', { allowOnlyPerm: true }));
+  const allowOnlyOut = JSON.parse((await runOneShot({ backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low', prompt: 'classify', bins: { agy: allowOnlyAgy }, env: dirtyEnv, home: fakeHome })).replace('\u2028', '').trim());
   assert.deepEqual(allowOnlyOut.permOutcome, { outcome: 'cancelled' });
 
-  const grokRaw = await runOneShot({ backend: 'grok', model: 'grok-fast', effort: 'low', prompt: 'classify', bins, env: dirtyEnv, home: fakeHome });
-  const grokOut = JSON.parse(grokRaw.replace('\u2028', '').trim());
-  assert.ok(grokOut.argv.includes('--permission-mode') && grokOut.argv.includes('--disable-web-search') && grokOut.argv.includes('--no-subagents'));
-  assert.ok(grokOut.argv.some((a: string) => a.startsWith('--disallowed-tools=') && a.includes('read_file')));
-  assert.ok(grokOut.argv.includes('MCPTool') && grokOut.argv.some((a: string) => a.startsWith(`Read(${fakeHome}`)));
-  assert.deepEqual(grokOut.permOutcome, { outcome: 'selected', optionId: 'deny1' });
-  assert.equal(grokOut.hasXaiKey, false);
+  await assert.rejects(
+    () => runOneShot({ backend: 'grok', model: 'grok-fast', effort: 'low', prompt: 'classify', env: dirtyEnv, home: fakeHome }),
+    /Unsupported router backend: grok/,
+  );
 
   // Timeout forcefully kills hanging CLI (even trapping SIGTERM) and deletes scratch dir.
   const hangInfoFile = join(dir, 'hang-info.json');
@@ -947,4 +981,155 @@ test('setup: expiration, catalog validation, deadlines, cancellation, turn limit
   assert.equal(raceSetup.cancel({ key: 'whatsapp:race' }), 'Router setup cancelled.');
   releaseInFlight('{"status":"question","message":"late"}');
   assert.equal(await pendingAdvance, 'Router setup was superseded or cancelled.');
+
+  // Two-attempt retry after catalog rejection recovers cleanly on second attempt.
+  let retryCalls = 0;
+  let secondAttemptPrompt = '';
+  const retrySetup = new SetupManager({
+    runOneShot: async ({ prompt }: { prompt: string }) => {
+      retryCalls += 1;
+      if (retryCalls === 1) {
+        return JSON.stringify({
+          status: 'ready',
+          config: {
+            router: { backend: 'agy', model: 'gemini-4-hydrogen' },
+            tiers: { fast: { model: 'not-in-catalog' }, heavy: { model: 'opus' } },
+          },
+        });
+      }
+      secondAttemptPrompt = prompt;
+      return JSON.stringify({
+        status: 'ready',
+        config: {
+          router: { backend: 'agy', model: 'gemini-4-hydrogen' },
+          tiers: { fast: { model: 'haiku' }, heavy: { model: 'opus' } },
+          default: 'fast',
+        },
+      });
+    },
+  });
+  const recoveredPreview = await retrySetup.start(
+    {
+      key: 'whatsapp:retry-ok',
+      inbound: { sender: '1' },
+      profile: { backend: 'claude-code' },
+      catalog: async (b: string) => (
+        b === 'claude-code'
+          ? { models: [{ id: 'haiku' }, { id: 'opus' }] }
+          : { models: [{ id: 'gemini-4-hydrogen' }] }
+      ),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'haiku fast, opus heavy',
+    undefined,
+  );
+  assert.equal(retryCalls, 2);
+  assert.match(secondAttemptPrompt, /not-in-catalog/);
+  assert.match(recoveredPreview, /Model router setup preview/);
+
+  // anyModel handling distinguishes pi provider/model IDs from Claude claude-* IDs.
+  let piModelCandidate = 'anthropic/claude-haiku';
+  const piSetup = new SetupManager({
+    runOneShot: async () => JSON.stringify({
+      status: 'ready',
+      config: {
+        router: { backend: 'claude-code', model: 'haiku' },
+        tiers: { fast: { model: piModelCandidate }, heavy: { model: 'openai/gpt-5' } },
+        default: 'fast',
+      },
+    }),
+  });
+  const piCatalog = async (b: string) => (
+    b === 'pi'
+      ? { models: [{ id: 'openai/gpt-5' }], anyModel: true }
+      : b === 'claude-code'
+        ? { models: [{ id: 'haiku' }] }
+        : undefined
+  );
+  const piOk = await piSetup.start(
+    { key: 'whatsapp:pi-ok', inbound: { sender: '1' }, profile: { backend: 'pi' }, catalog: piCatalog, setConfig: () => ({ ok: true }) },
+    'route',
+    'use anthropic/claude-haiku',
+    undefined,
+  );
+  assert.match(piOk, /Model router setup preview/);
+
+  piModelCandidate = 'claude-3-5-sonnet';
+  const piRejected = await piSetup.start(
+    { key: 'whatsapp:pi-bad', inbound: { sender: '1' }, profile: { backend: 'pi' }, catalog: piCatalog, setConfig: () => ({ ok: true }) },
+    'route',
+    'bad id for pi',
+    undefined,
+  );
+  assert.match(piRejected, /not in pi catalog/);
+
+  // Target grok chat picks a valid router backend (never grok) to run setup helper and validates grok tiers.
+  let grokSetupBackend = '';
+  const grokTargetSetup = new SetupManager({
+    runOneShot: async ({ backend }: { backend: string }) => {
+      grokSetupBackend = backend;
+      return JSON.stringify({
+        status: 'ready',
+        config: {
+          router: { backend: 'claude-code', model: 'haiku' },
+          tiers: { fast: { model: 'grok-fast' }, heavy: { model: 'grok-heavy' } },
+          default: 'fast',
+        },
+      });
+    },
+  });
+  const grokPreview = await grokTargetSetup.start(
+    {
+      key: 'whatsapp:grok-target',
+      inbound: { sender: '1' },
+      profile: { backend: 'grok', model: 'grok-heavy' },
+      catalog: async (b: string) => (
+        b === 'grok'
+          ? { models: [{ id: 'grok-fast' }, { id: 'grok-heavy' }] }
+          : b === 'claude-code'
+            ? { models: [{ id: 'haiku' }, { id: 'sonnet' }] }
+            : undefined
+      ),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'route grok tiers with claude haiku',
+    undefined,
+  );
+  assert.equal(grokSetupBackend, 'claude-code');
+  assert.match(grokPreview, /Model router setup preview/);
+});
+
+test('commands: /backend session reset bounds catalog wait cleanly and preserves route config on timeout', async (t) => {
+  const dir = tmp('angelia-mr-cmd-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new RouterStateStore(dir);
+  const setup = new SetupManager({ runOneShot: async () => '{"status":"question","message":"x"}' });
+  let setCalled = false;
+
+  const res = await handleSessionReset(
+    {
+      key: 'whatsapp:1@g.us',
+      reason: 'backend',
+      fromBackend: 'claude-code',
+      toBackend: 'grok',
+      config: {
+        router: { backend: 'agy', model: 'gemini-4-hydrogen' },
+        tiers: { fast: { model: 'haiku' }, heavy: { model: 'opus' } },
+        default: 'fast',
+      },
+      catalog: () => new Promise(() => {}),
+      setConfig: () => {
+        setCalled = true;
+        return { ok: true };
+      },
+    },
+    store,
+    setup,
+    50,
+  );
+
+  assert.equal(setCalled, false);
+  assert.match(String(res?.note ?? ''), /Could not fetch grok model catalog/);
 });

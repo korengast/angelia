@@ -1,5 +1,7 @@
 import { PLUGIN_ID, findTierName, isRecord, sanitizeRouterConfigObject, validateRouterConfig } from './schema.mjs';
 
+const RESET_CATALOG_TIMEOUT_MS = 3_500;
+
 function formatCounters(stats) {
   const entries = Object.entries(stats ?? {});
   if (!entries.length) return 'none';
@@ -97,7 +99,7 @@ export function formatChatStatus(ctx, store) {
   return `Router: on (${active}, ${pin}, via ${v.config.router.backend}/${v.config.router.model})`;
 }
 
-export async function handleSessionReset(ctx, store, setup) {
+export async function handleSessionReset(ctx, store, setup, catalogTimeoutMs = RESET_CATALOG_TIMEOUT_MS) {
   store.resetSession(ctx.key);
   setup.clear(ctx.key);
 
@@ -110,7 +112,20 @@ export async function handleSessionReset(ctx, store, setup) {
 
   let toCatalog;
   if (ctx.catalog) {
-    try { toCatalog = await ctx.catalog(ctx.toBackend); } catch { toCatalog = undefined; }
+    let timer;
+    try {
+      toCatalog = await Promise.race([
+        Promise.resolve().then(() => ctx.catalog(ctx.toBackend)),
+        new Promise((res) => {
+          timer = setTimeout(() => res(undefined), catalogTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      toCatalog = undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // Fail safely on transient catalog failure: preserve existing route config instead of wiping it.

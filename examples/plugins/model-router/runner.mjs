@@ -35,7 +35,6 @@ const DEFAULT_BINS = {
   'claude-code': 'claude',
   agy: 'agy',
   codex: 'codex',
-  grok: 'grok',
   pi: 'pi',
 };
 
@@ -59,24 +58,6 @@ export function resolveAgyModelId(desired, available) {
   }
   return available.find((id) => id.startsWith(`${desired}-`) && AGY_EFFORTS.has(id.slice(desired.length + 1))) ?? desired;
 }
-
-const GROK_ALL_DISALLOWED = [
-  'read_file',
-  'list_dir',
-  'grep',
-  'run_terminal_cmd',
-  'run_terminal_command',
-  'search_replace',
-  'write_file',
-  'todo_write',
-  'web_search',
-  'web_fetch',
-  'x_search',
-  'image_gen',
-  'image_edit',
-  'image_to_video',
-  'Agent',
-].join(',');
 
 function tomlTable(entries) {
   const del = String.fromCharCode(0x7f);
@@ -205,7 +186,11 @@ function sendGroupSignal(child, sig) {
 }
 
 function stopChildAndWait(child, graceMs = 300) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    // Even after the direct child exits, ensure no detached stdio descendants linger in its group.
+    if (child?.pid) sendGroupSignal(child, 'SIGKILL');
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     let done = false;
     let sigkillTimer;
@@ -478,41 +463,6 @@ export async function runOneShot({
         backend: 'agy',
         bin,
         args: ['acp', '--gemini-dir', geminiDir],
-        cwd: scratch,
-        env: childEnv,
-        model,
-        effort,
-        prompt,
-        timeoutMs: remainingTimeout(),
-      });
-    }
-
-    if (backend === 'grok') {
-      const grokHomeDir = env?.GROK_HOME || join(resolvedHome, '.grok');
-      const args = [
-        '--permission-mode',
-        'default',
-        `--disallowed-tools=${GROK_ALL_DISALLOWED}`,
-        '--disable-web-search',
-        '--no-subagents',
-        '--deny',
-        'MCPTool',
-        '--deny',
-        `Read(${grokHomeDir}/**)`,
-        '--deny',
-        `Read(${grokHomeDir})`,
-        '--deny',
-        `Read(${resolvedHome}/**)`,
-        'agent',
-        '-m',
-        model,
-        ...(effort ? ['--reasoning-effort', effort] : []),
-        'stdio',
-      ];
-      return await runAcpOneShot({
-        backend: 'grok',
-        bin,
-        args,
         cwd: scratch,
         env: childEnv,
         model,
