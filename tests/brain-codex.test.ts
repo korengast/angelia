@@ -154,6 +154,15 @@ test('codex: leaving the sandbox is asked in the chat, both ways, with the add_d
   await b.stop();
 });
 
+test('codex: a refresh token another chat used first says to send again before signing in again', async () => {
+  const b = make();
+  const [r] = await collect(b, 'REUSED');
+  assert.equal((r as any).isError, true);
+  assert.equal((r as any).text, 'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.\nAnother chat on the same Codex login may have renewed it at the same moment. Send the message again; sign in again only if this comes back.');
+  assert.deepEqual(await collect(b, 'FAIL'), [{ kind: 'result', text: 'You have hit your usage limit.', isError: true, reason: 'You have hit your usage limit.' }]);
+  await b.stop();
+});
+
 test('codex: a request for more access in words', () => {
   assert.equal(describeGrant(null), '');
   assert.equal(describeGrant({ network: { enabled: true }, fileSystem: { read: ['/r'], write: ['/w', '/w'] } }), 'write access to /w; read access to /r; network');
