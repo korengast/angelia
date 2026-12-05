@@ -176,6 +176,6 @@ test('L4 + L5: a slow hook disables only after repeated timeouts, and a failed p
 });
 
 test('L7: an envelope whose sender name holds ] still marks where the user words start', () => {
-  const text = 'An English preface line here.\n[whatsapp group 123@g.us · Dana [home]]\nשלום מה שלומך';
+  const text = 'An English preface line here.\n[whatsapp group 120363000000000000@g.us · Dana [home]]\nשלום מה שלומך';
   assert.equal(userWords(text).trim(), 'שלום מה שלומך');
 });
