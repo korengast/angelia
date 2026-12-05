@@ -13,9 +13,12 @@ import type {
   BrainHook,
   BrainLaunchContext,
   BrainLaunchPatch,
+  ChatCommandContext,
+  ChatStatusContext,
   DaemonRuntime,
   NotifyContext,
   PluginApiRoute,
+  PluginChatCommand,
   PluginCliCommand,
   PluginProfileSubcommand,
   PluginStatus,
@@ -30,12 +33,13 @@ import type {
   VirtualPlatform,
 } from './types.js';
 import type { Sender } from '../core/orchestrator.js';
-import type { Config } from '../instance/config/schema.js';
+import type { Config, Route } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
 import { redactLog } from '../daemon/redact.js';
+import { COMMANDS as CHAT_COMMANDS } from '../core/commands.js';
 import { COMMANDS } from '../cli/cli-args.js';
 import { routeFor } from '../daemon/api/routes.js';
-import { instancePluginConfig, isPluginGloballyDisabled, normalizeInstancePlugin, profilePluginConfig } from './config.js';
+import { effectivePluginConfig, instancePluginConfig, isPluginGloballyDisabled, normalizeInstancePlugin } from './config.js';
 
 const PLATFORM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const COMMAND_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -43,6 +47,9 @@ const FEATURE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // Built-in platforms and the key prefixes core uses for its own chats and callers.
 const RESERVED_PLATFORMS = new Set(['whatsapp', 'telegram', 'app', 'peer', 'local', 'profile', 'plugin', 'angelia']);
 const RESERVED_TOKENS = new Set(['none', 'owner', 'any', 'chat', 'peer']);
+const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 'thinking', 'reasoning']);
+
+export const CHAT_COMMAND_MAX_TIMEOUT_MS = 30_000;
 
 function errorText(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -126,6 +133,12 @@ export interface ProfileSubcommandEntry {
   command: PluginProfileSubcommand;
 }
 
+export interface ChatCommandMatch {
+  pluginId: string;
+  command: PluginChatCommand;
+  args: string;
+}
+
 /**
  * Runtime registry of loaded plugins with per-plugin fault isolation. Every callback invocation
  * passes through `runSync` / `runAsync`; on throw, only that plugin is disabled, logged once,
@@ -140,6 +153,8 @@ export class PluginRegistry {
   private readonly eventListeners: Tagged<ChatListener>[] = [];
   private readonly cliCommandsList: Tagged<PluginCliCommand>[] = [];
   private readonly profileSubs: ProfileSubcommandEntry[] = [];
+  private readonly chatCommandsList: Tagged<PluginChatCommand>[] = [];
+  private readonly chatStatusHooks: Tagged<(ctx: ChatStatusContext) => string | string[] | undefined>[] = [];
   private readonly startHooks: Tagged<(runtime: DaemonRuntime) => void | Promise<void>>[] = [];
   private readonly stopHooks: Tagged<() => void | Promise<void>>[] = [];
   private readonly statusProviders: Tagged<() => unknown>[] = [];
@@ -378,6 +393,22 @@ export class PluginRegistry {
       throw new Error(`profile subcommand "${command.name}" is already registered`);
     }
     this.profileSubs.push({ pluginId, command });
+  }
+
+  addChatCommand(pluginId: string, command: PluginChatCommand): void {
+    const name = command.name.toLowerCase();
+    if (!COMMAND_NAME_RE.test(name)) throw new Error(`invalid chat command name "${command.name}"`);
+    if (RESERVED_CHAT_COMMANDS.has(name)) {
+      throw new Error(`chat command "/${name}" collides with a built-in command`);
+    }
+    if (this.chatCommandsList.some((c) => this.isActive(c.pluginId) && c.value.name === name)) {
+      throw new Error(`chat command "/${name}" is already registered`);
+    }
+    this.chatCommandsList.push({ pluginId, value: { ...command, name } });
+  }
+
+  addChatStatus(pluginId: string, fn: (ctx: ChatStatusContext) => string | string[] | undefined): void {
+    this.chatStatusHooks.push({ pluginId, value: fn });
   }
 
   addStartHook(pluginId: string, fn: (runtime: DaemonRuntime) => void | Promise<void>): void {
@@ -628,6 +659,58 @@ export class PluginRegistry {
     return this.profileSubs.find((s) => this.isActive(s.pluginId) && !s.command.match && s.command.name === sub);
   }
 
+  // ---- Chat commands & status ----
+
+  chatCommands(): PluginChatCommand[] {
+    return this.chatCommandsList.filter((c) => this.isActive(c.pluginId)).map((c) => c.value);
+  }
+
+  matchChatCommand(text: string): ChatCommandMatch | undefined {
+    const m = /^\/([a-z0-9][a-z0-9_-]{0,63})(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+    if (!m) return undefined;
+    const name = m[1].toLowerCase();
+    const entry = this.chatCommandsList.find((c) => this.isActive(c.pluginId) && c.value.name === name);
+    if (!entry) return undefined;
+    return { pluginId: entry.pluginId, command: entry.value, args: (m[2] ?? '').trim() };
+  }
+
+  async runChatCommand(entry: ChatCommandMatch, ctx: ChatCommandContext): Promise<string | void> {
+    const timeoutMs = entry.command.timeoutMs !== undefined
+      ? Math.min(Math.max(entry.command.timeoutMs, 100), CHAT_COMMAND_MAX_TIMEOUT_MS)
+      : this.timeouts.hookMs;
+    return this.runAsync(
+      entry.pluginId,
+      `chatCommand:${entry.command.name}`,
+      () => entry.command.run(ctx),
+      undefined,
+      timeoutMs,
+    );
+  }
+
+  chatStatusLines(cfg: Config, ctx: Omit<ChatStatusContext, 'config'>): string[] {
+    const out: string[] = [];
+    for (const h of this.chatStatusHooks) {
+      if (!this.isActive(h.pluginId)) continue;
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
+      const res = this.runSync(
+        h.pluginId,
+        'chatStatus',
+        () => h.value({ ...ctx, config: pluginCfg }),
+        undefined,
+      );
+      if (typeof res === 'string') {
+        const trimmed = res.trim();
+        if (trimmed) out.push(trimmed);
+      } else if (Array.isArray(res)) {
+        for (const line of res) {
+          const trimmed = typeof line === 'string' ? line.trim() : '';
+          if (trimmed) out.push(trimmed);
+        }
+      }
+    }
+    return out;
+  }
+
   // ---- Turn, Brain & Stop-check hooks ----
 
   async runBeforeTurn(
@@ -722,13 +805,17 @@ export class PluginRegistry {
     }
   }
 
-  /** Config a turn or brain hook of `pluginId` sees on `profileName`, or undefined when the plugin is
-   *  off there: not enabled on the profile (or set false on it) and not enabled for the whole instance. */
-  private hookConfig(cfg: Config, profileName: string, pluginId: string): Record<string, unknown> | undefined {
+  /** Config a turn or brain hook of `pluginId` sees on `(profileName, route)`, or undefined when disabled. */
+  private hookConfig(
+    cfg: Config,
+    profileName: string,
+    pluginId: string,
+    route?: Pick<Route, 'plugins'>,
+  ): Record<string, unknown> | undefined {
     if (isPluginGloballyDisabled(cfg, pluginId)) return undefined;
-    const own = profilePluginConfig(cfg, profileName, pluginId);
-    if (own) return own;
-    if (cfg.profiles[profileName]?.plugins[pluginId] === false) return undefined;
+    if (route === undefined && cfg.profiles[profileName]?.plugins[pluginId] === false) return undefined;
+    const resolved = effectivePluginConfig(cfg, profileName, pluginId, route);
+    if (resolved !== undefined) return resolved;
     return normalizeInstancePlugin(cfg.plugins[pluginId]).enabled ? instancePluginConfig(cfg, pluginId) : undefined;
   }
 

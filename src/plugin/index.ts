@@ -20,11 +20,14 @@ export type {
   BrainHook,
   BrainLaunchContext,
   BrainLaunchPatch,
+  ChatCommandContext,
+  ChatStatusContext,
   CliContext,
   DaemonRuntime,
   NotifyContext,
   PluginApi,
   PluginApiRoute,
+  PluginChatCommand,
   PluginCliCommand,
   PluginManifest,
   PluginMode,
@@ -73,6 +76,7 @@ export type {
   Route,
 } from '../instance/config/schema.js';
 export type { BrainSession } from '../brain/brain.js';
+export type { Catalog } from '../brain/catalog.js';
 export type { ChatEvent, ChatListener } from '../core/events.js';
 export type { Sender, SendOptions } from '../core/orchestrator.js';
 export type { BrainEvent, Inbound } from '../core/types.js';

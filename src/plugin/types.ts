@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { z } from 'zod';
+import type { Catalog } from '../brain/catalog.js';
 import type { BrainSession } from '../brain/brain.js';
 import type { ChatEvent, ChatListener } from '../core/events.js';
 import type { Sender, SendOptions } from '../core/orchestrator.js';
@@ -158,6 +159,41 @@ export interface PluginProfileSubcommand {
   run(argv: string[], ctx: CliContext): number | void | Promise<number | void>;
 }
 
+export interface ChatCommandContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  route: ResolvedRoute;
+  inbound: Inbound;
+  args: string;
+  isOwner: boolean;
+  config: Record<string, unknown> | undefined;
+  /** Available only to chat owners when the daemon manages the routing table; bound to the calling plugin ID. */
+  setConfig?: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => void;
+  catalog?: (backend: Profile['backend']) => Promise<Catalog>;
+  reply(text: string): Promise<void>;
+}
+
+export interface PluginChatCommand {
+  name: string;
+  args?: string;
+  description: string;
+  /** Default true: only route owners may invoke this command in groups (DMs always allow the chat user). */
+  ownerOnly?: boolean;
+  /** Execution timeout in ms (clamped to 100..30000 ms). */
+  timeoutMs?: number;
+  run(ctx: ChatCommandContext): string | void | Promise<string | void>;
+}
+
+export interface ChatStatusContext {
+  key: string;
+  profileName: string;
+  profile: Profile;
+  route?: ResolvedRoute;
+  owner: boolean;
+  config: Record<string, unknown> | undefined;
+}
+
 export interface BeforeTurnContext {
   key: string;
   profileName: string;
@@ -297,6 +333,7 @@ export interface PluginApi {
   /** Daemon owner API token (present only when `mode === 'daemon'`; never pass to agents). */
   readonly apiToken?: string;
   profileConfig(profileName: string): Record<string, unknown> | undefined;
+  routeConfig(route: Pick<Route, 'plugins'> | undefined, profileName: string): Record<string, unknown> | undefined;
   log(line: string): void;
   notifyOwner(text: string): Promise<boolean>;
   emitEvent(key: string, event: Record<string, unknown>): void;
@@ -309,6 +346,8 @@ export interface PluginApi {
   onEvent(fn: ChatListener): void;
   registerCliCommand(command: PluginCliCommand): void;
   registerProfileSubcommand(command: PluginProfileSubcommand): void;
+  registerChatCommand(command: PluginChatCommand): void;
+  registerChatStatus(fn: (ctx: ChatStatusContext) => string | string[] | undefined): void;
   registerStatusProvider(fn: () => unknown): void;
   registerConfigChecker(fn: (cfg: Config, stateDir: string) => string[] | Promise<string[]>): void;
   registerTurnHook(hook: TurnHook): void;

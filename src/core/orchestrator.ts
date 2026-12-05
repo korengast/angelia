@@ -16,7 +16,7 @@ import { Questions } from './questions.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound } from './deliver/outbound.js';
-import { ChatCommands } from './chat-commands.js';
+import { ChatCommands, routeBackendBin } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
 import { KeyedQueue } from './session/queue.js';
@@ -38,10 +38,11 @@ import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAG
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
-import { LABELS, type Catalog } from '../brain/catalog.js';
+import { LABELS, catalog as askCatalog, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
+import { effectivePluginConfig } from '../plugin/config.js';
 import type { PluginRegistry } from '../plugin/registry.js';
-import type { BeforeTurnResult, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
+import type { BeforeTurnResult, ChatCommandContext, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
@@ -174,6 +175,14 @@ export interface OrchestratorOptions {
   catalog?: (backend: BackendName, bin: string | undefined, env: NodeJS.ProcessEnv) => Promise<Catalog>;
   /** Loaded in-process plugin registry (P0 plugin loader). */
   plugins?: PluginRegistry;
+  /** Owner-confirmed plugin config edit for plugin chat commands (instance/plugin-config.ts). */
+  setPluginConfig?: (opts: {
+    pluginId: string;
+    scope: 'route' | 'profile' | 'instance';
+    profile: string;
+    route?: Pick<Route, 'platform' | 'chat' | 'thread'>;
+    value: boolean | Record<string, unknown> | null;
+  }) => void;
 }
 
 /** `sent`: the lines posted into the chat past the agent since its last turn, already taken from the
@@ -648,6 +657,53 @@ export class Orchestrator {
     }
     if (cmd?.name === 'sh') return this.shell(i, key, route.profile, profile, cmd.script);
     if (cmd) return this.command(i, key, route.profile, cmd, isOwner(i, route));
+    const pluginCmd = this.opts.plugins?.matchChatCommand(i.text);
+    if (pluginCmd) {
+      const owner = isOwner(i, route);
+      if (pluginCmd.command.ownerOnly !== false && !owner) {
+        this.log(`${pluginCmd.command.name} refused key=${key} sender=${i.sender} reason=not-owner`);
+        return this.reply(i, NOT_OWNER_LINE);
+      }
+      const pluginCfg = effectivePluginConfig(this.cfg, route.profile, pluginCmd.pluginId, route);
+      const baseProfile = this.cfg.profiles[route.profile];
+      const ctx: ChatCommandContext = {
+        key,
+        profileName: route.profile,
+        profile,
+        route,
+        inbound: i,
+        args: pluginCmd.args,
+        isOwner: owner,
+        config: pluginCfg,
+        ...(owner && this.opts.setPluginConfig
+          ? {
+              setConfig: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => {
+                if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
+                  throw new Error('This virtual platform chat cannot save route-level plugin config.');
+                }
+                this.opts.setPluginConfig!({
+                  pluginId: pluginCmd.pluginId,
+                  scope,
+                  profile: route.profile,
+                  ...(scope === 'route'
+                    ? { route: { platform: route.platform as Route['platform'], chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) } }
+                    : {}),
+                  value,
+                });
+              },
+            }
+          : {}),
+        catalog: (backend) => {
+          const bin = this.opts.bins?.[backend]
+            ?? (baseProfile ? locateBin(routeBackendBin(baseProfile, route, backend), this.opts.env ?? process.env) : undefined);
+          return (this.opts.catalog ?? askCatalog)(backend, bin, this.childEnv(route.profile).env);
+        },
+        reply: (text: string) => this.reply(i, text),
+      };
+      const out = await this.opts.plugins!.runChatCommand(pluginCmd, ctx);
+      if (out) await this.reply(i, out);
+      return;
+    }
     // A slash at the start goes to the CLI as its own command (`/compact`, `/clear`, `/add-dir`, a
     // custom one) only from an owner, or for a command the profile opens to everyone. From anyone else
     // it is a message like any other, in the envelope: in tmux mode the CLI's commands reach plugins,
@@ -674,7 +730,11 @@ export class Orchestrator {
 
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
     switch (cmd.name) {
-      case 'help': return this.reply(i, HELP);
+      case 'help': {
+        const extra = (this.opts.plugins?.chatCommands() ?? [])
+          .map((c) => `/${c.name}${c.args ? ` ${c.args}` : ''} — ${c.description}`);
+        return this.reply(i, extra.length ? `${HELP}\n${extra.join('\n')}` : HELP);
+      }
       case 'restart': {
         if (!this.opts.restart) return this.reply(i, 'This daemon cannot restart itself. Run angelia restart from a terminal.');
         const err = this.opts.restart.check();
@@ -756,7 +816,10 @@ export class Orchestrator {
     // The plan's usage and a set resend are the owner's to see: /status is open to a group's members.
     const usage = owner ? (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`) : undefined;
     const resend = owner && this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
-    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend;
+    const pluginStatus = p
+      ? (this.opts.plugins?.chatStatusLines(this.cfg, { key, profileName, profile: p, route: this.resolveRoute(key), owner }) ?? [])
+      : [];
+    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
   }
 
   private async newSession(key: string): Promise<string> {
