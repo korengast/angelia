@@ -411,7 +411,7 @@ test('ask a grok chat: a profile folder given as a link finds the session grok k
 test('a fork marker is followed only to a fork\'s own folder', async () => {
   const { forkPath } = await import('../src/core/questions.js');
   assert.ok(forkPath('/u/.grok/sessions/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa'));
-  for (const p of ['/Users/x/Documents', '/u/.grok/sessions/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/x/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa',
+  for (const p of ['/Users/example/Documents', '/u/.grok/sessions/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/x/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa',
     'u/.grok/sessions/%2Fp/01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/sessions/%2Fp/../01a1aaaa-bbbb-7ccc-8ddd-0000000000aa', '/u/.grok/sessions/%2Fp/notauuid']) assert.ok(!forkPath(p), p);
 });
 
