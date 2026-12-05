@@ -1,15 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import type { Inbound, Platform } from './types.js';
 import { cleanText, isGroupChat, parseSessionKey, rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
-import { AskError, claudeAskArgv, codexAskArgv, fileAnswer, piAskArgv, piSessionFile, runAsk, textAnswer, type AskReader } from '../brain/ask.js';
+import { AskError, ASK_KILL_MS, ASK_NOTE, claudeAskArgv, codexAskArgv, fileAnswer, grokAnswer, grokAskArgv, grokAskSandbox, grokHome, grokSessionFolder, piAskArgv, piSessionFile, runAsk, sandboxedArgv, textAnswer, type AskReader } from '../brain/ask.js';
+import { sandboxProblemAsync } from '../brain/pi-gate.js';
+import { tmuxSocketPath } from '../brain/tmux.js';
 import { gatePath, piPolicy, piSandboxed } from '../brain/pi.js';
 import { profileCacheDir } from '../brain/cache.js';
 import { profileBin } from '../brain/index.js';
-import { placedPermissions } from '../capabilities/compile.js';
+import { agentDenyRules, placedPermissions, stateOpenPaths } from '../capabilities/compile.js';
 import type { ChildEnv } from './env.js';
 import { agentText } from './envelope.js';
 import type { ResolvedRoute } from '../plugin/types.js';
@@ -42,13 +45,34 @@ export interface QuestionHost {
 }
 
 /** Where questions keep their work files: under compiled/, which every profile's deny floor closes.
- *  Emptied on first use in a process, so a daemon that died mid-question leaves nothing behind. */
-const cleared = new Set<string>();
+ *  Emptied at the daemon's start (Questions.recover). */
 function askRoot(stateDir: string): string {
   const root = join(stateDir, 'compiled', 'ask');
-  if (!cleared.has(root)) { rmSync(root, { recursive: true, force: true }); cleared.add(root); }
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return root;
+}
+
+/** Empty the work files' folder, and remove every grok fork named in a marker (forkMark): a daemon
+ *  that died mid-question leaves nothing behind. */
+function clearAsks(stateDir: string): void {
+  const marks = join(stateDir, 'compiled', 'ask-forks');
+  let names: string[] = [];
+  try { names = readdirSync(marks); } catch { /* none */ }
+  for (const n of names) {
+    try { const fork = readFileSync(join(marks, n), 'utf8').trim(); if (isAbsolute(fork) && basename(fork) === n) rmSync(fork, { recursive: true, force: true }); } catch { /* gone */ }
+    rmSync(join(marks, n), { force: true });
+  }
+  rmSync(join(stateDir, 'compiled', 'ask'), { recursive: true, force: true });
+}
+
+/** Name a grok fork's folder in a marker until it is removed: a daemon stopped mid-question removes
+ *  it at its next start (clearAsks). Returns the marker's remover. */
+function forkMark(stateDir: string, fork: string): () => void {
+  const marks = join(stateDir, 'compiled', 'ask-forks');
+  mkdirSync(marks, { recursive: true, mode: 0o700 });
+  const mark = join(marks, basename(fork));
+  writeFileSync(mark, `${fork}\n`, { mode: 0o600 });
+  return () => rmSync(mark, { force: true });
 }
 
 /** Read-only questions (`angelia ask`): forked one-shot copies that never touch the chat's queue. */
@@ -87,8 +111,6 @@ export class Questions {
       const no = this.h.peerAllowed('ask', fromKey, key);
       if (no) throw new AskError(no, 403);
     }
-    // Grok Build cannot be held read-only by its flags (measured 2026-10-04): later, in an OS sandbox.
-    if (profile.backend === 'grok') throw new AskError('asking a grok profile is not supported yet; give it a task with angelia turn', 501);
     // agy has no fork of a conversation: --conversation and session/resume both write into the
     // chat's own, and its subagents run tools unasked (ADR 0017), so no read-only copy is held.
     if (profile.backend === 'agy') throw new AskError(`profile ${route.profile} cannot answer here now`, 501, 'an agy profile takes no questions: agy cannot fork the chat\'s conversation into a read-only copy');
@@ -109,7 +131,9 @@ export class Questions {
     // Work files of a copy (Codex's answer, pi's fork of the session) go in the state folder, which
     // every agent's rules close: never temp, where any sandboxed agent may read a transcript copy.
     const state = this.h.opts.stateDir ?? join(homedir(), '.angelia');
-    let argv: string[], read: AskReader | undefined;
+    let argv: string[], read: AskReader | undefined, prompt = agentText(i, false);
+    /** What the copy leaves behind that is not in `work`: grok's fork of the session. */
+    let leftover: string | undefined, unmark: (() => void) | undefined;
     const work = mkdtempSync(join(askRoot(state), 'q-'));
     try {
       if (profile.backend === 'codex') {
@@ -133,11 +157,39 @@ export class Questions {
         Object.assign(env, { ANGELIA_PI_POLICY: JSON.stringify(policy) });
         if (policy.sandbox) delete env.SSH_AUTH_SOCK;
         read = textAnswer;
+      } else if (profile.backend === 'grok') {
+        // Its flags do not hold it read-only (measured 2026-10-04: plan mode wrote a file, and the
+        // shell, subagents and X search stayed), so the whole process runs in macOS's sandbox.
+        if (process.platform !== 'darwin') throw new AskError(`profile ${route.profile} cannot answer here now`, 501, 'a grok copy runs only in macOS\'s sandbox');
+        const grok = grokHome(env), folder = grokSessionFolder(grok, profile.cwd);
+        if (session && !existsSync(join(folder, session))) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'its grok session folder was not found');
+        const fork = randomUUID();
+        // A fresh copy's session folder is made here: inside, only the fork's own folder is writable.
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        leftover = join(folder, fork);
+        unmark = forkMark(state, leftover);
+        // The other profiles' caches closed, as for their own agents (grok has none of its own).
+        const deny = [...agentDenyRules(this.h.cfg, route.profile, state), `Read(${join(state, 'cache')}/**)`, `Edit(${join(state, 'cache')}/**)`];
+        const sb = grokAskSandbox(deny, { grok, cwd: profile.cwd, session, fork, work, sockets: [tmuxSocketPath()], tmuxDirs: [...new Set([dirname(tmuxSocketPath()), `/private/tmp/tmux-${process.getuid?.() ?? 0}`])], closed: { dir: state, open: [...stateOpenPaths(this.h.cfg, route.profile, state), profile.cwd, ...profile.add_dirs] } });
+        const problem = await sandboxProblemAsync(sb);
+        if (problem) throw new AskError(`profile ${route.profile} cannot answer here now`, 502, problem);
+        // The question goes in a file, not on argv, where any process on the machine could read it.
+        // grok reads its self prompt from the profile's CLAUDE.md; the note comes first in the prompt.
+        const file = join(work, 'prompt.txt');
+        writeFileSync(file, `${ASK_NOTE}\n\n${prompt}`, { mode: 0o600 });
+        prompt = '';
+        argv = sandboxedArgv(sb, grokAskArgv(effective, session, fork, bin, file, grok));
+        delete env.SSH_AUTH_SOCK;
+        const tmp = join(work, 'tmp');
+        mkdirSync(tmp, { mode: 0o700 });
+        Object.assign(env, { TMPDIR: tmp });
+        read = grokAnswer;
       } else {
         argv = claudeAskArgv(effective, session, bin, system);
       }
     } catch (e) {
       rmSync(work, { recursive: true, force: true });
+      unmark?.();
       if (e instanceof AskError && e.detail) this.h.log(`ask failed key=${canon} ${e.message}: ${e.detail}`);
       throw e;
     }
@@ -148,7 +200,7 @@ export class Questions {
     this.asking.set(canon, (this.asking.get(canon) ?? 0) + 1);
     this.h.log(`ask key=${canon} from=${fromKey ?? 'owner'} session=${row?.started ? row.id.slice(0, 8) : 'fresh'}`);
     try {
-      const answer = await runAsk(argv, profile.cwd, env, agentText(i, false), undefined, stop.signal, read);
+      const answer = await runAsk(argv, profile.cwd, env, prompt, undefined, stop.signal, read);
       if (fromKey) {
         // Format characters (bidi overrides, zero-width) out, cut by character, never mid-emoji.
         const short = Array.from(new Intl.Segmenter().segment(i.text.replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim()), (g) => g.segment);
@@ -163,6 +215,14 @@ export class Questions {
       throw e;
     } finally {
       rmSync(work, { recursive: true, force: true });
+      if (leftover) {
+        // A process of the copy's group may outlive it until the SIGKILL (runAsk) and write the fork
+        // again: removed once more after that, and only then unmarked.
+        const fork = leftover, done = unmark;
+        rmSync(fork, { recursive: true, force: true });
+        // Not unmarked on a failure: the next start tries again. A throw here would end the daemon.
+        setTimeout(() => { try { rmSync(fork, { recursive: true, force: true }); done?.(); } catch (e) { this.h.log(`ask fork not removed: ${(e as Error).message}`); } }, ASK_KILL_MS + 1000).unref();
+      }
       signal?.removeEventListener('abort', onAbort);
       this.running.delete(stop);
       const n = (this.asking.get(canon) ?? 1) - 1;
@@ -208,6 +268,13 @@ export class Questions {
     if (!owners.includes(i.sender)) this.members.forget(i.platform, i.chat);
   }
 
+  /** What a daemon stopped mid-question left behind: the work files and the grok forks it was
+   *  answering in (clearAsks). Run once at start, before any question. */
+  recover(): void {
+    clearAsks(this.h.opts.stateDir ?? join(homedir(), '.angelia'));
+  }
+
+  /** Stop every question being answered (shutdown). */
   abortAll(): void {
     for (const a of this.running) a.abort();
   }

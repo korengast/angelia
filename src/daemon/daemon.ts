@@ -244,6 +244,8 @@ export async function runDaemon(configPath: string): Promise<void> {
   const addApproveRule = (profile: string, rule: string) => addProfileApproveRule({ table, cfg, profile, rule, instance: STATE_DIR });
   const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
+  // Questions this daemon's last run was answering: their work files and grok forks go.
+  try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }
   // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
   // older build still carries the bot token and hands it to every new pane: take the secrets out.
   if (anyTui(cfg)) {
