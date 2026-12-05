@@ -228,7 +228,7 @@ test('HTTP/SSE API routes, /healthz features, OpenAPI merge, custom token verifi
       "    api.registerHealthFeature('custom-rooms');",
       "    api.registerTokenVerifier('member', {",
       "      verify(tok) { return tok === 'alice-tok' ? { kind: 'member', id: 'alice' } : null; },",
-      "      filterEvent(_p, ev) { return ev.key === 'telegram:1'; },",
+      "      async filterEvent(_p, ev) { if (ev.text === 'slow-first') await new Promise((r) => setTimeout(r, 80)); return ev.key === 'telegram:1'; },",
       '    });',
       "    api.registerTokenVerifier('nofilter', { verify(tok) { return tok === 'bob-tok' ? { kind: 'nofilter', id: 'bob' } : null; } });",
       "    api.registerTokenVerifier('liar', { verify(tok) { return tok === 'liar-tok' ? { kind: 'owner', id: 'mallory' } : null; } });",
@@ -306,6 +306,12 @@ test('HTTP/SSE API routes, /healthz features, OpenAPI merge, custom token verifi
   }
   assert.ok(gotEvents.some((e) => e.text === 'visible'));
   assert.ok(!gotEvents.some((e) => e.text === 'hidden'));
+  // Recheck L6: a slow filter on one event does not let the next one pass it.
+  orch.emitCustomEvent('telegram:1', { type: 'out', text: 'slow-first' });
+  orch.emitCustomEvent('telegram:1', { type: 'out', text: 'fast-second' });
+  for (let i = 0; i < 30 && !gotEvents.some((e) => e.text === 'slow-first'); i++) await new Promise((r) => setTimeout(r, 20));
+  const order = gotEvents.map((e) => e.text).filter((x) => x === 'slow-first' || x === 'fast-second');
+  assert.deepEqual(order, ['slow-first', 'fast-second']);
 
   // Crashing route disables ONLY plugin, returns 500, alerts once, and keeps core healthy.
   const crashRes = await callHttp(sock, 'POST', '/custom/crash', undefined, {});

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { IncomingMessage } from 'node:http';
@@ -76,11 +77,17 @@ export interface PluginRegistryOptions {
   alertStateFile?: string;
 }
 
+/** A plugin callback ran past its time limit. */
+export class PluginTimeoutError extends Error {}
+
+/** Hook timeouts in a row that disable a plugin; one slow call alone only returns the fallback. */
+export const PLUGIN_TIMEOUT_STRIKES = 3;
+
 /** Race `p` against `ms`; rejects with a timeout error naming `what`. The timer never holds the process. */
 export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
+    timer = setTimeout(() => reject(new PluginTimeoutError(`${what} did not finish within ${ms} ms`)), ms);
     timer.unref?.();
   });
   return Promise.race([p, limit]).finally(() => { if (timer) clearTimeout(timer); });
@@ -139,7 +146,9 @@ export class PluginRegistry {
   private readonly configCheckers: Tagged<(cfg: Config, stateDir: string) => string[] | Promise<string[]>>[] = [];
   private readonly turnHooks: Tagged<TurnHook>[] = [];
   private readonly brainHooks: Tagged<BrainHook>[] = [];
-  private readonly stopChecks: Tagged<{ spec: StopCheckSpec; realScript: string }>[] = [];
+  private readonly stopChecks: Tagged<{ spec: StopCheckSpec; realScript: string; sha256: string }>[] = [];
+  private readonly timeoutStrikes = new Map<string, number>();
+  private readonly stoppedOnFail = new Set<string>();
   private readonly alerted = new Set<string>();
   private ownerAlert?: (id: string, error: string) => void | Promise<void>;
   readonly timeouts: PluginTimeouts;
@@ -220,6 +229,7 @@ export class PluginRegistry {
     const existing = this.records.get(id);
     const rec: PluginRecord = existing ?? { id, state: 'failed', features: [], platforms: [] };
     if (rec.state !== 'failed') {
+      if (rec.state === 'loaded') this.stopFailed(id);
       rec.state = 'failed';
       rec.error = msg;
       rec.failedAt = new Date().toISOString();
@@ -235,6 +245,17 @@ export class PluginRegistry {
     return msg;
   }
 
+  /** A plugin that failed while loaded gets its own `onStop` once, so its timers and sockets end. */
+  private stopFailed(id: string): void {
+    if (this.stoppedOnFail.has(id)) return;
+    this.stoppedOnFail.add(id);
+    for (const h of this.stopHooks) {
+      if (h.pluginId !== id) continue;
+      void withTimeout(Promise.resolve().then(() => h.value()), this.timeouts.hookMs, `plugin ${id} onStop`)
+        .catch((e) => this.log(`plugin ${id} onStop error: ${errorText(e)}`));
+    }
+  }
+
   runSync<T>(id: string, phase: string, fn: () => T, fallback: T): T {
     if (!this.isActive(id)) return fallback;
     try {
@@ -245,13 +266,25 @@ export class PluginRegistry {
     }
   }
 
-  /** Awaited plugin callback with a time limit (`hookMs` unless given): a throw, a rejection or a
-   *  promise that never settles disables only that plugin and returns `fallback`. */
-  async runAsync<T>(id: string, phase: string, fn: () => T | Promise<T>, fallback: T, timeoutMs = this.timeouts.hookMs): Promise<T> {
+  /** Awaited plugin callback with a time limit (`hookMs` unless given): a throw or a rejection
+   *  disables only that plugin and returns `fallback`; a timeout does so after `strikes` in a row
+   *  (one-shot start callbacks pass 1). */
+  async runAsync<T>(id: string, phase: string, fn: () => T | Promise<T>, fallback: T, timeoutMs = this.timeouts.hookMs, strikes = PLUGIN_TIMEOUT_STRIKES): Promise<T> {
     if (!this.isActive(id)) return fallback;
     try {
-      return await withTimeout(Promise.resolve().then(fn), timeoutMs, `plugin ${id} ${phase}`);
+      const out = await withTimeout(Promise.resolve().then(fn), timeoutMs, `plugin ${id} ${phase}`);
+      this.timeoutStrikes.delete(id);
+      return out;
     } catch (e) {
+      // One slow call (a busy disk, a GC pause) only gives the fallback; several in a row disable it.
+      if (e instanceof PluginTimeoutError) {
+        const n = (this.timeoutStrikes.get(id) ?? 0) + 1;
+        this.timeoutStrikes.set(id, n);
+        if (n < strikes) {
+          this.log(`plugin ${id} ${phase}: ${errorText(e)} (${n} of ${strikes} before it is disabled)`);
+          return fallback;
+        }
+      }
       this.fail(id, phase, e);
       return fallback;
     }
@@ -369,14 +402,15 @@ export class PluginRegistry {
     if (!isInside(realScript, dir)) {
       throw new Error(`stop check script escapes plugin folder: ${spec.script}`);
     }
-    this.stopChecks.push({ pluginId, value: { spec, realScript } });
+    const sha256 = createHash('sha256').update(readFileSync(realScript)).digest('hex');
+    this.stopChecks.push({ pluginId, value: { spec, realScript, sha256 } });
   }
 
   // ---- Lifecycle & inspection ----
 
   async startAll(runtime: DaemonRuntime): Promise<void> {
     for (const h of this.startHooks) {
-      await this.runAsync(h.pluginId, 'onStart', () => h.value(runtime), undefined, this.timeouts.startMs);
+      await this.runAsync(h.pluginId, 'onStart', () => h.value(runtime), undefined, this.timeouts.startMs, 1);
     }
   }
 
@@ -431,7 +465,7 @@ export class PluginRegistry {
     }
     for (const c of this.configCheckers) {
       if (!this.isActive(c.pluginId)) continue;
-      const lines = await this.runAsync<string[] | null>(c.pluginId, 'configChecker', () => c.value(cfg, stateDir), null, this.timeouts.startMs);
+      const lines = await this.runAsync<string[] | null>(c.pluginId, 'configChecker', () => c.value(cfg, stateDir), null, this.timeouts.startMs, 1);
       if (lines === null) {
         const rec = this.records.get(c.pluginId);
         out.push(`plugins.${c.pluginId}: config check failed (${rec?.error ?? 'error'})`);
@@ -688,7 +722,7 @@ export class PluginRegistry {
 
   private stopCheckActive(pluginId: string, spec: StopCheckSpec, profileName: string, cfg: Config): boolean {
     if (spec.forProfile) return this.runSync(pluginId, 'stopCheck.forProfile', () => spec.forProfile!(profileName, cfg), false);
-    return profilePluginConfig(cfg, profileName, pluginId) !== undefined;
+    return this.hookConfig(cfg, profileName, pluginId) !== undefined;
   }
 
   stopChecksForProfile(profileName: string, cfg: Config): ResolvedStopCheck[] {
@@ -698,8 +732,8 @@ export class PluginRegistry {
       if (!this.stopCheckActive(s.pluginId, s.value.spec, profileName, cfg)) continue;
       const config = s.value.spec.configForProfile
         ? this.runSync(s.pluginId, 'stopCheck.configForProfile', () => s.value.spec.configForProfile!(profileName, cfg), {})
-        : profilePluginConfig(cfg, profileName, s.pluginId) ?? {};
-      out.push({ pluginId: s.pluginId, script: s.value.realScript, config });
+        : this.hookConfig(cfg, profileName, s.pluginId) ?? {};
+      out.push({ pluginId: s.pluginId, script: s.value.realScript, sha256: s.value.sha256, config });
     }
     return out;
   }

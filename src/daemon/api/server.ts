@@ -441,11 +441,14 @@ export class ApiServer {
         // A client that stops reading is cut off rather than buffered for: it reconnects and reads
         // what it missed from /history.
         const write = (chunk: string) => { if (res.writableLength > STREAM_MAX_BUFFER) res.destroy(); else res.write(chunk); };
+        // A plugin-token client: filters run as events come, but write in event order (one chain per connection).
+        let inOrder: Promise<void> = Promise.resolve();
         const off = d.events((e) => {
           if (key && e.key !== key) return;
           if (streamAuth) {
             const auth = streamAuth, plugins = this.plugins!;
-            void plugins.filterEvent(auth, e).then((allow) => {
+            const verdict = plugins.filterEvent(auth, e);
+            inOrder = inOrder.then(() => verdict).then((allow) => {
               if (!plugins.isActive(auth.pluginId)) { res.destroy(); return; }
               if (allow && !res.destroyed) write(`data: ${JSON.stringify(e)}\n\n`);
             });

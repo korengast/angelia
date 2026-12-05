@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { loadConfig } from './config/load.js';
 import { configPath, INSTANCE_DIR } from './instance.js';
 import { changesHash, readAccepted, tableChanges, writeAccepted } from './accepted.js';
-import { pinPlugins } from '../plugin/pins.js';
+import { pinPlugins, pluginCodeChanges } from '../plugin/pins.js';
 
 /**
  * angelia accept [--check] [--expect <fingerprint>] [--config <routing.yaml>]
@@ -15,7 +15,8 @@ export async function acceptCommand(argv: string[]): Promise<void> {
   const at = argv.indexOf('--config');
   const cfg = loadConfig(resolve(configPath(at >= 0 ? argv[at + 1] : undefined)));
   const acc = readAccepted(INSTANCE_DIR);
-  const lines = acc ? tableChanges(acc, cfg) : [];
+  // Changed plugin code is a change too: the owner sees it and the fingerprint covers it.
+  const lines = [...(acc ? tableChanges(acc, cfg) : []), ...pluginCodeChanges(cfg, INSTANCE_DIR)];
   if (argv.includes('--check')) {
     for (const l of lines) console.log(`change: ${l}`);
     console.log(lines.length ? `${lines.length} change(s) not accepted yet (fingerprint ${changesHash(lines)})` : 'nothing new to accept');

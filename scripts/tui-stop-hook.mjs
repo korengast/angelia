@@ -22,6 +22,7 @@
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 import { rowShapes, turnJoins, turnOrigin } from './turn-origin.mjs';
 
 const print = process.argv.includes('--print');
@@ -79,6 +80,10 @@ if (checksFile && !payload.stop_hook_active && text) {
     for (const entry of checks) {
       if (!entry?.script) continue;
       try {
+        // The script the daemon registered at start (after the plugin pin check): a swap since then is refused.
+        if (typeof entry.sha256 === 'string' && createHash('sha256').update(readFileSync(String(entry.script))).digest('hex') !== entry.sha256) {
+          throw new Error('script changed since the daemon started; not run');
+        }
         const mod = await import(pathToFileURL(String(entry.script)).href);
         if (typeof mod.check !== 'function') continue;
         const res = await mod.check({

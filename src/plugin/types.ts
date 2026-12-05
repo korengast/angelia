@@ -247,7 +247,7 @@ export interface StopCheckSpec {
   script: string;
   /** Which profiles run this check; defaults to profiles enabling this plugin in `routing.yaml`. */
   forProfile?(profileName: string, cfg: Config): boolean;
-  /** Per-profile config passed to `check()`; defaults to `profilePluginConfig(cfg, profileName, id)`. */
+  /** Per-profile config passed to `check()`; defaults to the profile's entry, else the instance-level config when the plugin is enabled for the whole instance. */
   configForProfile?(profileName: string, cfg: Config): Record<string, unknown>;
   /** Substring inside a `Stop hook feedback:` user row indicating earlier assistant text must be retracted. */
   retractMarker?: string;
@@ -258,6 +258,8 @@ export interface StopCheckSpec {
 export interface ResolvedStopCheck {
   pluginId: string;
   script: string;
+  /** sha256 of the script as registered at daemon start; the Stop hook refuses a script that differs. */
+  sha256: string;
   config: Record<string, unknown>;
 }
 

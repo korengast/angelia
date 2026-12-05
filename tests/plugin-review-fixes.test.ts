@@ -92,6 +92,10 @@ test('H2: a register, onStart or beforeTurn that never settles disables only tha
   const orch = new Orchestrator(cfg, { telegram: { send: async (_c, text) => { sent.push(text); } } }, { stateDir: dir, bins: { 'claude-code': FAKE }, plugins: reg });
   t.after(async () => { await orch.shutdown(); });
   await orch.handle(inbound('1', 'hello after hang'));
+  // Recheck L4: one timeout gives the fallback; three in a row disable the plugin.
+  assert.equal(reg.isActive('hang-turn'), true);
+  await orch.handle(inbound('1', 'hang two'));
+  await orch.handle(inbound('1', 'hang three'));
   assert.equal(reg.isActive('hang-turn'), false);
   assert.ok(sent.some((s) => s.includes('hello after hang') && s.includes('FINE-PREFACE')), sent.join('\n'));
   assert.equal(reg.isActive('fine'), true);

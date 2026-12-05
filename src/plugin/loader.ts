@@ -64,6 +64,14 @@ function resolveExportTarget(exp: unknown): string | undefined {
  * Inspect an installed or staged plugin directory without running its code. Validates `package.json`,
  * `angelia.apiVersion === 1`, and realpath containment of the resolved entrypoint inside `dir`.
  */
+/** The `dependencies` names in a plugin's package.json. */
+function declaredDependencies(dir: string): string[] {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies?: unknown };
+    return pkg.dependencies && typeof pkg.dependencies === 'object' ? Object.keys(pkg.dependencies) : [];
+  } catch { return []; }
+}
+
 export function readPluginManifest(dir: string, expectedId?: string): InspectedPlugin {
   let st;
   try { st = lstatSync(dir); }
@@ -224,10 +232,16 @@ export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promis
         throw new Error(`plugin folder escapes ${rootReal}`);
       }
       registry.initPlugin({ id, version: inspected.version, apiVersion: inspected.apiVersion, dir: inspected.dir });
+      // A declared dependency must be in the plugin's own node_modules (pinned with it); else a bare
+      // import would resolve from ~/.angelia/plugins/node_modules or higher, outside the pin.
+      const missing = declaredDependencies(inspected.dir).filter((d) => !existsSync(join(inspected.dir, 'node_modules', d, 'package.json')));
+      if (missing.length) throw new Error(`plugin "${id}" dependencies are not installed in its own node_modules: ${missing.join(', ')} (reinstall it without --no-install)`);
+      // Always hashed: this also refuses a link that leads outside the plugin folder (pins.ts).
+      const hash = pluginHash(inspected.dir);
       if (pins) {
         const pinned = pins[id];
         if (!pinned) throw new Error(`plugin "${id}" code was never accepted by the owner; run angelia accept (or /restart confirm) on the host`);
-        if (pluginHash(inspected.dir) !== pinned) {
+        if (hash !== pinned) {
           throw new Error(`plugin "${id}" code changed since the owner accepted it; check ${inspected.dir}, then run angelia accept (or /restart confirm)`);
         }
       }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Config } from '../instance/config/schema.js';
 import { pluginsDir } from '../instance/instance.js';
 import { enabledPluginIds } from './config.js';
@@ -14,21 +14,57 @@ import { enabledPluginIds } from './config.js';
  */
 export const PLUGIN_PINS_FILE = join('compiled', 'table', 'plugins.json');
 
-/** sha256 over every file, link and folder name under `dir`, in sorted order. */
+/**
+ * sha256 over every file, link and folder name under `dir`, in sorted order. Each file record carries
+ * its size, so one file's bytes cannot imitate a later record. A link is hashed by its target text and
+ * must resolve inside `dir` (its content is then hashed where it lives); a link that leaves the folder
+ * (a hand-placed or `npm link` dependency) throws, because code behind it could change unpinned.
+ */
 export function pluginHash(dir: string): string {
   const h = createHash('sha256');
+  const rootReal = realpathSync(dir);
   const walk = (d: string) => {
     for (const name of readdirSync(d).sort()) {
       const full = join(d, name);
       const rel = relative(dir, full);
       const st = lstatSync(full);
-      if (st.isSymbolicLink()) h.update(`L\0${rel}\0${readlinkSync(full)}\0`);
-      else if (st.isDirectory()) { h.update(`D\0${rel}\0`); walk(full); }
-      else if (st.isFile()) { h.update(`F\0${rel}\0${st.mode & 0o111 ? 'x' : '-'}\0`); h.update(readFileSync(full)); h.update('\0'); }
+      if (st.isSymbolicLink()) {
+        let real: string;
+        try { real = realpathSync(full); } catch { throw new Error(`plugin link ${rel} points to nothing`); }
+        const r = relative(rootReal, real);
+        if (r === '' || r.startsWith('..' + sep) || r === '..' || isAbsolute(r)) throw new Error(`plugin link ${rel} leads outside the plugin folder (${real})`);
+        h.update(`L\0${rel}\0${readlinkSync(full)}\0`);
+      } else if (st.isDirectory()) { h.update(`D\0${rel}\0`); walk(full); }
+      else if (st.isFile()) {
+        const data = readFileSync(full);
+        h.update(`F\0${rel}\0${st.mode & 0o111 ? 'x' : '-'}\0${data.length}\0`); h.update(data); h.update('\0');
+      }
     }
   };
   walk(dir);
   return h.digest('hex');
+}
+
+/**
+ * The enabled plugins whose installed code is not the code the owner accepted, one line each
+ * (`plugin <id>: code changed`), for `angelia accept --check`, the /restart list and its fingerprint.
+ * Without these lines an accept of an unrelated table change would pin changed code nobody saw.
+ */
+export function pluginCodeChanges(cfg: Pick<Config, 'plugins' | 'profiles'>, stateDir: string): string[] {
+  const root = pluginsDir(stateDir);
+  const pins = readPins(stateDir);
+  const out: string[] = [];
+  for (const id of enabledPluginIds(cfg)) {
+    const dir = join(root, id);
+    let hash: string | undefined;
+    try {
+      if (existsSync(dir) && !lstatSync(dir).isSymbolicLink() && lstatSync(dir).isDirectory()) hash = pluginHash(dir);
+    } catch (e) { out.push(`plugin ${id}: code cannot be accepted (${(e as Error).message})`); continue; }
+    if (!hash) continue; // not installed: nothing to pin, the loader says so
+    if (!pins[id]) out.push(`plugin ${id}: code not accepted yet`);
+    else if (pins[id] !== hash) out.push(`plugin ${id}: code changed`);
+  }
+  return out;
 }
 
 export function readPins(stateDir: string): Record<string, string> {

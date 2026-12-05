@@ -23,8 +23,9 @@ export function letters(text) {
 
 const share = ({ he, lat }) => (he + lat ? he / (he + lat) : 0);
 
-/** Angelia's envelope line: `[<platform> group|dm <chat> · <sender>]` or `[desk app · …]`. */
-const ENVELOPE = /^\s*\[(?:[a-z0-9_-]+ (?:group|dm) [^\]\n]*|desk app\b[^\]\n]*)\]\s*$/;
+/** Angelia's envelope line: `[<platform> group|dm <chat> · <sender>]` or `[desk app · …]`. Matched by its
+ *  prefix only: a sender name may hold `]`. */
+const ENVELOPE = /^\s*\[(?:[a-z0-9_-]+ (?:group|dm) |desk app\b)/;
 
 /** The user's own words: what follows the last envelope line (a preface, a brief of the earlier
  *  conversation or lines other chats sent come before it, often in English), without Angelia

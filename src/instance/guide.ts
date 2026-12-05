@@ -474,7 +474,11 @@ until angelia accept or /restart confirm (--accept works only from a host termin
 unrelated edits wait), and plugins load from the accepted table only, in the daemon and the CLI.
 Each accept also pins a hash of every enabled plugin folder: after plugin install --force (or any
 change to the folder) the plugin stays off until the owner runs angelia accept again.
-angelia plugin install, rm, enable and disable refuse to run inside an agent's session.`,
+angelia plugin install, rm, enable and disable refuse to run inside an agent's session; that
+is a courtesy, not a boundary (the variable can be unset). The pins and the accepted table are
+the boundary: angelia accept --check and /restart list changed plugin code as a change.
+A plugin enabled for the whole instance (angelia plugin enable <id>) runs its hooks and its
+Stop check on every profile that does not set it false.`,
   },
   api: {
     title: 'the local API, for scripts and agents',
