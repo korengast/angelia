@@ -22,6 +22,8 @@ export interface ToolCall {
 /** Calls kept per message; `tools` still names every tool. */
 export const TOOL_CALLS_MAX = 200;
 export const TOOL_WHAT_MAX = 200;
+/** How many chunks (each the page's maxBytes) an older page reads past itself to settle its calls. */
+const LATER_CHUNKS = 16;
 
 /** One message a person would see in the conversation. */
 export interface HistoryItem {
@@ -81,6 +83,8 @@ type Line = {
   isSidechain?: unknown;
   isCompactSummary?: unknown;
   isVisibleInTranscriptOnly?: unknown;
+  origin?: unknown;
+  promptSource?: unknown;
   message?: { id?: unknown; content?: unknown };
 };
 
@@ -105,9 +109,14 @@ export function wrapperOnly(text: string): boolean {
 }
 
 function line(v: unknown, max: number): string {
-  const s = String(v ?? '').replace(/\s+/g, ' ').trim();
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  // By code point: a cut never splits a surrogate pair.
+  const s = Array.from(String(v ?? '').replace(/\s+/g, ' ').trim());
+  return s.length > max ? `${s.slice(0, max - 1).join('')}…` : s.join('');
 }
+
+/** A user line Claude Code wrote itself (a task's end handed to the model), not one somebody typed. */
+const notTyped = (o: Line): boolean =>
+  o.isMeta === true || o.promptSource === 'system' || (typeof o.origin === 'object' && o.origin !== null && (o.origin as { kind?: unknown }).kind === 'task-notification');
 
 function taskNotifications(content: unknown): { id: string; status: string; summary?: string }[] {
   const text = typeof content === 'string' ? content
@@ -129,15 +138,33 @@ const WHAT_KEYS: Record<string, string[]> = {
   Agent: ['description', 'subagent_type'], Task: ['description', 'subagent_type'],
   WebFetch: ['url'], WebSearch: ['query'],
 };
-/** Input fields that hold a body of text (what a file gets, a prompt, a message): never shown, for any tool. */
-const BULK_KEYS = new Set(['content', 'new_string', 'old_string', 'new_source', 'edits', 'prompt', 'message', 'text', 'body']);
+/** Any other tool: only these fields, in this order. A field not named here (a plan, a script, code,
+ *  a token) is never shown, whatever order the input has. */
+const OTHER_KEYS = ['description', 'file_path', 'path', 'url', 'query', 'pattern', 'name'];
 
-/** One line on what a tool call ran, from its input only. */
+/** A shell command as one safe line: its first line only, nothing from a heredoc on (a file's body),
+ *  and the usual secret forms masked (a bearer token, token=, password=, a KEY=value assignment). */
+export function commandLine(cmd: string): string {
+  let s = cmd.split('\n', 1)[0];
+  const here = s.indexOf('<<');
+  if (here !== -1) s = s.slice(0, here);
+  return s
+    .replace(/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, '$1 ***')
+    .replace(/([\w.-]*(?:token|password|passwd|secret|api[_-]?key|auth)[\w.-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s'"&;|]+)/gi, '$1***')
+    .replace(/\b([A-Z][A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/g, '$1=***')
+    .trim();
+}
+
+/** One line on what a tool call ran, from its input only. Never a file's contents. */
 export function toolWhat(tool: string, input: unknown): string {
   if (!input || typeof input !== 'object') return '';
   const o = input as Record<string, unknown>;
-  const keys = WHAT_KEYS[tool] ?? Object.keys(o).filter((k) => !BULK_KEYS.has(k));
-  for (const k of keys) if (typeof o[k] === 'string' && o[k].trim()) return line(o[k], TOOL_WHAT_MAX);
+  for (const k of WHAT_KEYS[tool] ?? OTHER_KEYS) {
+    const v = o[k];
+    if (typeof v !== 'string' || !v.trim()) continue;
+    const s = tool === 'Bash' && k === 'command' ? commandLine(v) : v;
+    if (s.trim()) return line(s, TOOL_WHAT_MAX);
+  }
   return '';
 }
 
@@ -160,7 +187,9 @@ function settle(o: Line, calls: Map<string, ToolCall>): void {
       c.state = b.is_error === true ? 'failed' : results.length === 1 && launched(c.tool, o.toolUseResult) ? 'background' : 'done';
     }
   }
-  if (o.type !== 'user' && o.type !== 'queue-operation') return;
+  // A task's end comes queued, or handed to the model as a user line Claude Code wrote: never from
+  // text somebody typed.
+  if (o.type !== 'queue-operation' && !(o.type === 'user' && notTyped(o))) return;
   for (const n of taskNotifications(content)) {
     const c = calls.get(n.id);
     if (c?.state !== 'background') continue;
@@ -301,9 +330,17 @@ export function claudeHistory(path: string, opts: { limit?: number; maxBytes?: n
   let later = false;
   if (before !== undefined && open().length) {
     try {
-      const size = statSync(path).size;
-      const rest = readRange(path, before, Math.min(Math.max(0, size - before), opts.maxBytes ?? HISTORY_MAX_BYTES));
-      eachLine(rest, before, (o) => { settle(o, calls); if (o.type === 'assistant') later = true; });
+      // In whole lines, a chunk at a time, until the file ends or no call is open: a task's end far
+      // past the page still settles it. Bounded, so an old page of a huge file stays cheap.
+      const size = statSync(path).size, chunk = opts.maxBytes ?? HISTORY_MAX_BYTES;
+      let pos = before;
+      for (let n = 0; pos < size && open().length && n < LATER_CHUNKS; n++) {
+        const buf = readRange(path, pos, Math.min(size - pos, chunk));
+        const end = pos + buf.length >= size ? buf.length : buf.lastIndexOf(0x0a) + 1;
+        if (end <= 0) break;
+        eachLine(buf.subarray(0, end), pos, (o) => { settle(o, calls); if (o.type === 'assistant') later = true; });
+        pos += end;
+      }
     } catch { /* the states read so far stand */ }
   }
   // A call with no result while the conversation went on past it did not run on: it was cut off.

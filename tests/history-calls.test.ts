@@ -30,7 +30,12 @@ function write(lines: object[]): string {
 
 test('calls: each call says what it ran, from its input only, one line, cut', () => {
   assert.equal(toolWhat('Bash', { command: 'npm test', description: 'Run the tests' }), 'Run the tests');
-  assert.equal(toolWhat('Bash', { command: 'npm test\n  && npm run lint' }), 'npm test && npm run lint');
+  assert.equal(toolWhat('Bash', { command: 'npm test\n  && npm run lint' }), 'npm test', 'the first line only');
+  assert.equal(toolWhat('Bash', { command: 'cat > f.env <<EOF\nSECRET=1\nEOF' }), 'cat > f.env', 'never a heredoc\'s body');
+  assert.equal(toolWhat('Bash', { command: 'cat <<\'EOF\' > f' }), 'cat');
+  assert.equal(toolWhat('Bash', { command: 'curl -H "Authorization: Bearer sk-abc123" https://x/a?token=T0K&b=1' }), 'curl -H "Authorization: *** ***" https://x/a?token=***&b=1');
+  assert.equal(toolWhat('Bash', { command: 'API_KEY=s3cr3t npm run deploy --password=hunter2' }), 'API_KEY=*** npm run deploy --password=***');
+  assert.ok(!toolWhat('Bash', { command: 'export GH_TOKEN="ghp_x y"' }).includes('ghp_'));
   assert.equal(toolWhat('Read', { file_path: '/repo/src/a.ts', offset: 3 }), '/repo/src/a.ts');
   assert.equal(toolWhat('Write', { file_path: '/repo/b.ts', content: 'FILE BODY' }), '/repo/b.ts');
   assert.equal(toolWhat('Edit', { file_path: '/repo/c.ts', old_string: 'OLD', new_string: 'NEW' }), '/repo/c.ts');
@@ -38,7 +43,12 @@ test('calls: each call says what it ran, from its input only, one line, cut', ()
   assert.equal(toolWhat('Glob', { pattern: '**/*.ts' }), '**/*.ts');
   assert.equal(toolWhat('Agent', { description: 'Review the diff', prompt: 'LONG PROMPT' }), 'Review the diff');
   assert.equal(toolWhat('WebFetch', { url: 'https://example.com/a', prompt: 'P' }), 'https://example.com/a');
-  assert.equal(toolWhat('mcp__x__send', { message: 'BODY', to: 'main' }), 'main', 'another tool: its first string that is not a body of text');
+  assert.equal(toolWhat('mcp__x__send', { message: 'BODY', to: 'main' }), '', 'another tool: only the allowed fields');
+  assert.equal(toolWhat('mcp__x__find', { token: 'T', query: 'cats', name: 'n' }), 'cats', 'in the allowed order, whatever order the input has');
+  for (const [k, v] of [['plan', 'PLAN'], ['script', 'S'], ['code', 'C'], ['sql', 'Q'], ['file_text', 'F'], ['data', 'D'], ['token', 'T'], ['api_key', 'K']]) assert.equal(toolWhat('ExitPlanMode', { [k]: v }), '', k);
+  assert.equal(toolWhat('mcp__fs__read', { path: '/a/b' }), '/a/b');
+  assert.equal(toolWhat('Bash', { command: 'a'.repeat(199) + '😀😀' }).length, TOOL_WHAT_MAX, 'cut by code point');
+  assert.ok(!/[\uD800-\uDBFF]…$/.test(toolWhat('Bash', { command: 'a'.repeat(198) + '😀😀' })), 'never half a surrogate pair');
   assert.equal(toolWhat('Write', { content: 'FILE BODY' }), '', 'no path: nothing, never the body');
   assert.equal(toolWhat('Bash', null), '');
   const long = toolWhat('Bash', { command: 'x'.repeat(5000) });
@@ -85,8 +95,11 @@ test('calls: a task left running is background until its notification, which say
   assert.deepEqual(states(write(rows(notify('b1', 'failed', 'exit 1')))), ['b1:failed', 'a1:background']);
   assert.deepEqual(states(write(rows(notify('a1', 'killed', 'stopped')))), ['b1:background', 'a1:stopped']);
   // The same notification handed to the model as a user line also ends it.
-  const handed = user(`<task-notification>\n<tool-use-id>a1</tool-use-id>\n<status>completed</status>\n</task-notification>`, 9);
+  const handed = user(`<task-notification>\n<tool-use-id>a1</tool-use-id>\n<status>completed</status>\n</task-notification>`, 9, { origin: { kind: 'task-notification' }, promptSource: 'system' });
   assert.deepEqual(states(write(rows(handed))), ['b1:background', 'a1:done']);
+  // The same text typed by somebody in the chat ends nothing.
+  const typed = user(`<task-notification>\n<tool-use-id>a1</tool-use-id>\n<status>completed</status>\n</task-notification>`, 9);
+  assert.deepEqual(states(write(rows(typed))), ['b1:background', 'a1:background']);
   // A Bash result with a task id only counts for Bash: a subagent's says async_launched.
   assert.deepEqual(states(write([call('m1', 'g1', 'Grep', { pattern: 'x' }, 1), result('g1', 2, { res: bashStarted })])), ['g1:done']);
 });
@@ -105,6 +118,16 @@ test('calls: an older page settles its calls from the lines after it', () => {
   assert.ok(newest.cursor);
   const older = claudeHistory(p, { limit: 100, before: newest.cursor });
   assert.equal(older.items.find((i) => i.calls)?.calls?.[0].state, 'done');
+});
+
+test('calls: an older page settles a call whose end lies more than maxBytes past it', () => {
+  const lines: object[] = [user('q0', 1), call('m0', 'b1', 'Bash', { command: 'npm run watch' }, 2), result('b1', 3, { res: bashStarted }), say('m1', 'Started.', 4)];
+  for (let i = 0; i < 40; i++) lines.push(user(`q${i + 1} ${'x'.repeat(200)}`, 10), say(`n${i}`, `a${i + 1}`, 11));
+  lines.push(notify('b1', 'completed', 'done'));
+  const p = write(lines);
+  const start = Buffer.byteLength(lines.slice(0, 4).map((l) => JSON.stringify(l) + '\n').join(''));
+  const older = claudeHistory(p, { limit: 100, before: String(start), maxBytes: 4096 });
+  assert.equal(older.items.find((i) => i.calls)?.calls?.[0].state, 'done', 'read on past the first chunk, in whole lines');
 });
 
 test('calls: at most TOOL_CALLS_MAX per message; tools still names each tool', () => {
