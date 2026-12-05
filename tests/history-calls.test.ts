@@ -137,3 +137,31 @@ test('calls: at most TOOL_CALLS_MAX per message; tools still names each tool', (
   assert.equal(item.calls?.length, TOOL_CALLS_MAX);
   assert.deepEqual(item.tools, ['Bash', 'Grep']);
 });
+
+test('calls: a line longer than a chunk past the page is skipped, not where reading stops', () => {
+  const lines: object[] = [user('q0', 1), call('m0', 'b1', 'Bash', { command: 'npm run watch' }, 2), result('b1', 3, { res: bashStarted }), say('m1', 'Started.', 4)];
+  lines.push(user(`long ${'y'.repeat(20000)}`, 10), say('n0', 'a', 11), notify('b1', 'completed', 'done'));
+  const p = write(lines);
+  const start = Buffer.byteLength(lines.slice(0, 4).map((l) => JSON.stringify(l) + '\n').join(''));
+  const older = claudeHistory(p, { limit: 100, before: String(start), maxBytes: 4096 });
+  assert.equal(older.items.find((i) => i.calls)?.calls?.[0].state, 'done');
+});
+
+test('calls: a command line masks the usual secret forms, and a huge one costs little', () => {
+  const w = (command: string) => toolWhat('Bash', { command });
+  assert.equal(w('app --password hunter2 x'), 'app --password *** x');
+  assert.equal(w('app --api-key "a b" x'), 'app --api-key *** x');
+  assert.equal(w('curl -u alice:hunter2 https://x'), 'curl -u alice:*** https://x');
+  assert.equal(w('sshpass -p hunter2 ssh h'), 'sshpass -p *** ssh h');
+  assert.equal(w('git clone https://user:ghp_x@github.com/a'), 'git clone https://***@github.com/a');
+  assert.equal(w('psql postgres://u:pw@h/db'), 'psql postgres://***@h/db');
+  assert.equal(w('TOKEN="a\\"b c" run'), 'TOKEN=*** run', 'an escaped quote does not end the value');
+  assert.equal(w('sort -u file'), 'sort -u file', '-u without user:pass stays');
+  const t0 = Date.now();
+  const big = w(`echo ${'ab'.repeat(100000)} | xxd -r -p`);
+  assert.ok(Date.now() - t0 < 200, `${Date.now() - t0} ms on a 200k line`);
+  assert.ok(big.length <= TOOL_WHAT_MAX);
+  const t1 = Date.now();
+  assert.ok(toolWhat('Read', { file_path: '😀'.repeat(2_000_000) }).length <= 2 * TOOL_WHAT_MAX);
+  assert.ok(Date.now() - t1 < 200, 'a huge field is cut before it is split into code points');
+});

@@ -24,6 +24,10 @@ export const TOOL_CALLS_MAX = 200;
 export const TOOL_WHAT_MAX = 200;
 /** How many chunks (each the page's maxBytes) an older page reads past itself to settle its calls. */
 const LATER_CHUNKS = 16;
+/** What reading on past a page may cost in all, and per chunk: a call that never ended stays open. */
+const LATER_MAX_BYTES = 64 * 1024 * 1024, LATER_CHUNK = 4 * 1024 * 1024;
+/** commandLine() looks at no more than this much of a command. */
+const COMMAND_SCAN = 2000;
 
 /** One message a person would see in the conversation. */
 export interface HistoryItem {
@@ -63,6 +67,21 @@ function readTail(path: string, max: number, end?: number): { buf: Buffer; base:
   const buf = readRange(path, size - max - 1, max + 1);
   const skip = buf.indexOf(10) + 1;
   return { buf: buf.subarray(skip), base: size - max - 1 + skip, cut: true };
+}
+
+/** Where the next newline at or after `from` is, looking no further than `stop`; -1 when none. */
+function nextNewline(path: string, from: number, stop: number): number {
+  const fd = openSync(path, 'r'), buf = Buffer.alloc(64 * 1024);
+  try {
+    for (let pos = from; pos < stop;) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, stop - pos), pos);
+      if (n <= 0) return -1;
+      const i = buf.subarray(0, n).indexOf(0x0a);
+      if (i !== -1) return pos + i;
+      pos += n;
+    }
+    return -1;
+  } finally { closeSync(fd); }
 }
 
 function readRange(path: string, from: number, length: number): Buffer {
@@ -110,7 +129,8 @@ export function wrapperOnly(text: string): boolean {
 
 function line(v: unknown, max: number): string {
   // By code point: a cut never splits a surrogate pair.
-  const s = Array.from(String(v ?? '').replace(/\s+/g, ' ').trim());
+  // Cut in code units first (2 per code point at most): a huge field never becomes a huge array.
+  const s = Array.from(String(v ?? '').slice(0, 2 * max + 2).replace(/\s+/g, ' ').trim());
   return s.length > max ? `${s.slice(0, max - 1).join('')}…` : s.join('');
 }
 
@@ -145,13 +165,23 @@ const OTHER_KEYS = ['description', 'file_path', 'path', 'url', 'query', 'pattern
 /** A shell command as one safe line: its first line only, nothing from a heredoc on (a file's body),
  *  and the usual secret forms masked (a bearer token, token=, password=, a KEY=value assignment). */
 export function commandLine(cmd: string): string {
-  let s = cmd.split('\n', 1)[0];
+  // Cut first: the masks below then run on a bounded line, whatever the agent sent.
+  let s = cmd.slice(0, COMMAND_SCAN).split('\n', 1)[0];
   const here = s.indexOf('<<');
   if (here !== -1) s = s.slice(0, here);
+  const quoted = String.raw`"(?:\\.|[^"\\])*"?|'[^']*'?`;
   return s
     .replace(/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, '$1 ***')
-    .replace(/([\w.-]*(?:token|password|passwd|secret|api[_-]?key|auth)[\w.-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s'"&;|]+)/gi, '$1***')
-    .replace(/\b([A-Z][A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/g, '$1=***')
+    // A URL's user:password@ (https://u:ghp_x@host, postgres://u:pw@h/db).
+    .replace(/([a-z][\w+.-]*:\/\/)[^\s/@:'"]*:[^\s/@'"]*@/gi, '$1***@')
+    // -u user:pass (curl), -p pass (sshpass, mysql).
+    .replace(/(^|\s)(-u\s*['"]?[^\s:'"]+:)[^\s'"]+/g, '$1$2***')
+    .replace(/(\bsshpass\s+-p\s*)("(?:\\.|[^"\\])*"?|'[^']*'?|[^\s'"]+)/g, '$1***')
+    // --password hunter2, --token x, --secret x, --key x, --api-key x.
+    .replace(new RegExp(String.raw`(--[\w-]*(?:password|passwd|token|secret|key)\s+)(${quoted}|[^\s'"&;|]+)`, 'gi'), '$1***')
+    // No leading [\w.-]*: from every start that would rescan the run (quadratic).
+    .replace(new RegExp(String.raw`((?:token|password|passwd|secret|api[_-]?key|auth)[\w.-]*\s*[=:]\s*)(${quoted}|[^\s'"&;|]+)`, 'gi'), '$1***')
+    .replace(new RegExp(String.raw`\b([A-Z][A-Z0-9_]*)=(${quoted}|[^\s;&|]+)`, 'g'), '$1=***')
     .trim();
 }
 
@@ -332,12 +362,14 @@ export function claudeHistory(path: string, opts: { limit?: number; maxBytes?: n
     try {
       // In whole lines, a chunk at a time, until the file ends or no call is open: a task's end far
       // past the page still settles it. Bounded, so an old page of a huge file stays cheap.
-      const size = statSync(path).size, chunk = opts.maxBytes ?? HISTORY_MAX_BYTES;
+      const size = statSync(path).size, chunk = Math.min(opts.maxBytes ?? HISTORY_MAX_BYTES, LATER_CHUNK);
+      const stop = Math.min(size, before + LATER_MAX_BYTES);
       let pos = before;
-      for (let n = 0; pos < size && open().length && n < LATER_CHUNKS; n++) {
+      for (let n = 0; pos < stop && open().length && n < LATER_CHUNKS; n++) {
         const buf = readRange(path, pos, Math.min(size - pos, chunk));
-        const end = pos + buf.length >= size ? buf.length : buf.lastIndexOf(0x0a) + 1;
-        if (end <= 0) break;
+        let end = pos + buf.length >= size ? buf.length : buf.lastIndexOf(0x0a) + 1;
+        // One line longer than a chunk: skip it to its end, do not stop there.
+        if (end <= 0) { const nl = nextNewline(path, pos + buf.length, stop); if (nl < 0) break; pos = nl + 1; continue; }
         eachLine(buf.subarray(0, end), pos, (o) => { settle(o, calls); if (o.type === 'assistant') later = true; });
         pos += end;
       }
