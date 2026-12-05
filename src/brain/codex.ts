@@ -21,6 +21,20 @@ export const MIN_CODEX_VERSION = '0.157.0';
 /** Thread items that are the agent doing something: text written before one is progress. */
 const ACTIONS = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'imageView', 'collabAgentToolCall']);
 
+/**
+ * Every chat runs its own Codex on one login (~/.codex/auth.json), and a refresh token works once.
+ * Codex 0.163.0 handles that itself (codex-rs/login/src/auth/manager.rs at
+ * https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/login/src/auth/manager.rs):
+ * before a refresh it reloads auth.json and skips the refresh when another process already wrote a
+ * new one (`refresh_token`), and on a 401 it reloads auth.json first, then refreshes
+ * (`UnauthorizedRecovery`). Its lock holds within one process only, so two Codex processes that
+ * refresh in the same moment can still race: the loser's turn fails with "refresh token was already
+ * used. Please log out and sign in again", while its next request reads the winner's token from disk.
+ * The chat is told to send again first, not to sign in again.
+ */
+const REUSED = /refresh token was already used|refresh_token_reused/i;
+const REUSED_HINT = 'Another chat on the same Codex login may have renewed it at the same moment. Send the message again; sign in again only if this comes back.';
+
 type Pending = { rpcId: unknown; kind: 'v2' | 'legacy' | 'grant'; grant?: unknown };
 
 /**
@@ -325,7 +339,12 @@ export class CodexBrain extends EventEmitter implements Brain {
           this.lastUsedAt = Date.now();
           const turn: Msg = params.turn ?? {};
           // The message as text too, so a usage limit reads as one (with the /model hint), not as "something broke".
-          if (turn.status === 'failed') { const why = String(turn.error?.message ?? 'turn failed'); yield { kind: 'result', text: why, isError: true, reason: why }; return; }
+          if (turn.status === 'failed') {
+            const said = String(turn.error?.message ?? 'turn failed');
+            const why = REUSED.test(said) ? `${said}\n${REUSED_HINT}` : said;
+            yield { kind: 'result', text: why, isError: true, reason: why };
+            return;
+          }
           if (turn.status === 'interrupted') { yield { kind: 'result', text: pendingText, isError: !pendingText, reason: 'interrupted' }; return; }
           yield { kind: 'result', text: compact && !pendingText ? 'Compacted.' : pendingText, isError: false };
           return;

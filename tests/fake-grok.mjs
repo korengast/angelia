@@ -4,6 +4,7 @@
 //   text contains "PERM"     -> session/request_permission (allow_once / reject_once options) before the tool runs; skipped with --always-approve
 //   text contains "CRASH"    -> exit 1 mid-turn
 //   text contains "FAIL"     -> JSON-RPC error on session/prompt
+//   text "FSREAD <path>"     -> asks the client for fs/read_text_file, then terminal/create to cat it, and reports both answers
 //   env FAKE_GROK_NO_LOAD=1  -> session/load answers with an error (unknown session)
 //   env FAKE_GROK_LOAD_DELAY_MS -> session/load starts that much later
 //   env FAKE_GROK_REPLAY=1   -> session/load replays a two-prompt conversation with tools and a thought
@@ -40,12 +41,19 @@ const handle = (m) => {
     } else chunk(sid, 'replayed history');
     return reply(m.id, { models: { currentModelId: 'grok-4.6' } });
   }
-  if (m.id !== undefined && m.method === undefined && waiting.has(m.id)) { const k = waiting.get(m.id); waiting.delete(m.id); return k(m.result?.outcome); }
+  if (m.id !== undefined && m.method === undefined && waiting.has(m.id)) { const k = waiting.get(m.id); waiting.delete(m.id); return k(m.result?.outcome, m); }
   if (m.method !== 'session/prompt') return;
   const text = m.params.prompt.map((p) => p.text ?? '').join('');
   if (text.includes('CRASH')) { process.stderr.write('grok: the model is not available on this plan\n'); process.exit(1); }
   if (text.includes('FAIL')) return out({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'model unavailable' } });
   const finish = (t) => { chunk(sid, t); reply(m.id, { stopReason: 'end_turn' }); };
+  const fs = /FSREAD (\S+)/.exec(text);
+  if (fs) {
+    // A client method the agent may call: grok would read the file through the client, not itself.
+    const ask = (method, params, then) => { const id = reqId++; waiting.set(id, (_o, r) => then(r)); out({ jsonrpc: '2.0', id, method, params: { sessionId: sid, ...params } }); };
+    const said = (r) => (r.error ? `error ${r.error.code}` : `read ${JSON.stringify(r.result)}`);
+    return ask('fs/read_text_file', { path: fs[1] }, (a) => ask('terminal/create', { command: 'cat', args: [fs[1]] }, (b) => finish(`fs: ${said(a)}; terminal: ${said(b)}`)));
+  }
   if (text.includes('PROGRESS')) {
     chunk(sid, 'working '); chunk(sid, 'on it');
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'run_terminal_command', rawInput: { command: 'ls' } });

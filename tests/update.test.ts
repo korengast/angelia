@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFile
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changesText, chooseTarget, defaultSource, newCommits, readBuild, refusal, releaseTags, serviceMismatch, serviceNodeProblem, verifyTag } from '../src/daemon/update.js';
+import { fileURLToPath } from 'node:url';
+import { changesText, chooseTarget, defaultSource, missingKeyText, newCommits, pathCopiesWarning, readBuild, refusal, RELEASE_KEYS, releaseTags, serviceMismatch, serviceNodeProblem, verifyTag } from '../src/daemon/update.js';
 import { buildPlist, launchd } from '../src/daemon/launchd.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'angelia-upd-'));
@@ -105,6 +106,32 @@ test('a release is taken only when its tag is signed by a key the installed copy
   assert.throws(() => chooseTarget(s.repo, installed, false), /v9\.0\.0 is not a release.*named v0\.1\.0/);
 });
 
+test('a release signed with a known release key the copy lacks says to reinstall, an unknown key does not', () => {
+  const s = source();
+  const installed = tmp();
+  s.commit();
+  s.tag('v0.1.0');
+  writeFileSync(join(installed, 'allowed_signers'), s.signers(s.other));
+  const fp = execFileSync('ssh-keygen', ['-lf', `${s.release}.pub`], { encoding: 'utf8' }).split(' ')[1];
+  const bad = verifyTag(s.repo, 'v0.1.0', join(installed, 'allowed_signers'));
+  assert.equal(bad, `No principal matched: signed with ${fp}`);
+  assert.match(missingKeyText(bad!, { [fp]: 'the release workflow key' })!, /signed with the release workflow key, which this copy does not carry: the copy predates that key.*npm install -g --ignore-scripts angelia-gateway.*useangelia\.com\/install/);
+  assert.equal(missingKeyText(bad!, {}), undefined, 'a key nobody released with is not explained away');
+  assert.equal(missingKeyText('no signature found', { [fp]: 'x' }), undefined);
+  assert.throws(() => chooseTarget(s.repo, installed, false), (e: Error) => /v0\.1\.0 is not a release this copy trusts \(No principal matched: signed with SHA256:/.test(e.message) && !/predates/.test(e.message));
+});
+
+test('the known release keys are the keys in allowed_signers', () => {
+  const lines = readFileSync(fileURLToPath(new URL('../allowed_signers', import.meta.url)), 'utf8').split('\n').filter(Boolean);
+  const dir = tmp();
+  const fps = lines.map((l, i) => {
+    const f = join(dir, `k${i}.pub`);
+    writeFileSync(f, l.split(' ').slice(2).join(' '));
+    return execFileSync('ssh-keygen', ['-lf', f], { encoding: 'utf8' }).split(' ')[1];
+  });
+  assert.deepEqual(fps.sort(), Object.keys(RELEASE_KEYS).sort());
+});
+
 test('an update whose history does not contain the installed commit is refused without --force', () => {
   const s = source();
   const a = s.commit(), b = s.commit();
@@ -113,6 +140,43 @@ test('an update whose history does not contain the installed commit is refused w
   assert.equal(newCommits(s.repo, { commit: b }, a, true), undefined, '--force: installed, and the lines say the history is unknown');
   assert.throws(() => newCommits(s.repo, { commit: 'f'.repeat(40) }, b, false), /rewritten/);
   assert.equal(newCommits(s.repo, undefined, b, false)?.length, 2, 'no build stamp: the last commits, no refusal');
+});
+
+test('more than one angelia on PATH is a warning that names each copy, the first one first', () => {
+  /** A global install: the package, and a bin folder whose `angelia` links to its cli.js, as npm does. */
+  const copy = (version: string) => {
+    const root = tmp(), bin = tmp();
+    mkdirSync(join(root, 'dist', 'cli'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'angelia-gateway', version }));
+    writeFileSync(join(root, 'dist', 'cli', 'cli.js'), '');
+    chmodSync(join(root, 'dist', 'cli', 'cli.js'), 0o755);
+    symlinkSync(join(root, 'dist', 'cli', 'cli.js'), join(bin, 'angelia'));
+    return bin;
+  };
+  const stale = copy('0.2.1'), current = copy('0.3.21'), empty = tmp();
+  assert.equal(pathCopiesWarning([empty, current].join(':')), undefined);
+  // The same copy reached through two PATH folders is one copy.
+  const again = tmp();
+  symlinkSync(join(current, 'angelia'), join(again, 'angelia'));
+  assert.equal(pathCopiesWarning([current, again, '/no/such/dir'].join(':')), undefined);
+  const w = pathCopiesWarning([empty, stale, current, again].join(':'))!;
+  assert.match(w, /^2 copies of angelia are on PATH, and a shell runs the first: /);
+  assert.ok(w.indexOf('(0.2.1, ') < w.indexOf('(0.3.21, '), 'the copy a shell runs is named first');
+  assert.match(w, /npm rm -g angelia-gateway/);
+  // A file named angelia that cannot run is not a copy.
+  const noexec = tmp();
+  writeFileSync(join(noexec, 'angelia'), '');
+  assert.equal(pathCopiesWarning([noexec, current].join(':')), undefined);
+  // Another package's `angelia` (or one with no name) is not a copy, and its name is never the advice.
+  for (const name of ['some-other-tool', undefined]) {
+    const root = tmp(), bin = tmp();
+    mkdirSync(join(root, 'bin'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ ...(name ? { name } : {}), version: '9.9.9' }));
+    writeFileSync(join(root, 'bin', 'angelia'), '');
+    chmodSync(join(root, 'bin', 'angelia'), 0o755);
+    symlinkSync(join(root, 'bin', 'angelia'), join(bin, 'angelia'));
+    assert.equal(pathCopiesWarning([bin, current].join(':')), undefined, String(name));
+  }
 });
 
 test('update says when the copy it updated is not the one the service runs', () => {

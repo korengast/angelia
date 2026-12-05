@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -102,6 +104,20 @@ test('fix2: /backend whose accepted copy cannot be written puts the table back, 
   assert.throws(() => switchBackend({ table: s.path, cfg: s.cfg, profile: 'x', backend: 'pi', instance: s.instance }));
   assert.equal(readFileSync(s.path, 'utf8'), before);
   assert.equal(s.cfg.profiles.x.backend, 'claude-code');
+});
+
+test('a /backend whose restore fails too throws the first error, naming the restore\'s', (t) => {
+  const s = setup('x');
+  mkdirSync(join(s.instance, 'compiled', 'table', 'accepted.json.tmp'), { recursive: true }); // the write fails: a folder there
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (typeof p === 'string' && p.endsWith('.bak')) throw new Error('backup unreadable');
+    return (read as (...a: unknown[]) => unknown)(p, ...rest);
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.throws(() => switchBackend({ table: s.path, cfg: s.cfg, profile: 'x', backend: 'pi', instance: s.instance }),
+    (e: Error) => /EISDIR|illegal operation|directory/i.test(e.message) && /was not put back: backup unreadable/.test(e.message));
 });
 
 test('fix2: /backend holds the table lock: while another writer has it, a clean refusal and the table as it was', () => {

@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -733,4 +733,21 @@ test('group cache: a drop while the server is asked wins over the old answer', a
   assert.equal(c.get('g'), 'new');
   c.set('h', 'any');
   assert.equal(c.get('h'), 'any', 'no stamp: set as before');
+});
+
+test('a stale-credentials wipe while pairing ends the old socket, so it cannot write the deleted credentials back', async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { a, sockets, authDir } = rig({ pairOnly: true });
+  await a.start();
+  assert.equal(sockets.length, 1);
+  sockets[0].close(401);
+  assert.ok(sockets[0].ended >= 1, 'the old socket is ended at the wipe');
+  sockets[0].ev.emit('creds.update', {});
+  await settle();
+  assert.equal(existsSync(join(authDir, 'creds.json')), false, 'nothing written back by the old socket');
+  t.mock.timers.tick(1000);
+  await until(() => sockets.length === 2, 'the clean start');
+  sockets[1].ev.emit('creds.update', {});
+  await until(() => existsSync(join(authDir, 'creds.json')), 'the new socket saving');
+  await a.stop();
 });

@@ -13,7 +13,8 @@
       "command",
       "files",
       "views",
-      "openapi"
+      "openapi",
+      "tool-calls"
     ]
   },
   "servers": [
@@ -84,7 +85,8 @@
                     "command",
                     "files",
                     "views",
-                    "openapi"
+                    "openapi",
+                    "tool-calls"
                   ]
                 }
               }
@@ -1158,6 +1160,43 @@
                             "type": "array",
                             "items": {
                               "type": "string"
+                            }
+                          },
+                          "calls": {
+                            "description": "Each tool call of the message, in order, at most 200 (feature `tool-calls`, Claude Code only).",
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "description": "The CLI's own id of the call."
+                                },
+                                "tool": {
+                                  "type": "string"
+                                },
+                                "what": {
+                                  "type": "string",
+                                  "description": "One line on what it ran, from its input: a shell command's description or the command, a file path, a pattern, a URL. Never a file's contents or the tool's output. Can be empty."
+                                },
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "running",
+                                    "background",
+                                    "done",
+                                    "failed",
+                                    "stopped"
+                                  ],
+                                  "description": "`running`: no result yet. `background`: it left a task running on its own, not ended yet. `stopped`: a background task was killed, or the call got no result and the conversation went on. New states may appear: show an unknown one as ended."
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "tool",
+                                "what",
+                                "state"
+                              ]
                             }
                           }
                         },

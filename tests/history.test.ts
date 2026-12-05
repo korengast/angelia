@@ -45,7 +45,10 @@ test('one assistant message split over several lines with the same id is one ite
   assert.deepEqual(claudeHistory(p), {
     items: [
       { role: 'user', text: 'Fix the build', at: T(1) },
-      { role: 'assistant', text: 'Looking.', at: T(2), tools: ['Bash', 'Read'] },
+      { role: 'assistant', text: 'Looking.', at: T(2), tools: ['Bash', 'Read'], calls: [
+        { id: 'toolu_Bash', tool: 'Bash', what: '', state: 'done' },
+        { id: 'toolu_Read', tool: 'Read', what: '', state: 'done' },
+      ] },
       { role: 'assistant', text: 'Done.\n\nTests pass.', at: T(9) },
     ],
     more: false,
@@ -61,7 +64,7 @@ test('an assistant message with tools and no text still counts; one with only th
   ]);
   assert.deepEqual(claudeHistory(p).items, [
     { role: 'user', text: 'go', at: T(1) },
-    { role: 'assistant', text: '', at: T(2), tools: ['Grep'] },
+    { role: 'assistant', text: '', at: T(2), tools: ['Grep'], calls: [{ id: 'toolu_Grep', tool: 'Grep', what: '', state: 'stopped' }] },
   ]);
 });
 

@@ -12,6 +12,7 @@
 //   text contains "ARGS"      -> the answer is this process's argv and the thread params, as JSON
 //   text contains "RESOLVE"   -> an approval request Codex then settles itself (serverRequest/resolved)
 //   text contains "SAYFIRST"  -> with ESCALATE: an agentMessage before the approval request, as Codex says what it is about to ask
+//   text contains "REUSED"    -> turn/completed failed: the refresh token was used by another process (0.163.0 text)
 //   "/compact"                -> thread/compact/start, then a compaction turn (as real 0.157.0: no thread/compacted)
 //   env FAKE_CODEX_HANG=1      -> never answers anything (a binary that does not start)
 //   env FAKE_CODEX_BUSY=1      -> thread/resume fails: the thread has another writer
@@ -54,6 +55,7 @@ const done = (status = 'completed', error = null) => note('turn/completed', { th
 
 async function turn(text) {
   if (text.includes('CRASH')) { process.stderr.write('codex: stream disconnected before completion\n'); process.exit(1); }
+  if (text.includes('REUSED')) return note('turn/completed', { threadId, turn: { id: tid, status: 'failed', error: { message: 'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.', codexErrorInfo: 'unauthorized', additionalDetails: null } } });
   if (text.includes('FAIL')) return done('failed', { message: 'You have hit your usage limit.' });
   if (text.includes('PROGRESS')) {
     msg('working on it');

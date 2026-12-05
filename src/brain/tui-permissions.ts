@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEvent } from '../core/types.js';
 import { permissionPreview } from './brain.js';
@@ -115,7 +115,7 @@ export class PermissionRelay {
     if (!this.open.delete(id)) return false;
     const request = join(this.dir, `${id}.request.json`);
     if (!existsSync(request)) return false;
-    this.put(`${id}.answer.json`, !allow && message ? { allow, message } : { allow });
+    this.put(`${id}.answer.json`, !allow && message ? { allow, message } : { allow }, true);
     // The hook can step aside between the check and the write; then its answer file goes too.
     if (existsSync(request)) return true;
     rmSync(join(this.dir, `${id}.answer.json`), { force: true });
@@ -128,14 +128,19 @@ export class PermissionRelay {
     if (!this.open.delete(id)) return false;
     const request = join(this.dir, `${id}.request.json`);
     if (!existsSync(request)) return false;
-    this.put(`${id}.answer.json`, { pass: true });
+    this.put(`${id}.answer.json`, { pass: true }, true);
     return true;
   }
 
-  private put(name: string, value: unknown): void {
+  /** Written whole and renamed into place: the rename is what keeps a reader from an empty or half
+   *  file. `flush` (an answer only) also fsyncs it first, so a power loss never leaves it empty; the
+   *  heartbeat, rewritten every second and worthless after a power loss, is not flushed (an fsync
+   *  blocks the daemon, ~20 ms each). */
+  private put(name: string, value: unknown, flush = false): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = join(this.dir, `${name}.tmp`);
-    writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+    const fd = openSync(tmp, 'w', 0o600);
+    try { writeFileSync(fd, JSON.stringify(value)); if (flush) fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(tmp, join(this.dir, name));
   }
 }

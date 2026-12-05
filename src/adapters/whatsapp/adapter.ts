@@ -242,8 +242,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       // an entry can be up to the cache's 60 s stale. Accepted: the next minute reads it fresh.
       cachedGroupMetadata: async (jid) => this.groups.get(jid),
     });
-    // The socket this one replaces (the check() path ends one that never opened) is done with: a late
-    // close from it would start a second socket beside this one, and a late save would write its credentials.
+    // The socket this one replaces is ended, and from here on nothing it says counts: a late close
+    // would start a second socket that trades 440s with this one, and a late save would write back
+    // credentials a wipe removed.
     const old = this.sock;
     this.sock = sock;
     this.catchingUp = false;
@@ -354,6 +355,8 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       if (code === DisconnectReason.loggedOut && this.opts.pairOnly && this.wipes < 2) {
         this.wipes++;
         this.log('whatsapp: stale credentials from an unfinished link; starting clean');
+        this.sock = undefined;
+        this.retire(sock);
         rmSync(this.opts.authDir, { recursive: true, force: true });
         mkdirSync(this.opts.authDir, { recursive: true, mode: 0o700 });
         this.emit('restart');

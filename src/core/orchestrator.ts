@@ -2576,6 +2576,9 @@ export class Orchestrator {
     return this.questioner.ask(key, text, fromKey, signal);
   }
 
+  /** At start: what questions a stopped daemon was answering left behind is removed (Questions.recover). */
+  recoverAsks(): void { this.questioner.recover(); }
+
   /**
    * May the agent of chat `from` ask chat `to` a question (`answer_from`) or give it a task
    * (`accept_from`)? Undefined: yes; else why not, for the asker. Checked before the hourly count, so

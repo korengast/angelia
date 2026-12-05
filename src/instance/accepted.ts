@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Config, Profile, Route } from './config/schema.js';
 import { withoutRemoved } from './config/load.js';
@@ -129,7 +129,9 @@ export function readAccepted(stateDir: string): Config | undefined {
 export function writeAccepted(cfg: Config, stateDir: string): void {
   const file = join(stateDir, ACCEPTED_FILE);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(`${file}.tmp`, JSON.stringify(cfg) + '\n', { mode: 0o600 });
+  // Flushed before the rename: power lost after it never leaves an empty table.
+  const fd = openSync(`${file}.tmp`, 'w', 0o600);
+  try { writeFileSync(fd, JSON.stringify(cfg) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(`${file}.tmp`, file);
 }
 
