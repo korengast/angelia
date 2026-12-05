@@ -1,0 +1,15 @@
+{
+  "name": "angelia-plugin-model-router",
+  "version": "0.1.0",
+  "description": "Angelia plugin: cache-aware cross-backend per-turn model router with guided /router set configuration",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "angelia": {
+    "apiVersion": 1,
+    "name": "model-router"
+  }
+}
