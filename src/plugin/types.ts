@@ -248,8 +248,16 @@ export interface SessionResetContext {
   reason: 'new' | 'resume' | 'backend';
   fromBackend?: Profile['backend'];
   toBackend?: Profile['backend'];
+  /** Available only on owner-initiated `/backend` switches; bound strictly to the calling plugin ID. */
+  setConfig?: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => void;
+  catalog?: (backend: Profile['backend']) => Promise<Catalog>;
   /** Resolved plugin config for this route, or undefined when disabled on this route (hooks may still clear per-chat state). */
   config: Record<string, unknown> | undefined;
+}
+
+export interface SessionResetResult {
+  /** Optional short note appended to the command reply (used on `/backend` switches). */
+  note?: string;
 }
 
 export interface TurnHook {
@@ -257,7 +265,7 @@ export interface TurnHook {
   timeoutMs?: number;
   beforeTurn?(ctx: BeforeTurnContext): BeforeTurnResult | void | Promise<BeforeTurnResult | void>;
   afterTurn?(ctx: AfterTurnContext): void | Promise<void>;
-  onSessionReset?(ctx: SessionResetContext): void | Promise<void>;
+  onSessionReset?(ctx: SessionResetContext): SessionResetResult | void | Promise<SessionResetResult | void>;
 }
 
 export interface BrainLaunchContext {

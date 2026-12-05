@@ -472,9 +472,8 @@ export class Orchestrator {
   private readonly chatCommands: ChatCommands;
   private readonly senders: Partial<Record<string, Sender>>;
   private readonly turnOverrides = new Map<string, { model?: string; effort?: Profile['effort']; system?: string }>();
-  /** The plugin turn override (JSON, 'null' for none) each chat's brain was started with: a later turn
-   *  with another one, or with none, starts the brain again so an override never leaks into it. */
-  private readonly brainOverrides = new Map<string, string>();
+  /** Base model/effort (after `customizeBrain`) and plugin system override each Brain was constructed with. */
+  private readonly brainState = new WeakMap<Brain, { baseModel?: string; baseEffort?: Profile['effort']; system?: string }>();
   private readonly turnAnswers = new Map<string, string>();
 
   constructor(private readonly cfg: Config, senders: Partial<Record<string, Sender>>, private readonly opts: OrchestratorOptions = {}) {
@@ -572,21 +571,29 @@ export class Orchestrator {
       reply: (i, text) => this.reply(i, text),
       log: (line) => this.log(line),
       onBackendSwitch: async (keys, from, to) => {
-        if (!this.opts.plugins) return;
+        if (!this.opts.plugins) return [];
+        const notes: string[] = [];
         for (const k of keys) {
           const route = this.resolveRoute(k);
           const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
           if (!route || !profile) continue;
-          await this.opts.plugins.runSessionReset(this.cfg, {
-            key: k,
-            profileName: route.profile,
-            profile,
-            route,
-            reason: 'backend',
-            fromBackend: from,
-            toBackend: to,
-          });
+          const got = await this.opts.plugins.runSessionReset(
+            this.cfg,
+            {
+              key: k,
+              profileName: route.profile,
+              profile,
+              route,
+              reason: 'backend',
+              fromBackend: from,
+              toBackend: to,
+              catalog: (backend) => this.pluginCatalog(route.profile, route, backend),
+            },
+            (pluginId) => this.pluginSetConfig(pluginId, route),
+          );
+          notes.push(...got);
         }
+        return [...new Set(notes)];
       },
     });
     // session_brief off: messages kept by an earlier run go too.
@@ -682,7 +689,6 @@ export class Orchestrator {
         return this.reply(i, NOT_OWNER_LINE);
       }
       const pluginCfg = effectivePluginConfig(this.cfg, route.profile, pluginCmd.pluginId, route);
-      const baseProfile = this.cfg.profiles[route.profile];
       const ctx: ChatCommandContext = {
         key,
         profileName: route.profile,
@@ -692,29 +698,8 @@ export class Orchestrator {
         args: pluginCmd.args,
         isOwner: owner,
         config: pluginCfg,
-        ...(owner && this.opts.setPluginConfig
-          ? {
-              setConfig: (scope: 'route' | 'profile' | 'instance', value: boolean | Record<string, unknown> | null) => {
-                if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
-                  throw new Error('This virtual platform chat cannot save route-level plugin config.');
-                }
-                this.opts.setPluginConfig!({
-                  pluginId: pluginCmd.pluginId,
-                  scope,
-                  profile: route.profile,
-                  ...(scope === 'route'
-                    ? { route: { platform: route.platform as Route['platform'], chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) } }
-                    : {}),
-                  value,
-                });
-              },
-            }
-          : {}),
-        catalog: (backend) => {
-          const bin = this.opts.bins?.[backend]
-            ?? (baseProfile ? locateBin(routeBackendBin(baseProfile, route, backend), this.opts.env ?? process.env) : undefined);
-          return (this.opts.catalog ?? askCatalog)(backend, bin, this.childEnv(route.profile).env);
-        },
+        setConfig: owner ? this.pluginSetConfig(pluginCmd.pluginId, route) : undefined,
+        catalog: (backend) => this.pluginCatalog(route.profile, route, backend),
         reply: (text: string) => this.reply(i, text),
       };
       const out = await this.opts.plugins!.runChatCommand(pluginCmd, ctx);
@@ -1402,6 +1387,32 @@ export class Orchestrator {
     return mcp ? { mcp, settingsFile: launchSettingsFile(state, name, mcp.settings) } : {};
   }
 
+  /** Return an owner-only plugin config updater bound strictly to `pluginId` on `route`. */
+  private pluginSetConfig(pluginId: string, route: ResolvedRoute): ChatCommandContext['setConfig'] {
+    if (!this.opts.setPluginConfig) return undefined;
+    return (scope, value) => {
+      if (scope === 'route' && route.platform !== 'whatsapp' && route.platform !== 'telegram') {
+        throw new Error('This virtual platform chat cannot save route-level plugin config.');
+      }
+      this.opts.setPluginConfig!({
+        pluginId,
+        scope,
+        profile: route.profile,
+        ...(scope === 'route'
+          ? { route: { platform: route.platform as Route['platform'], chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) } }
+          : {}),
+        value,
+      });
+    };
+  }
+
+  private pluginCatalog(profileName: string, route: ResolvedRoute, backend: BackendName): Promise<Catalog> {
+    const baseProfile = this.cfg.profiles[profileName];
+    const bin = this.opts.bins?.[backend]
+      ?? (baseProfile ? locateBin(routeBackendBin(baseProfile, route, backend), this.opts.env ?? process.env) : undefined);
+    return (this.opts.catalog ?? askCatalog)(backend, bin, this.childEnv(profileName).env);
+  }
+
   /** Async plugin preparation resolved before synchronous `makeBrain`. */
   private async prepareBrain(key: string, name: string, row: SessionRow): Promise<PreparedBrain> {
     const plugins = this.opts.plugins;
@@ -1432,7 +1443,8 @@ export class Orchestrator {
       const allowed = Object.fromEntries(Object.entries(p.profile).filter(([k]) => PLUGIN_PROFILE_KEYS.has(k)));
       baseProfile = { ...baseProfile, ...allowed };
     }
-    this.brainOverrides.set(key, JSON.stringify(turnOverride ?? null));
+    const baseModel = baseProfile.model;
+    const baseEffort = baseProfile.effort;
     if (turnOverride?.model !== undefined || turnOverride?.effort !== undefined) {
       baseProfile = {
         ...baseProfile,
@@ -1491,6 +1503,7 @@ export class Orchestrator {
       ...(onStreamRow ? { onStreamRow } : {}),
       ...(this.opts.blockedCheckMs !== undefined ? { blockedCheckMs: this.opts.blockedCheckMs } : {}),
     });
+    this.brainState.set(b, { baseModel, baseEffort, system: turnOverride?.system });
     b.on('log', (line: string) => this.log(`${line} key=${key}`));
     b.on('connectors-short', (text: string, blocked: string[] = []) => this.connectorsShort(name, text, blocked));
     // A prompt nobody answered is denied; the chat hears it, or the turn just seems to go wrong.
@@ -1728,6 +1741,7 @@ export class Orchestrator {
     if (this.opts.plugins && !follow) {
       const alive = this.brains.get(key);
       const effAlive = alive?.alive ? alive : undefined;
+      const currentBrain = effAlive ?? this.pool.parked.get(key);
       pluginTurn = await this.opts.plugins.runBeforeTurn(this.cfg, {
         key,
         profileName: name,
@@ -1740,8 +1754,8 @@ export class Orchestrator {
         sessionId: row.id,
         sessionStarted: row.started,
         recentMessages: [...this.recent.of(key)],
-        activeModel: effAlive ? effAlive.profile.model : (row.model ?? profile.model),
-        activeEffort: effAlive ? effAlive.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
+        activeModel: currentBrain ? currentBrain.profile.model : (row.model ?? profile.model),
+        activeEffort: currentBrain ? currentBrain.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
         hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
         pinned: row.model !== undefined || row.effort !== undefined,
         retried: retried || (o.apiRetries ?? 0) > 0,
@@ -1759,13 +1773,19 @@ export class Orchestrator {
             ...(pluginTurn.system !== undefined ? { system: pluginTurn.system } : {}),
           }
         : undefined;
-      const desiredModel = pluginTurn.model ?? row.model ?? profile.model;
-      const desiredEffort = pluginTurn.effort ?? row.effort ?? profile.effort;
       const aliveBrain = this.brains.get(key);
-      // The brain started with another override (or one when this turn has none): start it again.
-      const startedWith = this.brainOverrides.get(key) ?? 'null';
-      if (aliveBrain?.alive && (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort || startedWith !== JSON.stringify(override ?? null))) {
+      const st = aliveBrain?.alive ? this.brainState.get(aliveBrain) : undefined;
+      const desiredModel = row.model ?? pluginTurn.model ?? st?.baseModel ?? profile.model;
+      const desiredEffort = (row.effort as Profile['effort'] | undefined) ?? pluginTurn.effort ?? st?.baseEffort ?? profile.effort;
+      const systemChanged = (st?.system ?? '') !== (override?.system ?? '');
+      const modelOrEffortChanged = aliveBrain?.alive
+        ? (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort)
+        : false;
+      if (aliveBrain?.alive && systemChanged) {
         await this.pool.forget(key);
+      } else if (aliveBrain?.alive && modelOrEffortChanged) {
+        const switched = aliveBrain.switchModel ? await aliveBrain.switchModel(desiredModel, desiredEffort) : false;
+        if (!switched) await this.pool.forget(key);
       }
       if (override) this.turnOverrides.set(key, override);
       else this.turnOverrides.delete(key);

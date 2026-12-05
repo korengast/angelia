@@ -55,7 +55,7 @@ export interface CommandHost {
   childEnv(profileName: string): ChildEnv;
   reply(i: Inbound, text: string): Promise<void>;
   log(line: string): void;
-  onBackendSwitch?(keys: string[], from: BackendName, to: BackendName): Promise<void> | void;
+  onBackendSwitch?(keys: string[], from: BackendName, to: BackendName): Promise<string[] | void> | string[] | void;
 }
 
 /** /model, /effort and /backend command handlers and CLI model catalog cache. */
@@ -193,7 +193,7 @@ export class ChatCommands {
     }
     const resetKeys = [...new Set([key, ...[...this.h.map.keys()].filter(affected)])];
     const row = this.h.map.startNew(key, '', b);
-    await this.h.onBackendSwitch?.(resetKeys, from, b);
+    const hookNotes = (await this.h.onBackendSwitch?.(resetKeys, from, b)) ?? [];
     if (this.h.cfg.defaults.session_brief) {
       for (const k of this.h.recent.keys()) {
         if (!affected(k)) continue;
@@ -211,6 +211,7 @@ export class ChatCommands {
       ...(b === 'pi' ? ['Pick a model with /model: pi\'s own default may be a provider with no login here.'] : []),
       ...(b === 'agy' ? [AGY_LACKS, AGY_TOKEN_NOTE] : []),
       ...done.notes.map((n) => `Note: ${n}`),
+      ...hookNotes.map((n) => `Note: ${n}`),
     ].join('\n'));
   }
 }

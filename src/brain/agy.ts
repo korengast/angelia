@@ -322,6 +322,7 @@ export class AgyBrain extends AcpBrain {
   private cache?: string;
   /** The models session/new or session/resume listed, for the check before set_model. */
   availableModels: string[] = [];
+  private currentModelId?: string;
   /** The instance's state folder: the launch guard there holds what the last compile gave agy. */
   private readonly stateDir: string;
 
@@ -565,12 +566,53 @@ export class AgyBrain extends AcpBrain {
     if (!modelId) {
       throw new Error(`agy has no model ${this.model}; set model in the routing table to one of: ${this.availableModels.join(', ')}`);
     }
-    try { await this.call('session/set_model', { sessionId, modelId }); }
+    try { await this.call('session/set_model', { sessionId, modelId }); this.currentModelId = modelId; }
     catch (e) { throw new Error(`agy refused model ${modelId}: ${(e as Error).message}`); }
     const mode = agyMode(this.profile);
     try { await this.call('session/set_mode', { sessionId, modeId: mode }); }
     catch (e) { throw new Error(`agy refused mode ${mode}: ${(e as Error).message}`); }
     return sessionId;
+  }
+
+  /** Live ACP `session/set_model` switch without restarting the `agy` process; updates `profile` on success. */
+  async switchModel(model: string | undefined, effort: Profile['effort'] | undefined): Promise<boolean> {
+    if (!this.alive || !this.ready) return false;
+    let sessionId: string;
+    try { sessionId = await this.ready; } catch { return false; }
+    if (!this.alive || !sessionId) return false;
+    const nextProfile: Profile = { ...this.profile };
+    if (model !== undefined) nextProfile.model = model; else delete nextProfile.model;
+    if (effort !== undefined) nextProfile.effort = effort; else delete nextProfile.effort;
+    const desired = agyModel(nextProfile);
+    const modelId = agyResolveModel(desired, this.availableModels);
+    if (!modelId) {
+      this.emit('log', `agy live switchModel skipped: unknown model ${desired}`);
+      return false;
+    }
+    if (modelId === this.currentModelId) {
+      this.profile = nextProfile;
+      return true;
+    }
+    const call = this.call('session/set_model', { sessionId, modelId });
+    call.catch(() => {});
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        call,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('timeout after 10s')), 10_000);
+          timer.unref?.();
+        }),
+      ]);
+      this.currentModelId = modelId;
+      this.profile = nextProfile;
+      return true;
+    } catch (e) {
+      this.emit('log', `agy live switchModel failed (${modelId}): ${(e as Error).message}`);
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** session/close first, so background commands and subagents end with the session (ADR 0017 H). */

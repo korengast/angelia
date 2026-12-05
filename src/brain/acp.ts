@@ -41,7 +41,7 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
   protected refusedThisTurn: string[] = [];
   /** Every request `gate` blocked in this session, oldest first. */
   readonly blocked: BlockedRequest[] = [];
-  private ready?: Promise<string>;
+  protected ready?: Promise<string>;
   lastUsedAt = Date.now();
   lastOutputAt?: number;
   version = '';
@@ -49,7 +49,7 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
   /** How many history updates the last session/load replayed (and this class dropped). */
   replayedUpdates = 0;
 
-  constructor(readonly profile: Profile, readonly session: BrainSession, protected readonly opts: BrainOptions = {}) {
+  constructor(public profile: Profile, readonly session: BrainSession, protected readonly opts: BrainOptions = {}) {
     super();
     this.permissions = new PermissionBook(opts.permissionTimeoutMs ?? 10 * 60_000, (id) => { if (this.answerPermission(id, false)) this.emit('permission-timeout', id); });
   }

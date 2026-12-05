@@ -759,12 +759,26 @@ export class PluginRegistry {
     }
   }
 
-  async runSessionReset(cfg: Config, ctx: Omit<SessionResetContext, 'config'>): Promise<void> {
+  async runSessionReset(
+    cfg: Config,
+    ctx: Omit<SessionResetContext, 'config' | 'setConfig'>,
+    setConfigFor?: (pluginId: string) => SessionResetContext['setConfig'],
+  ): Promise<string[]> {
+    const notes: string[] = [];
     for (const h of this.turnHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onSessionReset) continue;
       const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
-      await this.runAsync(h.pluginId, 'onSessionReset', () => h.value.onSessionReset!({ ...ctx, config: pluginCfg }), undefined);
+      const setConfig = setConfigFor ? setConfigFor(h.pluginId) : undefined;
+      const res = await this.runAsync(
+        h.pluginId,
+        'onSessionReset',
+        () => h.value.onSessionReset!({ ...ctx, config: pluginCfg, ...(setConfig ? { setConfig } : {}) }),
+        undefined,
+      );
+      const note = res?.note?.trim();
+      if (note) notes.push(note);
     }
+    return notes;
   }
 
   async runBeforeLaunch(cfg: Config, ctx: Omit<BrainLaunchContext, 'config'>): Promise<BrainLaunchPatch[]> {

@@ -37,6 +37,7 @@ export type {
   ResolvedRoute,
   ResolvedStopCheck,
   SessionResetContext,
+  SessionResetResult,
   StopCheckSpec,
   StreamRowContext,
   StreamRowResult,
