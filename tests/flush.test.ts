@@ -31,12 +31,12 @@ test('the accepted table is flushed before it is renamed into place', (t) => {
   assert.equal(statSync(join(state, ACCEPTED_FILE)).mode & 0o777, 0o600);
 });
 
-test('chat notes are flushed before they are renamed into place', (t) => {
+test('chat notes are renamed into place with no fsync: a burst of posted lines must not wait on the disk', (t) => {
   const path = join(dir(), 'posted-lines.json');
   const notes = new ChatNotes(path);
   const seen = steps(t);
   notes.add('telegram:1', 's1', 'done', 'owner');
-  assert.deepEqual(seen, ['fsync', 'rename']);
+  assert.deepEqual(seen, ['rename'], 'notes are not data anyone would miss; an fsync per line blocked the daemon ~20 ms each');
   assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 

@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** A line posted into a chat past the chat's own agent (a job, another profile, the owner's
@@ -44,8 +44,8 @@ export function adoptOldNotes(stateDir: string, log: (line: string) => void = ()
 /**
  * The chats' posted lines, in one small file under the state folder (0600). The CLI's transcript
  * never holds them, so without this a job's line was never the agent's to know. A file that cannot be
- * read is started again: these are notes, not data anyone would miss. Written whole, flushed, and
- * renamed into place.
+ * read is started again: these are notes, not data anyone would miss. Written whole and renamed into
+ * place with no fsync: after a power cut it may come back empty or old, and that is accepted.
  */
 export class ChatNotes {
   private data: Record<string, Kept[]> | undefined;
@@ -112,13 +112,13 @@ export class ChatNotes {
     return this.data;
   }
 
-  /** Written aside, flushed, then renamed into place, so a reader never sees half a file. */
+  /** Written aside, then renamed into place, so a reader never sees half a file. */
   private save(): boolean {
     try {
       mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
       const tmp = `${this.path}.tmp`;
       const fd = openSync(tmp, 'w', 0o600);
-      try { writeFileSync(fd, JSON.stringify({ version: 1, chats: this.data })); fsyncSync(fd); } finally { closeSync(fd); }
+      try { writeFileSync(fd, JSON.stringify({ version: 1, chats: this.data })); } finally { closeSync(fd); }
       renameSync(tmp, this.path);
       chmodSync(this.path, 0o600);
       return true;
