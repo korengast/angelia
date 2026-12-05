@@ -90,6 +90,9 @@ export const ADOPT_TIMEOUT_MS = 5000;
 /** How long a stop waits for a message between its Enter and Claude Code's word (beforeStop). */
 export const STOP_ABSORB_MS = 10_000;
 
+/** The profile fields a plugin platform's customizeBrain may change (plugin/types.ts, BrainCustomization). */
+export const PLUGIN_PROFILE_KEYS = new Set(['model', 'effort', 'shell_timeout_seconds']);
+
 export interface OrchestratorOptions {
   /** ADOPT_TIMEOUT_MS, shorter in tests. */
   adoptTimeoutMs?: number;
@@ -454,10 +457,28 @@ export class Orchestrator {
   private readonly chatCommands: ChatCommands;
   private readonly senders: Partial<Record<string, Sender>>;
   private readonly turnOverrides = new Map<string, { model?: string; effort?: Profile['effort']; system?: string }>();
+  /** The plugin turn override (JSON, 'null' for none) each chat's brain was started with: a later turn
+   *  with another one, or with none, starts the brain again so an override never leaks into it. */
+  private readonly brainOverrides = new Map<string, string>();
   private readonly turnAnswers = new Map<string, string>();
 
   constructor(private readonly cfg: Config, senders: Partial<Record<string, Sender>>, private readonly opts: OrchestratorOptions = {}) {
-    this.senders = { ...opts.plugins?.platformSenders(), ...senders };
+    // Plugin platform senders are looked up at send time: one registered in onStart has a sender, and
+    // a plugin that failed since loses its own. Core senders always win.
+    const base: Partial<Record<string, Sender>> = { ...senders };
+    const plugins = opts.plugins;
+    this.senders = plugins
+      ? new Proxy(base, {
+          get: (t, p) => (typeof p === 'string' ? (Object.hasOwn(t, p) ? t[p] : plugins.platformSenders()[p]) : undefined),
+          has: (t, p) => typeof p === 'string' && (Object.hasOwn(t, p) || Object.hasOwn(plugins.platformSenders(), p)),
+          ownKeys: (t) => [...new Set([...Object.keys(plugins.platformSenders()), ...Object.keys(t)])],
+          getOwnPropertyDescriptor: (t, p) => {
+            if (typeof p !== 'string') return undefined;
+            const value = Object.hasOwn(t, p) ? t[p] : plugins.platformSenders()[p];
+            return value === undefined ? undefined : { value, enumerable: true, configurable: true, writable: true };
+          },
+        })
+      : base;
     this.now = opts.now ?? Date.now;
     this.inQuota = new SenderQuota(undefined, this.now);
     const dir = opts.stateDir ?? join(homedir(), '.angelia');
@@ -1303,7 +1324,14 @@ export class Orchestrator {
     const launchPatches = prepared?.launchPatches ?? [];
 
     let baseProfile = profile;
-    for (const p of customPatches) if (p.profile) baseProfile = { ...baseProfile, ...p.profile };
+    // A platform may tune only these profile fields: cwd, permission_mode, add_dirs, sandbox and the
+    // like stay what the compile and the launch guard checked.
+    for (const p of customPatches) {
+      if (!p.profile) continue;
+      const allowed = Object.fromEntries(Object.entries(p.profile).filter(([k]) => PLUGIN_PROFILE_KEYS.has(k)));
+      baseProfile = { ...baseProfile, ...allowed };
+    }
+    this.brainOverrides.set(key, JSON.stringify(turnOverride ?? null));
     if (turnOverride?.model !== undefined || turnOverride?.effort !== undefined) {
       baseProfile = {
         ...baseProfile,
@@ -1318,7 +1346,8 @@ export class Orchestrator {
     const api = this.opts.sessionToken?.(key);
     const state = this.opts.stateDir ?? join(homedir(), '.angelia');
 
-    let system = turnOverride?.system ?? this.opts.selfPrompt?.(name);
+    // A turn hook's system text is added after Angelia's own self prompt, never in place of it.
+    let system = [this.opts.selfPrompt?.(name), turnOverride?.system].filter((x) => x !== undefined && x !== '').join('\n\n') || undefined;
     const extraDeny: string[] = [];
     const extraArgs: string[] = [];
     let extraSettings: Record<string, unknown> | undefined;
@@ -1554,7 +1583,8 @@ export class Orchestrator {
       if (this.opts.plugins) {
         const effProfile = this.profileFor(key) ?? this.cfg.profiles[name];
         if (effProfile) {
-          await this.opts.plugins.runAfterTurn(this.cfg, {
+          // Not awaited: a slow afterTurn must not hold the chat's queue (runAfterTurn never rejects).
+          void this.opts.plugins.runAfterTurn(this.cfg, {
             key,
             profileName: name,
             profile: effProfile,
@@ -1608,21 +1638,23 @@ export class Orchestrator {
         return 'plugin cancelled';
       }
       const hasOverride = pluginTurn.model !== undefined || pluginTurn.effort !== undefined || pluginTurn.system !== undefined;
+      const override = hasOverride
+        ? {
+            ...(pluginTurn.model !== undefined ? { model: pluginTurn.model } : {}),
+            ...(pluginTurn.effort !== undefined ? { effort: pluginTurn.effort } : {}),
+            ...(pluginTurn.system !== undefined ? { system: pluginTurn.system } : {}),
+          }
+        : undefined;
       const desiredModel = pluginTurn.model ?? row.model ?? profile.model;
       const desiredEffort = pluginTurn.effort ?? row.effort ?? profile.effort;
       const aliveBrain = this.brains.get(key);
-      if (aliveBrain?.alive && (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort || pluginTurn.system !== undefined || (this.turnOverrides.has(key) && !hasOverride))) {
+      // The brain started with another override (or one when this turn has none): start it again.
+      const startedWith = this.brainOverrides.get(key) ?? 'null';
+      if (aliveBrain?.alive && (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort || startedWith !== JSON.stringify(override ?? null))) {
         await this.pool.forget(key);
       }
-      if (hasOverride) {
-        this.turnOverrides.set(key, {
-          ...(pluginTurn.model !== undefined ? { model: pluginTurn.model } : {}),
-          ...(pluginTurn.effort !== undefined ? { effort: pluginTurn.effort } : {}),
-          ...(pluginTurn.system !== undefined ? { system: pluginTurn.system } : {}),
-        });
-      } else {
-        this.turnOverrides.delete(key);
-      }
+      if (override) this.turnOverrides.set(key, override);
+      else this.turnOverrides.delete(key);
     }
     if (!this.brains.get(key)?.alive && !this.binFor(profile)) {
       // Said plainly, not as the generic failure line: nothing is wrong with the chat or the session,
@@ -1728,7 +1760,8 @@ export class Orchestrator {
     try {
       for await (const e of events) {
         lastEvent = mono();
-        if (this.opts.plugins) await this.opts.plugins.dispatchBrainEvent(this.cfg, { key, profileName: name, event: e, surface: i.surface });
+        // Not awaited: one slow hook must not stall the stream (dispatchBrainEvent never rejects).
+        if (this.opts.plugins) void this.opts.plugins.dispatchBrainEvent(this.cfg, { key, profileName: name, event: e, surface: i.surface });
         if (e.kind === 'progress' || e.kind === 'permission') reached = true;
         if (e.kind === 'progress') {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's
@@ -2436,7 +2469,10 @@ export class Orchestrator {
 
   /** Emit a custom plugin-originated event onto the `/events` stream and event listeners. */
   emitCustomEvent(key: string, body: Record<string, unknown>): void {
-    const e = { ...body, key, at: new Date().toISOString() } as Parameters<ChatListener>[0];
+    // Always under plugin:, so a plugin cannot forge a core event type (turn-end, progress, ...).
+    const raw = typeof body.type === 'string' && body.type ? body.type : 'event';
+    const type = raw.startsWith('plugin:') ? raw : `plugin:${raw}`;
+    const e = { ...body, type, key, at: new Date().toISOString() } as Parameters<ChatListener>[0];
     for (const fn of this.listeners) {
       try { fn(e); } catch (err) { this.log(`event listener failed key=${key} ${(err as Error).message}`); }
     }

@@ -41,7 +41,12 @@ async function loadCliPlugins(
 ): Promise<{ registry?: PluginRegistry; ctx?: CliContext }> {
   const path = resolve(configPath(explicitCfg));
   try {
-    const cfg = loadConfig(path);
+    // The accepted table, never the live one: a plugin an agent enabled by editing routing.yaml (or
+    // with angelia plugin enable) waits for the owner, here as in the daemon. Fails closed: no
+    // accepted table that can be read, no plugins.
+    const live = loadConfig(path);
+    const cfg = acceptedPluginTable(live);
+    if (!cfg) return {};
     const { loadPlugins } = await import('../plugin/loader.js');
     const registry = await loadPlugins(cfg, { mode, stateDir: STATE_DIR, configPath: path });
     const ctx: CliContext = {
@@ -58,6 +63,13 @@ async function loadCliPlugins(
     if (ignoreConfigErrors) return {};
     throw e;
   }
+}
+
+/** The table plugins load from: the accepted one (the live one only before anything was ever
+ *  accepted, as the daemon's first start). Undefined when the accepted table cannot be read. */
+function acceptedPluginTable(live: ReturnType<typeof loadConfig>): ReturnType<typeof loadConfig> | undefined {
+  try { return effectiveTable(live, STATE_DIR).cfg; }
+  catch (e) { console.error(`plugins not loaded: the accepted table cannot be read (${(e as Error).message})`); return undefined; }
 }
 
 // Before any command runs: `--help` and a flag the command does not know must never reach it.
@@ -104,6 +116,14 @@ try {
       } catch (e) { warnings.push(`the accepted table cannot be read: ${(e as Error).message}`); }
       const { registry: checkPlugins } = await loadCliPlugins('check', rest[0], true);
       if (checkPlugins) warnings.push(...(await checkPlugins.configWarnings(cfg, STATE_DIR)));
+      // Plugins the live table enables but the owner has not accepted: named, never loaded.
+      {
+        const { enabledPluginIds } = await import('../plugin/config.js');
+        const acc = acceptedPluginTable(cfg);
+        const on = new Set(acc ? enabledPluginIds(acc) : []);
+        const waiting = enabledPluginIds(cfg).filter((id) => !on.has(id));
+        if (waiting.length) warnings.push(`plugin(s) enabled but not accepted yet, not loaded: ${waiting.join(', ')} (angelia accept or /restart confirm)`);
+      }
       for (const n of configNotes(cfg)) console.log(`note: ${n}`);
       for (const w of warnings) console.log(`warning: ${w}`);
       console.log(`ok: ${Object.keys(cfg.profiles).length} profiles, ${cfg.routes.length} routes${warnings.length ? `, ${warnings.length} warning(s)` : ''}`);

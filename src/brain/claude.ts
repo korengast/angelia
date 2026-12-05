@@ -1,7 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainEvent } from '../core/types.js';
@@ -82,10 +81,11 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       }
     }
     let stopChecksFile: string | undefined;
-    if (this.opts.stopChecks?.length) {
-      stopChecksFile = this.opts.stateDir
-        ? join(this.opts.stateDir, 'compiled', `stop-checks-${session.id}.json`)
-        : join(tmpdir(), `angelia-stop-checks-${session.id}.json`);
+    // Only in the state folder: a shared temp folder is one an agent can write, and the stop hook runs
+    // the scripts this file names. No state folder, no stop checks.
+    if (this.opts.stopChecks?.length && !this.opts.stateDir) this.emit('log', 'plugin stop checks skipped: no state folder');
+    if (this.opts.stopChecks?.length && this.opts.stateDir) {
+      stopChecksFile = join(this.opts.stateDir, 'compiled', `stop-checks-${session.id}.json`);
       mkdirSync(dirname(stopChecksFile), { recursive: true, mode: 0o700 });
       writeFileSync(stopChecksFile, JSON.stringify(this.opts.stopChecks), { mode: 0o600 });
       this.stopChecksFile = stopChecksFile;

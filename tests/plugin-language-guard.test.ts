@@ -15,6 +15,9 @@ import { loadConfig } from '../src/instance/config/load.js';
 import { pluginCommand } from '../src/plugin/cli.js';
 import { loadPlugins } from '../src/plugin/loader.js';
 import { check as guardCheck, lastUserText, RETRY_MARK, wrongLanguage } from '../examples/plugins/language-guard/guard.mjs';
+import { envelope } from '../src/core/envelope.js';
+import { spawnSync } from 'node:child_process';
+import { Config } from '../src/instance/config/schema.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..');
@@ -95,11 +98,11 @@ test('installing and loading language-guard enables Stop checks ONLY on profiles
     ].join('\n'),
   );
 
-  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table });
+  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table, env: {} });
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
 
-  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'daemon', stateDir: dir, configPath: table });
   t.after(() => reg.stopAll());
 
   const hebChecks = reg.stopChecksForProfile('hebrew', cfg);
@@ -210,10 +213,10 @@ test('TuiBrain transcriptEvents and ClaudeBrain retract pre-retry text when lang
       '',
     ].join('\n'),
   );
-  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table });
+  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table, env: {} });
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
-  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'daemon', stateDir: dir, configPath: table });
   t.after(() => reg.stopAll());
 
   const feedbackText = `Stop hook feedback:\n${RETRY_MARK}: please answer in Hebrew.`;
@@ -271,4 +274,48 @@ test('TuiBrain transcriptEvents and ClaudeBrain retract pre-retry text when lang
   const brainEvents: BrainEvent[] = [];
   for await (const ev of brain.turn('מה השעה?')) brainEvents.push(ev);
   assert.deepEqual(brainEvents, [{ kind: 'result', text: 'תשובה בעברית', isError: false }]);
+});
+
+test('review L10: a real Angelia envelope after an English brief still counts as a Hebrew message', () => {
+  const env = envelope({ platform: 'whatsapp', chat: '120363000000000000@g.us', sender: '972500000000', senderName: 'Koren', text: '', isGroup: true, mentioned: true, media: [] } as Parameters<typeof envelope>[0]);
+  const brief = [
+    '[Angelia: the earlier conversation was not found on disk. The last messages of this chat follow, oldest first, so you can carry on.]',
+    'Koren wrote: please look at the deployment logs and tell me what failed in the release pipeline yesterday evening.',
+    'You answered: The release pipeline failed because the signing key was not available to the runner; I fixed the secret name.',
+  ].join('\n');
+  const user = `${brief}\n\n${env}\nמה המצב עם השחרור? תבדוק בבקשה`;
+  const english = 'The release is out now, the tag is verified and the package is live on the registry.';
+  assert.equal(wrongLanguage(user, english), true, 'the English brief before the envelope does not hide the Hebrew message');
+  // Without an envelope the whole text counts, as before.
+  assert.equal(wrongLanguage(`${brief}\nמה המצב`, english), false);
+});
+
+test('review L10: language-guard warns for profiles on another CLI, and a failing stop check says so on stderr', async (t) => {
+  const dir = tmp('angelia-langguard-l10-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const a = join(dir, 'a'), b = join(dir, 'b');
+  mkdirSync(a); mkdirSync(b);
+  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, env: {} });
+  const cfg = Config.parse({
+    profiles: {
+      a: { cwd: a, plugins: { 'language-guard': true } },
+      b: { cwd: b, backend: 'codex', plugins: { 'language-guard': true } },
+    },
+    routes: [],
+  });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'check', stateDir: dir });
+  const warnings = await reg.configWarnings(cfg, dir);
+  assert.deepEqual(warnings, ['plugins.language-guard: profile b runs codex: the language check works with claude-code only, so it does nothing there']);
+
+  const broken = join(dir, 'broken.mjs');
+  writeFileSync(broken, 'export function check() { throw new Error("guard exploded"); }\n');
+  const checksFile = join(dir, 'checks.json');
+  writeFileSync(checksFile, JSON.stringify([{ script: broken, config: {} }]));
+  const r = spawnSync(process.execPath, [STOP_HOOK, '--print', '--checks', checksFile], {
+    input: JSON.stringify({ hook_event_name: 'Stop', last_assistant_message: 'hello there', stop_hook_active: false }),
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, 'fails open');
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /stop check .*broken\.mjs failed: guard exploded/);
 });

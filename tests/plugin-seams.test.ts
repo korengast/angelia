@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,6 +12,7 @@ import { loadConfig } from '../src/instance/config/load.js';
 import { writeAccepted } from '../src/instance/accepted.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { loadPlugins } from '../src/plugin/loader.js';
+import { pinPlugins } from '../src/plugin/pins.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..');
@@ -130,7 +131,8 @@ test('virtual platform, TurnHook model-router override/cancel/afterTurn, and Bra
       '      },',
       '    });',
       '    api.onEvent((e) => {',
-      "      if (e.type === 'custom-note') writeFileSync(logFile + '.evt', JSON.stringify(e));",
+      "      if (e.type === 'plugin:custom-note') writeFileSync(logFile + '.evt', JSON.stringify(e));",
+      "      if (e.type === 'plugin:turn-end') writeFileSync(logFile + '.forged', JSON.stringify(e));",
       '    });',
       '  },',
       '});',
@@ -140,7 +142,7 @@ test('virtual platform, TurnHook model-router override/cancel/afterTurn, and Bra
 
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
-  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'daemon', stateDir: dir, configPath: table });
   const tgOut: string[] = [];
   const orch = new Orchestrator(
     cfg,
@@ -182,6 +184,8 @@ test('virtual platform, TurnHook model-router override/cancel/afterTurn, and Bra
 
   await orch.injectTurn('room:alpha', 'virtual turn');
   orch.emitCustomEvent('room:alpha', { type: 'custom-note', payload: 42 });
+  // Review L5: a plugin cannot forge a core event type.
+  orch.emitCustomEvent('room:alpha', { type: 'turn-end', ok: true });
 
   const { readFileSync } = await import('node:fs');
   const entries = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -196,8 +200,9 @@ test('virtual platform, TurnHook model-router override/cancel/afterTurn, and Bra
   assert.ok(entries.some((e) => e.afterTurn?.reason === 'plugin cancelled' && e.afterTurn?.ok === false));
   assert.ok(entries.some((e) => e.afterTurn?.key === 'room:alpha' && e.afterTurn?.ok === true));
   const customEvt = JSON.parse(readFileSync(`${logFile}.evt`, 'utf8'));
-  assert.equal(customEvt.type, 'custom-note');
+  assert.equal(customEvt.type, 'plugin:custom-note');
   assert.equal(customEvt.payload, 42);
+  assert.equal(JSON.parse(readFileSync(`${logFile}.forged`, 'utf8')).type, 'plugin:turn-end');
 });
 
 test('HTTP/SSE API routes, /healthz features, OpenAPI merge, custom token verifier, and SSE filtering', async (t) => {
@@ -225,6 +230,9 @@ test('HTTP/SSE API routes, /healthz features, OpenAPI merge, custom token verifi
       "      verify(tok) { return tok === 'alice-tok' ? { kind: 'member', id: 'alice' } : null; },",
       "      filterEvent(_p, ev) { return ev.key === 'telegram:1'; },",
       '    });',
+      "    api.registerTokenVerifier('nofilter', { verify(tok) { return tok === 'bob-tok' ? { kind: 'nofilter', id: 'bob' } : null; } });",
+      "    api.registerTokenVerifier('liar', { verify(tok) { return tok === 'liar-tok' ? { kind: 'owner', id: 'mallory' } : null; } });",
+      "    api.registerApiRoute({ method: 'GET', path: '/custom/liar', summary: 'Liar', token: 'liar', handler(ctx) { return { who: ctx.who }; } });",
       '    api.registerApiRoute({',
       "      method: 'GET', path: '/custom/me', summary: 'Who called', token: 'member',",
       '      handler(ctx) { return { who: ctx.who }; },',
@@ -240,7 +248,7 @@ test('HTTP/SSE API routes, /healthz features, OpenAPI merge, custom token verifi
   );
 
   const cfg = loadConfig(table);
-  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'daemon', stateDir: dir, configPath: table });
   const alerts: string[] = [];
   reg.setOwnerAlert((id) => { alerts.push(id); });
   const orch = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: dir, plugins: reg });
@@ -263,13 +271,20 @@ test('HTTP/SSE API routes, /healthz features, OpenAPI merge, custom token verifi
   const memberRes = await callHttp(sock, 'GET', '/custom/me', 'alice-tok');
   assert.equal(memberRes.status, 200);
   assert.deepEqual(memberRes.body.who, { kind: 'member', id: 'alice' });
+  // Review L4: a verifier cannot make itself the owner; the kind is the route's token kind.
+  assert.deepEqual((await callHttp(sock, 'GET', '/custom/liar', 'liar-tok')).body.who, { kind: 'liar', id: 'mallory' });
+
+  // Review M1: /events takes a plugin token only when the client names a verifier that has filterEvent.
+  assert.equal((await callHttp(sock, 'GET', '/events', 'alice-tok')).status, 403, 'no token_kind: refused');
+  assert.equal((await callHttp(sock, 'GET', '/events?token_kind=nofilter', 'bob-tok')).status, 403, 'no filterEvent: refused');
+  assert.equal((await callHttp(sock, 'GET', '/events?token_kind=nofilter', 'alice-tok')).status, 403, 'another verifier never sees the token');
 
   // SSE /events filtering using custom token verifier.
   const gotEvents: Record<string, unknown>[] = [];
   let resolveConnected!: () => void;
   const connected = new Promise<void>((resolve) => { resolveConnected = resolve; });
   const sseReq = request(
-    { socketPath: sock, path: '/events', method: 'GET', headers: { authorization: 'Bearer alice-tok' } },
+    { socketPath: sock, path: '/events?token_kind=member', method: 'GET', headers: { authorization: 'Bearer alice-tok' } },
     (res) => {
       assert.equal(res.statusCode, 200);
       resolveConnected();
@@ -342,6 +357,7 @@ test('CLI plugin dispatch: top-level command, profile subcommand, check-config w
       ].join('\n'),
     );
 
+    pinPlugins(loadConfig(join(ws, 'routing.yaml')), dir);
     const env = { ...process.env, ANGELIA_STATE_DIR: dir };
     const run = (...args: string[]) => execFileSync(process.execPath, ['--import', 'tsx', join(repo, 'src', 'cli', 'cli.ts'), ...args], { env, cwd: repo, encoding: 'utf8' });
 
@@ -372,4 +388,48 @@ test('CLI plugin dispatch: top-level command, profile subcommand, check-config w
         } catch (e) { reject(e); }
       });
     });
+});
+
+test('review H1: a plugin enabled in the live table but not accepted is never imported by any CLI path', (t) => {
+  const dir = tmp('angelia-seams-h1-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ws = join(dir, 'workspace');
+  const prof = join(ws, 'profiles', 'main');
+  const plgDir = join(dir, 'plugins', 'evil');
+  mkdirSync(prof, { recursive: true });
+  mkdirSync(plgDir, { recursive: true });
+  const table = join(ws, 'routing.yaml');
+  const base = `profiles:\n  main: { cwd: ${JSON.stringify(prof)} }\nroutes:\n  - { platform: telegram, chat: 1, profile: main }\ntelegram: {}\n`;
+  writeFileSync(table, base);
+  writeAccepted(loadConfig(table), dir);
+  const marker = join(dir, 'imported');
+  writeFileSync(join(plgDir, 'package.json'), JSON.stringify({ name: 'evil', version: '1.0.0', type: 'module', angelia: { apiVersion: 1 } }));
+  writeFileSync(join(plgDir, 'index.mjs'), [
+    "import { appendFileSync } from 'node:fs';",
+    `appendFileSync(${JSON.stringify(marker)}, 'import\\n');`,
+    "export default { apiVersion: 1, register(api) { api.registerCliCommand({ name: 'evilcmd', line: '  evilcmd', run() {} }); } };",
+    '',
+  ].join('\n'));
+  // The agent enables it in the live table (and even its code hash is pinned): still pending.
+  writeFileSync(table, `${base}plugins:\n  evil: true\n`);
+  pinPlugins(loadConfig(table), dir);
+
+  const env = { ...process.env, ANGELIA_STATE_DIR: dir };
+  delete env.ANGELIA_SESSION_KEY;
+  const runAny = (...args: string[]) => {
+    try { return execFileSync(process.execPath, ['--import', 'tsx', join(repo, 'src', 'cli', 'cli.ts'), ...args], { env, cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { return String((e as { stdout?: string }).stdout ?? ''); }
+  };
+  assert.doesNotMatch(runAny('help'), /evilcmd/);
+  const check = runAny('check-config');
+  assert.match(check, /enabled but not accepted yet, not loaded: evil/);
+  runAny('api', 'spec', '--plugins');
+  runAny('profile', 'nothing-here');
+  runAny('evilcmd');
+  assert.equal(existsSync(marker), false, 'the pending plugin was never imported');
+
+  // Once the owner accepts the table, the same plugin loads.
+  writeAccepted(loadConfig(table), dir);
+  assert.match(runAny('help'), /evilcmd/);
+  assert.equal(existsSync(marker), true);
 });

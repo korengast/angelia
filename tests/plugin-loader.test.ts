@@ -137,7 +137,7 @@ test('path/symlink containment rejects symlinked plugin dirs, escaping entries, 
     profiles: { a: { cwd: prof } },
     routes: [],
   });
-  const reg = await loadPlugins(cfg, { mode: 'check', stateDir: dir, configPath: join(dir, 'routing.yaml') });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'check', stateDir: dir, configPath: join(dir, 'routing.yaml') });
   const list = Object.fromEntries(reg.statusList().map((s) => [s.id, s]));
   assert.equal(list.sym.state, 'failed');
   assert.match(list.sym.error ?? '', /symbolic link/);
@@ -159,7 +159,7 @@ test('collision guards prevent shadowing core platforms, CLI commands, and API r
     profiles: { a: { cwd: join(dir, 'prof') } },
     routes: [],
   });
-  const reg = await loadPlugins(cfg, { mode: 'check', stateDir: dir, configPath: join(dir, 'routing.yaml') });
+  const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'check', stateDir: dir, configPath: join(dir, 'routing.yaml') });
   for (const s of reg.statusList()) assert.equal(s.state, 'failed', s.id);
 });
 
@@ -197,7 +197,7 @@ test('fault isolation disables crashing plugins, surfaces warnings, alerts owner
   const cfg = loadConfig(table);
   const logs: string[] = [];
   const alerts: [string, string][] = [];
-  const reg = await loadPlugins(cfg, {
+  const reg = await loadPlugins(cfg, { verifyPins: false,
     mode: 'daemon',
     stateDir: dir,
     configPath: table,

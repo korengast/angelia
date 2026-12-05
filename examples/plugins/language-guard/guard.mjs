@@ -23,9 +23,18 @@ export function letters(text) {
 
 const share = ({ he, lat }) => (he + lat ? he / (he + lat) : 0);
 
-/** Strip Angelia metadata lines and pasted-content wrapper tags from the user's message. */
+/** Angelia's envelope line: `[<platform> group|dm <chat> · <sender>]` or `[desk app · …]`. */
+const ENVELOPE = /^\s*\[(?:[a-z0-9_-]+ (?:group|dm) [^\]\n]*|desk app\b[^\]\n]*)\]\s*$/;
+
+/** The user's own words: what follows the last envelope line (a preface, a brief of the earlier
+ *  conversation or lines other chats sent come before it, often in English), without Angelia
+ *  metadata lines and pasted-content wrapper tags. */
 export function userWords(text) {
-  return String(text ?? '')
+  let lines = String(text ?? '').split('\n');
+  let at = -1;
+  lines.forEach((l, i) => { if (ENVELOPE.test(l)) at = i; });
+  if (at >= 0) lines = lines.slice(at + 1);
+  return lines.join('\n')
     .replace(/<\/?pasted_content\b[^>]*>/g, '')
     .split('\n')
     .filter((l) => !/^\s*\[[^\]\n]*\]\s*$/.test(l))

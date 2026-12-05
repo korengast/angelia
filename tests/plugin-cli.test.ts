@@ -20,7 +20,8 @@ import { gzipSync } from 'node:zlib';
 import { parseDocument } from 'yaml';
 import { pendingRefusal, effectiveTable, writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
-import { pluginCommand } from '../src/plugin/cli.js';
+import { cleanInstallEnv, pluginCommand } from '../src/plugin/cli.js';
+import { pluginHash, readPins } from '../src/plugin/pins.js';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
@@ -101,7 +102,7 @@ test('plugin install copies local directory without symlinks, strips .git, enfor
   writeFileSync(join(src, 'run.sh'), '#!/bin/sh\necho ok\n');
   chmodSync(join(src, 'run.sh'), 0o755);
 
-  const out = await pluginCommand(['install', src], { stateDir: dir, configPath: table });
+  const out = await pluginCommand(['install', src], { stateDir: dir, configPath: table, env: {} });
   assert.match(out, /Installed plugin sample-plg@1\.2\.3 \(apiVersion 1\)/);
 
   const installed = join(dir, 'plugins', 'sample-plg');
@@ -119,10 +120,10 @@ test('plugin install copies local directory without symlinks, strips .git, enfor
   assert.equal(readFileSync(table, 'utf8'), beforeYaml);
 
   // Re-install requires --force.
-  await assert.rejects(() => pluginCommand(['install', src], { stateDir: dir, configPath: table }), /already installed/);
+  await assert.rejects(() => pluginCommand(['install', src], { stateDir: dir, configPath: table, env: {} }), /already installed/);
 
   writeFileSync(join(src, 'package.json'), JSON.stringify({ name: 'sample-plg', version: '1.2.4', type: 'module', angelia: { apiVersion: 1 } }));
-  const forceOut = await pluginCommand(['install', src, '--force'], { stateDir: dir, configPath: table });
+  const forceOut = await pluginCommand(['install', src, '--force'], { stateDir: dir, configPath: table, env: {} });
   assert.match(forceOut, /sample-plg@1\.2\.4/);
   assert.equal(JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version, '1.2.4');
 });
@@ -137,14 +138,14 @@ test('plugin install handles .tgz archives and --name, and rejects bad apiVersio
   const tgz = join(dir, 'orig-plg.tgz');
   execFileSync('tar', ['-czf', tgz, '-C', packParent, 'package']);
 
-  const out = await pluginCommand(['install', tgz, '--name', 'renamed-plg'], { stateDir: dir, configPath: table });
+  const out = await pluginCommand(['install', tgz, '--name', 'renamed-plg'], { stateDir: dir, configPath: table, env: {} });
   assert.match(out, /Installed plugin renamed-plg@2\.0\.0/);
   assert.equal(existsSync(join(dir, 'plugins', 'renamed-plg', 'index.mjs')), true);
 
   // Unsupported apiVersion rejects cleanly.
   const badApi = join(dir, 'bad-api');
   makeSamplePlugin(badApi, { name: 'bad-api', apiVersion: 99 });
-  await assert.rejects(() => pluginCommand(['install', badApi], { stateDir: dir, configPath: table }), /apiVersion/);
+  await assert.rejects(() => pluginCommand(['install', badApi], { stateDir: dir, configPath: table, env: {} }), /apiVersion/);
   assert.equal(existsSync(join(dir, 'plugins', 'bad-api')), false);
 
   // Escaping symlink inside source directory is refused.
@@ -153,13 +154,13 @@ test('plugin install handles .tgz archives and --name, and rejects bad apiVersio
   const symSrc = join(dir, 'sym-plg');
   makeSamplePlugin(symSrc, { name: 'sym-plg' });
   symlinkSync(outsideFile, join(symSrc, 'escape.txt'));
-  await assert.rejects(() => pluginCommand(['install', symSrc], { stateDir: dir, configPath: table }), /escapes its folder/);
+  await assert.rejects(() => pluginCommand(['install', symSrc], { stateDir: dir, configPath: table, env: {} }), /escapes its folder/);
   assert.equal(existsSync(join(dir, 'plugins', 'sym-plg')), false);
 
   // Archive with `..` entry path is refused before extraction.
   const evilTgz = join(dir, 'evil.tgz');
   writeFileSync(evilTgz, makeRawTgz('../evil.txt'));
-  await assert.rejects(() => pluginCommand(['install', evilTgz], { stateDir: dir, configPath: table }), /unsafe path inside plugin archive/);
+  await assert.rejects(() => pluginCommand(['install', evilTgz], { stateDir: dir, configPath: table, env: {} }), /unsafe path inside plugin archive/);
 });
 
 test('plugin list (--json and text) reports installed, missing, invalid, configured, and status.json daemon state', async (t) => {
@@ -186,7 +187,7 @@ test('plugin list (--json and text) reports installed, missing, invalid, configu
     }),
   );
 
-  const items = JSON.parse(await pluginCommand(['list', '--json'], { stateDir: dir, configPath: table })) as Record<string, unknown>[];
+  const items = JSON.parse(await pluginCommand(['list', '--json'], { stateDir: dir, configPath: table, env: {} })) as Record<string, unknown>[];
   const byId = Object.fromEntries(items.map((item) => [item.id, item]));
   assert.equal(byId['good-plg'].installed, true);
   assert.equal(byId['good-plg'].instanceEnabled, true);
@@ -198,7 +199,7 @@ test('plugin list (--json and text) reports installed, missing, invalid, configu
   assert.deepEqual(byId['missing-plg'].profiles, ['main']);
   assert.equal(byId['missing-plg'].daemonState, 'failed');
 
-  const text = await pluginCommand(['list'], { stateDir: dir, configPath: table });
+  const text = await pluginCommand(['list'], { stateDir: dir, configPath: table, env: {} });
   assert.match(text, /good-plg@1\.1\.0.*instance: on.*daemon: active/);
   assert.match(text, /idle-plg@0\.3\.0.*installed \(not enabled\)/);
   assert.match(text, /bad-plg.*invalid/);
@@ -266,15 +267,66 @@ test('plugin rm refuses while enabled unless --force is passed', async (t) => {
   makeSamplePlugin(join(dir, 'plugins', 'activeplg'), { name: 'activeplg' });
   makeSamplePlugin(join(dir, 'plugins', 'secondplg'), { name: 'secondplg' });
 
-  await assert.rejects(() => pluginCommand(['rm', 'activeplg'], { stateDir: dir, configPath: table }), /still enabled/);
+  await assert.rejects(() => pluginCommand(['rm', 'activeplg'], { stateDir: dir, configPath: table, env: {} }), /still enabled/);
   assert.equal(existsSync(join(dir, 'plugins', 'activeplg')), true);
 
   await pluginCommand(['disable', 'activeplg', '--accept'], { stateDir: dir, configPath: table, env: {} });
-  const rmClean = await pluginCommand(['rm', 'activeplg'], { stateDir: dir, configPath: table });
+  const rmClean = await pluginCommand(['rm', 'activeplg'], { stateDir: dir, configPath: table, env: {} });
   assert.match(rmClean, /Removed plugin "activeplg"/);
   assert.equal(existsSync(join(dir, 'plugins', 'activeplg')), false);
 
   await pluginCommand(['enable', 'secondplg', '--accept'], { stateDir: dir, configPath: table, env: {} });
-  await pluginCommand(['rm', 'secondplg', '--force'], { stateDir: dir, configPath: table });
+  await pluginCommand(['rm', 'secondplg', '--force'], { stateDir: dir, configPath: table, env: {} });
   assert.equal(existsSync(join(dir, 'plugins', 'secondplg')), false);
+});
+
+test('review M5: install, rm, enable and disable are refused inside an agent session; --accept pins the plugin code', async (t) => {
+  const dir = tmp('angelia-plg-cli-m5-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = setupWorkspace(dir);
+  const src = join(dir, 'src-plg');
+  makeSamplePlugin(src, { name: 'pinme' });
+  const agent = { ANGELIA_SESSION_KEY: 'telegram:1' };
+  for (const argv of [['install', src], ['install', src, '--force'], ['enable', 'pinme'], ['disable', 'pinme'], ['rm', 'pinme', '--force']]) {
+    await assert.rejects(() => pluginCommand(argv, { stateDir: dir, configPath: table, env: agent }), /host terminal only/, argv.join(' '));
+  }
+  assert.equal(existsSync(join(dir, 'plugins', 'pinme')), false, 'nothing was installed');
+  assert.equal(readFileSync(table, 'utf8').includes('pinme'), false, 'the table was not touched');
+
+  await pluginCommand(['install', src], { stateDir: dir, configPath: table, env: {} });
+  assert.deepEqual(readPins(dir), {}, 'install alone pins nothing');
+  await pluginCommand(['enable', 'pinme', '--accept'], { stateDir: dir, configPath: table, env: {} });
+  assert.equal(readPins(dir).pinme, pluginHash(join(dir, 'plugins', 'pinme')));
+});
+
+test('review M6: enable|disable --profile refuses to overwrite a profile entry that holds config', async (t) => {
+  const dir = tmp('angelia-plg-cli-m6-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = setupWorkspace(dir);
+  makeSamplePlugin(join(dir, 'plugins', 'cfgd'), { name: 'cfgd' });
+  const doc = parseDocument(readFileSync(table, 'utf8'));
+  doc.setIn(['profiles', 'main', 'plugins'], doc.createNode({ cfgd: { level: 3 } }));
+  writeFileSync(table, doc.toString());
+  const before = readFileSync(table, 'utf8');
+  for (const sub of ['enable', 'disable']) {
+    await assert.rejects(() => pluginCommand([sub, 'cfgd', '--profile', 'main'], { stateDir: dir, configPath: table, env: {} }), /holds config/);
+  }
+  assert.equal(readFileSync(table, 'utf8'), before);
+  assert.deepEqual(loadConfig(table).profiles.main.plugins.cfgd, { level: 3 });
+});
+
+test('review L2/L3: a symlinked plugins folder is refused before chmod; npm gets a clean environment', async (t) => {
+  const dir = tmp('angelia-plg-cli-l2-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = setupWorkspace(dir);
+  const target = join(dir, 'elsewhere');
+  mkdirSync(target, { mode: 0o755 });
+  symlinkSync(target, join(dir, 'plugins'));
+  const src = join(dir, 'src-plg');
+  makeSamplePlugin(src, { name: 'linked' });
+  await assert.rejects(() => pluginCommand(['install', src], { stateDir: dir, configPath: table, env: {} }), /symbolic link/);
+  assert.equal(statSync(target).mode & 0o777, 0o755, 'the link target keeps its mode');
+
+  const clean = cleanInstallEnv({ PATH: '/bin', HOME: '/h', NPM_TOKEN: 'secret', npm_config_registry: 'http://evil', ANGELIA_SESSION_KEY: 'x', GITHUB_TOKEN: 't' });
+  assert.deepEqual(clean, { PATH: '/bin', HOME: '/h' });
 });

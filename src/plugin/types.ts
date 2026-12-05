@@ -47,6 +47,8 @@ export interface BrainCustomizeContext {
 }
 
 export interface BrainCustomization {
+  /** Only `model`, `effort` and `shell_timeout_seconds` are applied; any other field (cwd,
+   *  permission_mode, add_dirs, sandbox, backend, ...) is ignored, so the launch guard's view holds. */
   profile?: Partial<Profile>;
   deny?: string[];
   extraArgs?: string[];
@@ -84,6 +86,8 @@ export interface TokenPrincipal {
 
 export interface TokenVerifier {
   verify(token: string, req?: IncomingMessage): TokenPrincipal | null | Promise<TokenPrincipal | null>;
+  /** Required for `/events`: a verifier without it is never granted the stream. The client names the
+   *  verifier with `?token_kind=<kind>` or the `x-angelia-token-kind` header; only that one sees the token. */
   filterEvent?(principal: TokenPrincipal, event: ChatEvent | Record<string, unknown>): boolean | Promise<boolean>;
 }
 

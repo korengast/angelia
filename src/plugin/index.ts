@@ -3,7 +3,8 @@
  *
  * Plugins write instance configuration through `withTableLock` and `writeTable`, and compile/profile
  * helpers below; routing table edits stay pending until the owner accepts them (`angelia accept` or
- * `/restart confirm`). It intentionally omits any helper to mark table changes accepted.
+ * `/restart confirm`). It intentionally omits any helper to mark table changes accepted, and `arm`
+ * (connect.ts), whose later bind writes the accepted table (ADR 0020 item 4).
  */
 export { PLUGIN_API_VERSION, definePlugin } from './types.js';
 export type {
@@ -62,7 +63,6 @@ export {
   workspaceDir,
 } from '../instance/instance.js';
 export { commitProfile } from '../instance/onboard.js';
-export { arm } from '../instance/connect.js';
 export { ConfigError, loadConfig, loadConfigText } from '../instance/config/load.js';
 
 export type {

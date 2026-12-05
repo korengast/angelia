@@ -374,9 +374,13 @@ export class ApiServer {
     const given = bearer(req) ?? '';
     let streamAuth: { pluginId: string; principal: TokenPrincipal; verifier: TokenVerifier } | undefined;
     if (!same(this.token, given)) {
-      if (url.pathname === '/events' && this.plugins && given) {
-        const verified = await this.plugins.verifyAnyToken(given, req);
-        if (verified) streamAuth = verified;
+      // A plugin token reads /events only: the client names its verifier (only that one sees the
+      // token), and a verifier with no filterEvent is never granted the stream (fail closed).
+      const kindHeader = req.headers['x-angelia-token-kind'];
+      const kind = url.searchParams.get('token_kind') ?? (Array.isArray(kindHeader) ? kindHeader[0] : kindHeader);
+      if (url.pathname === '/events' && this.plugins && given && kind) {
+        const verified = await this.plugins.verifyTokenEntry(kind, given, req);
+        if (verified?.verifier.filterEvent) streamAuth = verified;
       }
       if (!streamAuth) return json(res, { error: 'bad token: reads take the owner\'s token' }, 403);
     }
@@ -439,10 +443,12 @@ export class ApiServer {
         const write = (chunk: string) => { if (res.writableLength > STREAM_MAX_BUFFER) res.destroy(); else res.write(chunk); };
         const off = d.events((e) => {
           if (key && e.key !== key) return;
-          if (streamAuth?.verifier.filterEvent) {
-            void Promise.resolve(streamAuth.verifier.filterEvent(streamAuth.principal, e))
-              .then((allow) => { if (allow && !res.destroyed) write(`data: ${JSON.stringify(e)}\n\n`); })
-              .catch((err) => { this.plugins?.fail(streamAuth.pluginId, 'filterEvent', err); res.destroy(); });
+          if (streamAuth) {
+            const auth = streamAuth, plugins = this.plugins!;
+            void plugins.filterEvent(auth, e).then((allow) => {
+              if (!plugins.isActive(auth.pluginId)) { res.destroy(); return; }
+              if (allow && !res.destroyed) write(`data: ${JSON.stringify(e)}\n\n`);
+            });
             return;
           }
           write(`data: ${JSON.stringify(e)}\n\n`);

@@ -26,6 +26,7 @@ import { backupConfig, withTableLock, writeTable } from '../instance/init.js';
 import { INSTANCE_DIR, configPath as resolveConfigPath, pluginsDir } from '../instance/instance.js';
 import { enabledPluginIds, isPluginGloballyDisabled, profilePluginConfig } from './config.js';
 import { readPluginManifest } from './loader.js';
+import { pinPlugins } from './pins.js';
 
 export const PLUGIN_USAGE = [
   'usage: angelia plugin install <source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
@@ -143,11 +144,20 @@ function copySourceIntoStage(source: string, stagedDir: string, ref: string | un
   if (branch?.startsWith('-')) throw new Error(`invalid git ref: ${branch}`);
   execFileSync(
     'git',
-    ['clone', '--depth', '1', ...(branch ? ['--branch', branch] : []), '-c', 'core.hooksPath=/dev/null', repoUrl, stagedDir],
+    ['-c', 'protocol.ext.allow=never', 'clone', '--depth', '1', ...(branch ? ['--branch', branch] : []), '-c', 'core.hooksPath=/dev/null', '--', repoUrl, stagedDir],
     { env: safeGitEnv({ ...env }), encoding: 'utf8', timeout: 120_000 },
   );
   rmSync(join(stagedDir, '.git'), { recursive: true, force: true });
   assertNoEscapingSymlinks(stagedDir);
+}
+
+/** The environment npm gets: no secrets, tokens or npm_config_* overrides from the caller. */
+export function cleanInstallEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const k of ['PATH', 'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SHELL']) {
+    if (env[k] !== undefined) out[k] = env[k];
+  }
+  return out;
 }
 
 function chmodTreePrivate(root: string): void {
@@ -176,8 +186,9 @@ function installCommand(argv: string[], stateDir: string, env: NodeJS.ProcessEnv
 
   const root = pluginsDir(stateDir);
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  chmodSync(root, 0o700);
+  // lstat before chmod: chmod follows a link, and would change the mode of whatever it points at.
   if (lstatSync(root).isSymbolicLink()) throw new Error(`plugins directory must not be a symbolic link: ${root}`);
+  chmodSync(root, 0o700);
 
   const nonce = randomBytes(6).toString('hex');
   const stagedDir = join(root, `.staging-${nonce}`);
@@ -189,6 +200,7 @@ function installCommand(argv: string[], stateDir: string, env: NodeJS.ProcessEnv
     if (hasDeps && !existsSync(join(stagedDir, 'node_modules')) && !noInstall) {
       execFileSync('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
         cwd: stagedDir,
+        env: cleanInstallEnv(env),
         encoding: 'utf8',
         timeout: 120_000,
       });
@@ -369,6 +381,10 @@ function toggleCommand(
     if (profileName) {
       const pNode = doc.getIn(['profiles', profileName], true);
       if (!(pNode instanceof YAMLMap)) throw new Error(`profiles.${profileName} must be a mapping in ${table}`);
+      // A profile entry that holds config has no on/off key: writing true/false over it would lose it.
+      if (doc.getIn(['profiles', profileName, 'plugins', id], true) instanceof YAMLMap) {
+        throw new Error(`profiles.${profileName}.plugins.${id} holds config; edit it in ${table} by hand (remove the entry to turn the plugin off there)`);
+      }
       doc.setIn(['profiles', profileName, 'plugins', id], enable);
     } else {
       const existing = doc.getIn(['plugins', id], true);
@@ -389,6 +405,7 @@ function toggleCommand(
           throw new Error(`refused --accept: routing table has unexpected changes (${extra.join('; ')})`);
         }
         writeAccepted(fresh, stateDir);
+        pinPlugins(fresh, stateDir);
       }
     } catch (e) {
       copyFileSync(backup, table);
@@ -426,10 +443,16 @@ function rmCommand(argv: string[], stateDir: string, defaultCfg?: string): strin
   return `Removed plugin "${id}" from ${dirname(dest)}.`;
 }
 
+/** Subcommands that change installed code or the table: the owner's, from a host terminal only. */
+const HOST_ONLY = new Set(['install', 'rm', 'enable', 'disable']);
+
 export async function pluginCommand(argv: string[], opts: PluginCliOptions = {}): Promise<string> {
   const stateDir = opts.stateDir ?? process.env.ANGELIA_STATE_DIR ?? INSTANCE_DIR;
   const env = opts.env ?? process.env;
   const [sub, ...rest] = argv;
+  if (sub && HOST_ONLY.has(sub) && env.ANGELIA_SESSION_KEY) {
+    throw new Error(`angelia plugin ${sub} is for the owner on a host terminal only (running as ${env.ANGELIA_SESSION_KEY}); ask the owner to run it`);
+  }
   switch (sub) {
     case 'install': return installCommand(rest, stateDir, env);
     case 'list': return listCommand(rest, stateDir, opts.configPath);

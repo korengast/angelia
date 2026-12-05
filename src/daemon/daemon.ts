@@ -45,6 +45,7 @@ import { KEPT_DIR } from '../core/session/kept-file.js';
 import type { AppCommand } from '../core/commands.js';
 import type { Inbound } from '../core/types.js';
 import { loadPlugins } from '../plugin/loader.js';
+import { pinPlugins } from '../plugin/pins.js';
 import type { DaemonRuntime } from '../plugin/types.js';
 
 export const STATE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.angelia');
@@ -121,7 +122,11 @@ export async function runDaemon(configPath: string): Promise<void> {
     const eff = effectiveTable(live, STATE_DIR);
     cfg = eff.cfg;
     if (eff.pending.length) logLine(`table: ${eff.pending.length} change(s) not accepted, running on the accepted table (/restart lists them): ${eff.pending.join('; ')}`);
-    else writeAccepted(live, STATE_DIR);
+    else {
+      writeAccepted(live, STATE_DIR);
+      // The very first start takes the plugin code as installed, as it takes the table (plugin/pins.ts).
+      if (eff.first) pinPlugins(live, STATE_DIR);
+    }
   } catch (e) {
     // Fails closed, as jobs do: running on the table as it stands would take every change nobody saw.
     throw new Error(`the accepted routing table cannot be read (${(e as Error).message}), so the daemon does not start. See the changes with angelia accept --check; take the table with angelia accept, then start again.`);
@@ -140,6 +145,11 @@ export async function runDaemon(configPath: string): Promise<void> {
   const socket = join(STATE_DIR, API_SOCKET);
   // The owner's API token; each agent gets one derived from it that works only for its own chat.
   const apiToken = loadOrMintToken(join(STATE_DIR, 'api.token'), (mode) => logLine(`api.token was mode ${mode.toString(8)}; set back to 600`));
+  // One process carries every chat on every platform. A transient error in one of them - a socket
+  // that closed mid-write, a promise nobody awaited, a plugin timer - must not be the end of all of
+  // them. Node's default for both of these is to print and exit. Installed before any plugin loads.
+  process.on('unhandledRejection', (reason) => logLine(`unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`));
+  process.on('uncaughtException', (err) => logLine(`uncaught exception: ${err.message}`));
   let notifyOwnerRef: (text: string) => Promise<boolean> = async () => false;
   let emitEventRef: (key: string, event: Record<string, unknown>) => void = () => {};
   const plugins = await loadPlugins(cfg, {
@@ -151,6 +161,7 @@ export async function runDaemon(configPath: string): Promise<void> {
     apiToken,
     notifyOwner: (text) => notifyOwnerRef(text),
     emitEvent: (key, event) => emitEventRef(key, event),
+    alertStateFile: join(STATE_DIR, 'compiled', 'plugin-alerts.json'),
   });
   for (const w of await plugins.configWarnings(cfg, STATE_DIR)) logLine(`config warning: ${w}`);
   const self = (profile: string) => selfPrompt({ profile, table, instance: STATE_DIR });
@@ -463,11 +474,6 @@ export async function runDaemon(configPath: string): Promise<void> {
       catch (e) { logLine(`watchdog: not installed: ${(e as Error).message}`); }
     }
   }
-  // One process carries every chat on every platform. A transient error in one of them - a socket
-  // that closed mid-write, a promise nobody awaited - must not be the end of all of them. Node's
-  // default for both of these is to print and exit.
-  process.on('unhandledRejection', (reason) => logLine(`unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`));
-  process.on('uncaughtException', (err) => logLine(`uncaught exception: ${err.message}`));
   await new Promise(() => {});
 }
 

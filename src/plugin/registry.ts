@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { ChatEvent, ChatListener } from '../core/events.js';
 import type {
@@ -33,12 +34,13 @@ import { isInside } from '../core/paths.js';
 import { redactLog } from '../daemon/redact.js';
 import { COMMANDS } from '../cli/cli-args.js';
 import { routeFor } from '../daemon/api/routes.js';
-import { profilePluginConfig } from './config.js';
+import { instancePluginConfig, isPluginGloballyDisabled, normalizeInstancePlugin, profilePluginConfig } from './config.js';
 
 const PLATFORM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const COMMAND_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const FEATURE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const RESERVED_PLATFORMS = new Set(['whatsapp', 'telegram']);
+// Built-in platforms and the key prefixes core uses for its own chats and callers.
+const RESERVED_PLATFORMS = new Set(['whatsapp', 'telegram', 'app', 'peer', 'local', 'profile', 'plugin', 'angelia']);
 const RESERVED_TOKENS = new Set(['none', 'owner', 'any', 'chat', 'peer']);
 
 function errorText(err: unknown): string {
@@ -57,6 +59,31 @@ export function matchesStopFeedback(row: unknown, marker: string): boolean {
       ? c.map((b: { type?: string; text?: unknown }) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('\n')
       : '';
   return text.trimStart().startsWith('Stop hook feedback:') && text.includes(marker);
+}
+
+/** Limits on any awaited plugin callback: a promise that never settles disables that plugin. */
+export interface PluginTimeouts {
+  /** import + register, onStart, config checkers (ms). */
+  startMs: number;
+  /** turn, brain, notify and token hooks (ms). */
+  hookMs: number;
+}
+export const DEFAULT_PLUGIN_TIMEOUTS: PluginTimeouts = { startMs: 10_000, hookMs: 5_000 };
+
+export interface PluginRegistryOptions {
+  timeouts?: Partial<PluginTimeouts>;
+  /** File that remembers which error each plugin was last alerted for, so a restart does not alert again. */
+  alertStateFile?: string;
+}
+
+/** Race `p` against `ms`; rejects with a timeout error naming `what`. The timer never holds the process. */
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([p, limit]).finally(() => { if (timer) clearTimeout(timer); });
 }
 
 interface PluginRecord {
@@ -115,12 +142,41 @@ export class PluginRegistry {
   private readonly stopChecks: Tagged<{ spec: StopCheckSpec; realScript: string }>[] = [];
   private readonly alerted = new Set<string>();
   private ownerAlert?: (id: string, error: string) => void | Promise<void>;
+  readonly timeouts: PluginTimeouts;
+  private readonly alertStateFile?: string;
 
-  constructor(private readonly log: (line: string) => void = () => {}) {}
+  constructor(private readonly log: (line: string) => void = () => {}, opts: PluginRegistryOptions = {}) {
+    this.timeouts = { ...DEFAULT_PLUGIN_TIMEOUTS, ...opts.timeouts };
+    this.alertStateFile = opts.alertStateFile;
+  }
 
-  /** Wire owner alerting (daemon mode). Flushes any un-alerted startup failures once. */
+  private readAlertState(): Record<string, string> {
+    if (!this.alertStateFile) return {};
+    try {
+      const v = JSON.parse(readFileSync(this.alertStateFile, 'utf8')) as unknown;
+      return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, string> : {};
+    } catch { return {}; }
+  }
+
+  private writeAlertState(state: Record<string, string>): void {
+    if (!this.alertStateFile) return;
+    try {
+      mkdirSync(dirname(this.alertStateFile), { recursive: true, mode: 0o700 });
+      writeFileSync(`${this.alertStateFile}.tmp`, JSON.stringify(state) + '\n', { mode: 0o600 });
+      renameSync(`${this.alertStateFile}.tmp`, this.alertStateFile);
+    } catch (e) { this.log(`plugin alert state not saved: ${errorText(e)}`); }
+  }
+
+  /** Wire owner alerting (daemon mode). Flushes any un-alerted startup failures once. A plugin that
+   *  loaded cleanly is forgotten from the alert state, so a new failure later alerts again. */
   setOwnerAlert(fn: (id: string, error: string) => void | Promise<void>): void {
     this.ownerAlert = fn;
+    const state = this.readAlertState();
+    let changed = false;
+    for (const rec of this.records.values()) {
+      if (rec.state === 'loaded' && Object.hasOwn(state, rec.id)) { delete state[rec.id]; changed = true; }
+    }
+    if (changed) this.writeAlertState(state);
     for (const rec of this.records.values()) {
       if (rec.state === 'failed') this.sendAlert(rec);
     }
@@ -129,6 +185,11 @@ export class PluginRegistry {
   private sendAlert(rec: PluginRecord): void {
     if (!this.ownerAlert || !rec.error || this.alerted.has(rec.id)) return;
     this.alerted.add(rec.id);
+    // Once per distinct error across restarts: a plugin that stays broken alerts once, not every start.
+    const state = this.readAlertState();
+    if (state[rec.id] === rec.error) return;
+    state[rec.id] = rec.error;
+    this.writeAlertState(state);
     try {
       const p = this.ownerAlert(rec.id, rec.error);
       void Promise.resolve(p).catch((e) => this.log(`plugin alert failed (${rec.id}): ${errorText(e)}`));
@@ -184,10 +245,12 @@ export class PluginRegistry {
     }
   }
 
-  async runAsync<T>(id: string, phase: string, fn: () => T | Promise<T>, fallback: T): Promise<T> {
+  /** Awaited plugin callback with a time limit (`hookMs` unless given): a throw, a rejection or a
+   *  promise that never settles disables only that plugin and returns `fallback`. */
+  async runAsync<T>(id: string, phase: string, fn: () => T | Promise<T>, fallback: T, timeoutMs = this.timeouts.hookMs): Promise<T> {
     if (!this.isActive(id)) return fallback;
     try {
-      return await fn();
+      return await withTimeout(Promise.resolve().then(fn), timeoutMs, `plugin ${id} ${phase}`);
     } catch (e) {
       this.fail(id, phase, e);
       return fallback;
@@ -313,7 +376,7 @@ export class PluginRegistry {
 
   async startAll(runtime: DaemonRuntime): Promise<void> {
     for (const h of this.startHooks) {
-      await this.runAsync(h.pluginId, 'onStart', () => h.value(runtime), undefined);
+      await this.runAsync(h.pluginId, 'onStart', () => h.value(runtime), undefined, this.timeouts.startMs);
     }
   }
 
@@ -353,7 +416,8 @@ export class PluginRegistry {
         ...(rec.failedAt ? { failedAt: rec.failedAt } : {}),
         ...(rec.features.length && rec.state === 'loaded' ? { features: [...rec.features] } : {}),
         ...(rec.platforms.length && rec.state === 'loaded' ? { platforms: [...rec.platforms] } : {}),
-        ...(extra && typeof extra === 'object' && !Array.isArray(extra) ? (extra as Record<string, unknown>) : extra !== undefined ? { detail: extra } : {}),
+        // Under `detail`, never spread: a provider must not overwrite id, state or error.
+        ...(extra !== undefined ? { detail: extra } : {}),
       };
     });
   }
@@ -367,7 +431,7 @@ export class PluginRegistry {
     }
     for (const c of this.configCheckers) {
       if (!this.isActive(c.pluginId)) continue;
-      const lines = await this.runAsync<string[] | null>(c.pluginId, 'configChecker', () => c.value(cfg, stateDir), null);
+      const lines = await this.runAsync<string[] | null>(c.pluginId, 'configChecker', () => c.value(cfg, stateDir), null, this.timeouts.startMs);
       if (lines === null) {
         const rec = this.records.get(c.pluginId);
         out.push(`plugins.${c.pluginId}: config check failed (${rec?.error ?? 'error'})`);
@@ -389,11 +453,24 @@ export class PluginRegistry {
     return out;
   }
 
+  /** The plugin platform that owns `key`: only the one whose id is the key's prefix is asked, and its
+   *  answer must name that platform and a profile in the table, or the plugin is disabled. */
   resolvePlatform(key: string, cfg: Config): { pluginId: string; platform: VirtualPlatform; route: ResolvedRoute } | undefined {
     for (const p of this.platforms) {
       if (!this.isActive(p.pluginId)) continue;
+      const id = p.value.id;
+      if (!key.startsWith(`${id}:`)) continue;
       const route = this.runSync(p.pluginId, 'resolveRoute', () => p.value.resolveRoute(key, cfg), undefined);
-      if (route) return { pluginId: p.pluginId, platform: p.value, route };
+      if (!route) return undefined;
+      if (route.platform !== id) {
+        this.fail(p.pluginId, 'resolveRoute', new Error(`platform ${id} resolved ${key} to platform "${String(route.platform)}"`));
+        return undefined;
+      }
+      if (typeof route.profile !== 'string' || !Object.hasOwn(cfg.profiles, route.profile)) {
+        this.fail(p.pluginId, 'resolveRoute', new Error(`platform ${id} resolved ${key} to unknown profile "${String(route.profile)}"`));
+        return undefined;
+      }
+      return { pluginId: p.pluginId, platform: p.value, route };
     }
     return undefined;
   }
@@ -454,21 +531,28 @@ export class PluginRegistry {
   }
 
   async verifyToken(kind: string, token: string, req?: IncomingMessage): Promise<TokenPrincipal | null> {
-    const entry = this.verifiers.find((v) => this.isActive(v.pluginId) && v.kind === kind);
-    if (!entry) return null;
-    return this.runAsync(entry.pluginId, `verifyToken:${kind}`, () => entry.verifier.verify(token, req), null);
+    return (await this.verifyTokenEntry(kind, token, req))?.principal ?? null;
   }
 
-  async verifyAnyToken(
+  /** Only the verifier the client named sees the token. The principal's kind is forced to that kind,
+   *  so a verifier can never return `owner` or another core caller. */
+  async verifyTokenEntry(
+    kind: string,
     token: string,
     req?: IncomingMessage,
   ): Promise<{ pluginId: string; principal: TokenPrincipal; verifier: TokenVerifier } | null> {
-    for (const entry of this.verifiers) {
-      if (!this.isActive(entry.pluginId)) continue;
-      const principal = await this.runAsync(entry.pluginId, `verifyToken:${entry.kind}`, () => entry.verifier.verify(token, req), null);
-      if (principal) return { pluginId: entry.pluginId, principal, verifier: entry.verifier };
-    }
-    return null;
+    const entry = this.verifiers.find((v) => this.isActive(v.pluginId) && v.kind === kind);
+    if (!entry) return null;
+    const got = await this.runAsync(entry.pluginId, `verifyToken:${kind}`, () => entry.verifier.verify(token, req), null);
+    if (!got || typeof got !== 'object') return null;
+    return { pluginId: entry.pluginId, principal: { ...got, kind }, verifier: entry.verifier };
+  }
+
+  /** The `/events` filter for a plugin principal, with the hook time limit; false on error or timeout. */
+  async filterEvent(entry: { pluginId: string; principal: TokenPrincipal; verifier: TokenVerifier }, e: ChatEvent | Record<string, unknown>): Promise<boolean> {
+    const f = entry.verifier.filterEvent;
+    if (!f) return false;
+    return (await this.runAsync(entry.pluginId, 'filterEvent', () => f.call(entry.verifier, entry.principal, e), false)) === true;
   }
 
   dispatchChatEvent(e: ChatEvent): void {
@@ -507,7 +591,8 @@ export class PluginRegistry {
     let acc: BeforeTurnResult = {};
     for (const h of this.turnHooks) {
       if (!this.isActive(h.pluginId) || !h.value.beforeTurn) continue;
-      const pluginCfg = profilePluginConfig(cfg, ctx.profileName, h.pluginId) ?? {};
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      if (!pluginCfg) continue;
       const res = await this.runAsync(
         h.pluginId,
         'beforeTurn',
@@ -531,7 +616,8 @@ export class PluginRegistry {
   async runAfterTurn(cfg: Config, ctx: Omit<AfterTurnContext, 'config'>): Promise<void> {
     for (const h of this.turnHooks) {
       if (!this.isActive(h.pluginId) || !h.value.afterTurn) continue;
-      const pluginCfg = profilePluginConfig(cfg, ctx.profileName, h.pluginId) ?? {};
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      if (!pluginCfg) continue;
       await this.runAsync(h.pluginId, 'afterTurn', () => h.value.afterTurn!({ ...ctx, config: pluginCfg }), undefined);
     }
   }
@@ -540,7 +626,8 @@ export class PluginRegistry {
     const out: BrainLaunchPatch[] = [];
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.beforeLaunch) continue;
-      const pluginCfg = profilePluginConfig(cfg, ctx.profileName, h.pluginId) ?? {};
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      if (!pluginCfg) continue;
       const patch = await this.runAsync(
         h.pluginId,
         'beforeLaunch',
@@ -556,7 +643,8 @@ export class PluginRegistry {
     let retract = false;
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onStreamRow) continue;
-      const pluginCfg = profilePluginConfig(cfg, ctx.profileName, h.pluginId) ?? {};
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      if (!pluginCfg) continue;
       const res = this.runSync(
         h.pluginId,
         'onStreamRow',
@@ -582,9 +670,20 @@ export class PluginRegistry {
   async dispatchBrainEvent(cfg: Config, ctx: Omit<BrainEventContext, 'config'>): Promise<void> {
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onBrainEvent) continue;
-      const pluginCfg = profilePluginConfig(cfg, ctx.profileName, h.pluginId) ?? {};
+      const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId);
+      if (!pluginCfg) continue;
       await this.runAsync(h.pluginId, 'onBrainEvent', () => h.value.onBrainEvent!({ ...ctx, config: pluginCfg }), undefined);
     }
+  }
+
+  /** Config a turn or brain hook of `pluginId` sees on `profileName`, or undefined when the plugin is
+   *  off there: not enabled on the profile (or set false on it) and not enabled for the whole instance. */
+  private hookConfig(cfg: Config, profileName: string, pluginId: string): Record<string, unknown> | undefined {
+    if (isPluginGloballyDisabled(cfg, pluginId)) return undefined;
+    const own = profilePluginConfig(cfg, profileName, pluginId);
+    if (own) return own;
+    if (cfg.profiles[profileName]?.plugins[pluginId] === false) return undefined;
+    return normalizeInstancePlugin(cfg.plugins[pluginId]).enabled ? instancePluginConfig(cfg, pluginId) : undefined;
   }
 
   private stopCheckActive(pluginId: string, spec: StopCheckSpec, profileName: string, cfg: Config): boolean {

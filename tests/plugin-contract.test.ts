@@ -29,7 +29,6 @@ test('angelia-gateway/plugin exports approved contract helpers and omits writeAc
     'readRecord',
     'buildSkeleton',
     'commitProfile',
-    'arm',
     'loadConfig',
     'loadConfigText',
     'ConfigError',
@@ -42,6 +41,7 @@ test('angelia-gateway/plugin exports approved contract helpers and omits writeAc
   ]) {
     assert.ok(name in contract && (contract as Record<string, unknown>)[name] !== undefined, `${name} is exported`);
   }
+  assert.equal('arm' in contract, false, 'arm must not be exported: its bind writes the accepted table');
   assert.equal('writeAccepted' in contract, false, 'writeAccepted must NEVER be exported on angelia-gateway/plugin');
   assert.equal(Object.hasOwn(contract, 'writeAccepted'), false);
 });
@@ -106,7 +106,7 @@ test('loaded plugin writing routing.yaml via withTableLock + writeTable leaves c
   const acceptedBefore = loadConfig(table);
   writeAccepted(acceptedBefore, dir);
 
-  const reg = await loadPlugins(acceptedBefore, { mode: 'cli', stateDir: dir, configPath: table });
+  const reg = await loadPlugins(acceptedBefore, { verifyPins: false, mode: 'cli', stateDir: dir, configPath: table });
   const cmd = reg.cliCommand('write-test');
   assert.ok(cmd, 'plugin CLI command registered');
   await cmd.value.run([], {

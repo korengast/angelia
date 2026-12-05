@@ -465,9 +465,16 @@ Two-level configuration in routing.yaml (both gated by the accepted table guard)
         my-plugin: { option: value }     # profile override merges over top-level config
 
 Top-level plugins.<id>: false (or { enabled: false }) acts as an instance kill-switch even if a
-profile enables it. Without top-level entry, enabling on any profile loads the plugin for that
-profile. Table writes by CLI or plugins leave pending edits until angelia accept or /restart
-confirm (--accept works only from a host terminal when no unrelated edits wait).`,
+profile enables it. Without a top-level entry, enabling it on any profile loads the plugin into
+the daemon: its turn and brain hooks and stop checks then run for that profile only, but its
+routes, CLI commands, platforms and event listeners serve the whole instance.
+
+The owner accepts both the table and the plugin code. Table writes by the CLI or a plugin wait
+until angelia accept or /restart confirm (--accept works only from a host terminal when no
+unrelated edits wait), and plugins load from the accepted table only, in the daemon and the CLI.
+Each accept also pins a hash of every enabled plugin folder: after plugin install --force (or any
+change to the folder) the plugin stays off until the owner runs angelia accept again.
+angelia plugin install, rm, enable and disable refuse to run inside an agent's session.`,
   },
   api: {
     title: 'the local API, for scripts and agents',

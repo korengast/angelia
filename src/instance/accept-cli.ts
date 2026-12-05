@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { loadConfig } from './config/load.js';
 import { configPath, INSTANCE_DIR } from './instance.js';
 import { changesHash, readAccepted, tableChanges, writeAccepted } from './accepted.js';
+import { pinPlugins } from '../plugin/pins.js';
 
 /**
  * angelia accept [--check] [--expect <fingerprint>] [--config <routing.yaml>]
@@ -24,5 +25,8 @@ export async function acceptCommand(argv: string[]): Promise<void> {
   if (ex >= 0 && argv[ex + 1] !== changesHash(lines)) throw new Error('the routing table changed again since the list you saw; send /restart to see the new list');
   for (const l of lines) console.log(`accepted: ${l}`);
   writeAccepted(cfg, INSTANCE_DIR);
+  // The owner accepts the plugin code as installed now, too (plugin/pins.ts).
+  const pins = Object.keys(pinPlugins(cfg, INSTANCE_DIR));
+  if (pins.length) console.log(`plugin code accepted: ${pins.join(', ')}`);
   console.log(lines.length || !acc ? 'Accepted. The daemon runs on this table from its next start (/restart).' : 'Nothing new to accept.');
 }

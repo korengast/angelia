@@ -7,7 +7,8 @@ import { PluginId } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
 import { configPath as resolveConfigPath, pluginsDir, workspaceDir } from '../instance/instance.js';
 import { enabledPluginIds, instancePluginConfig, profilePluginConfig } from './config.js';
-import { PluginRegistry } from './registry.js';
+import { PluginRegistry, withTimeout, type PluginTimeouts } from './registry.js';
+import { pluginHash, readPins } from './pins.js';
 import {
   PLUGIN_API_VERSION,
   type AngeliaPlugin,
@@ -120,6 +121,12 @@ export interface LoadPluginsOptions {
   apiToken?: string;
   notifyOwner?: (text: string) => Promise<boolean>;
   emitEvent?: (key: string, event: Record<string, unknown>) => void;
+  /** Time limits for awaited plugin callbacks (tests shorten them). */
+  timeouts?: Partial<PluginTimeouts>;
+  /** Remembers the last alerted error per plugin across restarts (daemon mode). */
+  alertStateFile?: string;
+  /** Check each plugin's code against the hash pinned when the owner accepted it. Default true. */
+  verifyPins?: boolean;
 }
 
 function normalizeModuleExport(mod: Record<string, unknown>): Partial<AngeliaPlugin> {
@@ -164,7 +171,8 @@ function buildPluginApi(
     profileConfig: (profileName) => profilePluginConfig(cfg, profileName, id),
     log: (line) => log(`plugin[${id}]: ${line}`),
     notifyOwner: (text) => (opts.notifyOwner ? opts.notifyOwner(text) : Promise.resolve(false)),
-    emitEvent: (key, event) => opts.emitEvent?.(key, event),
+    // Namespaced: a plugin can never forge a core event type such as turn-end on /events.
+    emitEvent: (key, event) => opts.emitEvent?.(key, { ...event, type: `plugin:${id}:${typeof event.type === 'string' && event.type ? event.type : 'event'}` }),
     onStart: (fn) => guard('onStart', () => registry.addStartHook(id, fn)),
     onStop: (fn) => guard('onStop', () => registry.addStopHook(id, fn)),
     registerPlatform: (platform) => guard('registerPlatform', () => registry.addPlatform(id, platform)),
@@ -188,7 +196,7 @@ function buildPluginApi(
  * disables only that plugin and records its error for `status`, `check-config`, and one owner alert.
  */
 export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promise<PluginRegistry> {
-  const registry = new PluginRegistry(opts.log);
+  const registry = new PluginRegistry(opts.log, { timeouts: opts.timeouts, alertStateFile: opts.alertStateFile });
   const ids = enabledPluginIds(cfg);
   if (!ids.length) return registry;
 
@@ -206,6 +214,7 @@ export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promis
     return registry;
   }
 
+  const pins = opts.verifyPins === false ? undefined : readPins(opts.stateDir);
   for (const id of ids) {
     registry.initPlugin({ id });
     try {
@@ -215,8 +224,20 @@ export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promis
         throw new Error(`plugin folder escapes ${rootReal}`);
       }
       registry.initPlugin({ id, version: inspected.version, apiVersion: inspected.apiVersion, dir: inspected.dir });
+      if (pins) {
+        const pinned = pins[id];
+        if (!pinned) throw new Error(`plugin "${id}" code was never accepted by the owner; run angelia accept (or /restart confirm) on the host`);
+        if (pluginHash(inspected.dir) !== pinned) {
+          throw new Error(`plugin "${id}" code changed since the owner accepted it; check ${inspected.dir}, then run angelia accept (or /restart confirm)`);
+        }
+      }
       const mtime = statSync(inspected.entry).mtimeMs;
-      const mod = await import(`${pathToFileURL(inspected.entry).href}?v=${mtime}`) as Record<string, unknown>;
+      const startMs = registry.timeouts.startMs;
+      const mod = await withTimeout(
+        import(`${pathToFileURL(inspected.entry).href}?v=${mtime}`) as Promise<Record<string, unknown>>,
+        startMs,
+        `plugin ${id} import`,
+      );
       const plugin = normalizeModuleExport(mod);
       if (plugin.apiVersion !== PLUGIN_API_VERSION) {
         throw new Error(`plugin export apiVersion ${String(plugin.apiVersion)} !== ${PLUGIN_API_VERSION}`);
@@ -228,7 +249,8 @@ export async function loadPlugins(cfg: Config, opts: LoadPluginsOptions): Promis
         throw new Error('plugin module does not export a register(api) function');
       }
       const api = buildPluginApi(registry, cfg, id, inspected.dir, opts);
-      await plugin.register(api);
+      const register = plugin.register;
+      await withTimeout(Promise.resolve().then(() => register(api)), startMs, `plugin ${id} register`);
     } catch (e) {
       registry.fail(id, 'load', e);
     }

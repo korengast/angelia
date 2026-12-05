@@ -92,7 +92,10 @@ if (checksFile && !payload.stop_hook_active && text) {
           process.stdout.write(JSON.stringify({ decision: 'block', reason: res.reason }));
           process.exit(0);
         }
-      } catch { /* a failing Stop check must never freeze the agent */ }
+      } catch (e) {
+        // A failing Stop check must never freeze the agent: it fails open, but says so.
+        try { process.stderr.write(`angelia stop check ${String(entry.script)} failed: ${String(e?.message ?? e).slice(0, 200)}\n`); } catch { /* nothing */ }
+      }
     }
   }
 }
