@@ -1,8 +1,8 @@
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { isSeq, parseDocument, YAMLMap, type Document } from 'yaml';
 import { loadConfig } from './config/load.js';
 import type { Config, Route } from './config/schema.js';
-import { backupConfig, DAEMON_LOCK_WAIT_MS, withTableLock } from './init.js';
+import { backupConfig, DAEMON_LOCK_WAIT_MS, withTableLock, writeTable } from './init.js';
 import { planProfile } from '../capabilities/compile.js';
 import type { BackendName } from '../brain/brain.js';
 import { INSTANCE_DIR } from './instance.js';
@@ -122,11 +122,11 @@ function switchLocked(o: SwitchOpts): Switched {
   }
 
   const backup = backupConfig(o.table, o.now);
-  writeFileSync(o.table, doc.toString({ lineWidth: 0, flowCollectionPadding: false }));
+  writeTable(o.table, doc.toString({ lineWidth: 0, flowCollectionPadding: false }));
   let fresh: Config;
-  try { fresh = loadConfig(o.table); } catch (e) { copyFileSync(backup, o.table); throw e; }
+  try { fresh = loadConfig(o.table); } catch (e) { writeTable(o.table, readFileSync(backup)); throw e; }
   if (o.route && (!fresh.routes[routeIdx] || fresh.routes[routeIdx].profile !== o.profile || !sameRouteTarget(fresh.routes[routeIdx], o.route))) {
-    copyFileSync(backup, o.table);
+    writeTable(o.table, readFileSync(backup));
     throw new Error(`not switching: the route changed while ${o.table} was written`);
   }
   const ownPrefix = (f: string) => o.route
@@ -137,7 +137,7 @@ function switchLocked(o: SwitchOpts): Switched {
   const inherited = ['tui', 'backends', ...CLI_FIELDS];
   const allowed = [...own.map(ownPrefix), ...inheriting.flatMap((i) => inherited.map((f) => tablePath('routes', routeTableKey(fresh, i), f)))];
   const extra = beyond(state, fresh, allowed);
-  if (extra.length) { copyFileSync(backup, o.table); throw new Error(`not switching: the routing table changed while it was written (${extra.join('; ')})`); }
+  if (extra.length) { writeTable(o.table, readFileSync(backup)); throw new Error(`not switching: the routing table changed while it was written (${extra.join('; ')})`); }
   let notes: string[];
   try {
     const plan = planProfile(fresh, o.profile, { self: o.self, stateDir: o.instance, ...(o.home ? { home: o.home } : {}) });
@@ -147,7 +147,7 @@ function switchLocked(o: SwitchOpts): Switched {
     notes = plan.notes;
     // Inside the try, as for a bind: a failed write puts the table back.
     writeAccepted(fresh, state);
-  } catch (e) { copyFileSync(backup, o.table); throw e; }
+  } catch (e) { writeTable(o.table, readFileSync(backup)); throw e; }
   o.cfg.profiles[o.profile] = fresh.profiles[o.profile];
   if (o.route || inheriting.length) o.cfg.routes.splice(0, o.cfg.routes.length, ...fresh.routes);
   return { removed, restored, notes };

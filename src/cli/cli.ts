@@ -17,7 +17,7 @@ import type { CliContext, PluginMode } from '../plugin/types.js';
 import { parseSessionKey } from '../core/types.js';
 import { safeGitEnv } from '../brain/argv.js';
 import { readFileSync } from 'node:fs';
-import { packageRoot, readBuild } from '../daemon/update.js';
+import { packageRoot, pathCopiesWarning, readBuild } from '../daemon/update.js';
 import { nodeFixProblem } from '../daemon/node-fix.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -109,6 +109,8 @@ try {
       // The Node running this check, which is the one `angelia daemon` from this shell would run on.
       const open = nodeFixProblem(process.versions.node, process.execPath);
       if (open) warnings.push(open);
+      const copies = pathCopiesWarning();
+      if (copies) warnings.push(copies);
       // Read only: a table nobody accepted yet is the daemon's to record at its next start.
       try {
         const { pending } = effectiveTable(cfg, STATE_DIR);
@@ -264,6 +266,8 @@ try {
       console.log(describeInstance());
       const overridden = selfOverrideWarning();
       if (overridden) console.log(`warning: ${overridden}`);
+      const copies = pathCopiesWarning();
+      if (copies) console.log(`warning: ${copies}`);
       // Only when an agent runs in the sandbox (pi, agy): it alone can plant a bare repo.
       const wt = await import('../core/worktree.js');
       let boxed = false;

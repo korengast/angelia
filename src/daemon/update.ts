@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STATE_DIR } from './daemon.js';
 import { readService, serviceInstalled, type ServiceProgram } from './service.js';
@@ -35,6 +35,25 @@ export function packageOf(script: string): string | undefined {
   try { dir = dirname(realpathSync(script)); } catch { return undefined; }
   for (let i = 0; i < 6; i++, dir = dirname(dir)) if (existsSync(join(dir, 'package.json'))) return dir;
   return undefined;
+}
+
+/**
+ * A warning when PATH holds more than one copy of Angelia, or undefined. The first one is what a
+ * shell runs, so a stale copy there (an old 0.2.1 under nvm, say) answers `angelia update` with its
+ * own old code and old keys, while the copy the user meant sits further down, never asked.
+ */
+export function pathCopiesWarning(path = process.env.PATH ?? ''): string | undefined {
+  const copies: { bin: string; root: string }[] = [];
+  for (const dir of path.split(delimiter).filter(Boolean)) {
+    const bin = join(dir, 'angelia');
+    try { if (!statSync(bin).isFile()) continue; accessSync(bin, constants.X_OK); } catch { continue; }
+    const root = packageOf(bin);
+    if (root && !copies.some((c) => c.root === root)) copies.push({ bin, root });
+  }
+  if (copies.length < 2) return undefined;
+  const version = (root: string) => { try { return (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: string }).version ?? '?'; } catch { return '?'; } };
+  const list = copies.map((c) => `${c.bin} (${version(c.root)}, ${c.root})`).join('; ');
+  return `${copies.length} copies of angelia are on PATH, and a shell runs the first: ${list}. Remove the ones you do not use (npm rm -g ${packageName(copies[0].root)}, with that copy's Node first on PATH).`;
 }
 
 /**
@@ -134,9 +153,32 @@ export function signersFile(root: string): string | undefined {
  *  (`v99.0.0` pointing at `v0.1.0`) would otherwise verify and be taken as the newest release. */
 export function verifyTag(repo: string, tag: string, signers: string): string | undefined {
   const r = spawnSync('git', ['-c', `gpg.ssh.allowedSignersFile=${signers}`, 'verify-tag', tag], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  if (r.status !== 0) return `${r.stderr ?? ''}${r.stdout ?? ''}`.trim().split('\n').filter(Boolean).pop() ?? `git verify-tag ${tag} failed`;
+  if (r.status !== 0) {
+    const out = `${r.stderr ?? ''}${r.stdout ?? ''}`.trim();
+    const last = out.split('\n').filter(Boolean).pop() ?? `git verify-tag ${tag} failed`;
+    // A good signature by a key not in `signers`: name the key, so the caller can tell whose it is.
+    const key = /^No principal matched/m.test(out) && /signature with \S+ key (SHA256:\S+)/.exec(out)?.[1];
+    return key ? `${last.replace(/\.$/, '')}: signed with ${key}` : last;
+  }
   const named = /^tag (.+)$/m.exec(spawnSync('git', ['cat-file', 'tag', tag], { cwd: repo, encoding: 'utf8' }).stdout ?? '')?.[1];
   return named === tag ? undefined : `the signed tag object is named ${named ?? 'nothing'}, not ${tag}`;
+}
+
+/**
+ * The keys that sign Angelia releases, by fingerprint, as in README.md. A copy that does not carry
+ * one cannot check what it signs: copies installed before 0.3.15 have no release workflow key, and
+ * every release from 0.3.16 on is signed with it. No update can fix such a copy; only a reinstall.
+ */
+export const RELEASE_KEYS: Record<string, string> = {
+  'SHA256:74hZgwt/ABiUQz6C9A1r7hpHZtCRq1KfC1KvvCR1ys0': 'the release key',
+  'SHA256:+9Y9DX+JEDqt5Kxkfr83lQ/cKdo1E2pPgQT10ssc5Lw': 'the release workflow key (release-ci@useangelia.com)',
+};
+
+/** What to do when `reason` (from verifyTag) is a known release key this copy lacks, or undefined. */
+export function missingKeyText(reason: string, known = RELEASE_KEYS): string | undefined {
+  const key = /^No principal matched: signed with (SHA256:\S+)$/.exec(reason)?.[1];
+  const name = key && known[key];
+  return name ? `It is signed with ${name}, which this copy does not carry: the copy predates that key (copies installed before 0.3.15 lack the release workflow key). An update cannot add it. Reinstall: npm install -g --ignore-scripts angelia-gateway, or curl -fsSL https://useangelia.com/install | sh` : undefined;
 }
 
 export interface Target { commit: string; tag?: string; notes: string[] }
@@ -156,7 +198,10 @@ export function chooseTarget(src: string, installedRoot: string, head: boolean):
   const signers = signersFile(installedRoot);
   if (!signers) throw new Error(`${tag} cannot be checked: the installed copy has no release keys (allowed_signers). Nothing was installed. Reinstall with install.sh, or use --head for the unsigned branch tip.`);
   const bad = verifyTag(src, tag, signers);
-  if (bad) throw new Error(`${tag} is not a release this copy trusts (${bad}). Nothing was installed.`);
+  if (bad) {
+    const old = missingKeyText(bad);
+    throw new Error(`${tag} is not a release this copy trusts (${bad}). Nothing was installed.${old ? ` ${old}` : ''}`);
+  }
   return { commit: run('git', ['rev-parse', 'HEAD'], src), tag, notes: [`${tag}: signature checked.`] };
 }
 
@@ -198,6 +243,8 @@ export async function updateCommand(argv: string[]): Promise<void> {
   const check = argv.includes('--check'), head = argv.includes('--head'), force = argv.includes('--force');
   const open = nodeFixProblem();
   if (open) console.log(`Warning: ${open}. Updating anyway: install a fixed Node too.`);
+  const copies = pathCopiesWarning();
+  if (copies) console.log(`Warning: ${copies}`);
   const fromAt = argv.indexOf('--from');
   let source = fromAt >= 0 ? argv[fromAt + 1] : undefined;
   if (fromAt >= 0 && !source) throw new Error('--from needs a git URL or a folder');

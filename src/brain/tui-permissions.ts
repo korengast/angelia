@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEvent } from '../core/types.js';
 import { permissionPreview } from './brain.js';
@@ -135,7 +135,9 @@ export class PermissionRelay {
   private put(name: string, value: unknown): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = join(this.dir, `${name}.tmp`);
-    writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+    // Flushed before the rename, as every state file is: a reader never sees it empty.
+    const fd = openSync(tmp, 'w', 0o600);
+    try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(tmp, join(this.dir, name));
   }
 }
