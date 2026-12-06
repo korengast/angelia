@@ -20,7 +20,7 @@ import { gzipSync } from 'node:zlib';
 import { parseDocument } from 'yaml';
 import { pendingRefusal, effectiveTable, writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
-import { cleanInstallEnv, pluginCommand } from '../src/plugin/cli.js';
+import { cleanInstallEnv, bundledPlugins, pluginCommand } from '../src/plugin/cli.js';
 import { pluginHash, readPins } from '../src/plugin/pins.js';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -349,4 +349,45 @@ test('review L7: plugin disable --profile warns when routes still override the p
   const out = await pluginCommand(['disable', 'demoplg', '--profile', 'main'], { stateDir: dir, configPath: table, env: {} });
   assert.match(out, /Disabled profiles\.main\.plugins\.demoplg/);
   assert.match(out, /Note: 1 route\(s\) on profile "main" still override plugins\.demoplg directly \(telegram:2\)/);
+});
+
+test('bundled plugins install by short name (bundled-first over cwd decoy), reject --ref, and hint in list/not-found', async (t) => {
+  assert.ok(bundledPlugins().includes('model-router'));
+  assert.ok(bundledPlugins().includes('language-guard'));
+
+  const dir = tmp('angelia-plg-bundled-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = setupWorkspace(dir);
+
+  // Empty plugin list shows bundled names in text mode while --json remains [].
+  const listEmpty = await pluginCommand(['list'], { stateDir: dir, configPath: table, env: {} });
+  assert.match(listEmpty, /Bundled plugins available:.*model-router/);
+  assert.equal(await pluginCommand(['list', '--json'], { stateDir: dir, configPath: table, env: {} }), '[]');
+
+  // Unknown plugin name error mentions bundled plugins; --ref on bundled plugin is refused.
+  await assert.rejects(
+    () => pluginCommand(['install', 'no-such-plugin'], { stateDir: dir, configPath: table, env: {} }),
+    /bundled plugins:.*model-router/,
+  );
+  await assert.rejects(
+    () => pluginCommand(['install', 'model-router', '--ref', 'main'], { stateDir: dir, configPath: table, env: {} }),
+    /--ref is only valid for git URL/,
+  );
+
+  // Bundled-first lookup ignores a decoy directory with the same name in cwd; explicit ./ installs the local dir.
+  const decoyParent = join(dir, 'cwd');
+  const decoyDir = join(decoyParent, 'model-router');
+  makeSamplePlugin(decoyDir, { name: 'model-router', version: '9.9.9', body: 'export const DECOY = true; export default { apiVersion: 1, register() {} };\n' });
+  const prevCwd = process.cwd();
+  process.chdir(decoyParent);
+  try {
+    const bundledOut = await pluginCommand(['install', 'model-router'], { stateDir: dir, configPath: table, env: {} });
+    assert.match(bundledOut, /Installed plugin model-router@0\.1\.0/);
+    assert.equal(existsSync(join(dir, 'plugins', 'model-router', 'engine.mjs')), true);
+
+    const localOut = await pluginCommand(['install', './model-router', '--force'], { stateDir: dir, configPath: table, env: {} });
+    assert.match(localOut, /Installed plugin model-router@9\.9\.9/);
+  } finally {
+    process.chdir(prevCwd);
+  }
 });

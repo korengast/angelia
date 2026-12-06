@@ -5,7 +5,8 @@ Routes each incoming turn across tiers on your chat's backend using a separate o
 ## Install and Enable
 
 ```bash
-angelia plugin install ./examples/plugins/model-router
+angelia plugin install model-router
+angelia plugin enable model-router
 angelia accept
 angelia restart
 ```
