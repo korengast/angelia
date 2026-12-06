@@ -168,3 +168,12 @@ test('re-check: no backtracking on quotes after an assignment, linear wildcards,
   assert.equal(level({ approve: ['Read(notes/**)'] }, { tool: 'Glob', input: { pattern: '{notes,/etc}/*' } }), 'ask', 'a Glob brace');
   assert.equal(level({ approve: ['Read(notes/**)'] }, { tool: 'Glob', input: { pattern: 'notes/*.md' } }), 'approve');
 });
+
+test('deep $( ) nesting stops at a depth cap, not at the end of the call stack', () => {
+  // A slower CI runner overflowed the stack on 4,000 nested `$(` before the 50 ms budget fired
+  // ("Maximum call stack size exceeded"). Past the cap the line is over budget: refuse stays refuse.
+  for (const n of [65, 70, 4000]) {
+    assert.equal(level({ default: 'refuse', ask: ['Bash(rm *)'] }, bash('$('.repeat(n))), 'refuse', `${n} levels`);
+  }
+  assert.equal(level({ default: 'refuse', approve: ['Bash(echo *)'] }, bash(`echo ${'$('.repeat(10)}x${')'.repeat(10)}`)), level({ default: 'refuse', approve: ['Bash(echo *)'] }, bash(`echo ${'$('.repeat(10)}x${')'.repeat(10)}`)), 'shallow nesting still decides normally');
+});

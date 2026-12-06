@@ -256,8 +256,14 @@ export const MAX_COMMAND = 8192;
 /** Split a command line into its simple commands on the separators Claude Code names (&&, ||, ;, |,
  *  |&, &, newline), keeping quoted text whole. Also returns what `$(…)`, backticks and `( … )` hold,
  *  as more commands. For refuse and ask only: an approve rule reads a line through plainParts(). */
-export function splitCommand(cmd: string): { parts: string[] } {
+/** Deepest `$(…)`, backtick or `( … )` nesting splitCommand follows. Past it the line counts as over
+ *  budget (never approved, every refuse or ask rule matches), instead of running out of stack first:
+ *  4,000 nested `$(` overflowed the call stack on a slower runner before the time budget fired. */
+const MAX_NESTING = 64;
+
+export function splitCommand(cmd: string, depth = 0): { parts: string[] } {
   budget();
+  if (depth > MAX_NESTING) throw new OverBudget();
   const parts: string[] = [];
   let cur = '', q: '"' | "'" | null = null;
   const push = () => { if (cur.trim()) parts.push(cur.trim()); cur = ''; };
@@ -268,12 +274,12 @@ export function splitCommand(cmd: string): { parts: string[] } {
       // Inside double quotes `$(…)` and backticks still run: what they hold is a command too.
       if (q === '"' && c === '$' && n === '(') {
         const end = closing(cmd, i + 1);
-        parts.push(...splitCommand(cmd.slice(i + 2, end)).parts);
+        parts.push(...splitCommand(cmd.slice(i + 2, end), depth + 1).parts);
         cur += cmd.slice(i, end + 1); i = end; continue;
       }
       if (q === '"' && c === '`') {
         const end = cmd.indexOf('`', i + 1);
-        parts.push(...splitCommand(end < 0 ? cmd.slice(i + 1) : cmd.slice(i + 1, end)).parts);
+        parts.push(...splitCommand(end < 0 ? cmd.slice(i + 1) : cmd.slice(i + 1, end), depth + 1).parts);
         cur += end < 0 ? cmd.slice(i) : cmd.slice(i, end + 1); i = end < 0 ? cmd.length : end; continue;
       }
       if (c === q) q = null;
@@ -283,17 +289,17 @@ export function splitCommand(cmd: string): { parts: string[] } {
     if (c === '"' || c === "'") { q = c; cur += c; continue; }
     if (c === '$' && n === '(') {
       const end = closing(cmd, i + 1);
-      parts.push(...splitCommand(cmd.slice(i + 2, end)).parts);
+      parts.push(...splitCommand(cmd.slice(i + 2, end), depth + 1).parts);
       cur += cmd.slice(i, end + 1); i = end; continue;
     }
     if (c === '`') {
       const end = cmd.indexOf('`', i + 1);
-      parts.push(...splitCommand(end < 0 ? cmd.slice(i + 1) : cmd.slice(i + 1, end)).parts);
+      parts.push(...splitCommand(end < 0 ? cmd.slice(i + 1) : cmd.slice(i + 1, end), depth + 1).parts);
       cur += end < 0 ? cmd.slice(i) : cmd.slice(i, end + 1); i = end < 0 ? cmd.length : end; continue;
     }
     if (c === '(' && !cur.trim()) {
       const end = closing(cmd, i);
-      parts.push(...splitCommand(cmd.slice(i + 1, end)).parts);
+      parts.push(...splitCommand(cmd.slice(i + 1, end), depth + 1).parts);
       i = end; continue;
     }
     if (c === '\n' || c === '\r' || c === ';') { push(); continue; }
