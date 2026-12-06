@@ -23,7 +23,7 @@ import { jobPlistFor } from '../jobs/jobs-cli.js';
 import type { Job } from '../jobs/jobs.js';
 import { matchRoute } from '../core/router/match.js';
 import { gate as routeGate } from '../core/router/gate.js';
-import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from './api/server.js';
+import { API_SOCKET, ApiServer, claimSocket, groupId, loadOrMintToken, sessionToken } from './api/server.js';
 import { selfPrompt, selfOverrideWarning, upsertSelfBlock, FILE_BACKENDS } from './self.js';
 import { blockText, floorWarnings, nestingWarnings, readRecord, seedGuards } from '../capabilities/compile.js';
 import { makeLaunchGuard } from './launch-guard.js';
@@ -324,6 +324,12 @@ export async function runDaemon(configPath: string): Promise<void> {
   const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring), restartAfterTurn: (key) => deferred.request(key) }, apiToken, plugins);
   await claimSocket(socket);
   await api.listen(socket);
+  // The turn-origin socket for a helper that runs as another user (docs/security.md, "Turn origin").
+  // Its failure is logged, never fatal: the main socket and the chats go on.
+  if (cfg.turn_origin?.socket) {
+    const o = cfg.turn_origin.socket;
+    await Promise.resolve().then(() => api.listenOrigin(o.path, groupId(o.group))).then(() => logLine(`turn-origin socket listening ${o.path} group=${o.group}`), (e) => logLine(`turn-origin socket not started: ${(e as Error).message}`));
+  }
   adapters.push({ stop: () => api.close() });
 
   if (cfg.telegram) {

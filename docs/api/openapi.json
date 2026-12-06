@@ -1848,7 +1848,7 @@
     "/turn-origin": {
       "get": {
         "summary": "Who started the turn running now in this chat, and every message taken into it (feature `turn-origin`)",
-        "description": "Only a chat's own token (`ANGELIA_API_TOKEN`), with its own chat as key; the owner's token is refused. For a helper outside the agent that must act only in turns an owner started. The daemon builds each item from its own facts on the message (the platform sender against the route's owners, the API token and fields that made a turn), never from the message's text. `items` holds every message the turn took, messages typed into a running tmux turn included, and each question (`angelia ask`) being answered from a copy of the session meanwhile. It proves who started the turn and wrote into it; it does not prove what the agent read during it. See docs/security.md, \"Turn origin\".\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "description": "Only a chat's own token (`ANGELIA_API_TOKEN`), with its own chat as key; the owner's token is refused. For a helper outside the agent that must act only in turns an owner started. The daemon builds each item from its own facts (the platform sender against turn_origin.owners, the API token and fields that made a turn), never from the message's text. `items` holds every input the turn took: messages typed into a running tmux turn, lines posted into the chat, a brief, a plugin's text, and each question (`angelia ask`) answered from a copy of the session meanwhile. `session_clean` says whether every input of the CLI session since it began was an owner's. Also served on the turn-origin socket (turn_origin.socket). It proves who wrote into the session; it does not prove what the agent read. See docs/security.md, \"Turn origin\".\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
         "operationId": "getTurnOrigin",
         "tags": [
           "stable"
@@ -1879,10 +1879,19 @@
                         "running": {
                           "type": "boolean",
                           "const": false
+                        },
+                        "session_clean": {
+                          "type": "boolean",
+                          "description": "Every input the CLI session took since this daemon saw it begin is `owner`. False for a session begun before (a restart, /resume); /new starts a clean one."
+                        },
+                        "session_reason": {
+                          "description": "The first input that was not an owner's, or why the session is not known clean.",
+                          "type": "string"
                         }
                       },
                       "required": [
-                        "running"
+                        "running",
+                        "session_clean"
                       ]
                     },
                     {
@@ -1902,6 +1911,10 @@
                           "type": "string",
                           "description": "The CLI running the turn."
                         },
+                        "pending": {
+                          "type": "boolean",
+                          "description": "The CLI has not shown yet that this turn's prompt was typed into an idle session: no grant meanwhile."
+                        },
                         "items": {
                           "type": "array",
                           "items": {
@@ -1916,10 +1929,9 @@
                                   "job",
                                   "turn",
                                   "ask",
-                                  "app",
-                                  "operator"
+                                  "app"
                                 ],
-                                "description": "owner: an owner of the instance wrote it. member: any other person. profile: another profile's agent. job: a scheduled job. turn: `angelia turn` (or a handoff brief, a resumed or restored turn). ask: `angelia ask` answered from a copy of the session. app: the owner in the desk or phone app. operator: reserved. New kinds may appear: treat an unknown one as not owner."
+                                "description": "owner: a sender listed in turn_origin.owners. member: any other person. profile: another profile's agent. job: a scheduled job. turn: `angelia turn`, a handoff brief, lines posted into the chat, a plugin's text, anything read back from a file after a restart, a row the CLI ran that nobody typed. ask: `angelia ask` answered from a copy of the session. app: the owner in the desk or phone app. New kinds may appear: treat an unknown one as not owner."
                               },
                               "sender": {
                                 "type": "string"
@@ -1939,6 +1951,14 @@
                               "at"
                             ]
                           }
+                        },
+                        "session_clean": {
+                          "type": "boolean",
+                          "description": "Every input the CLI session took since this daemon saw it begin is `owner`. False for a session begun before (a restart, /resume); /new starts a clean one."
+                        },
+                        "session_reason": {
+                          "description": "The first input that was not an owner's, or why the session is not known clean.",
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -1946,7 +1966,9 @@
                         "turn",
                         "started",
                         "backend",
-                        "items"
+                        "pending",
+                        "items",
+                        "session_clean"
                       ]
                     }
                   ]
@@ -1956,6 +1978,8 @@
                   "turn": "6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33",
                   "started": "2026-12-06T10:00:00.000Z",
                   "backend": "claude-code",
+                  "pending": false,
+                  "session_clean": true,
                   "items": [
                     {
                       "kind": "owner",
@@ -1980,7 +2004,7 @@
     "/turn-origin/grant": {
       "post": {
         "summary": "A one-use grant bound to the running turn, when every message in it is an owner's",
-        "description": "Only a chat's own token, with its own chat as key. 409, with the reason, when no turn runs or any item of GET /turn-origin is not `owner`. The grant is checked once with POST /turn-origin/check; it dies when its turn ends, at a restart, and after 10 minutes.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "description": "Only a chat's own token, with its own chat as key. 409, with the reason, unless: turn_origin.owners is set, a turn runs, every item is `owner`, the turn is not `pending`, `session_clean` is true, and the CLI reports no background task open. One live grant per turn: a new one replaces the last. It is checked once with POST /turn-origin/check; it dies when its turn ends, at a restart, and after 10 minutes.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
         "operationId": "postTurnOriginGrant",
         "tags": [
           "stable"
@@ -2064,7 +2088,7 @@
     "/turn-origin/check": {
       "post": {
         "summary": "Use a grant: valid once, only while the turn it was given in still runs and is still all owners'",
-        "description": "Only a chat's own token, with its own chat as key. The grant is used up by this call whatever the answer. Invalid when its turn ended, when a message from anyone but an owner went into the turn since, when it expired or was used.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "description": "Only a chat's own token, with its own chat as key; also served on the turn-origin socket for a helper. The grant is used up by this call whatever the answer. Invalid when its turn ended, when anything a grant needs stopped holding (a non-owner input, an `ask`, an open background task), when it expired, was replaced or was used. `valid` holds at this moment only: the helper keeps its action short, or checks a fresh grant again before a later step.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
         "operationId": "postTurnOriginCheck",
         "tags": [
           "stable"

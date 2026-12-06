@@ -281,6 +281,20 @@ export const Config = z.object({
     /** Your own onboarding prompt. Default: prompts/onboarding.md, shipped with Angelia. */
     prompt: z.string().optional(),
   }).strict().optional(),
+  /**
+   * GET /turn-origin and its grants (docs/security.md, "Turn origin"). `owners`: the people whose
+   * messages count as `owner`, as platform:id (`whatsapp:15551234567`, `telegram:123456789`). With no
+   * list, no turn is an owner's and no grant is ever given. Route owners and a DM's own user are not
+   * owners here unless listed. `socket`: a second unix socket that serves only GET /turn-origin and
+   * POST /turn-origin/check, mode 660 with the given group, for a helper that runs as another user.
+   */
+  turn_origin: z.object({
+    owners: z.array(z.string().regex(/^(whatsapp|telegram):[^\s:]+$/, 'turn_origin.owners: platform:id, like whatsapp:15551234567')).default([]),
+    socket: z.object({
+      path: z.string().regex(/^\//, 'turn_origin.socket.path: an absolute path'),
+      group: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,31}$|^\d+$/, 'turn_origin.socket.group: a group name or gid'),
+    }).strict().optional(),
+  }).strict().optional(),
   defaults: z
     .object({
       /** drop: say nothing. reply: one line an hour. onboard: an owner's message makes a new profile (needs onboard:). */

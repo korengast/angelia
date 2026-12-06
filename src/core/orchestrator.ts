@@ -51,7 +51,7 @@ import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
-import { GrantBook, grantRefusal, type Grant, type OriginItem, type OriginKind, type TurnOrigin } from './turn-origin.js';
+import { GrantBook, grantRefusal, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
@@ -336,9 +336,11 @@ export class Orchestrator {
   private running = new Map<string, Inbound>();
   /** Per chat, the running turn's origin (GET /turn-origin): its id, start, CLI, and every message
    *  taken into it, each with its kind as the daemon knows it (never from the message's text). */
-  private origins = new Map<string, { i: Inbound; turn: string; started: string; backend: string; items: OriginItem[] }>();
-  /** The kind a message made here was given at birth (injectTurn): a job, `angelia turn`, a peer, the app. */
-  private originTags = new WeakMap<Inbound, { kind: OriginKind; sender: string; chat: string }>();
+  /** `pending`: the CLI has not shown yet that this turn's prompt was typed into an idle session
+   *  (refreshOrigin); `brain`: the brain the turn was typed into, asked for that proof. */
+  private origins = new Map<string, { i: Inbound; turn: string; started: string; backend: string; items: OriginItem[]; pending: boolean; brain?: Brain; joinedSeen?: boolean }>();
+  /** Per chat, what went into its CLI session since this daemon saw it begin (a grant needs it clean). */
+  private readonly sessionLedger = new SessionLedger();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
@@ -843,6 +845,7 @@ export class Orchestrator {
 
   private async newSession(key: string): Promise<string> {
     await this.dropBrain(key);
+    this.sessionLedger.reset(key);
     // A fresh start is what /new asks for: no brief of the old conversation, and none of its messages kept.
     this.briefs.delete(key);
     this.recent.forget(key);
@@ -941,7 +944,7 @@ export class Orchestrator {
         await this.notify(r.key, `Angelia was not running when the usage limit reset at ${clockAt(r.at)}, so the message set to go again then was not sent. Send it again if you still need it.`, undefined, { source: null }).catch((e) => this.log(`resend note failed key=${r.key} ${(e as Error).message}`));
         continue;
       }
-      const entry = { i: r.i, name: r.name, at: r.at };
+      const entry = { i: markFromDisk(r.i, r.key), name: r.name, at: r.at };
       this.resends.set(r.key, entry);
       this.armResend(r.key, entry);
     }
@@ -1059,12 +1062,14 @@ export class Orchestrator {
         const into = this.running.get(key) ? this.turnIds.get(key) : undefined;
         // Counted in the running turn's origin before it is typed: a helper asking meanwhile must see it.
         const rec = this.origins.get(key);
-        const item = rec ? this.originItem(i, key) : undefined;
+        const item = rec ? this.originItem(i) : undefined;
         if (rec && item) rec.items.push(item);
         const unpress = () => { if (rec && item) { const n = rec.items.indexOf(item); if (n >= 0) rec.items.splice(n, 1); } };
         let absorbed = false;
         try { absorbed = this.intoTurnAllowed(i, key, profile, bare) && !!b?.absorb && await b.absorb(agentText(i, false), this.msgId(i)); }
         finally { if (!absorbed) unpress(); }
+        // In the session now, whatever turn runs it (a member's message stays in the conversation).
+        if (absorbed && item) this.sessionLedger.note(key, item);
         if (absorbed) {
           this.log(`message went into the running turn key=${key} sender=${i.sender}`);
           // The turn ended as Claude Code took it: no turn here answers it, and an entry kept now would be
@@ -1210,7 +1215,7 @@ export class Orchestrator {
   async appCommand(key: string, name: AppCommand): Promise<string> {
     const profile = this.profileName(key);
     if (!profile) throw new Error(`not a routed chat: ${key}`);
-    const tell = (line: string) => this.notify(key, line).catch((e) => this.log(`app command note failed key=${key} ${(e as Error).message}`));
+    const tell = (line: string) => { this.fixedNote(line); return this.notify(key, line).catch((e) => this.log(`app command note failed key=${key} ${(e as Error).message}`)); };
     this.log(`app command key=${key} ${name}`);
     switch (name) {
       case 'status': return this.statusOf(key, profile, true);
@@ -1718,9 +1723,13 @@ export class Orchestrator {
       // A resumed or restored turn was started before this daemon read it: who wrote it is not proven.
       const items = o.follow && !o.midturnFollow
         ? [{ kind: 'turn' as const, sender: 'resumed turn', chat: key, at: new Date().toISOString() }]
-        : (o.items ?? [i]).map((x) => this.originItem(x, key));
+        : (o.items ?? [i]).map((x) => this.originItem(x));
       const p = this.profileFor(key) ?? this.cfg.profiles[name];
-      this.origins.set(key, { i, turn, started: new Date().toISOString(), backend: this.map.getActive(key)?.backend ?? p?.backend ?? 'claude-code', items });
+      // Pending until the CLI shows this prompt opened a turn of its own in an idle session (H3): the
+      // pane may still run another turn (a late message's, a woken one) that nobody here typed.
+      this.origins.set(key, { i, turn, started: new Date().toISOString(), backend: this.map.getActive(key)?.backend ?? p?.backend ?? 'claude-code', items, pending: true });
+      // A followed turn reads what the CLI runs, not what was typed: none of it is proven typed by anyone.
+      if (o.follow) this.sessionLedger.taint(key, o.midturnFollow ? 'a turn the CLI ran for messages typed into the last one' : 'a turn resumed after a restart');
     }
     this.emit(key, { type: 'turn', turn, text: i.text, sender: i.senderName ?? i.sender, surface: i.surface ?? 'chat', queued: this.queue.queued(key) });
     let failed: string | undefined = 'exception';
@@ -1796,6 +1805,9 @@ export class Orchestrator {
     const sender = this.senders[i.platform];
     const era = this.era.get(key) ?? 0;
     const row = this.map.ensureActive(key, i.text, profile.backend);
+    // The session this turn runs in: what the turn took goes into its ledger (a grant needs it clean).
+    this.sessionLedger.bind(key, row);
+    for (const x of this.origins.get(key)?.items ?? []) this.sessionLedger.note(key, x);
     let pluginTurn: BeforeTurnResult = {};
     const route = this.resolveRoute(key);
     if (this.opts.plugins && !follow) {
@@ -1896,8 +1908,24 @@ export class Orchestrator {
     const before = [pluginTurn.preface, preface, brief, sent].filter(Boolean).join('\n\n');
     const bodyText = pluginTurn.prompt ?? agentText(i, bare);
     const text = before ? `${before}\n\n${bodyText}` : bodyText;
+    // Text that goes in before (or instead of) the message has authors this daemon does not know as an
+    // owner: each source is an item of its own (H2). `lines` were already sorted by source.
+    {
+      const add = (kind: OriginItem['kind'], sender: string, chat = key) => this.addOrigin(key, { kind, sender, chat, at: new Date().toISOString() });
+      if (pluginTurn.preface) add('turn', 'a plugin\'s preface');
+      if (pluginTurn.prompt !== undefined) add('turn', 'a plugin\'s prompt');
+      if (preface) add('turn', 'a preface Angelia wrote');
+      if (brief) add('turn', 'the brief of a new session (the chat\'s last messages)');
+      if (sent) {
+        // Angelia's own fixed lines (a desk app command's receipt) carry no one's text: not an input.
+        const shown = (lines?.notes ?? []).filter((n) => this.peerLineShown(name, n.source) && !(n.source === 'angelia' && this.fixedNotes.has(n.text)));
+        if (!shown.length && !(lines?.notes ?? []).some((n) => this.peerLineShown(name, n.source))) add('turn', 'lines posted into the chat');
+        for (const src of new Set(shown.map((n) => noteSource(n.source)))) add(src.kind, src.sender);
+      }
+    }
     // A turn another profile asked for (sender `profile`): what it starts is a peer's work (TurnFlags.peer).
     const events = follow ?? b.turn(text, { app, msg: this.msgId(i), ...(i.sender === 'profile' ? { peer: true } : {}) });
+    { const rec = this.origins.get(key); if (rec?.i === i) rec.brain = b; }
     if (!app) await sender?.typing?.(i.chat, true);
     let result: Extract<BrainEvent, { kind: 'result' }> | undefined;
     // The agent showed it has the message: it said something, or asked for a permission.
@@ -2248,6 +2276,8 @@ export class Orchestrator {
    * teammate's idle note among them), and the ones past it are held for later (sendHeld). Both are the agent's words, sent as an answer is. Never throws.
    */
   private async unasked(key: string, a: UnaskedAnswer): Promise<void> {
+    // The CLI ran a turn nobody here typed (a task's end, a late or woken answer): it is in the session.
+    this.sessionLedger.taint(key, `a turn the CLI ran by itself (${a.answer}) at ${new Date().toISOString()}`);
     if (a.answer === 'waiting') return this.wokenLine(key, a.since ?? 0, a.beforeEnter === true);
     const what = a.answer === 'late' ? 'late answer' : a.answer === 'midturn' ? 'mid-turn answer' : 'self-started answer';
     const text = a.text.trim();
@@ -2725,48 +2755,86 @@ export class Orchestrator {
     return saved;
   }
 
-  /** The kind of one message taken into a turn: its tag from birth, else what the daemon knows of its sender. */
-  private originItem(i: Inbound, key: string): OriginItem {
+  /** The kind of one message taken into a turn: its tag from birth, else what the daemon knows of its
+   *  sender. `owner` only for a sender in turn_origin.owners (H1), never from a tag. */
+  private originItem(i: Inbound): OriginItem {
     const at = new Date().toISOString();
-    const tag = this.originTags.get(i);
-    if (tag) return { ...tag, at };
+    const tag = i.origin;
+    if (tag && tag.kind !== ('owner' as string)) return { kind: tag.kind, sender: String(tag.sender), chat: String(tag.chat), at };
     const chat = sessionKey(i);
     if (i.surface === 'app') return { kind: 'app', sender: 'owner (app)', chat, at };
     if (i.sender === 'profile') return { kind: 'profile', sender: i.senderName ?? 'profile', chat, at };
-    // Made on this machine with no tag (a turn restored after a restart, a line of Angelia's own).
+    // Made on this machine with no tag (a line of Angelia's own).
     if (i.sender === 'local' || i.sender === '') return { kind: 'turn', sender: i.senderName ?? 'local', chat, at };
-    const route = this.resolveRoute(key);
-    return { kind: route && isOwner(i, route) ? 'owner' : 'member', sender: i.sender, chat, at };
+    return { kind: listedOwner(this.cfg.turn_origin?.owners, i.platform, i.sender) ? 'owner' : 'member', sender: i.sender, chat, at };
   }
 
-  /** GET /turn-origin: the turn running now in the chat, with every message taken into it, and the
-   *  questions (`angelia ask`) being answered from a copy of its session meanwhile. */
+  /** Lines of Angelia's own built only from fixed words (fixedNote): not counted as an input. */
+  private readonly fixedNotes = new Set<string>();
+  private fixedNote(line: string): void {
+    if (this.fixedNotes.size >= 200) this.fixedNotes.clear();
+    this.fixedNotes.add(line);
+  }
+
+  /** An input went into the running turn (and so into its session). */
+  private addOrigin(key: string, x: OriginItem): void {
+    this.origins.get(key)?.items.push(x);
+    this.sessionLedger.note(key, x);
+  }
+
+  /** What the brain shows now of the running turn: typed into an idle session (pending ends), and
+   *  whether a row nobody typed joined it since (an item, and the session is no longer clean). */
+  private refreshOrigin(key: string): void {
+    const rec = this.origins.get(key);
+    if (!rec?.brain) return;
+    const proof = rec.brain.turnProof?.();
+    // A brain with no pane gets exactly this prompt, in a process that runs nothing else meanwhile.
+    if (!proof) { rec.pending = false; return; }
+    if (proof.typed && !proof.joined) rec.pending = false;
+    if (proof.joined && !rec.joinedSeen) {
+      rec.joinedSeen = true;
+      this.addOrigin(key, { kind: 'turn', sender: `the CLI: ${proof.joined}`, chat: key, at: new Date().toISOString() });
+    }
+  }
+
+  /** GET /turn-origin: the turn running now in the chat, with every message taken into it, the
+   *  questions (`angelia ask`) being answered from a copy of its session meanwhile, and whether its
+   *  session is clean. */
   turnOrigin(key: string): TurnOrigin {
+    this.refreshOrigin(key);
     const rec = this.origins.get(key);
     const asks = this.questioner.inFlight(key);
+    const st = this.sessionLedger.state(key, this.map.getActive(key));
+    const session = { session_clean: st.clean, ...(st.reason ? { session_reason: st.reason } : {}) };
     if (!rec) {
-      if (!asks.length) return { running: false };
+      if (!asks.length) return { running: false, ...session };
       // A question answered with no turn running: running, so a helper there gets no grant.
-      return { running: true, turn: `ask:${asks[0].id}`, started: asks[0].at, backend: this.profileFor(key)?.backend ?? 'claude-code', items: asks.map(({ id: _id, ...x }) => x) };
+      return { running: true, turn: `ask:${asks[0].id}`, started: asks[0].at, backend: this.profileFor(key)?.backend ?? 'claude-code', pending: false, items: asks.map(({ id: _id, ...x }) => x), ...session };
     }
-    return { running: true, turn: rec.turn, started: rec.started, backend: rec.backend, items: [...rec.items, ...asks.map(({ id: _id, ...x }) => x)] };
+    return { running: true, turn: rec.turn, started: rec.started, backend: rec.backend, pending: rec.pending, items: [...rec.items, ...asks.map(({ id: _id, ...x }) => x)], ...session };
   }
 
-  /** POST /turn-origin/grant: a one-use grant bound to the running turn, or why not. */
+  /** Why the chat gives no grant now, or undefined. */
+  private grantNo(key: string, o: TurnOrigin): string | undefined {
+    const b = this.origins.get(key)?.brain ?? this.brains.get(key);
+    return grantRefusal(o, { owners: (this.cfg.turn_origin?.owners.length ?? 0) > 0, openTasks: b?.alive ? b.openTaskCount?.() : undefined });
+  }
+
+  /** POST /turn-origin/grant: a one-use grant bound to the running turn (one live per turn), or why not. */
   turnGrant(key: string): Grant | { refused: string } {
     const o = this.turnOrigin(key);
-    const no = grantRefusal(o);
+    const no = this.grantNo(key, o);
     if (no || !o.running) return { refused: no ?? 'no turn is running in this chat' };
     return this.grants.give(key, o.turn);
   }
 
-  /** POST /turn-origin/check: the grant is used up; valid only while its turn runs and is still all owners'. */
+  /** POST /turn-origin/check: the grant is used up; valid only while its turn runs and all still holds. */
   turnGrantCheck(key: string, grant: string): { valid: true; turn: string } | { valid: false; reason: string } {
     const g = this.grants.take(key, grant);
-    if (!g) return { valid: false, reason: 'no such grant for this chat (used, expired, or never given)' };
+    if (!g) return { valid: false, reason: 'no such grant for this chat (used, expired, replaced, or never given)' };
     const o = this.turnOrigin(key);
     if (!o.running || o.turn !== g.turn) return { valid: false, reason: 'the turn the grant was given in is over' };
-    const no = grantRefusal(o);
+    const no = this.grantNo(key, o);
     if (no) return { valid: false, reason: no };
     return { valid: true, turn: g.turn };
   }
@@ -2786,10 +2854,10 @@ export class Orchestrator {
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
     // Its kind from who called, never from its text: the API's token and fields decided these.
     const job = !fromAgent && !fromKey && source?.startsWith('job ') ? source.slice(4) : undefined;
-    this.originTags.set(i, fromKey ? { kind: 'profile', sender: `profile ${this.profileName(fromKey) ?? '?'}`, chat: fromKey }
+    i.origin = fromKey ? { kind: 'profile', sender: `profile ${this.profileName(fromKey) ?? '?'}`, chat: fromKey }
       : app ? { kind: 'app', sender: 'owner (app)', chat: key }
       : job ? { kind: 'job', sender: job, chat: key }
-      : { kind: 'turn', sender: fromAgent ? 'this chat\'s agent' : label, chat: key });
+      : { kind: 'turn', sender: fromAgent ? 'this chat\'s agent' : label, chat: key };
     const route = this.resolveRoute(key);
     if (!route) return;
     // The same cap a chat's own messages have: an agent or a job looping `angelia turn` must not
@@ -3370,6 +3438,12 @@ export class Orchestrator {
     const taken = takeAdoptTurns(this.opts.stateDir ?? join(homedir(), '.angelia'));
     // Pending from the take: the file is gone now, and a stop before each is adopted writes it back (cutTurns).
     for (const t of taken) this.pendingAdopt.set(t.key, t);
+    // Read back from a file: who wrote them is the file's word, never trusted (H5).
+    for (const t of taken) {
+      if (t.inbound) markFromDisk(t.inbound, t.key);
+      for (const w of t.waiting ?? []) if (w?.inbound) markFromDisk(w.inbound, t.key);
+      for (const j of t.joined ?? []) if (j?.i) markFromDisk(j.i, t.key);
+    }
     for (const t of taken) {
       const name = this.profileName(t.key);
       if (this.stopping) break;
@@ -3535,3 +3609,17 @@ function sigOf(e: { id: string; tool: string; preview: string; request?: { tool:
 const RESENDS_FILE = 'resends.json';
 /** A kept /resend whose reset passed longer ago than this is not sent after a restart. */
 const RESEND_STALE_MS = 3_600_000;
+
+/** The origin kind of a line posted into the chat (SentNote.source): another profile's, a job's, or
+ *  any other (`angelia send` with the owner's or the chat's token, Angelia's own): none is a person's. */
+function noteSource(source: string): { kind: 'profile' | 'job' | 'turn'; sender: string } {
+  if (source.startsWith('profile ')) return { kind: 'profile', sender: source };
+  if (source.startsWith('job ')) return { kind: 'job', sender: source.slice(4) };
+  return { kind: 'turn', sender: `a line posted into the chat (${source})` };
+}
+
+/** A message read back from a file after a restart: its kind is `turn`, whatever sender the file says (H5). */
+export function markFromDisk(i: Inbound, key: string): Inbound {
+  i.origin = { kind: 'turn', sender: 'read back from a file after a restart', chat: key } satisfies OriginTag;
+  return i;
+}

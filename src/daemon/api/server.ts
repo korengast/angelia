@@ -4,8 +4,9 @@ import { AskError } from '../../brain/ask.js';
 import { FileError } from '../../instance/profile-files.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
+import { execFileSync } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extractMediaTags, MediaError, type MediaRequest } from '../../core/deliver/media.js';
 import { HandoffError } from '../../core/handoff.js';
 import type { AttachFile, HandoffRequest, HandoffResult } from '../../core/orchestrator.js';
@@ -104,6 +105,7 @@ export const STREAM_MAX_BUFFER = 1 << 20;
  */
 export class ApiServer {
   private server?: Server;
+  private originServer?: Server;
   readonly token: string;
   constructor(private readonly d: ApiDeps, token: string, private readonly plugins?: PluginRegistry) {
     this.token = token;
@@ -117,9 +119,63 @@ export class ApiServer {
     });
   }
 
+  /**
+   * The turn-origin socket (turn_origin.socket): a second socket that serves only GET /turn-origin and
+   * POST /turn-origin/check, mode 660 with group `gid`, so a helper that runs as another user (in that
+   * group) can check a grant itself rather than trust the agent's word. It takes the same chat token
+   * as the main socket: the helper passes on the key and token its caller gave it. Grants are made
+   * only on the main socket, by the chat's agent.
+   */
+  async listenOrigin(socket: string, gid: number): Promise<void> {
+    await claimSocket(socket);
+    this.originServer = createServer((req, res) => void this.handleOrigin(req, res).catch((e) => json(res, { error: publicMessage(e) }, e instanceof BodyError ? e.status : 500)));
+    await new Promise<void>((resolve, reject) => {
+      this.originServer!.once('error', reject);
+      this.originServer!.listen(socket, () => {
+        try { chownSync(socket, process.getuid?.() ?? -1, gid); chmodSync(socket, 0o660); resolve(); } catch (e) { reject(e as Error); }
+      });
+    });
+  }
+
+  private async handleOrigin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'GET' && url.pathname === '/turn-origin') return this.originGet(req, res, url);
+    if (req.method === 'POST' && url.pathname === '/turn-origin/check') {
+      const body = await readJson(req);
+      return this.originPost('/turn-origin/check', body, bearer(req) ?? String(body.token ?? ''), res);
+    }
+    return json(res, { error: 'not found: this socket serves only GET /turn-origin and POST /turn-origin/check' }, 404);
+  }
+
+  /** GET /turn-origin: a chat's own token for its own key, as the POST routes of the agent's own chat; not the owner's. */
+  private originGet(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const tk = url.searchParams.get('key') ?? '';
+    if (!tk || !same(sessionToken(this.token, tk), bearer(req) ?? '')) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
+    if (!this.d.turnOrigin) return json(res, { error: 'not found' }, 404);
+    if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
+    return json(res, this.d.turnOrigin(tk));
+  }
+
+  /** POST /turn-origin/grant and /check: a chat's own token only, for its own key: never the owner's
+   *  (a helper must learn the chat's turn from the chat's agent, not from a terminal) nor a peer's. */
+  private originPost(route: string, body: Record<string, any>, given: string, res: ServerResponse): void {
+    const tk = typeof body.key === 'string' ? body.key : '';
+    if (!tk || !same(sessionToken(this.token, tk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
+    if (!this.d.turnGrant || !this.d.turnGrantCheck) return json(res, { error: 'not found' }, 404);
+    if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
+    if (route === '/turn-origin/grant') {
+      const g = this.d.turnGrant(tk);
+      return 'refused' in g ? json(res, { error: g.refused }, 409) : json(res, g);
+    }
+    const grant = typeof body.grant === 'string' ? body.grant : '';
+    if (!grant) return json(res, { error: 'grant required' }, 400);
+    return json(res, this.d.turnGrantCheck(tk, grant));
+  }
+
   /** Open event streams are cut, or closing would wait for every client to hang up. */
   close(): Promise<void> {
-    return new Promise((r) => { if (!this.server) return r(); this.server.close(() => r()); this.server.closeAllConnections(); });
+    const one = (srv?: Server) => new Promise<void>((r) => { if (!srv) return r(); srv.close(() => r()); srv.closeAllConnections(); });
+    return Promise.all([one(this.server), one(this.originServer)]).then(() => undefined);
   }
 
   /** 'owner', 'chat' (an agent's token, for this key), 'peer' (an agent's token for `from`, asking
@@ -144,14 +200,7 @@ export class ApiServer {
     }
     // The contract of this very daemon, for a client or an agent that reads it before calling.
     if (url.pathname === '/openapi.json') return json(res, openApiDocument(this.plugins));
-    if (req.method === 'GET' && url.pathname === '/turn-origin') {
-      // A chat's own token for its own key, as the POST routes of the agent's own chat; not the owner's.
-      const tk = url.searchParams.get('key') ?? '';
-      if (!tk || !same(sessionToken(this.token, tk), bearer(req) ?? '')) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
-      if (!this.d.turnOrigin) return json(res, { error: 'not found' }, 404);
-      if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
-      return json(res, this.d.turnOrigin(tk));
-    }
+    if (req.method === 'GET' && url.pathname === '/turn-origin') return this.originGet(req, res, url);
     if (req.method === 'GET') return this.read(req, res, url);
     const route = url.pathname;
     const body = await readJson(req);
@@ -199,21 +248,7 @@ export class ApiServer {
       if (!this.d.restartAfterTurn) return json(res, { error: 'not found' }, 404);
       return json(res, { deferred: this.d.restartAfterTurn(rk) });
     }
-    if (route === '/turn-origin/grant' || route === '/turn-origin/check') {
-      // A chat's own token only, for its own key: never the owner's (a helper must learn the chat's turn
-      // from the chat's agent, not from a terminal) nor a peer's.
-      const tk = typeof body.key === 'string' ? body.key : '';
-      if (!tk || !same(sessionToken(this.token, tk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
-      if (!this.d.turnGrant || !this.d.turnGrantCheck) return json(res, { error: 'not found' }, 404);
-      if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
-      if (route === '/turn-origin/grant') {
-        const g = this.d.turnGrant(tk);
-        return 'refused' in g ? json(res, { error: g.refused }, 409) : json(res, g);
-      }
-      const grant = typeof body.grant === 'string' ? body.grant : '';
-      if (!grant) return json(res, { error: 'grant required' }, 400);
-      return json(res, this.d.turnGrantCheck(tk, grant));
-    }
+    if (route === '/turn-origin/grant' || route === '/turn-origin/check') return this.originPost(route, body, given, res);
     if (route === '/job') {
       // The owner's token for any profile, or a chat's own token for its own profile's jobs. Never a
       // peer's (from) nor a person's: a job runs later with nobody there, so only its profile sets it.
@@ -572,6 +607,25 @@ export function readApiToken(path: string): string | undefined {
  * belongs to a daemon that is still running, and taking it over would cut that one off. The path
  * must fit a socket address (104 bytes on macOS).
  */
+/** A group's id from its name or number: /etc/group, then (macOS) Directory Services. Throws when unknown. */
+export function groupId(group: string): number {
+  if (/^\d+$/.test(group)) return Number(group);
+  try {
+    for (const line of readFileSync('/etc/group', 'utf8').split('\n')) {
+      const f = line.split(':');
+      if (f[0] === group && /^\d+$/.test(f[2] ?? '')) return Number(f[2]);
+    }
+  } catch { /* not every system keeps it there */ }
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('/usr/bin/dscl', ['.', '-read', `/Groups/${group}`, 'PrimaryGroupID'], { encoding: 'utf8', timeout: 5000 });
+      const m = /PrimaryGroupID:\s*(\d+)/.exec(out);
+      if (m) return Number(m[1]);
+    } catch { /* below */ }
+  }
+  throw new Error(`turn_origin.socket.group: no group named ${group}`);
+}
+
 export async function claimSocket(path: string): Promise<void> {
   if (Buffer.byteLength(path) > 100) throw new Error(`the API socket path is too long for a socket (${path}); use a shorter ANGELIA_STATE_DIR`);
   if (!existsSync(path)) return;
