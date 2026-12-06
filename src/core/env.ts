@@ -29,7 +29,7 @@ export function setEnvVar(path: string, name: string, value: string): void {
 
 /** Set per agent by the daemon (its chat, its API token), so never passed down from the daemon's own
  *  environment: a daemon restarted from inside an agent must not hand one chat's identity to all. */
-export const SESSION_ENV = ['ANGELIA_SESSION_KEY', 'ANGELIA_API_TOKEN'];
+export const SESSION_ENV = ['ANGELIA_SESSION_KEY', 'ANGELIA_API_TOKEN', 'ANGELIA_TURN_SECRET'];
 
 export interface ChildEnv {
   /** What the child gets. */

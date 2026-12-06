@@ -308,16 +308,18 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST', path: '/turn-origin/grant', summary: 'A one-use grant bound to the running turn, when every message in it is an owner\'s', token: 'chat', stability: 'stable',
-    description: 'Only a chat\'s own token, with its own chat as key. 409, with the reason, unless: turn_origin.owners is set, a turn runs, every item is `owner`, the turn is not `pending`, `session_clean` is true, and the CLI reports no background task open. '
+    description: 'Only a chat\'s own token, with its own chat as key, and `secret`: the `ANGELIA_TURN_SECRET` of the CLI process running the chat (new for each process, so a process of an earlier session holds a stale one). '
+      + '409, with the reason, unless: the secret matches, turn_origin.owners is set, a turn runs, every item is `owner`, the turn is not `pending`, `session_clean` is true, the CLI reports its background tasks and none is open, '
+      + 'and the profile is kept for it: every route a DM with a listed owner, `isolated`, no folder shared with another profile, sandboxed with the owner\'s token closed to it. '
       + 'One live grant per turn: a new one replaces the last. It is checked once with POST /turn-origin/check; it dies when its turn ends, at a restart, and after 10 minutes.',
-    body: z.object({ key, token: legacyToken }), response: GrantSchema, errors: [404, 409],
+    body: z.object({ key, secret: z.string().min(1).describe('ANGELIA_TURN_SECRET from the agent\'s environment'), token: legacyToken }), response: GrantSchema, errors: [404, 409],
     answer: { grant: 'q3V0b2tlbi1leGFtcGxlLW9ubHktMTIzNDU2', turn: '6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33', expires: '2026-12-06T10:10:00.000Z' },
   },
   {
     method: 'POST', path: '/turn-origin/check', summary: 'Use a grant: valid once, only while the turn it was given in still runs and is still all owners\'', token: 'chat', stability: 'stable',
-    description: 'Only a chat\'s own token, with its own chat as key; also served on the turn-origin socket for a helper. The grant is used up by this call whatever the answer. Invalid when its turn ended, when anything a grant needs stopped holding (a non-owner input, an `ask`, an open background task), when it expired, was replaced or was used. '
+    description: 'Only a chat\'s own token, with its own chat as key, and the same `secret` (ANGELIA_TURN_SECRET) the grant was asked with: the helper passes it along as it does the key and token. Also served on the turn-origin socket for a helper. The grant is used up by this call whatever the answer. Invalid when its turn ended, when anything a grant needs stopped holding (a non-owner input, an `ask`, an open background task), when it expired, was replaced or was used. '
       + '`valid` holds at this moment only: the helper keeps its action short, or checks a fresh grant again before a later step.',
-    body: z.object({ key, grant: z.string().min(1), token: legacyToken }),
+    body: z.object({ key, grant: z.string().min(1), secret: z.string().min(1).describe('ANGELIA_TURN_SECRET, passed along by the helper'), token: legacyToken }),
     response: z.union([z.object({ valid: z.literal(true), turn: z.string() }), z.object({ valid: z.literal(false), reason: z.string() })]), errors: [400, 404],
     answer: { valid: true, turn: '6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33' },
   },

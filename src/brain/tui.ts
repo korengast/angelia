@@ -502,10 +502,15 @@ export function unreadJoins(path: string, from: number): string {
 export function unreadJoinsText(text: string): string {
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
-    if (line.includes('queued_command') || line.includes('task-notification') || line.includes('scheduled_task_fire')) return 'a queued or self-started row not read yet';
-    let row: { type?: unknown; isSidechain?: unknown; isMeta?: unknown; origin?: unknown; message?: { content?: unknown } } | null = null;
-    try { row = JSON.parse(line); } catch { if (line.includes('"user"') || line.includes('"origin"')) return 'a row not read yet'; continue; }
+    let row: { type?: unknown; subtype?: unknown; isSidechain?: unknown; isMeta?: unknown; origin?: unknown; attachment?: { type?: unknown }; message?: { content?: unknown } } | null = null;
+    // A row is parsed before its words count: a tool result that quotes them is not a queued row (L5).
+    try { row = JSON.parse(line); } catch {
+      if (/"user"|"origin"|queued_command|task-notification|scheduled_task_fire/.test(line)) return 'a row not read yet';
+      continue;
+    }
     if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
+    if (row.type === 'attachment' && row.attachment?.type === 'queued_command') return 'a queued or self-started row not read yet';
+    if (row.type === 'system' && row.subtype === 'scheduled_task_fire') return 'a queued or self-started row not read yet';
     if (row.type === 'system' && row.origin !== undefined) return 'a system row with an origin not read yet';
     if (row.type !== 'user') continue;
     const c = row.message?.content;

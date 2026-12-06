@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, chownSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extractMediaTags, MediaError, type MediaRequest } from '../../core/deliver/media.js';
 import { HandoffError } from '../../core/handoff.js';
 import type { AttachFile, HandoffRequest, HandoffResult } from '../../core/orchestrator.js';
@@ -60,8 +60,8 @@ export interface ApiDeps {
   restartAfterTurn?(key: string): boolean;
   /** GET /turn-origin and its one-use grants (core/turn-origin.ts), for a chat's own token. */
   turnOrigin?(key: string): TurnOrigin;
-  turnGrant?(key: string): Grant | { refused: string };
-  turnGrantCheck?(key: string, grant: string): { valid: true; turn: string } | { valid: false; reason: string };
+  turnGrant?(key: string, secret: string): Grant | { refused: string };
+  turnGrantCheck?(key: string, grant: string, secret: string): { valid: true; turn: string } | { valid: false; reason: string };
   /** `angelia worktree add|list|remove` from a chat's agent (core/worktree.ts). Throws WorktreeError. */
   worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): Promise<unknown>;
   profiles?(): unknown;
@@ -127,12 +127,16 @@ export class ApiServer {
    * only on the main socket, by the chat's agent.
    */
   async listenOrigin(socket: string, gid: number): Promise<void> {
-    await claimSocket(socket);
+    await claimSocket(socket, true);
     this.originServer = createServer((req, res) => void this.handleOrigin(req, res).catch((e) => json(res, { error: publicMessage(e) }, e instanceof BodyError ? e.status : 500)));
     await new Promise<void>((resolve, reject) => {
       this.originServer!.once('error', reject);
       this.originServer!.listen(socket, () => {
-        try { chownSync(socket, process.getuid?.() ?? -1, gid); chmodSync(socket, 0o660); resolve(); } catch (e) { reject(e as Error); }
+        // A socket left at the umask's mode would let the wrong users in, or keep the helper out: closed (L2).
+        try { chownSync(socket, process.getuid?.() ?? -1, gid); chmodSync(socket, 0o660); resolve(); } catch (e) {
+          const srv = this.originServer; this.originServer = undefined;
+          srv?.close(() => { try { unlinkSync(socket); } catch { /* gone */ } }); reject(e as Error);
+        }
       });
     });
   }
@@ -163,13 +167,15 @@ export class ApiServer {
     if (!tk || !same(sessionToken(this.token, tk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
     if (!this.d.turnGrant || !this.d.turnGrantCheck) return json(res, { error: 'not found' }, 404);
     if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
+    // The turn secret of the CLI process (ANGELIA_TURN_SECRET), passed along by the helper as the token is.
+    const secret = typeof body.secret === 'string' ? body.secret : '';
     if (route === '/turn-origin/grant') {
-      const g = this.d.turnGrant(tk);
+      const g = this.d.turnGrant(tk, secret);
       return 'refused' in g ? json(res, { error: g.refused }, 409) : json(res, g);
     }
     const grant = typeof body.grant === 'string' ? body.grant : '';
     if (!grant) return json(res, { error: 'grant required' }, 400);
-    return json(res, this.d.turnGrantCheck(tk, grant));
+    return json(res, this.d.turnGrantCheck(tk, grant, secret));
   }
 
   /** Open event streams are cut, or closing would wait for every client to hang up. */
@@ -626,9 +632,11 @@ export function groupId(group: string): number {
   throw new Error(`turn_origin.socket.group: no group named ${group}`);
 }
 
-export async function claimSocket(path: string): Promise<void> {
+export async function claimSocket(path: string, socketOnly = false): Promise<void> {
   if (Buffer.byteLength(path) > 100) throw new Error(`the API socket path is too long for a socket (${path}); use a shorter ANGELIA_STATE_DIR`);
   if (!existsSync(path)) return;
+  // `socketOnly`: a path from the table (turn_origin.socket.path) may name a file that is not ours to remove (L1).
+  if (socketOnly && !lstatSync(path).isSocket()) throw new Error(`${path} exists and is not a socket; turn_origin.socket.path must name a socket`);
   const live = await new Promise<boolean>((resolve) => {
     const s = connect(path);
     s.once('connect', () => { s.destroy(); resolve(true); });

@@ -586,6 +586,37 @@ export function pathRule(tool: 'Read' | 'Edit', path: string, backend: Profile['
 }
 
 /**
+ * Why a profile cannot take turn-origin grants on sandbox grounds (H3), or undefined when it can. The
+ * whole guarantee rests on the agent being unable to read the owner's token (`api.token`: with it, a
+ * process makes any chat's token), to replace the turn-origin socket, or to write its own transcript,
+ * so every CLI of the profile must run in a sandbox that holds commands to the deny rules: Claude Code
+ * with `sandbox` on, pi or agy in Angelia's sandbox. Codex's sandbox reads every file and grok has
+ * none: refused. The sandbox must still be as compiled (launchCheck), the token outside the
+ * profile's reach, and a compiled Read deny rule must cover it.
+ */
+export function originSandboxRefusal(cfg: Config, name: string, stateDir = INSTANCE_DIR, home = homedir()): string | undefined {
+  const p = cfg.profiles[name];
+  if (!p) return `no profile ${name}`;
+  const g = readGuard(stateDir, name);
+  if (!g) return `profile ${name} was never compiled, so its sandbox cannot be checked`;
+  const backends = profileBackends(cfg, name);
+  for (const b of backends) {
+    const boxed = p.sandbox !== false && (b === 'claude-code' ? g.sandbox === true : b === 'pi' ? g.piSandbox === true : b === 'agy' ? g.agySandbox === true : false);
+    if (!boxed) return `profile ${name} runs ${b} outside a sandbox that holds its commands to the deny rules: its agent could read the owner's token; a grant needs Claude Code with sandbox: true, or pi or agy sandboxed`;
+  }
+  const problems = launchCheck(cfg, name, stateDir, home);
+  if (problems.length) return `profile ${name}'s protections are not as compiled (${problems[0]}): angelia compile --write ${name}`;
+  const token = join(resolve(stateDir), 'api.token');
+  if (stateReach(cfg, name, home, stateDir).some((r) => isInside(token, r, home))) return `the owner's token (${token}) is in profile ${name}'s reach: a grant needs it closed`;
+  const covering: string[] = [token];
+  for (let d = dirname(token); ; d = dirname(d)) { covering.push(join(d, '**')); if (dirname(d) === d) break; }
+  for (const b of backends) {
+    if (!covering.some((x) => g.deny.includes(pathRule('Read', x, b, home)))) return `no compiled deny rule of profile ${name} closes the owner's token to ${b}: angelia compile --write ${name}`;
+  }
+  return undefined;
+}
+
+/**
  * The instance's own state that no agent may open (STATE_PRIVATE): every profile gets a Read and Edit
  * deny for these, whatever its capabilities. Measured on claude 2.1.280: the deny also refused a
  * plain `grep` of the path in Bash. A command that builds the path itself is beyond what a rule can

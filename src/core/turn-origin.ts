@@ -7,13 +7,16 @@ import { randomBytes } from 'node:crypto';
  * steering the agent. The daemon builds all of it from its own facts on each message, never from text
  * in the message.
  *
- * A grant needs three things (grantRefusal):
+ * A grant needs, besides the caller's turn secret (ANGELIA_TURN_SECRET, new for each CLI process) and
+ * a profile kept for it (owner DMs only, isolated, sandboxed, the owner token closed to it), three
+ * things (grantRefusal):
  * - the turn: every message taken into it is `owner` (a sender in `turn_origin.owners`), and the CLI
  *   showed that this turn's prompt was typed into an idle session (not `pending`);
  * - the session: every input the CLI session took since it began is `owner` (`session_clean`), so text
  *   a member, another profile or a job put into the conversation earlier cannot steer this turn, and a
  *   session this daemon did not see begin (a restart, /resume) is never clean; /new starts clean;
- * - no background task the CLI still reports open: a loop an earlier turn started cannot wait for an
+ * - no background task the CLI still reports open (a CLI that cannot report them gets no grant): a
+ *   loop an earlier turn started cannot wait for an
  *   owner's turn and take its grant.
  *
  * It proves who wrote into the session. It does not prove what the agent read in it (a web page, a
@@ -52,12 +55,19 @@ export interface Grant { grant: string; turn: string; expires: string }
 /** How long a grant lives at most, even while its turn runs on. */
 export const GRANT_TTL_MS = 10 * 60_000;
 
-/** Is `platform:sender` in the owners list? An id is matched on its own platform, with or without its
- *  `@server` part (`whatsapp:15551234567` matches `15551234567@s.whatsapp.net`). */
+/** The server part a bare owner id stands for, per platform: a WhatsApp phone number is a user at
+ *  `s.whatsapp.net`. A `@lid` id (or any other server) matches only when the list names it whole. */
+const USER_SERVER: Record<string, string> = { whatsapp: 's.whatsapp.net' };
+
+/** Is `platform:sender` in the owners list? An id is matched on its own platform, whole, or bare when
+ *  its server is the platform's user server (`whatsapp:15551234567` matches `15551234567@s.whatsapp.net`,
+ *  never `15551234567@lid`: list `whatsapp:<id>@lid` for that one). */
 export function listedOwner(owners: readonly string[] | undefined, platform: string, sender: string): boolean {
   if (!owners?.length || !sender) return false;
-  const bare = sender.replace(/@.*$/, '');
-  return owners.some((o) => o === `${platform}:${sender}` || o === `${platform}:${bare}`);
+  const at = sender.indexOf('@');
+  const bare = at < 0 ? sender : sender.slice(0, at), server = at < 0 ? '' : sender.slice(at + 1);
+  const bareOk = server === '' || server === USER_SERVER[platform];
+  return owners.some((o) => o === `${platform}:${sender}` || (bareOk && o === `${platform}:${bare}`));
 }
 
 /** One line for an item that is not an owner's: the first reason a session is not clean. */
@@ -66,6 +76,7 @@ export function itemReason(x: OriginItem): string {
 }
 
 const BEGUN = 'the session began before this daemon saw it (a restart or /resume); /new starts a clean one';
+const RESUMED = 'the chat took /resume: a session read back from disk is never clean; /new starts a clean one';
 
 /**
  * What went into one CLI session since this daemon saw it begin. Bound to the session row object
@@ -74,14 +85,19 @@ const BEGUN = 'the session began before this daemon saw it (a restart or /resume
 export class SessionLedger {
   private readonly per = new Map<string, { row: object | undefined; reason?: string }>();
 
-  /** The turn runs on `row`. A row this ledger does not hold starts a new record: clean when the
-   *  session has not started yet (this turn begins it), else not clean (begun before this daemon saw it). */
-  bind(key: string, row: { started: boolean }): void {
+  /** The turn runs on `row`. A row this ledger does not hold starts a new record: clean only when
+   *  `fresh` (this daemon made the row and no turn of it has run: this turn begins it), else not clean
+   *  (begun before this daemon saw it). A row that only says `started: false` is not enough: a first
+   *  turn that was stopped or failed leaves it so, with its prompt in the CLI's transcript. */
+  bind(key: string, row: object, fresh: boolean): void {
     const cur = this.per.get(key);
     if (cur && cur.row === row) return;
-    if (cur && cur.row === undefined) { cur.row = row; if (row.started) cur.reason ??= BEGUN; return; }
-    this.per.set(key, row.started ? { row, reason: BEGUN } : { row });
+    if (cur && cur.row === undefined) { cur.row = row; if (!fresh) cur.reason ??= BEGUN; return; }
+    this.per.set(key, fresh ? { row } : { row, reason: BEGUN });
   }
+
+  /** /resume: whatever session the chat takes next is not clean until /new. */
+  resumed(key: string): void { this.per.set(key, { row: undefined, reason: RESUMED }); }
 
   /** /new: the next session starts clean once a turn binds it. */
   reset(key: string): void { this.per.set(key, { row: undefined }); }
@@ -149,7 +165,7 @@ export class GrantBook {
 }
 
 /** Why the chat gives no grant now, or undefined when it does. `owners`: is `turn_origin.owners` set;
- *  `openTasks`: the background tasks the CLI reports open (undefined: it cannot tell, 0 assumed). */
+ *  `openTasks`: the background tasks the CLI reports open (undefined: this CLI cannot tell, so no grant). */
 export function grantRefusal(o: TurnOrigin, f: { owners: boolean; openTasks?: number }): string | undefined {
   if (!f.owners) return 'turn_origin.owners is not set in the routing table: no turn is an owner\'s';
   if (!o.running) return 'no turn is running in this chat';
@@ -158,6 +174,7 @@ export function grantRefusal(o: TurnOrigin, f: { owners: boolean; openTasks?: nu
   if (others.length) return `not every message in this turn is from an owner: ${[...new Set(others.map((x) => x.kind))].join(', ')}`;
   if (o.pending) return 'the CLI has not shown yet that this turn\'s prompt was typed into an idle session';
   if (!o.session_clean) return `the session is not clean: ${o.session_reason ?? 'unknown'}`;
+  if (f.openTasks === undefined) return 'this chat\'s CLI does not report its background tasks, so a task an earlier turn left running cannot be ruled out';
   if (f.openTasks) return `${f.openTasks} background task(s) of this session are still open`;
   return undefined;
 }

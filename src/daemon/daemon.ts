@@ -25,7 +25,7 @@ import { matchRoute } from '../core/router/match.js';
 import { gate as routeGate } from '../core/router/gate.js';
 import { API_SOCKET, ApiServer, claimSocket, groupId, loadOrMintToken, sessionToken } from './api/server.js';
 import { selfPrompt, selfOverrideWarning, upsertSelfBlock, FILE_BACKENDS } from './self.js';
-import { blockText, floorWarnings, nestingWarnings, readRecord, seedGuards } from '../capabilities/compile.js';
+import { blockText, floorWarnings, nestingWarnings, originSandboxRefusal, readRecord, seedGuards } from '../capabilities/compile.js';
 import { makeLaunchGuard } from './launch-guard.js';
 import { launchChatRestart, takeRestartNote } from './restart.js';
 import { CUT_LINE, takeCutTurns } from '../core/cut-turns.js';
@@ -251,7 +251,7 @@ export async function runDaemon(configPath: string): Promise<void> {
         : { kind: 'route' as const, profile: o.profile, route: o.route! };
     return setProfilePluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: STATE_DIR });
   };
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, plugins });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }
