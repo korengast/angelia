@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decide, MAX_COMMAND, type PermissionPolicy, type ToolRequest } from '../src/core/permission-rules.js';
+import { decide, matches, MAX_COMMAND, MAX_NESTING, type PermissionPolicy, type ToolRequest } from '../src/core/permission-rules.js';
 
 /** The security review's attacks on the matcher, each with the level it must get. */
 const ctx = { cwd: '/w/prof', home: '/Users/example' };
@@ -163,17 +163,29 @@ test('re-check: no backtracking on quotes after an assignment, linear wildcards,
   assert.equal(typeof parseRule('Bash(a * b * c * d *)'), 'object');
   const nest = { default: 'approve' as const, refuse: ['Bash(rm *)'] };
   assert.notEqual(level(nest, bash('$('.repeat(20000).slice(0, 8000))), 'approve', 'over the time budget: never approved');
-  assert.equal(level({ default: 'refuse', ask: ['Bash(rm *)'] }, bash('$('.repeat(4000))), 'refuse', 'over the budget a refuse default stays');
+  // Past the nesting cap every ask rule matches, as for a line over MAX_COMMAND: ask, never approve.
+  assert.equal(level({ default: 'refuse', ask: ['Bash(rm *)'] }, bash('$('.repeat(4000))), 'ask', 'too deep: the ask rule matches');
   assert.equal(level({ approve: ['Bash(echo *)'] }, bash('echo =ls')), 'ask', 'a word that starts with =');
   assert.equal(level({ approve: ['Read(notes/**)'] }, { tool: 'Glob', input: { pattern: '{notes,/etc}/*' } }), 'ask', 'a Glob brace');
   assert.equal(level({ approve: ['Read(notes/**)'] }, { tool: 'Glob', input: { pattern: 'notes/*.md' } }), 'approve');
 });
 
-test('deep $( ) nesting stops at a depth cap, not at the end of the call stack', () => {
+test('deep $( ) nesting: past the cap every refuse or ask rule matches, like a too-long line', () => {
   // A slower CI runner overflowed the stack on 4,000 nested `$(` before the 50 ms budget fired
-  // ("Maximum call stack size exceeded"). Past the cap the line is over budget: refuse stays refuse.
-  for (const n of [65, 70, 4000]) {
-    assert.equal(level({ default: 'refuse', ask: ['Bash(rm *)'] }, bash('$('.repeat(n))), 'refuse', `${n} levels`);
-  }
-  assert.equal(level({ default: 'refuse', approve: ['Bash(echo *)'] }, bash(`echo ${'$('.repeat(10)}x${')'.repeat(10)}`)), level({ default: 'refuse', approve: ['Bash(echo *)'] }, bash(`echo ${'$('.repeat(10)}x${')'.repeat(10)}`)), 'shallow nesting still decides normally');
+  // ("Maximum call stack size exceeded"). Past MAX_NESTING the line now matches every shell refuse and
+  // ask rule, as a line over MAX_COMMAND does, and nothing throws outside decide().
+  const wrap = (n: number, inner: string) => `${'$('.repeat(n)}${inner}${')'.repeat(n)}`;
+  const askDefault = { default: 'ask' as const, refuse: ['Bash(rm *)'] };
+  // The boundary: at the cap the inner command is still read, one deeper the whole line matches.
+  assert.equal(level(askDefault, bash(wrap(MAX_NESTING, 'ls'))), 'ask', 'at the cap: ls matches no refuse rule');
+  assert.equal(level(askDefault, bash(wrap(MAX_NESTING + 1, 'ls'))), 'refuse', 'one deeper: the refuse rule matches the line');
+  assert.equal(level(askDefault, bash(wrap(MAX_NESTING, 'rm -rf x'))), 'refuse', 'at the cap: rm is found and refused');
+  assert.equal(level(askDefault, bash(wrap(MAX_NESTING + 1, 'rm -rf x'))), 'refuse', 'deeper still refused, never turned into ask');
+  // 4,000 levels under a refuse rule with an ask default: refuse, not the budget fallback.
+  assert.equal(level(askDefault, bash('$('.repeat(4000))), 'refuse');
+  // No refuse or ask rule: nothing to match, the default holds (never approve).
+  // An approve rule never takes a line past the cap.
+  assert.equal(level({ default: 'ask', approve: ['Bash(ls *)'] }, bash(`ls ${wrap(MAX_NESTING + 1, 'x')}`)), 'ask');
+  // matches() outside decide() (the agy path) does not throw.
+  assert.doesNotThrow(() => matches({ kind: 'bash', body: 'rm', tail: true } as never, bash(wrap(200, 'ls')), {} as never, false));
 });

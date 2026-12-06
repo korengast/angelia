@@ -253,17 +253,18 @@ function budget(): void { if (Date.now() > deadline) throw new OverBudget(); }
  *  matches it: the matcher's work stays bounded whatever the agent sends. */
 export const MAX_COMMAND = 8192;
 
+/** Deepest `$(…)`, backtick or `( … )` nesting splitCommand follows. A deeper line is treated like one
+ *  longer than MAX_COMMAND: every shell refuse or ask rule matches it, and no approve rule does. Before
+ *  this cap, 4,000 nested `$(` ran out of call stack on a slower runner before the time budget fired. */
+export const MAX_NESTING = 64;
+class TooDeep extends Error {}
+
 /** Split a command line into its simple commands on the separators Claude Code names (&&, ||, ;, |,
  *  |&, &, newline), keeping quoted text whole. Also returns what `$(…)`, backticks and `( … )` hold,
  *  as more commands. For refuse and ask only: an approve rule reads a line through plainParts(). */
-/** Deepest `$(…)`, backtick or `( … )` nesting splitCommand follows. Past it the line counts as over
- *  budget (never approved, every refuse or ask rule matches), instead of running out of stack first:
- *  4,000 nested `$(` overflowed the call stack on a slower runner before the time budget fired. */
-const MAX_NESTING = 64;
-
 export function splitCommand(cmd: string, depth = 0): { parts: string[] } {
   budget();
-  if (depth > MAX_NESTING) throw new OverBudget();
+  if (depth > MAX_NESTING) throw new TooDeep();
   const parts: string[] = [];
   let cur = '', q: '"' | "'" | null = null;
   const push = () => { if (cur.trim()) parts.push(cur.trim()); cur = ''; };
@@ -512,7 +513,9 @@ export function matches(rule: Rule, req: ToolRequest, ctx: Ctx, strict: boolean)
       if (strict) { const parts = plainParts(cmd); return !!parts && parts.every((p) => approvedPart(rule, p)); }
       if (cmd.length > MAX_COMMAND) return true;
       // Without regard to case: on the usual macOS disk `RM x` runs rm.
-      return allCommands(cmd).some((c) => { budget(); return shellMatch(rule, c, true); });
+      let all: string[];
+      try { all = allCommands(cmd); } catch (e) { if (e instanceof TooDeep) return true; throw e; }
+      return all.some((c) => { budget(); return shellMatch(rule, c, true); });
     }
   }
 }
