@@ -1,4 +1,4 @@
-import { PLUGIN_ID, findTierName, isRecord, sanitizeRouterConfigObject, validateRouterConfig } from './schema.mjs';
+import { PLUGIN_ID, findTierName, isRecord, modelMatchesCatalog, sanitizeRouterConfigObject, validateRouterConfig } from './schema.mjs';
 
 const RESET_CATALOG_TIMEOUT_MS = 3_500;
 
@@ -6,21 +6,6 @@ function formatCounters(stats) {
   const entries = Object.entries(stats ?? {});
   if (!entries.length) return 'none';
   return entries.map(([k, v]) => `${k}:${v}`).join(', ');
-}
-
-function modelMatchesBackend(model, toBackend, catalog) {
-  if (!catalog) return false;
-  if (toBackend === 'claude-code') {
-    if (catalog.models?.some((m) => m.id === model)) return true;
-    return /^claude-/i.test(model);
-  }
-  if (!catalog.models?.length) return false;
-  if (catalog.models.some((m) => m.id === model)) return true;
-  if (toBackend === 'agy') {
-    const base = model.replace(/-(low|medium|high|xhigh)$/i, '');
-    return catalog.models.some((m) => m.id === base);
-  }
-  return false;
 }
 
 function inheritedProfileConfig(api, profileName) {
@@ -137,7 +122,7 @@ export async function handleSessionReset(ctx, store, setup, catalogTimeoutMs = R
 
   const incompatible = v.config.tierOrder.filter((name) => {
     const model = v.config.tiers[name].model;
-    return !modelMatchesBackend(model, ctx.toBackend, toCatalog);
+    return !modelMatchesCatalog(model, ctx.toBackend, toCatalog);
   });
 
   if (!incompatible.length) return undefined;

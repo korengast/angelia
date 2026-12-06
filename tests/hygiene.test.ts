@@ -33,8 +33,8 @@ const SKIP = new Set(['package-lock.json', 'tests/hygiene.test.ts']);
  *  which is where `angelia update` fetches from; npm's own field for it, nothing else there names anyone.
  *  The landing page's build and the reference's by-hand install name the repository, as the README does. */
 const MAY_NAME_THE_AUTHOR = new Set(['install.sh', 'allowed_signers', 'LICENSE', 'README.md', 'package.json', 'site/build.mjs', 'docs/reference.md', 'docs/api.md', 'src/instance/guide.ts']);
-/** Accounts that are not a person: CI runs as "runner", and the word is ordinary English. */
-const NOT_A_PERSON = new Set(['runner', 'admin', 'ubuntu', 'root', 'user']);
+/** Accounts that are not a person: CI runs as "runner", and service accounts may use the product name "angelia". */
+const NOT_A_PERSON = new Set(['runner', 'admin', 'ubuntu', 'root', 'user', 'angelia']);
 
 /**
  * Everything git would carry: committed files *and* new ones that are not ignored. A brand-new file
@@ -63,8 +63,9 @@ export function problems(file: string, line: string, home: string): string[] {
   for (const m of line.matchAll(/\/(?:Users|home)\/([A-Za-z0-9._-]+)/g)) {
     if (m[1] !== EXAMPLE_USER) out.push(`a home directory "${m[1]}" (use /Users/${EXAMPLE_USER})`);
   }
-  if (user.length >= 4 && !NOT_A_PERSON.has(user) && !MAY_NAME_THE_AUTHOR.has(file) && new RegExp(user, 'i').test(line)) {
-    out.push("the current user's name");
+  if (user.length >= 4 && !NOT_A_PERSON.has(user.toLowerCase()) && !MAY_NAME_THE_AUTHOR.has(file)) {
+    const escapedUser = user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(escapedUser, 'i').test(line)) out.push("the current user's name");
   }
   const phones = [...line.matchAll(/\b(\d{9,15})(?::\d+)?@(?:s\.whatsapp\.net|lid)\b/g),
                   ...line.matchAll(/(?:phone|allow_from|owners)\D{0,12}(\d{9,15})/gi)];
@@ -91,6 +92,9 @@ test('the detectors catch what they are for, and leave the placeholders alone', 
   assert.match(p(' * example: /home/bob/probe.txt')[0], /home directory "bob"/);
   assert.ok(p('senderName: "Alice"').some((x) => /current user's name/.test(x)));
   assert.deepEqual(problems('tests/x.ts', "// the test runner's environment", '/Users/runner'), [], 'CI\'s account name is a plain word');
+  assert.deepEqual(problems('tests/x.ts', '// angelia runs the daemon', '/home/angelia'), []);
+  assert.match(problems('tests/x.ts', 'cwd: /home/angelia/work', '/home/angelia')[0], /home directory/);
+  assert.deepEqual(problems('tests/x.ts', 'const j = "jxdoe";', '/Users/j.doe'), []);
   assert.match(p("const me = '447700900123:12@s.whatsapp.net';")[0], /phone-shaped id "447700900123"/);
   assert.match(p('allow_from: ["31612345678"]')[0], /phone-shaped id "31612345678"/);
   assert.match(p('chat: "120363111222333444@g.us"')[0], /real-looking group id/);

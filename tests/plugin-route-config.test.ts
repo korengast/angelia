@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveTable, tableChanges, writeAccepted } from '../src/instance/accepted.js';
@@ -289,4 +289,53 @@ test('setPluginConfig updates route, profile, and instance scopes atomically wit
     /symbolic link/,
   );
   assert.equal(existsSync(table), true);
+});
+
+test('L3: setPluginConfig uses distinct backup names in same millisecond and prunes old backups past 20', (t) => {
+  const dir = tmp('angelia-plg-bak-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pWork = join(dir, 'work');
+  mkdirSync(pWork, { recursive: true });
+  writeFileSync(join(pWork, 'CLAUDE.md'), '# work\n');
+  writeInstalledPlugin(dir, 'bak-plg');
+
+  const ws = join(dir, 'workspace');
+  mkdirSync(ws, { recursive: true });
+  const table = join(ws, 'routing.yaml');
+  writeFileSync(
+    table,
+    [
+      'profiles:',
+      `  work: { cwd: ${JSON.stringify(pWork)} }`,
+      'routes:',
+      '  - { platform: whatsapp, chat: "1@g.us", profile: work, owners: ["15550000001"], allow_from: ["*"] }',
+      'whatsapp: {}',
+      'plugins:',
+      '  bak-plg: true',
+      '',
+    ].join('\n'),
+  );
+  const manualBak = join(ws, 'routing.yaml.bak-before-manual');
+  writeFileSync(manualBak, 'keep me');
+
+  const cfg = loadConfig(table);
+  writeAccepted(cfg, dir);
+  pinPlugins(cfg, dir);
+
+  const fixedNow = new Date('2026-12-06T00:00:00.123Z');
+  for (let i = 0; i < 22; i++) {
+    setPluginConfig({
+      table,
+      cfg,
+      pluginId: 'bak-plg',
+      scope: { kind: 'profile', profile: 'work' },
+      value: i % 2 === 0 ? { step: i } : true,
+      instance: dir,
+      now: fixedNow,
+    });
+  }
+
+  const baks = readdirSync(ws).filter((n) => n.startsWith('routing.yaml.2026-') && n.endsWith('.bak'));
+  assert.equal(baks.length, 20);
+  assert.equal(existsSync(manualBak), true);
 });

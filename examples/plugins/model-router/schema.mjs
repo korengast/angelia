@@ -1,6 +1,5 @@
 export const PLUGIN_ID = 'model-router';
 
-export const VALID_BACKENDS = ['claude-code', 'agy', 'codex', 'grok', 'pi'];
 export const VALID_ROUTER_BACKENDS = ['claude-code', 'agy', 'codex', 'pi'];
 export const VALID_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const VALID_BADGES = ['off', 'switch', 'always'];
@@ -396,4 +395,19 @@ export function checkConfigWarnings(cfg) {
   }
 
   return out;
+}
+
+/** Check whether `modelId` is supported by `catalog` for `backend`. */
+export function modelMatchesCatalog(modelId, backend, catalog) {
+  if (!catalog || !Array.isArray(catalog.models) || !catalog.models.length) return false;
+  if (catalog.models.some((m) => m.id === modelId)) return true;
+  if (catalog.anyModel) {
+    if (backend === 'claude-code') return /^claude-[a-z0-9][a-z0-9._-]{2,63}$/i.test(modelId);
+    if (backend === 'pi') return /^[a-z0-9][a-z0-9._-]{0,31}\/[a-z0-9][a-z0-9._:-]{1,63}$/i.test(modelId);
+  }
+  if (backend === 'agy') {
+    const base = modelId.replace(/-(low|medium|high|xhigh)$/i, '');
+    return catalog.models.some((m) => m.id === base);
+  }
+  return false;
 }

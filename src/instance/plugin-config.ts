@@ -1,5 +1,5 @@
-import { closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { isAlias, isMap, isSeq, parseDocument, YAMLMap, type Document } from 'yaml';
 import { loadConfigText } from './config/load.js';
 import { PluginId, type Config, type Route } from './config/schema.js';
@@ -219,9 +219,10 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): { path: string } {
     throw new Error(`not updating plugin config: the routing table changed while it was read (${extra.join('; ')})`);
   }
 
-  const stamp = (o.now ?? new Date()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const stamp = (o.now ?? new Date()).toISOString().replace(/[:.]/g, '-').slice(0, 23);
   const mode = statSync(table).mode & 0o777;
-  writeAtomic(`${table}.${stamp}.bak`, text, 0o600);
+  writeAtomic(`${table}.${stamp}-${++backupSeq}.bak`, text, 0o600);
+  prunePluginBackups(table);
   writeAtomic(table, next, mode);
   try {
     writeAccepted(fresh, state);
@@ -239,6 +240,25 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): { path: string } {
     o.cfg.routes.splice(0, o.cfg.routes.length, ...fresh.routes);
   }
   return { path: allowedPath };
+}
+
+let backupSeq = 0;
+
+function prunePluginBackups(table: string, keep = 20): void {
+  try {
+    const dir = dirname(table);
+    const escapedBase = basename(table).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`^${escapedBase}\\.(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}(?:-\\d{3})?)(?:-(\\d+))?\\.bak$`);
+    const found: { name: string; stamp: string; seq: number }[] = [];
+    for (const name of readdirSync(dir)) {
+      const m = re.exec(name);
+      if (m) found.push({ name, stamp: m[1], seq: m[2] ? Number(m[2]) : 0 });
+    }
+    found.sort((a, b) => (b.stamp !== a.stamp ? b.stamp.localeCompare(a.stamp) : b.seq - a.seq));
+    for (const old of found.slice(keep)) {
+      try { unlinkSync(join(dir, old.name)); } catch { /* best-effort */ }
+    }
+  } catch { /* best-effort */ }
 }
 
 function writeAtomic(path: string, text: string, mode: number): void {
