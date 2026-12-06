@@ -84,6 +84,7 @@ const RESUMED = 'the chat took /resume: a session read back from disk is never c
  */
 export class SessionLedger {
   private readonly per = new Map<string, { row: object | undefined; reason?: string }>();
+  private readonly bound = new WeakSet<object>();
 
   /** The turn runs on `row`. A row this ledger does not hold starts a new record: clean only when
    *  `fresh` (this daemon made the row and no turn of it has run: this turn begins it), else not clean
@@ -92,6 +93,10 @@ export class SessionLedger {
   bind(key: string, row: object, fresh: boolean): void {
     const cur = this.per.get(key);
     if (cur && cur.row === row) return;
+    // A row is fresh only on its first bind (L1): a chat that comes back to an old row, never marked
+    // started, finds what the earlier binding let into it.
+    if (this.bound.has(row)) fresh = false;
+    this.bound.add(row);
     if (cur && cur.row === undefined) { cur.row = row; if (!fresh) cur.reason ??= BEGUN; return; }
     this.per.set(key, fresh ? { row } : { row, reason: BEGUN });
   }

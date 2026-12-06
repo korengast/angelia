@@ -169,6 +169,7 @@ export class ApiServer {
     if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
     // The turn secret of the CLI process (ANGELIA_TURN_SECRET), passed along by the helper as the token is.
     const secret = typeof body.secret === 'string' ? body.secret : '';
+    if (!secret) return json(res, { error: 'secret required: ANGELIA_TURN_SECRET from the agent\'s environment' }, 400);
     if (route === '/turn-origin/grant') {
       const g = this.d.turnGrant(tk, secret);
       return 'refused' in g ? json(res, { error: g.refused }, 409) : json(res, g);

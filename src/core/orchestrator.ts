@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
-import { isInside } from './paths.js';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { decide } from './permission-rules.js';
@@ -31,6 +30,7 @@ import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
+import { remoteControlName } from '../brain/argv.js';
 import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
@@ -47,7 +47,7 @@ import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, Resolved
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
-import { guardMcpLaunch, launchSettingsFile, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
+import { guardMcpLaunch, originOverlapRefusal, launchSettingsFile, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
@@ -1549,7 +1549,12 @@ export class Orchestrator {
     const mcp = effective.backend === 'claude-code' ? guardMcpLaunch(state, name, effective.cwd) : undefined;
     // A secret of this CLI process alone (turn-origin grants): a process from an earlier session, a
     // job or another profile holds the chat's token, never this. A new process gets a new one.
-    const turnSecret = randomBytes(24).toString('base64url');
+    // A parked brain's pane that this one reattaches by name keeps its CLI process, which holds the
+    // parked brain's secret (M1): that secret goes on. A pane launched anew gets a new one.
+    const parked = this.pool.parked.get(key);
+    const parkedName = (parked as { name?: unknown } | undefined)?.name;
+    const reuse = parked && effective.tui && typeof parkedName === 'string' && parkedName === remoteControlName(effective, session) ? this.turnSecrets.get(parked) : undefined;
+    const turnSecret = reuse ?? randomBytes(24).toString('base64url');
     const b = createBrain(effective, session, {
       bin: this.binFor(effective), env: { ...mergedEnv, ANGELIA_SESSION_KEY: key, ANGELIA_TURN_SECRET: turnSecret, ...(api ? { ANGELIA_API_TOKEN: api } : {}) },
       hostEnv: this.childEnv().env, granted: [...env.granted, 'ANGELIA_TURN_SECRET', ...(api ? ['ANGELIA_API_TOKEN'] : [])].sort(), withheld: env.withheld,
@@ -2862,13 +2867,9 @@ export class Orchestrator {
       if (!listedOwner(owners, r.platform, chat)) return `profile ${name} also serves a DM with ${r.platform}:${chat}, who is not in turn_origin.owners: ${need}`;
     }
     if (!p.isolated) return `profile ${name} is not isolated: other profiles share its co-working folder and may message it; set isolated: true`;
-    const mine = [p.cwd, ...p.add_dirs];
-    for (const [other, q] of Object.entries(this.cfg.profiles)) {
-      if (other === name) continue;
-      for (const d of [q.cwd, ...q.add_dirs]) {
-        if (mine.some((m) => isInside(d, m) || isInside(m, d))) return `profile ${other} shares a folder with ${name} (${d}): what it writes there, ${name} reads as instructions`;
-      }
-    }
+    // The folder overlap, from what is launched and with links resolved (M2, L4).
+    const shared = originOverlapRefusal(this.cfg, name);
+    if (shared) return shared;
     if (!this.opts.originGuard) return 'this daemon cannot check the profile\'s sandbox, so no grant';
     return this.opts.originGuard(this.cfg, name);
   }
@@ -3001,7 +3002,8 @@ export class Orchestrator {
       ? `chat ${key} runs ${targetBackend ?? 'another CLI'} instead of Claude Code, so the session does not move: a brief is needed after the summary line`
       : `this folder is not profile ${t.profile}'s own, so the session does not move: a brief is needed after the summary line`);
     const moved = await this.clearForHandoff(key);
-    if (mode === 'session') this.map.adopt(key, r.session!, summary, 'claude-code');
+    // A session taken over from a terminal is never clean (L1), as /resume.
+    if (mode === 'session') { this.sessionLedger.resumed(key); this.map.adopt(key, r.session!, summary, 'claude-code'); }
     else this.map.startNew(key, summary, targetBackend);
     const n = moved ? this.map.position(key, moved) : 0;
     const said = [

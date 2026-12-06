@@ -606,12 +606,77 @@ export function originSandboxRefusal(cfg: Config, name: string, stateDir = INSTA
   }
   const problems = launchCheck(cfg, name, stateDir, home);
   if (problems.length) return `profile ${name}'s protections are not as compiled (${problems[0]}): angelia compile --write ${name}`;
+  // isolated as compiled, not only as the table says (M2): the co-working folder closed by the rules.
+  if (existsSync(workspaceDir(stateDir))) {
+    const common = commonDir(stateDir);
+    for (const b of backends) for (const tool of ['Read', 'Edit'] as const) {
+      if (!g.deny.includes(pathRule(tool, glob(common), b, home))) return `profile ${name} was not compiled isolated: no compiled ${tool} deny rule closes the co-working folder (${common}) to ${b}; angelia compile --write ${name}`;
+    }
+  }
+  const opened = originOpenedRefusal(cfg, name);
+  if (opened) return opened;
   const token = join(resolve(stateDir), 'api.token');
   if (stateReach(cfg, name, home, stateDir).some((r) => isInside(token, r, home))) return `the owner's token (${token}) is in profile ${name}'s reach: a grant needs it closed`;
   const covering: string[] = [token];
   for (let d = dirname(token); ; d = dirname(d)) { covering.push(join(d, '**')); if (dirname(d) === d) break; }
   for (const b of backends) {
     if (!covering.some((x) => g.deny.includes(pathRule('Read', x, b, home)))) return `no compiled deny rule of profile ${name} closes the owner's token to ${b}: angelia compile --write ${name}`;
+  }
+  return undefined;
+}
+
+/**
+ * Settings that open the sandbox again, or a door around it, refuse a grant (M4). Not measured one by
+ * one, so any of them fails closed: sandbox.excludedCommands (commands run outside it), a sandbox
+ * filesystem or network allow list, and any MCP server of the profile (a server runs outside the
+ * sandbox, so its tools may read the owner's token).
+ */
+export function originOpenedRefusal(cfg: Config, name: string): string | undefined {
+  const p = cfg.profiles[name];
+  for (const f of ['settings.json', 'settings.local.json']) {
+    let x: Record<string, any>;
+    try { x = JSON.parse(readPlainText(join(p.cwd, '.claude', f))) ?? {}; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; return `profile ${name}'s .claude/${f} cannot be read, so what it opens cannot be told`; }
+    const sb = x.sandbox ?? {};
+    if (sb.excludedCommands !== undefined) return `profile ${name} sets sandbox.excludedCommands in .claude/${f}: those commands run outside the sandbox, so no grant`;
+    if (sb.filesystem !== undefined) return `profile ${name} sets sandbox.filesystem in .claude/${f}: an allow list there may open the owner's token, so no grant`;
+    if (sb.network !== undefined && Object.keys(sb.network).some((k) => /unix|socket/i.test(k))) return `profile ${name} opens sockets to the sandbox in .claude/${f}, so no grant`;
+    if (x.mcpServers && Object.keys(x.mcpServers).length) return `profile ${name} has MCP servers in .claude/${f}: they run outside the sandbox, so no grant`;
+    if (x.enableAllProjectMcpServers === true || (Array.isArray(x.enabledMcpjsonServers) && x.enabledMcpjsonServers.length)) return `profile ${name} turns on project MCP servers in .claude/${f}: they run outside the sandbox, so no grant`;
+  }
+  if (existsSync(join(p.cwd, '.mcp.json'))) return `profile ${name} has a .mcp.json: its servers run outside the sandbox, so no grant`;
+  for (const [n, c] of resolveProfile(cfg, name).allowed) if (c.kind === 'mcp') return `profile ${name} is given the MCP server ${n}: it runs outside the sandbox, so no grant`;
+  return undefined;
+}
+
+/**
+ * The folders a profile's agent may write, as launched (M2): its cwd, add_dirs, the
+ * additionalDirectories of its settings files and its directory capabilities. Each with its links
+ * resolved (L4); a path that cannot be resolved is returned as an error line.
+ */
+export function writeReach(cfg: Config, name: string, home = homedir()): { dirs: string[] } | { error: string } {
+  const p = cfg.profiles[name];
+  const raw = [p.cwd, ...p.add_dirs, ...profilePermissions(p.cwd).dirs.map((d) => resolve(p.cwd, expandHome(d.replace(/^\/\//, '/'), home)))];
+  for (const c of resolveProfile(cfg, name).allowed.values()) if (c.kind === 'directory') raw.push(c.path);
+  const dirs: string[] = [];
+  for (const d of raw) {
+    try { dirs.push(realpathSync(resolve(expandHome(d, home)))); }
+    catch { return { error: `the folder ${d} of profile ${name} cannot be resolved, so whether another profile shares it cannot be told` }; }
+  }
+  return { dirs: [...new Set(dirs)] };
+}
+
+/** Why another profile can write where `name`'s agent reads (H2, M2, L4), or undefined. Fails closed. */
+export function originOverlapRefusal(cfg: Config, name: string, home = homedir()): string | undefined {
+  const mine = writeReach(cfg, name, home);
+  if ('error' in mine) return mine.error;
+  for (const other of Object.keys(cfg.profiles)) {
+    if (other === name) continue;
+    const theirs = writeReach(cfg, other, home);
+    if ('error' in theirs) return theirs.error;
+    for (const d of theirs.dirs) {
+      if (mine.dirs.some((m) => isInside(d, m, home) || isInside(m, d, home))) return `profile ${other} shares a folder with ${name} (${d}): what it writes there, ${name} reads as instructions`;
+    }
   }
   return undefined;
 }

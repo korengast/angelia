@@ -312,7 +312,7 @@ export const ROUTES: Route[] = [
       + '409, with the reason, unless: the secret matches, turn_origin.owners is set, a turn runs, every item is `owner`, the turn is not `pending`, `session_clean` is true, the CLI reports its background tasks and none is open, '
       + 'and the profile is kept for it: every route a DM with a listed owner, `isolated`, no folder shared with another profile, sandboxed with the owner\'s token closed to it. '
       + 'One live grant per turn: a new one replaces the last. It is checked once with POST /turn-origin/check; it dies when its turn ends, at a restart, and after 10 minutes.',
-    body: z.object({ key, secret: z.string().min(1).describe('ANGELIA_TURN_SECRET from the agent\'s environment'), token: legacyToken }), response: GrantSchema, errors: [404, 409],
+    body: z.object({ key, secret: z.string().min(1).describe('ANGELIA_TURN_SECRET from the agent\'s environment'), token: legacyToken }), response: GrantSchema, errors: [400, 404, 409],
     answer: { grant: 'q3V0b2tlbi1leGFtcGxlLW9ubHktMTIzNDU2', turn: '6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33', expires: '2026-12-06T10:10:00.000Z' },
   },
   {

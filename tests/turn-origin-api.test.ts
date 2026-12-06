@@ -74,7 +74,8 @@ const secretOf = (o: Orchestrator, key: string): string => {
 };
 /** Each socket's daemon, so a call can carry that daemon's live secret for the chat (tests run at once). */
 const daemons = new Map<string, Orchestrator>();
-const sec = (s: string, key: string, given?: string) => given ?? (daemons.has(s) ? secretOf(daemons.get(s)!, key) : '');
+/** With no live process, a secret no process holds: an empty one is a bad request (L5). */
+const sec = (s: string, key: string, given?: string) => given ?? ((daemons.has(s) ? secretOf(daemons.get(s)!, key) : '') || 'no-live-process');
 const grant = (s: string, tok: string, key = DM, secret?: string) => call(s, 'POST', '/turn-origin/grant', tok, { key, secret: sec(s, key, secret) });
 const check = (s: string, tok: string, g: string, key = DM, secret?: string) => call(s, 'POST', '/turn-origin/check', tok, { key, grant: g, secret: sec(s, key, secret) });
 
@@ -158,8 +159,9 @@ describe('turn origin API, print mode', { concurrency: true, timeout: 60_000 }, 
     const old = secretOf(o, DM);
     assert.ok(old.length > 20);
     let g = await grant(socket, dm, DM, '');
-    assert.equal(g.status, 409);
-    assert.match(g.body.error, /turn secret/);
+    assert.equal(g.status, 400, 'L5: a missing secret is a bad request, as the schema says');
+    assert.match(g.body.error, /secret required/);
+    assert.equal((await check(socket, dm, 'x', DM, '')).status, 400);
     assert.equal((await grant(socket, dm, DM, old + 'x')).status, 409);
     g = await grant(socket, dm);
     assert.equal(g.status, 200, JSON.stringify(g.body));
@@ -524,6 +526,9 @@ describe('turn origin parts', () => {
     assert.equal(unreadJoinsText(j({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'grep: queued_command task-notification scheduled_task_fire' }] } })), '');
     assert.equal(unreadJoinsText(j(ROW.text('<task-notification> queued_command'))), '');
     assert.notEqual(unreadJoinsText('{"type":"attachment","attachment":{"type":"queued_command","pro'), '', 'a half queued row');
+    // M3: a queued task end or typed prompt, as Claude Code writes it, joins.
+    assert.notEqual(unreadJoinsText(j({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>x</task-notification>' })), '');
+    assert.equal(unreadJoinsText(j({ type: 'queue-operation', operation: 'dequeue' })), '');
   });
 });
 
