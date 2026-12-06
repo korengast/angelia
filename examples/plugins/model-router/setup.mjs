@@ -2,6 +2,7 @@ import {
   PLUGIN_ID,
   VALID_ROUTER_BACKENDS,
   isRecord,
+  modelMatchesCatalog,
   sanitizeRouterConfigObject,
   validateRouterConfig,
 } from './schema.mjs';
@@ -60,15 +61,8 @@ function senderIdentity(inbound) {
   return typeof inbound?.sender === 'string' ? inbound.sender : '';
 }
 
-function modelInCatalog(modelId, catalog, backend) {
-  if (!catalog || !Array.isArray(catalog.models) || !catalog.models.length) return false;
-  if (catalog.models.some((m) => m.id === modelId)) return true;
-  if (catalog.anyModel) {
-    if (backend === 'claude-code') return /^claude-[a-z0-9][a-z0-9._-]{2,63}$/i.test(modelId);
-    if (backend === 'pi') return /^[a-z0-9][a-z0-9._-]{0,31}\/[a-z0-9][a-z0-9._:-]{1,63}$/i.test(modelId);
-  }
-  const base = modelId.replace(/-(low|medium|high|xhigh)$/i, '');
-  return catalog.models.some((m) => m.id === base);
+function currentTargetCatalog(entry) {
+  return entry.extraCatalogs?.[entry.targetBackend] ?? entry.targetCatalog;
 }
 
 function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extraCatalogs) {
@@ -77,7 +71,7 @@ function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extra
   const routerCat = extraCatalogs?.[normalized.router.backend];
   if (!routerCat || !Array.isArray(routerCat.models) || !routerCat.models.length) {
     problems.push(`router backend "${normalized.router.backend}" catalog is unavailable; retry or pick a backend whose CLI/catalog is available`);
-  } else if (!modelInCatalog(normalized.router.model, routerCat, normalized.router.backend)) {
+  } else if (!modelMatchesCatalog(normalized.router.model, normalized.router.backend, routerCat)) {
     const listed = routerCat.models.map((m) => m.id).slice(0, 12).join(', ');
     problems.push(`router model "${normalized.router.model}" is not in ${normalized.router.backend} catalog (${listed})`);
   }
@@ -87,7 +81,7 @@ function validateAgainstCatalogs(normalized, targetBackend, targetCatalog, extra
   } else {
     for (const name of normalized.tierOrder) {
       const tier = normalized.tiers[name];
-      if (!modelInCatalog(tier.model, targetCatalog, targetBackend)) {
+      if (!modelMatchesCatalog(tier.model, targetBackend, targetCatalog)) {
         const listed = targetCatalog.models.map((m) => m.id).slice(0, 12).join(', ');
         problems.push(`tier "${name}" model "${tier.model}" is not in ${targetBackend} catalog (${listed})`);
       }
@@ -107,7 +101,14 @@ function formatCatalogSummary(backend, catalog) {
   const defEff = Array.isArray(catalog.efforts) && catalog.efforts.length
     ? ` (default efforts: ${catalog.efforts.join('/')})`
     : '';
-  return `${backend}: ${items.join(', ')}${defEff}${catalog.anyModel ? ' (full claude-* IDs also supported)' : ''}`;
+  const anyHint = catalog.anyModel
+    ? backend === 'claude-code'
+      ? ' (full claude-* IDs also supported)'
+      : backend === 'pi'
+        ? ' (provider/model IDs also supported)'
+        : ''
+    : '';
+  return `${backend}: ${items.join(', ')}${defEff}${anyHint}`;
 }
 
 function formatPreview(scope, targetBackend, sanitized, normalized, targetUnverified = false) {
@@ -133,7 +134,7 @@ function formatPreview(scope, targetBackend, sanitized, normalized, targetUnveri
 }
 
 function buildSetupPrompt(entry, validationErrors = []) {
-  const catalogs = [formatCatalogSummary(entry.targetBackend, entry.targetCatalog)];
+  const catalogs = [formatCatalogSummary(entry.targetBackend, currentTargetCatalog(entry))];
   for (const [b, cat] of Object.entries(entry.extraCatalogs ?? {})) {
     if (b !== entry.targetBackend && cat) catalogs.push(formatCatalogSummary(b, cat));
   }
@@ -166,7 +167,7 @@ function pickSetupRouter(entry, activeConfig) {
   }
   if (VALID_ROUTER_BACKENDS.includes(entry.targetBackend)) {
     const fallbackModel = entry.profileModel
-      || entry.targetCatalog?.models?.[0]?.id
+      || currentTargetCatalog(entry)?.models?.[0]?.id
       || (entry.targetBackend === 'claude-code' ? 'sonnet' : 'gemini-4-hydrogen');
     return {
       backend: entry.targetBackend,
@@ -186,10 +187,11 @@ function pickSetupRouter(entry, activeConfig) {
  * schema sanitization, catalog validation, and explicit `/router confirm` persistence.
  */
 export class SetupManager {
-  constructor({ runOneShot, log = () => {}, now = () => Date.now() }) {
+  constructor({ runOneShot, log = () => {}, now = () => Date.now(), catalogBudgetMs = CATALOG_FETCH_BUDGET_MS }) {
     this.runOneShot = runOneShot;
     this.log = log;
     this.now = now;
+    this.catalogBudgetMs = catalogBudgetMs;
     this.pending = new Map();
   }
 
@@ -235,7 +237,7 @@ export class SetupManager {
       await Promise.race([
         fetchAll,
         new Promise((res) => {
-          catTimer = setTimeout(res, CATALOG_FETCH_BUDGET_MS);
+          catTimer = setTimeout(res, this.catalogBudgetMs);
           catTimer.unref?.();
         }),
       ]);
@@ -365,7 +367,7 @@ export class SetupManager {
         const { problems, targetUnverified } = validateAgainstCatalogs(
           check.config,
           entry.targetBackend,
-          entry.targetCatalog,
+          currentTargetCatalog(entry),
           entry.extraCatalogs,
         );
         if (problems.length) {

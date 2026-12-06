@@ -429,10 +429,18 @@ function toggleCommand(
       copyFileSync(backup, table);
       throw e;
     }
+    const overridden = !enable && profileName
+      ? fresh.routes
+          .filter((r) => r.profile === profileName && normalizeProfilePlugin(r.plugins?.[id]) !== undefined)
+          .map((r) => `${r.platform}:${r.chat}${r.thread ? `#${r.thread}` : ''}`)
+      : [];
+    const warnNote = overridden.length
+      ? `\nNote: ${overridden.length} route(s) on profile "${profileName}" still override plugins.${id} directly (${overridden.join(', ')}).`
+      : '';
     const scope = profileName ? `profiles.${profileName}.plugins.${id}` : `plugins.${id}`;
     const verb = enable ? 'Enabled' : 'Disabled';
-    if (accept) return `${verb} ${scope} in ${table} and marked accepted. Restart the daemon to apply.`;
-    return `${verb} ${scope} in ${table} (pending acceptance: run angelia accept or /restart confirm, then restart).`;
+    if (accept) return `${verb} ${scope} in ${table} and marked accepted. Restart the daemon to apply.${warnNote}`;
+    return `${verb} ${scope} in ${table} (pending acceptance: run angelia accept or /restart confirm, then restart).${warnNote}`;
   });
 }
 

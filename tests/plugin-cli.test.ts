@@ -330,3 +330,23 @@ test('review L2/L3: a symlinked plugins folder is refused before chmod; npm gets
   const clean = cleanInstallEnv({ PATH: '/bin', HOME: '/h', NPM_TOKEN: 'secret', npm_config_registry: 'http://evil', ANGELIA_SESSION_KEY: 'x', GITHUB_TOKEN: 't' });
   assert.deepEqual(clean, { PATH: '/bin', HOME: '/h' });
 });
+
+test('review L7: plugin disable --profile warns when routes still override the plugin directly', async (t) => {
+  const dir = tmp('angelia-plg-cli-l7-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = setupWorkspace(dir, ['plugins:', '  demoplg: true'].join('\n'));
+  const doc = parseDocument(readFileSync(table, 'utf8'));
+  doc.setIn(['profiles', 'main', 'plugins'], doc.createNode({ demoplg: true }));
+  doc.setIn(
+    ['routes'],
+    doc.createNode([
+      { platform: 'telegram', chat: 1, profile: 'main' },
+      { platform: 'telegram', chat: 2, profile: 'main', plugins: { demoplg: { custom: 1 } } },
+    ]),
+  );
+  writeFileSync(table, doc.toString());
+
+  const out = await pluginCommand(['disable', 'demoplg', '--profile', 'main'], { stateDir: dir, configPath: table, env: {} });
+  assert.match(out, /Disabled profiles\.main\.plugins\.demoplg/);
+  assert.match(out, /Note: 1 route\(s\) on profile "main" still override plugins\.demoplg directly \(telegram:2\)/);
+});

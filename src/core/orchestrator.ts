@@ -1402,10 +1402,13 @@ export class Orchestrator {
   ): ChatCommandContext['setConfig'] {
     if (!this.opts.setPluginConfig) return undefined;
     return (scope, value): PluginConfigResult => {
+      const validScope = scope === 'route' || scope === 'profile' || scope === 'instance';
+      const scopeLabel = validScope ? scope : 'invalid';
       const refuse = (reason: string): PluginConfigResult => {
-        this.log(`plugin config refused key=${key} sender=${sender} plugin=${pluginId} scope=${scope}: ${reason}`);
+        this.log(`plugin config refused key=${key} sender=${sender} plugin=${pluginId} scope=${scopeLabel}: ${reason}`);
         return { ok: false, reason };
       };
+      if (!validScope) return refuse('invalid plugin config scope');
       if (!isActive()) {
         return refuse('setConfig is only valid during the owner command invocation');
       }

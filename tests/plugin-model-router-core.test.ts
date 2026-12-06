@@ -604,6 +604,24 @@ test('engine: 4-case stickiness, pins, special turns, bare media, badges, and 3-
   assert.equal(res.model, 'opus');
   assert.equal(store.getBreaker('agy:gemini-4-hydrogen').consecutiveFailures, 0);
 
+  // Grok target chat routes cleanly via a supported classifier backend with grok footer.
+  nextReply = '{"tier":"fast","confidence":"high"}';
+  const grokChatRes = await decideTurn({
+    ctx: baseCtx({ key: 'whatsapp:grok-live', profile: { cwd: dir, backend: 'grok' } }),
+    config: {
+      ...config,
+      tiers: { fast: { model: 'grok-fast' }, heavy: { model: 'grok-heavy' } },
+      tierOrder: ['fast', 'heavy'],
+      default: 'fast',
+    },
+    store,
+    runClassifier,
+    notifyOwner,
+    now: 4_600_000,
+  });
+  assert.equal(grokChatRes.model, 'grok-fast');
+  assert.equal(grokChatRes.replyFooter, '_via grok · grok-fast [fast]_');
+
   // parseClassifierOutput strict validation.
   assert.deepEqual(parseClassifierOutput('```json\n{"tier":"HEAVY","confidence":"HIGH"}\n```', ['fast', 'medium', 'heavy']), { tier: 'heavy', confidence: 'high' });
   assert.deepEqual(parseClassifierOutput('fast', ['fast', 'medium', 'heavy']), { tier: 'fast', confidence: 'low' });
@@ -834,6 +852,34 @@ test('runner: invokes supported router backends zero-tool in empty scratch dir, 
   const hangInfo = JSON.parse(readFileSync(hangInfoFile, 'utf8'));
   assert.equal(existsSync(hangInfo.cwd), false);
   assert.throws(() => process.kill(hangInfo.pid, 0), /ESRCH/);
+
+  // L-6: Detached-stdio descendant left alive by exiting child is killed via process-group SIGKILL.
+  const subPidFile = join(dir, 'sub-pid.txt');
+  const leakerBin = makeCli(
+    'fake-leak',
+    `
+    import { spawn } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(${JSON.stringify(subPidFile)}, String(sub.pid));
+    process.stdout.write('{"ok":true}');
+    process.exit(0);
+    `,
+  );
+  const leakOut = JSON.parse(await runOneShot({ backend: 'pi', model: 'm', prompt: 'x', bins: { pi: leakerBin }, env: dirtyEnv }));
+  assert.equal(leakOut.ok, true);
+  const subPid = Number(readFileSync(subPidFile, 'utf8').trim());
+  let descendantGone = false;
+  for (let i = 0; i < 20; i++) {
+    try {
+      process.kill(subPid, 0);
+      await new Promise((r) => setTimeout(r, 25));
+    } catch {
+      descendantGone = true;
+      break;
+    }
+  }
+  assert.equal(descendantGone, true);
 });
 
 test('setup: expiration, catalog validation, deadlines, cancellation, turn limit, and app identity', async () => {
@@ -1030,15 +1076,19 @@ test('setup: expiration, catalog validation, deadlines, cancellation, turn limit
 
   // anyModel handling distinguishes pi provider/model IDs from Claude claude-* IDs.
   let piModelCandidate = 'anthropic/claude-haiku';
+  let piPromptSeen = '';
   const piSetup = new SetupManager({
-    runOneShot: async () => JSON.stringify({
-      status: 'ready',
-      config: {
-        router: { backend: 'claude-code', model: 'haiku' },
-        tiers: { fast: { model: piModelCandidate }, heavy: { model: 'openai/gpt-5' } },
-        default: 'fast',
-      },
-    }),
+    runOneShot: async ({ prompt }: { prompt: string }) => {
+      piPromptSeen = prompt;
+      return JSON.stringify({
+        status: 'ready',
+        config: {
+          router: { backend: 'claude-code', model: 'haiku' },
+          tiers: { fast: { model: piModelCandidate }, heavy: { model: 'openai/gpt-5' } },
+          default: 'fast',
+        },
+      });
+    },
   });
   const piCatalog = async (b: string) => (
     b === 'pi'
@@ -1054,6 +1104,8 @@ test('setup: expiration, catalog validation, deadlines, cancellation, turn limit
     undefined,
   );
   assert.match(piOk, /Model router setup preview/);
+  assert.ok(piPromptSeen.includes('provider/model IDs also supported'));
+  assert.equal(piPromptSeen.includes('full claude-* IDs also supported'), false);
 
   piModelCandidate = 'claude-3-5-sonnet';
   const piRejected = await piSetup.start(
@@ -1099,6 +1151,58 @@ test('setup: expiration, catalog validation, deadlines, cancellation, turn limit
   );
   assert.equal(grokSetupBackend, 'claude-code');
   assert.match(grokPreview, /Model router setup preview/);
+
+  // Late-arriving target catalog landing in extraCatalogs after initial budget is used on follow-up turns.
+  let lateTimer: ReturnType<typeof setTimeout> | undefined;
+  let lateCandidate = 'not-in-catalog';
+  const lateSetup = new SetupManager({
+    catalogBudgetMs: 15,
+    runOneShot: async () => JSON.stringify({
+      status: 'ready',
+      config: {
+        router: { backend: 'claude-code', model: 'haiku' },
+        tiers: { fast: { model: lateCandidate }, heavy: { model: 'opus' } },
+        default: 'fast',
+      },
+    }),
+  });
+  try {
+    await lateSetup.start(
+      {
+        key: 'whatsapp:late-cat',
+        config: {},
+        inbound: { sender: '1' },
+        profile: { backend: 'claude-code' },
+        catalog: (b: string) => new Promise((res) => {
+          if (b === 'claude-code') {
+            lateTimer = setTimeout(() => res({ models: [{ id: 'haiku' }, { id: 'opus' }] }), 35);
+          } else {
+            res(undefined);
+          }
+        }),
+        setConfig: () => ({ ok: true }),
+      },
+      'route',
+      '',
+      undefined,
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    const rejectedLate = await lateSetup.handleMessage(
+      { key: 'whatsapp:late-cat', inbound: { sender: '1', text: 'pick models' } },
+      undefined,
+    );
+    assert.match(rejectedLate!.cancel, /not in claude-code catalog/);
+
+    lateCandidate = 'haiku';
+    const verifiedLate = await lateSetup.handleMessage(
+      { key: 'whatsapp:late-cat', inbound: { sender: '1', text: 'use haiku' } },
+      undefined,
+    );
+    assert.match(verifiedLate!.cancel, /Model router setup preview/);
+    assert.equal(verifiedLate!.cancel.includes('model catalog was unavailable'), false);
+  } finally {
+    if (lateTimer) clearTimeout(lateTimer);
+  }
 });
 
 test('commands: /backend session reset bounds catalog wait cleanly and preserves route config on timeout', async (t) => {
@@ -1136,4 +1240,29 @@ test('commands: /backend session reset bounds catalog wait cleanly and preserves
 
   assert.equal(setCalled, false);
   assert.match(String(res?.note ?? ''), /Could not fetch grok model catalog/);
+
+  // Shared catalog check accepts pi provider/model IDs under anyModel during /backend switch.
+  let piSetCalled = false;
+  const piReset = await handleSessionReset(
+    {
+      key: 'whatsapp:1@g.us',
+      reason: 'backend',
+      fromBackend: 'claude-code',
+      toBackend: 'pi',
+      config: {
+        router: { backend: 'agy', model: 'gemini-4-hydrogen' },
+        tiers: { fast: { model: 'anthropic/claude-haiku' }, heavy: { model: 'openai/gpt-5' } },
+        default: 'fast',
+      },
+      catalog: async () => ({ models: [{ id: 'openai/gpt-5' }], anyModel: true }),
+      setConfig: () => {
+        piSetCalled = true;
+        return { ok: true };
+      },
+    },
+    store,
+    setup,
+  );
+  assert.equal(piReset, undefined);
+  assert.equal(piSetCalled, false);
 });

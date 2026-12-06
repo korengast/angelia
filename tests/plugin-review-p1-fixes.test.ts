@@ -543,6 +543,11 @@ test('N4/N5: empty onboard.owners enforces instanceOwner on non-isolated DM and 
       '  - platform: telegram',
       '    chat: "55"',
       '    profile: work',
+      '  - platform: telegram',
+      '    chat: "66"',
+      '    profile: work',
+      '    owners: ["777"]',
+      '    allow_from: ["*"]',
       'telegram: {}',
       'defaults:',
       '  max_out_per_min: 1000',
@@ -607,4 +612,17 @@ test('N4/N5: empty onboard.owners enforces instanceOwner on non-isolated DM and 
   assert.equal(roomRes.ok, false);
   if (!roomRes.ok) assert.match(roomRes.reason, /virtual platform/);
   assert.ok(logs.some((l) => l.includes('plugin config refused') && l.includes('key=room:c1') && l.includes('virtual platform')));
+
+  // R2-L5: Malformed runtime scope string is rejected cleanly with fixed "invalid" label in log.
+  const badScopeRes = virtualSetConfig!('route\nFAKE' as unknown as 'route', false);
+  assert.equal(badScopeRes.ok, false);
+  if (!badScopeRes.ok) assert.match(badScopeRes.reason, /invalid plugin config scope/);
+  assert.ok(logs.some((l) => l.includes('scope=invalid: invalid plugin config scope') && !l.includes('\nFAKE')));
+
+  // R2-L4: Route-only owner succeeds on route scope even with empty onboard.owners while non-owner fails.
+  writeAccepted(cfg, dir);
+  await orch.handle({ platform: 'telegram', chat: '66', sender: '777', senderName: 'Owner', text: '/trycfg route', isGroup: true, mentioned: true, media: [] });
+  assert.deepEqual(JSON.parse(sent.at(-1)!), { ok: true, path: 'plugins.plg' });
+  await orch.handle({ platform: 'telegram', chat: '66', sender: '888', senderName: 'Other', text: '/trycfg route', isGroup: true, mentioned: true, media: [] });
+  assert.doesNotMatch(sent.at(-1)!, /"ok":true/);
 });
