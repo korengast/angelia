@@ -512,6 +512,10 @@ The stable routes (version 1; they only grow):
                           turn-end (owner)
   GET  /profiles /sessions?key= /history?key= /permissions /jobs?profile=   (owner)
   POST /permission        {key, id, allow}        answer a permission request (owner)
+  GET  /turn-origin?key=  the running turn's inputs: {running, pending, items:[{kind,...}], session_clean} (chat's own token)
+  POST /turn-origin/grant {key, secret}           one-use grant: owner-only turn and session (turn_origin.owners), else 409
+                          secret = $ANGELIA_TURN_SECRET; the profile must be owner DMs only, isolated, sandboxed
+  POST /turn-origin/check {key, grant, secret}    valid once, while that turn runs (chat's own token)
 key is platform:chat, as angelia profiles --json lists it. Errors are {error} with a status; the
 text says what to change. Ignore fields and event types you do not know.
 

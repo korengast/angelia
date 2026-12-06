@@ -202,6 +202,10 @@ export interface Brain extends EventEmitter {
   /** The background tasks (shell commands, subagents, teammates) still running in the session. A
    *  session with one is not reaped: reaping would end it (print mode) or stop reading for its end. */
   openTaskCount?(): number;
+  /** tmux mode, GET /turn-origin: whether the running turn is proven typed by this daemon into an idle
+   *  session (its own prompt row opened it), and why not when a row nobody typed joined it since
+   *  ('' when none did). Undefined for a brain that runs one prompt per process (nothing else can run). */
+  turnProof?(): { typed: boolean; joined: string };
   /** A restarted daemon takes back a session it had sent to the background, or whose turn the restart
    *  cut off from its reader (then `follow` reads it for the chat). False: it is gone. */
   adopt?(turnSentAt: number): Promise<boolean>;

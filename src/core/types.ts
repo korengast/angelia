@@ -1,3 +1,4 @@
+import type { OriginTag } from './turn-origin.js';
 export type Platform = 'whatsapp' | 'telegram';
 
 /**
@@ -46,6 +47,10 @@ export interface Inbound {
   surface?: 'app';
   /** The id a client was given for this turn (the API's /turn); its events carry it. */
   turnId?: string;
+  /** The kind a message made on this machine was given at birth (GET /turn-origin): a job, `angelia
+   *  turn`, a peer, the app, or a message read back from a file. Never `owner` (core/turn-origin.ts):
+   *  a value read from disk can only lower what the sender id says. */
+  origin?: OriginTag;
 }
 
 export interface SessionRow {

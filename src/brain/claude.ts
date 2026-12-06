@@ -148,7 +148,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     this.noteTools(l);
     if (l.type === 'system' && typeof l.tool_use_id === 'string') {
       if (l.subtype === 'task_started' && l.is_backgrounded === true) this.tasks.set(l.tool_use_id, Date.now());
-      else if (l.subtype === 'task_notification') this.tasks.delete(l.tool_use_id);
+      else if (l.subtype === 'task_notification') { this.tasks.delete(l.tool_use_id); this.emit('task-ended', l.tool_use_id); }
     } else if (l.type === 'assistant' || l.type === 'user') {
       const { starts, ends } = backgroundOfRows([{ ...l, toolUseResult: l.toolUseResult ?? l.tool_use_result }], this.calls);
       for (const s of starts) this.tasks.set(s.id, Date.now());

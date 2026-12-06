@@ -23,9 +23,9 @@ import { jobPlistFor } from '../jobs/jobs-cli.js';
 import type { Job } from '../jobs/jobs.js';
 import { matchRoute } from '../core/router/match.js';
 import { gate as routeGate } from '../core/router/gate.js';
-import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from './api/server.js';
+import { API_SOCKET, ApiServer, claimSocket, groupId, loadOrMintToken, sessionToken } from './api/server.js';
 import { selfPrompt, selfOverrideWarning, upsertSelfBlock, FILE_BACKENDS } from './self.js';
-import { blockText, floorWarnings, nestingWarnings, readRecord, seedGuards } from '../capabilities/compile.js';
+import { blockText, floorWarnings, nestingWarnings, originSandboxRefusal, readRecord, seedGuards } from '../capabilities/compile.js';
 import { makeLaunchGuard } from './launch-guard.js';
 import { launchChatRestart, takeRestartNote } from './restart.js';
 import { CUT_LINE, takeCutTurns } from '../core/cut-turns.js';
@@ -251,7 +251,7 @@ export async function runDaemon(configPath: string): Promise<void> {
         : { kind: 'route' as const, profile: o.profile, route: o.route! };
     return setProfilePluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: STATE_DIR });
   };
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, plugins });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }
@@ -324,6 +324,12 @@ export async function runDaemon(configPath: string): Promise<void> {
   const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring), restartAfterTurn: (key) => deferred.request(key) }, apiToken, plugins);
   await claimSocket(socket);
   await api.listen(socket);
+  // The turn-origin socket for a helper that runs as another user (docs/security.md, "Turn origin").
+  // Its failure is logged, never fatal: the main socket and the chats go on.
+  if (cfg.turn_origin?.socket) {
+    const o = cfg.turn_origin.socket;
+    await Promise.resolve().then(() => api.listenOrigin(o.path, groupId(o.group))).then(() => logLine(`turn-origin socket listening ${o.path} group=${o.group}`), (e) => logLine(`turn-origin socket not started: ${(e as Error).message}`));
+  }
   adapters.push({ stop: () => api.close() });
 
   if (cfg.telegram) {

@@ -479,6 +479,50 @@ export function openTasksInTranscript(path: string, now = Date.now()): number | 
   return [...seen.open.values()].filter((at) => now - at < TEAMMATE_MAX_MS).length;
 }
 
+/** At most this much of a transcript's unread end is peeked by unreadJoins. */
+const UNREAD_PEEK_BYTES = 1024 * 1024;
+
+/** Why the rows written after `from` may join a running turn ('' when none may): a prompt row, a queued
+ *  command or task end, a scheduled fire, a row that says its origin. Tool results do not. A tail too
+ *  long to peek counts as joining. Read only: the reader's offset does not move. */
+export function unreadJoins(path: string, from: number): string {
+  let fd: number;
+  try { fd = openSync(path, 'r'); } catch { return ''; }
+  try {
+    const size = fstatSync(fd).size;
+    if (size <= from) return '';
+    if (size - from > UNREAD_PEEK_BYTES) return 'too many rows not read yet';
+    const buf = Buffer.allocUnsafe(size - from);
+    readSync(fd, buf, 0, buf.length, from);
+    return unreadJoinsText(buf.toString('utf8'));
+  } catch { return 'the transcript could not be read'; } finally { closeSync(fd); }
+}
+
+/** unreadJoins on text already read. A half row at the end is judged by its words. */
+export function unreadJoinsText(text: string): string {
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let row: { type?: unknown; subtype?: unknown; operation?: unknown; isSidechain?: unknown; isMeta?: unknown; origin?: unknown; attachment?: { type?: unknown }; message?: { content?: unknown } } | null = null;
+    // A row is parsed before its words count: a tool result that quotes them is not a queued row (L5).
+    try { row = JSON.parse(line); } catch {
+      if (/"user"|"origin"|queued_command|task-notification|scheduled_task_fire/.test(line)) return 'a row not read yet';
+      continue;
+    }
+    if (!row || typeof row !== 'object' || row.isSidechain === true) continue;
+    if (row.type === 'attachment' && row.attachment?.type === 'queued_command') return 'a queued or self-started row not read yet';
+    // A queued task end or typed prompt (M3): it enters the turn when read.
+    if (row.type === 'queue-operation' && row.operation === 'enqueue') return 'a queued or self-started row not read yet';
+    if (row.type === 'system' && row.subtype === 'scheduled_task_fire') return 'a queued or self-started row not read yet';
+    if (row.type === 'system' && row.origin !== undefined) return 'a system row with an origin not read yet';
+    if (row.type !== 'user') continue;
+    const c = row.message?.content;
+    const blocks = Array.isArray(c) ? (c as { type?: unknown }[]) : [];
+    if (blocks.length && blocks.every((b) => b?.type === 'tool_result')) continue;
+    return 'a prompt row not read yet';
+  }
+  return '';
+}
+
 /** The team of a spawned teammate (`teammate_id` as `<name>@<team>`), when its result says it. */
 export function teammateTeam(res: { teammate_id?: unknown }): string | undefined {
   const team = typeof res.teammate_id === 'string' ? res.teammate_id.slice(res.teammate_id.indexOf('@') + 1 || res.teammate_id.length) : '';
@@ -831,7 +875,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     const mcp = (this.opts.mcp ?? mcpLaunch(this.profile.cwd)).settings;
     const compiled = rec ? JSON.stringify([rec.deny, rec.additionalDirectories, rec.mcpServers, rec.mcpStrict, ...(rec.sandbox ? ['sandbox'] : []), ...(Object.keys(mcp).length ? [mcp] : [])]) : 'none';
     const extra = [
-      `granted=${(this.opts.granted ?? []).join(',')}`,
+      // The turn secret's name is left out (L2): it came with turn-origin, and with it in, every idle
+      // pane would relaunch once at the upgrade.
+      `granted=${(this.opts.granted ?? []).filter((k) => k !== 'ANGELIA_TURN_SECRET').join(',')}`,
       `withheld=${(this.opts.withheld ?? []).join(',')}`,
       `compiled=${compiled}`,
       `env=${Object.entries(CLAUDE_ENV).map(([k, v]) => `${k}=${v}`).join(',')}`,
@@ -3225,6 +3271,16 @@ export class TuiBrain extends EventEmitter implements Brain {
   turnForm(): string | undefined {
     if (this.adoptForm) return this.adoptForm;
     return this.typedBy === 'turn' && this.typedForm.length >= KEPT_MIN_CHARS && this.typedForm.length <= TURN_FORM_MAX ? this.typedForm : undefined;
+  }
+
+  /** GET /turn-origin (Brain.turnProof). Typed: this turn's Enter put its own prompt row first in the
+   *  turn (ownRowSeen) and nothing proves otherwise. Rows written but not read yet are peeked, never
+   *  consumed (the reader owns them): one that may join the turn counts as joined until it is read. */
+  turnProof(): { typed: boolean; joined: string } {
+    // Until its own row is read nothing is proven, and nothing is said joined (that row is unread too).
+    if (this.turnSentAt === undefined || !this.recording || !this.ownRowSeen) return { typed: false, joined: '' };
+    const joined = this.proofWhy() || (this.turnClosed ? 'the turn this daemon typed closed and another began' : '') || unreadJoins(this.transcript, this.at);
+    return { typed: !joined, joined };
   }
 
   /** The background tasks and teammates still open here, their ends read first when no turn is: the

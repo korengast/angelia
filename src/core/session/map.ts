@@ -60,12 +60,17 @@ export class SessionMap {
     return c.history.find((r) => r.id === c.active);
   }
 
+  /** Rows this process made (startNew): only such a row can be a session whose every input this daemon saw. */
+  private readonly made = new WeakSet<SessionRow>();
+  madeHere(row: SessionRow): boolean { return this.made.has(row); }
+
   /** Mint a new session id for the key; the old row stays in history. */
   startNew(key: string, label = '', backend?: string): SessionRow {
     const c = this.chat(key);
     const now = new Date().toISOString();
     const row: SessionRow = { id: randomUUID(), created_at: now, last_used_at: now, turns: 0, started: false, label: cleanLabel(label), ...(backend ? { backend } : {}) };
     c.history.push(row);
+    this.made.add(row);
     c.active = row.id;
     if (c.history.length > HISTORY_MAX) {
       const keep = new Set([c.active, ...c.history.filter((r) => r.background_since).map((r) => r.id)]);
