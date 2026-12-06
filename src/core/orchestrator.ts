@@ -51,6 +51,7 @@ import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
+import { GrantBook, grantRefusal, type Grant, type OriginItem, type OriginKind, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
@@ -191,7 +192,7 @@ export interface OrchestratorOptions {
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
-type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; sent?: string; given?: () => void };
+type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
 
 const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
@@ -333,6 +334,13 @@ export class Orchestrator {
    *  turn answers, so a permission answered from a client can tell the chat it was. */
   private listeners = new Set<ChatListener>();
   private running = new Map<string, Inbound>();
+  /** Per chat, the running turn's origin (GET /turn-origin): its id, start, CLI, and every message
+   *  taken into it, each with its kind as the daemon knows it (never from the message's text). */
+  private origins = new Map<string, { i: Inbound; turn: string; started: string; backend: string; items: OriginItem[] }>();
+  /** The kind a message made here was given at birth (injectTurn): a job, `angelia turn`, a peer, the app. */
+  private originTags = new WeakMap<Inbound, { kind: OriginKind; sender: string; chat: string }>();
+  /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
+  readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
    *  they go in, or into the queue, in the order they came; and how many wait in it. */
   private intoTurnChain = new Map<string, Promise<void>>();
@@ -1049,7 +1057,15 @@ export class Orchestrator {
         if (await gone()) return {};
         const b = this.brains.get(key);
         const into = this.running.get(key) ? this.turnIds.get(key) : undefined;
-        if (this.intoTurnAllowed(i, key, profile, bare) && b?.absorb && await b.absorb(agentText(i, false), this.msgId(i))) {
+        // Counted in the running turn's origin before it is typed: a helper asking meanwhile must see it.
+        const rec = this.origins.get(key);
+        const item = rec ? this.originItem(i, key) : undefined;
+        if (rec && item) rec.items.push(item);
+        const unpress = () => { if (rec && item) { const n = rec.items.indexOf(item); if (n >= 0) rec.items.splice(n, 1); } };
+        let absorbed = false;
+        try { absorbed = this.intoTurnAllowed(i, key, profile, bare) && !!b?.absorb && await b.absorb(agentText(i, false), this.msgId(i)); }
+        finally { if (!absorbed) unpress(); }
+        if (absorbed) {
           this.log(`message went into the running turn key=${key} sender=${i.sender}`);
           // The turn ended as Claude Code took it: no turn here answers it, and an entry kept now would be
           // taken for the next turn's. Claude Code runs it as a turn of its own; the reader between turns
@@ -1671,7 +1687,7 @@ export class Orchestrator {
       // Claude Code runs them as one turn; its answer replies to the last of them.
       const last = untaken[untaken.length - 1].i;
       this.chatTurns.add(last);
-      const f = await this.turnOnce(last, key, name, { follow: b.followAbsorbed(), midturnFollow: true });
+      const f = await this.turnOnce(last, key, name, { follow: b.followAbsorbed(), midturnFollow: true, items: untaken.map((t) => t.i) });
       end(untaken.slice(0, -1), f);
       if (f && f !== 'stopped' && f !== TMUX_STALLED) this.intoTurnAgain(key, name, untaken, f);
       failed = f;
@@ -1698,10 +1714,20 @@ export class Orchestrator {
     this.denied.delete(key);
     const turn = i.turnId ?? randomUUID();
     this.turnIds.set(key, turn);
+    {
+      // A resumed or restored turn was started before this daemon read it: who wrote it is not proven.
+      const items = o.follow && !o.midturnFollow
+        ? [{ kind: 'turn' as const, sender: 'resumed turn', chat: key, at: new Date().toISOString() }]
+        : (o.items ?? [i]).map((x) => this.originItem(x, key));
+      const p = this.profileFor(key) ?? this.cfg.profiles[name];
+      this.origins.set(key, { i, turn, started: new Date().toISOString(), backend: this.map.getActive(key)?.backend ?? p?.backend ?? 'claude-code', items });
+    }
     this.emit(key, { type: 'turn', turn, text: i.text, sender: i.senderName ?? i.sender, surface: i.surface ?? 'chat', queued: this.queue.queued(key) });
     let failed: string | undefined = 'exception';
     try { failed = await this.runTurn(i, key, name, o); }
     finally {
+      const rec = this.origins.get(key);
+      if (rec?.i === i) { this.origins.delete(key); this.grants.endTurn(key, rec.turn); }
       if (this.running.get(key) === i) {
         this.running.delete(key);
         // Requests the turn left open (a /stop, a crash) are gone with it. One the brain still holds (asked
@@ -2699,18 +2725,71 @@ export class Orchestrator {
     return saved;
   }
 
+  /** The kind of one message taken into a turn: its tag from birth, else what the daemon knows of its sender. */
+  private originItem(i: Inbound, key: string): OriginItem {
+    const at = new Date().toISOString();
+    const tag = this.originTags.get(i);
+    if (tag) return { ...tag, at };
+    const chat = sessionKey(i);
+    if (i.surface === 'app') return { kind: 'app', sender: 'owner (app)', chat, at };
+    if (i.sender === 'profile') return { kind: 'profile', sender: i.senderName ?? 'profile', chat, at };
+    // Made on this machine with no tag (a turn restored after a restart, a line of Angelia's own).
+    if (i.sender === 'local' || i.sender === '') return { kind: 'turn', sender: i.senderName ?? 'local', chat, at };
+    const route = this.resolveRoute(key);
+    return { kind: route && isOwner(i, route) ? 'owner' : 'member', sender: i.sender, chat, at };
+  }
+
+  /** GET /turn-origin: the turn running now in the chat, with every message taken into it, and the
+   *  questions (`angelia ask`) being answered from a copy of its session meanwhile. */
+  turnOrigin(key: string): TurnOrigin {
+    const rec = this.origins.get(key);
+    const asks = this.questioner.inFlight(key);
+    if (!rec) {
+      if (!asks.length) return { running: false };
+      // A question answered with no turn running: running, so a helper there gets no grant.
+      return { running: true, turn: `ask:${asks[0].id}`, started: asks[0].at, backend: this.profileFor(key)?.backend ?? 'claude-code', items: asks.map(({ id: _id, ...x }) => x) };
+    }
+    return { running: true, turn: rec.turn, started: rec.started, backend: rec.backend, items: [...rec.items, ...asks.map(({ id: _id, ...x }) => x)] };
+  }
+
+  /** POST /turn-origin/grant: a one-use grant bound to the running turn, or why not. */
+  turnGrant(key: string): Grant | { refused: string } {
+    const o = this.turnOrigin(key);
+    const no = grantRefusal(o);
+    if (no || !o.running) return { refused: no ?? 'no turn is running in this chat' };
+    return this.grants.give(key, o.turn);
+  }
+
+  /** POST /turn-origin/check: the grant is used up; valid only while its turn runs and is still all owners'. */
+  turnGrantCheck(key: string, grant: string): { valid: true; turn: string } | { valid: false; reason: string } {
+    const g = this.grants.take(key, grant);
+    if (!g) return { valid: false, reason: 'no such grant for this chat (used, expired, or never given)' };
+    const o = this.turnOrigin(key);
+    if (!o.running || o.turn !== g.turn) return { valid: false, reason: 'the turn the grant was given in is over' };
+    const no = grantRefusal(o);
+    if (no) return { valid: false, reason: no };
+    return { valid: true, turn: g.turn };
+  }
+
   /** A prompt from this machine (`angelia turn`, a job). `fromAgent`: the chat's own agent asked, with
    *  its own token. That one is labelled as such and never runs as a CLI command: an agent a member
    *  talked into it must not reach /model or /logout, which only an owner may send. */
   /** `media`: files already in the profile's inbox (`attach`), given to the agent as a chat's are. */
   /** `byOwner`: the owner's own token said `source: owner` (a person at a client, not a script or a job): a person wrote. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false): Promise<void> {
+  /** `source`: the owner's token's `source` label (`job <name>` for a job), for GET /turn-origin only. */
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string): Promise<void> {
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
     // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
     if (!fromAgent && !fromKey && (app || byOwner)) this.personWrote(key);
     const senderName = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : fromAgent ? 'this chat\'s agent' : app ? 'the owner, in the desk app' : label;
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
+    // Its kind from who called, never from its text: the API's token and fields decided these.
+    const job = !fromAgent && !fromKey && source?.startsWith('job ') ? source.slice(4) : undefined;
+    this.originTags.set(i, fromKey ? { kind: 'profile', sender: `profile ${this.profileName(fromKey) ?? '?'}`, chat: fromKey }
+      : app ? { kind: 'app', sender: 'owner (app)', chat: key }
+      : job ? { kind: 'job', sender: job, chat: key }
+      : { kind: 'turn', sender: fromAgent ? 'this chat\'s agent' : label, chat: key });
     const route = this.resolveRoute(key);
     if (!route) return;
     // The same cap a chat's own messages have: an agent or a job looping `angelia turn` must not

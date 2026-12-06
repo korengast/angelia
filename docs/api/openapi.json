@@ -14,7 +14,8 @@
       "files",
       "views",
       "openapi",
-      "tool-calls"
+      "tool-calls",
+      "turn-origin"
     ]
   },
   "servers": [
@@ -1825,6 +1826,324 @@
                 },
                 "example": {
                   "deferred": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/turn-origin": {
+      "get": {
+        "summary": "Who started the turn running now in this chat, and every message taken into it (feature `turn-origin`)",
+        "description": "Only a chat's own token (`ANGELIA_API_TOKEN`), with its own chat as key; the owner's token is refused. For a helper outside the agent that must act only in turns an owner started. The daemon builds each item from its own facts on the message (the platform sender against the route's owners, the API token and fields that made a turn), never from the message's text. `items` holds every message the turn took, messages typed into a running tmux turn included, and each question (`angelia ask`) being answered from a copy of the session meanwhile. It proves who started the turn and wrote into it; it does not prove what the agent read during it. See docs/security.md, \"Turn origin\".\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "operationId": "getTurnOrigin",
+        "tags": [
+          "stable"
+        ],
+        "x-stability": "stable",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "query",
+            "required": true,
+            "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "running": {
+                          "type": "boolean",
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "running"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "running": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "turn": {
+                          "type": "string"
+                        },
+                        "started": {
+                          "type": "string"
+                        },
+                        "backend": {
+                          "type": "string",
+                          "description": "The CLI running the turn."
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "owner",
+                                  "member",
+                                  "profile",
+                                  "job",
+                                  "turn",
+                                  "ask",
+                                  "app",
+                                  "operator"
+                                ],
+                                "description": "owner: an owner of the instance wrote it. member: any other person. profile: another profile's agent. job: a scheduled job. turn: `angelia turn` (or a handoff brief, a resumed or restored turn). ask: `angelia ask` answered from a copy of the session. app: the owner in the desk or phone app. operator: reserved. New kinds may appear: treat an unknown one as not owner."
+                              },
+                              "sender": {
+                                "type": "string"
+                              },
+                              "chat": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string",
+                                "description": "ISO time the daemon took it."
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "sender",
+                              "chat",
+                              "at"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "running",
+                        "turn",
+                        "started",
+                        "backend",
+                        "items"
+                      ]
+                    }
+                  ]
+                },
+                "example": {
+                  "running": true,
+                  "turn": "6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33",
+                  "started": "2026-12-06T10:00:00.000Z",
+                  "backend": "claude-code",
+                  "items": [
+                    {
+                      "kind": "owner",
+                      "sender": "15551234567@s.whatsapp.net",
+                      "chat": "whatsapp:120363000000000000@g.us",
+                      "at": "2026-12-06T10:00:00.000Z"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/turn-origin/grant": {
+      "post": {
+        "summary": "A one-use grant bound to the running turn, when every message in it is an owner's",
+        "description": "Only a chat's own token, with its own chat as key. 409, with the reason, when no turn runs or any item of GET /turn-origin is not `owner`. The grant is checked once with POST /turn-origin/check; it dies when its turn ends, at a restart, and after 10 minutes.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "operationId": "postTurnOriginGrant",
+        "tags": [
+          "stable"
+        ],
+        "x-stability": "stable",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "grant": {
+                      "type": "string"
+                    },
+                    "turn": {
+                      "type": "string"
+                    },
+                    "expires": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "grant",
+                    "turn",
+                    "expires"
+                  ]
+                },
+                "example": {
+                  "grant": "q3V0b2tlbi1leGFtcGxlLW9ubHktMTIzNDU2",
+                  "turn": "6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33",
+                  "expires": "2026-12-06T10:10:00.000Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/turn-origin/check": {
+      "post": {
+        "summary": "Use a grant: valid once, only while the turn it was given in still runs and is still all owners'",
+        "description": "Only a chat's own token, with its own chat as key. The grant is used up by this call whatever the answer. Invalid when its turn ended, when a message from anyone but an owner went into the turn since, when it expired or was used.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "operationId": "postTurnOriginCheck",
+        "tags": [
+          "stable"
+        ],
+        "x-stability": "stable",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
+                  },
+                  "grant": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "grant"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "valid": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "turn": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "valid",
+                        "turn"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "valid": {
+                          "type": "boolean",
+                          "const": false
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "valid",
+                        "reason"
+                      ]
+                    }
+                  ]
+                },
+                "example": {
+                  "valid": true,
+                  "turn": "6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33"
                 }
               }
             }

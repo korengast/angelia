@@ -93,6 +93,14 @@ export class Questions {
   private readonly running = new Set<AbortController>();
   /** Questions being answered per chat (`ask`), each in its own read-only copy. */
   private readonly asking = new Map<string, number>();
+  /** The questions being answered per chat, for GET /turn-origin (kind ask). */
+  private readonly asked = new Map<string, { id: string; kind: 'ask'; sender: string; chat: string; at: string }[]>();
+
+  /** The questions being answered now from a copy of this chat's session. */
+  inFlight(key: string): { id: string; kind: 'ask'; sender: string; chat: string; at: string }[] {
+    const canon = this.h.chatKey(key);
+    return canon ? [...(this.asked.get(canon) ?? [])] : [];
+  }
 
   /** Who is in a group, for the line a question leaves there. */
   private readonly members: GroupMembers;
@@ -218,6 +226,10 @@ export class Questions {
     signal?.addEventListener('abort', onAbort, { once: true });
     this.running.add(stop);
     this.asking.set(canon, (this.asking.get(canon) ?? 0) + 1);
+    const entry = { id: randomUUID(), kind: 'ask' as const, sender: fromKey ? `profile ${this.h.profileName(fromKey) ?? '?'}` : 'owner (this machine)', chat: fromKey ?? canon, at: new Date().toISOString() };
+    let list = this.asked.get(canon);
+    if (!list) this.asked.set(canon, list = []);
+    list.push(entry);
     this.h.log(`ask key=${canon} from=${fromKey ?? 'owner'} session=${row?.started ? row.id.slice(0, 8) : 'fresh'}`);
     try {
       const answer = await runAsk(argv, profile.cwd, env, prompt, undefined, stop.signal, read);
@@ -239,6 +251,8 @@ export class Questions {
       this.running.delete(stop);
       const n = (this.asking.get(canon) ?? 1) - 1;
       if (n > 0) this.asking.set(canon, n); else this.asking.delete(canon);
+      const left = (this.asked.get(canon) ?? []).filter((x) => x !== entry);
+      if (left.length) this.asked.set(canon, left); else this.asked.delete(canon);
       // A process of the copy's group can still write here: a failed remove is logged, never thrown
       // over the answer. The work folder is under compiled/ and emptied at the next start.
       try { rmSync(work, { recursive: true, force: true }); } catch (e) { this.h.log(`ask work not removed: ${(e as Error).message}`); }

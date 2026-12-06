@@ -1,4 +1,5 @@
 import { WorktreeError } from '../../core/worktree.js';
+import type { Grant, TurnOrigin } from '../../core/turn-origin.js';
 import { AskError } from '../../brain/ask.js';
 import { FileError } from '../../instance/profile-files.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -56,6 +57,10 @@ export interface ApiDeps {
   /** `angelia restart` from a chat's agent: hold the restart until that chat's turn ends
    *  (daemon/deferred-restart.ts). False when the chat has no turn running. */
   restartAfterTurn?(key: string): boolean;
+  /** GET /turn-origin and its one-use grants (core/turn-origin.ts), for a chat's own token. */
+  turnOrigin?(key: string): TurnOrigin;
+  turnGrant?(key: string): Grant | { refused: string };
+  turnGrantCheck?(key: string, grant: string): { valid: true; turn: string } | { valid: false; reason: string };
   /** `angelia worktree add|list|remove` from a chat's agent (core/worktree.ts). Throws WorktreeError. */
   worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): Promise<unknown>;
   profiles?(): unknown;
@@ -139,6 +144,14 @@ export class ApiServer {
     }
     // The contract of this very daemon, for a client or an agent that reads it before calling.
     if (url.pathname === '/openapi.json') return json(res, openApiDocument(this.plugins));
+    if (req.method === 'GET' && url.pathname === '/turn-origin') {
+      // A chat's own token for its own key, as the POST routes of the agent's own chat; not the owner's.
+      const tk = url.searchParams.get('key') ?? '';
+      if (!tk || !same(sessionToken(this.token, tk), bearer(req) ?? '')) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
+      if (!this.d.turnOrigin) return json(res, { error: 'not found' }, 404);
+      if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
+      return json(res, this.d.turnOrigin(tk));
+    }
     if (req.method === 'GET') return this.read(req, res, url);
     const route = url.pathname;
     const body = await readJson(req);
@@ -185,6 +198,21 @@ export class ApiServer {
       if (!rk || !same(sessionToken(this.token, rk), given)) return json(res, { error: 'bad token: only a chat\'s own agent defers a restart, with its own chat as key' }, 403);
       if (!this.d.restartAfterTurn) return json(res, { error: 'not found' }, 404);
       return json(res, { deferred: this.d.restartAfterTurn(rk) });
+    }
+    if (route === '/turn-origin/grant' || route === '/turn-origin/check') {
+      // A chat's own token only, for its own key: never the owner's (a helper must learn the chat's turn
+      // from the chat's agent, not from a terminal) nor a peer's.
+      const tk = typeof body.key === 'string' ? body.key : '';
+      if (!tk || !same(sessionToken(this.token, tk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
+      if (!this.d.turnGrant || !this.d.turnGrantCheck) return json(res, { error: 'not found' }, 404);
+      if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
+      if (route === '/turn-origin/grant') {
+        const g = this.d.turnGrant(tk);
+        return 'refused' in g ? json(res, { error: g.refused }, 409) : json(res, g);
+      }
+      const grant = typeof body.grant === 'string' ? body.grant : '';
+      if (!grant) return json(res, { error: 'grant required' }, 400);
+      return json(res, this.d.turnGrantCheck(tk, grant));
     }
     if (route === '/job') {
       // The owner's token for any profile, or a chat's own token for its own profile's jobs. Never a

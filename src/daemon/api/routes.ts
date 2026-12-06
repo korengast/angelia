@@ -6,6 +6,7 @@ import type { SessionRow } from '../../core/types.js';
 import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
 import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
+import { ORIGIN_KINDS, type Grant, type OriginItem, type TurnOrigin } from '../../core/turn-origin.js';
 
 /**
  * Every route the local API answers, with what it takes and what it gives. The server serves a path
@@ -21,7 +22,7 @@ import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 export const DESK_API_VERSION = 1;
 /** What this daemon adds to version 1, so a client can offer it or say to update. An old daemon
  *  ignores a field it does not know (files sent to it would be dropped without a word). */
-export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls'] as const;
+export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls', 'turn-origin'] as const;
 
 export interface Route {
   method: 'GET' | 'POST';
@@ -91,6 +92,16 @@ export const ChatHistorySchema = z.object({
 export const WaitingPermissionSchema = z.object({
   key: z.string(), at: z.string(), id: z.string(), tool: z.string(), preview: z.string(), detail: z.string().optional(),
 });
+
+export const OriginItemSchema = z.object({
+  kind: z.enum(ORIGIN_KINDS).describe('owner: an owner of the instance wrote it. member: any other person. profile: another profile\'s agent. job: a scheduled job. turn: `angelia turn` (or a handoff brief, a resumed or restored turn). ask: `angelia ask` answered from a copy of the session. app: the owner in the desk or phone app. operator: reserved. New kinds may appear: treat an unknown one as not owner.'),
+  sender: z.string(), chat: z.string(), at: z.string().describe('ISO time the daemon took it.'),
+});
+export const TurnOriginSchema = z.union([
+  z.object({ running: z.literal(false) }),
+  z.object({ running: z.literal(true), turn: z.string(), started: z.string(), backend: z.string().describe('The CLI running the turn.'), items: z.array(OriginItemSchema) }),
+]);
+export const GrantSchema = z.object({ grant: z.string(), turn: z.string(), expires: z.string() });
 
 const turnEnvelope = { key: z.string(), at: z.string() };
 export const ChatEventSchema = z.discriminatedUnion('type', [
@@ -280,6 +291,29 @@ export const ROUTES: Route[] = [
     answer: { deferred: true },
   },
   {
+    method: 'GET', path: '/turn-origin', summary: 'Who started the turn running now in this chat, and every message taken into it (feature `turn-origin`)', token: 'chat', stability: 'stable',
+    description: 'Only a chat\'s own token (`ANGELIA_API_TOKEN`), with its own chat as key; the owner\'s token is refused. For a helper outside the agent that must act only in turns an owner started. '
+      + 'The daemon builds each item from its own facts on the message (the platform sender against the route\'s owners, the API token and fields that made a turn), never from the message\'s text. '
+      + '`items` holds every message the turn took, messages typed into a running tmux turn included, and each question (`angelia ask`) being answered from a copy of the session meanwhile. '
+      + 'It proves who started the turn and wrote into it; it does not prove what the agent read during it. See docs/security.md, "Turn origin".',
+    query: z.object({ key }), response: TurnOriginSchema, errors: [404],
+    answer: { running: true, turn: '6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33', started: '2026-12-06T10:00:00.000Z', backend: 'claude-code', items: [{ kind: 'owner', sender: '15551234567@s.whatsapp.net', chat: 'whatsapp:120363000000000000@g.us', at: '2026-12-06T10:00:00.000Z' }] },
+  },
+  {
+    method: 'POST', path: '/turn-origin/grant', summary: 'A one-use grant bound to the running turn, when every message in it is an owner\'s', token: 'chat', stability: 'stable',
+    description: 'Only a chat\'s own token, with its own chat as key. 409, with the reason, when no turn runs or any item of GET /turn-origin is not `owner`. '
+      + 'The grant is checked once with POST /turn-origin/check; it dies when its turn ends, at a restart, and after 10 minutes.',
+    body: z.object({ key, token: legacyToken }), response: GrantSchema, errors: [404, 409],
+    answer: { grant: 'q3V0b2tlbi1leGFtcGxlLW9ubHktMTIzNDU2', turn: '6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33', expires: '2026-12-06T10:10:00.000Z' },
+  },
+  {
+    method: 'POST', path: '/turn-origin/check', summary: 'Use a grant: valid once, only while the turn it was given in still runs and is still all owners\'', token: 'chat', stability: 'stable',
+    description: 'Only a chat\'s own token, with its own chat as key. The grant is used up by this call whatever the answer. Invalid when its turn ended, when a message from anyone but an owner went into the turn since, when it expired or was used.',
+    body: z.object({ key, grant: z.string().min(1), token: legacyToken }),
+    response: z.union([z.object({ valid: z.literal(true), turn: z.string() }), z.object({ valid: z.literal(false), reason: z.string() })]), errors: [400, 404],
+    answer: { valid: true, turn: '6f1c2a90-3b1e-4c55-9d1e-0a6b8f1e2c33' },
+  },
+  {
     method: 'POST', path: '/worktree', summary: 'A git worktree made, listed or removed by the daemon for a sandboxed agent (`angelia worktree`)', token: 'chat', stability: 'internal',
     description: 'Only a chat\'s own token, with its own chat as key. `add` takes `repo` (an absolute folder in a repo inside the profile\'s own folders) and `branch`, '
       + 'optional `from`; the worktree goes next to the repo as `<repo>-<branch>`, made with hooks and fsmonitor off and no files checked out: `next` is the command the agent runs in its sandbox to check them out. The repo\'s parent folder must be inside the profile\'s folders too. `list` and `remove` (`name`) see only the worktrees made for this profile.',
@@ -338,3 +372,6 @@ same<Same<z.infer<typeof JobsSchema>, JobsView>>();
 same<Same<Omit<z.infer<typeof JobEditBody>, 'token' | 'key'>, JobEditRequest>>();
 same<Same<Omit<z.infer<typeof JobEditSchema>, 'ok'>, JobEditResult>>();
 same<Same<Omit<z.infer<typeof HandoffSchema>, 'ok'>, HandoffResult>>();
+same<Same<z.infer<typeof OriginItemSchema>, OriginItem>>();
+same<Same<z.infer<typeof TurnOriginSchema>, TurnOrigin>>();
+same<Same<z.infer<typeof GrantSchema>, Grant>>();
