@@ -450,19 +450,28 @@ contract (apiVersion: 1). Installed plugins live in ~/.angelia/plugins/<id> (mod
 outside git, and inside every agent's deny floor so no agent can modify plugin code.
 
 CLI commands:
-  angelia plugin install <dir|tarball|git-url> [--name <id>] [--ref <git-ref>] [--force] [--no-install]
+  angelia plugin install <name|dir|tarball|git-url> [--name <id>] [--ref <git-ref>] [--force] [--no-install]
   angelia plugin list [--json] [--config <routing.yaml>]
   angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
   angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
   angelia plugin rm <id> [--force] [--config <routing.yaml>]
 
-Two-level configuration in routing.yaml (both gated by the accepted table guard):
+Bundled first-party plugins (install by name, e.g. angelia plugin install model-router):
+  language-guard, model-router
+
+Three-level configuration in routing.yaml (all gated by the accepted table guard):
   plugins:
     my-plugin: true                      # or { enabled: true, config: { ... } }
   profiles:
     work:
       plugins:
         my-plugin: { option: value }     # profile override merges over top-level config
+  routes:
+    - platform: whatsapp
+      chat: 120363000000000001@g.us
+      profile: work
+      plugins:
+        my-plugin: false                 # route-level override or disable
 
 Top-level plugins.<id>: false (or { enabled: false }) acts as an instance kill-switch even if a
 profile enables it. Without a top-level entry, enabling it on any profile loads the plugin into

@@ -19,12 +19,12 @@ import {
   checkConfigWarnings,
   sanitizeRouterConfigObject,
   validateRouterConfig,
-} from '../examples/plugins/model-router/schema.mjs';
-import { RouterStateStore } from '../examples/plugins/model-router/state.mjs';
-import { buildClassifierPrompt, decideTurn, parseClassifierOutput } from '../examples/plugins/model-router/engine.mjs';
-import { runOneShot, sanitizedEnv } from '../examples/plugins/model-router/runner.mjs';
-import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager } from '../examples/plugins/model-router/setup.mjs';
-import { handleSessionReset } from '../examples/plugins/model-router/commands.mjs';
+} from '../plugins/model-router/schema.mjs';
+import { RouterStateStore } from '../plugins/model-router/state.mjs';
+import { buildClassifierPrompt, decideTurn, parseClassifierOutput } from '../plugins/model-router/engine.mjs';
+import { runOneShot, sanitizedEnv } from '../plugins/model-router/runner.mjs';
+import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager } from '../plugins/model-router/setup.mjs';
+import { handleSessionReset } from '../plugins/model-router/commands.mjs';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 

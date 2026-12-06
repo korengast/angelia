@@ -15,7 +15,7 @@ import { writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { pluginCommand } from '../src/plugin/cli.js';
 import { loadPlugins } from '../src/plugin/loader.js';
-import { check as guardCheck, lastUserText, RETRY_MARK, wrongLanguage } from '../examples/plugins/language-guard/guard.mjs';
+import { check as guardCheck, lastUserText, RETRY_MARK, wrongLanguage } from '../plugins/language-guard/guard.mjs';
 import { envelope } from '../src/core/envelope.js';
 import { spawnSync } from 'node:child_process';
 import { Config } from '../src/instance/config/schema.js';
@@ -23,7 +23,7 @@ import { Config } from '../src/instance/config/schema.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const sha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const repo = join(here, '..');
-const EXAMPLE_PLUGIN = join(repo, 'examples', 'plugins', 'language-guard');
+const BUNDLED_PLUGIN = join(repo, 'plugins', 'language-guard');
 const STOP_HOOK = join(repo, 'scripts', 'tui-stop-hook.mjs');
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
@@ -100,7 +100,7 @@ test('installing and loading language-guard enables Stop checks ONLY on profiles
     ].join('\n'),
   );
 
-  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table, env: {} });
+  await pluginCommand(['install', BUNDLED_PLUGIN], { stateDir: dir, configPath: table, env: {} });
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
 
@@ -145,8 +145,8 @@ test('scripts/tui-stop-hook.mjs enforces language-guard once in both --print and
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const checksFile = join(dir, 'checks.json');
-  const guardScript = join(EXAMPLE_PLUGIN, 'guard.mjs');
-  writeFileSync(checksFile, JSON.stringify([{ script: guardScript, sha256: sha(guardScript), dir: EXAMPLE_PLUGIN, config: { min_answer_letters: 25 } }]));
+  const guardScript = join(BUNDLED_PLUGIN, 'guard.mjs');
+  writeFileSync(checksFile, JSON.stringify([{ script: guardScript, sha256: sha(guardScript), dir: BUNDLED_PLUGIN, config: { min_answer_letters: 25 } }]));
 
   const transcript = join(dir, 'transcript.jsonl');
   const englishReply = 'This reply is completely in English even though the user asked in Hebrew right above it.';
@@ -216,7 +216,7 @@ test('TuiBrain transcriptEvents and ClaudeBrain retract pre-retry text when lang
       '',
     ].join('\n'),
   );
-  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table, env: {} });
+  await pluginCommand(['install', BUNDLED_PLUGIN], { stateDir: dir, configPath: table, env: {} });
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
   const reg = await loadPlugins(cfg, { verifyPins: false, mode: 'daemon', stateDir: dir, configPath: table });
@@ -298,7 +298,7 @@ test('review L10: language-guard warns for profiles on another CLI, and a failin
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const a = join(dir, 'a'), b = join(dir, 'b');
   mkdirSync(a); mkdirSync(b);
-  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, env: {} });
+  await pluginCommand(['install', BUNDLED_PLUGIN], { stateDir: dir, env: {} });
   const cfg = Config.parse({
     profiles: {
       a: { cwd: a, plugins: { 'language-guard': true } },

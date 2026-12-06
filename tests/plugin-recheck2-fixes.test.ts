@@ -13,7 +13,7 @@ import { loadPlugins, pluginImportProblem } from '../src/plugin/loader.js';
 import { pinPlugins, pluginCodeState, pluginHash, readPins } from '../src/plugin/pins.js';
 import { PluginRegistry, PLUGIN_TIMEOUT_STRIKES } from '../src/plugin/registry.js';
 import { pluginCommand } from '../src/plugin/cli.js';
-import { userWords } from '../examples/plugins/language-guard/guard.mjs';
+import { userWords } from '../plugins/language-guard/guard.mjs';
 
 // Fixes for the second Fable recheck of PR #81 (M-a, M-b, M-c, L-a, L-b, L-c, L-d, L-f).
 

@@ -10,8 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { pendingRefusal, writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { setPluginConfig } from '../src/instance/plugin-config.js';
@@ -23,9 +22,6 @@ import { loadPlugins } from '../src/plugin/loader.js';
 import { pinPlugins } from '../src/plugin/pins.js';
 import type { Route } from '../src/instance/config/schema.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const repo = join(here, '..');
-const EXAMPLE_PLUGIN = join(repo, 'examples', 'plugins', 'model-router');
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
 function makeFakeClaude(dir: string): string {
@@ -190,8 +186,8 @@ test('e2e: model-router cross-backend routing, stickiness, /router commands, /ro
     ].join('\n'),
   );
 
-  // Install via real pluginCommand so resolve-hook containment and package manifest are exercised.
-  await pluginCommand(['install', EXAMPLE_PLUGIN], { stateDir: dir, configPath: table, env: {} });
+  // Install via real pluginCommand by bundled short name so package plugin resolution and manifest are exercised.
+  await pluginCommand(['install', 'model-router'], { stateDir: dir, configPath: table, env: {} });
 
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);

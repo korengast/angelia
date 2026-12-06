@@ -43,6 +43,7 @@
     "scripts/",
     "prompts/",
     "capabilities/",
+    "plugins/",
     "vendor/",
     "install.sh",
     "routing.example.yaml",

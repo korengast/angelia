@@ -7,7 +7,7 @@ It works with the `claude-code` backend only, because it runs in Claude Code's S
 ## Install and Enable
 
 ```bash
-angelia plugin install ./examples/plugins/language-guard
+angelia plugin install language-guard
 angelia plugin enable language-guard --profile myprofile
 angelia accept
 angelia restart

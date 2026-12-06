@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseDocument, YAMLMap } from 'yaml';
 import { safeGitEnv } from '../brain/argv.js';
 import { expandHome, isInside } from '../core/paths.js';
@@ -29,12 +30,54 @@ import { readPluginManifest } from './loader.js';
 import { pinPlugins, pluginCodeState } from './pins.js';
 
 export const PLUGIN_USAGE = [
-  'usage: angelia plugin install <source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
+  'usage: angelia plugin install <name|source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
   '       angelia plugin list [--json] [--config <routing.yaml>]',
   '       angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
   '       angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
   '       angelia plugin rm <id> [--force] [--config <routing.yaml>]',
 ].join('\n');
+
+const PACKAGE_PLUGINS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugins');
+
+/** Return sorted IDs of non-symlink first-party plugins bundled with this Angelia package. */
+export function bundledPlugins(): string[] {
+  let realRoot: string;
+  try { realRoot = realpathSync(PACKAGE_PLUGINS_DIR); } catch { return []; }
+  try {
+    if (lstatSync(PACKAGE_PLUGINS_DIR).isSymbolicLink() || !statSync(realRoot).isDirectory()) return [];
+  } catch { return []; }
+  const out: string[] = [];
+  for (const entry of readdirSync(realRoot, { withFileTypes: true })) {
+    if (!PluginId.safeParse(entry.name).success) continue;
+    const full = join(realRoot, entry.name);
+    try {
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
+      if (!isInside(realpathSync(full), realRoot)) continue;
+      if (existsSync(join(full, 'package.json'))) out.push(entry.name);
+    } catch { /* skip unreadable entry */ }
+  }
+  return out.sort();
+}
+
+function resolveBundledPlugin(source: string): string | undefined {
+  if (source.includes('/') || source.includes('\\') || source.startsWith('.') || source.startsWith('~')) return undefined;
+  if (!PluginId.safeParse(source).success) return undefined;
+  let realRoot: string;
+  try {
+    if (lstatSync(PACKAGE_PLUGINS_DIR).isSymbolicLink()) return undefined;
+    realRoot = realpathSync(PACKAGE_PLUGINS_DIR);
+  } catch { return undefined; }
+  const candidate = join(realRoot, source);
+  try {
+    const lst = lstatSync(candidate);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return undefined;
+    const realCand = realpathSync(candidate);
+    if (!isInside(realCand, realRoot)) return undefined;
+    if (!existsSync(join(realCand, 'package.json'))) return undefined;
+    return realCand;
+  } catch { return undefined; }
+}
 
 export interface PluginCliOptions {
   stateDir?: string;
@@ -116,6 +159,17 @@ function extractTarball(file: string, stagedDir: string): void {
 }
 
 function copySourceIntoStage(source: string, stagedDir: string, ref: string | undefined, env: NodeJS.ProcessEnv): void {
+  const bundled = resolveBundledPlugin(source);
+  if (bundled) {
+    if (ref !== undefined) throw new Error('--ref is only valid for git URL sources');
+    cpSync(bundled, stagedDir, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (src) => basename(src) !== '.git' && !src.split(sep).includes('.git'),
+    });
+    assertNoEscapingSymlinks(stagedDir);
+    return;
+  }
   const expanded = expandHome(source, env.HOME ?? homedir());
   if (existsSync(expanded)) {
     const st = statSync(expanded);
@@ -136,7 +190,10 @@ function copySourceIntoStage(source: string, stagedDir: string, ref: string | un
     }
     throw new Error(`plugin source must be a directory, .tgz/.tar.gz archive, or git URL: ${source}`);
   }
-  if (!isGitSource(source)) throw new Error(`plugin source not found: ${source}`);
+  if (!isGitSource(source)) {
+    const avail = bundledPlugins();
+    throw new Error(`plugin source not found: ${source}${avail.length ? ` (bundled plugins: ${avail.join(', ')})` : ''}`);
+  }
   if (source.startsWith('-')) throw new Error(`invalid git URL: ${source}`);
   const hashAt = source.indexOf('#');
   const repoUrl = hashAt >= 0 ? source.slice(0, hashAt) : source;
@@ -332,7 +389,13 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
   });
 
   if (json) return JSON.stringify(items, null, 2);
-  if (!items.length) return `No plugins installed in ${root}.`;
+  if (!items.length) {
+    const avail = bundledPlugins();
+    const hint = avail.length
+      ? ` Bundled plugins available: ${avail.join(', ')} (install with: angelia plugin install <name>).`
+      : '';
+    return `No plugins installed in ${root}.${hint}`;
+  }
   return items.map((item) => {
     const ver = item.version ? `@${item.version}` : '';
     const where: string[] = [];

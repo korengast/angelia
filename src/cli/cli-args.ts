@@ -81,7 +81,7 @@ export const COMMANDS: Record<string, Spec> = {
   plugin: {
     line: L.plugin,
     usage: [
-      'usage: angelia plugin install <source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
+      'usage: angelia plugin install <name|source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
       '       angelia plugin list [--json] [--config <routing.yaml>]',
       '       angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
       '       angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
