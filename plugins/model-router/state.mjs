@@ -315,22 +315,21 @@ export class RouterStateStore {
   observeStreamRow(key, backend, row, now = Date.now()) {
     if ((backend !== 'claude-code' && backend !== 'agy') || !isRecord(row) || BANNED_KEYS.has(key)) return;
     if (row.parent_tool_use_id) return;
-    const usage = isRecord(row.message) && isRecord(row.message.usage)
-      ? row.message.usage
-      : isRecord(row.usage)
-        ? row.usage
-        : undefined;
-    if (!usage) return;
-
     if (backend === 'agy') {
       if (row.type !== 'acp-usage') return;
-      // On agy ACP (1.5.25), `inputTokens` is non-cached input tokens (exclusive of `cachedReadTokens`).
-      const input = Number(usage.inputTokens ?? 0);
-      const cacheRead = Number(usage.cachedReadTokens ?? 0);
-      const cacheWrite = Number(usage.cachedWriteTokens ?? 0);
-      const total = (Number.isFinite(input) && input > 0 ? input : 0)
-        + (Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : 0)
-        + (Number.isFinite(cacheWrite) && cacheWrite > 0 ? cacheWrite : 0);
+      // Prefer ACP `usage_update.used` (exact current context tokens); fall back to `session/prompt` usage sum.
+      const used = Number(row.used ?? 0);
+      const total = Number.isFinite(used) && used > 0
+        ? used
+        : (() => {
+            if (!isRecord(row.usage)) return 0;
+            const input = Number(row.usage.inputTokens ?? 0);
+            const cacheRead = Number(row.usage.cachedReadTokens ?? 0);
+            const cacheWrite = Number(row.usage.cachedWriteTokens ?? 0);
+            return (Number.isFinite(input) && input > 0 ? input : 0)
+              + (Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : 0)
+              + (Number.isFinite(cacheWrite) && cacheWrite > 0 ? cacheWrite : 0);
+          })();
       if (total > 0) {
         const c = this.ensureMutableChat(key);
         c.lastInputTokens = total;
@@ -339,6 +338,13 @@ export class RouterStateStore {
       }
       return;
     }
+
+    const usage = isRecord(row.message) && isRecord(row.message.usage)
+      ? row.message.usage
+      : isRecord(row.usage)
+        ? row.usage
+        : undefined;
+    if (!usage) return;
 
     const cc = isRecord(usage.cache_creation) ? usage.cache_creation : undefined;
     const eph1h = Number(cc?.ephemeral_1h_input_tokens ?? 0);

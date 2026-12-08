@@ -1478,6 +1478,16 @@ test('stickiness: agy usage rows, touchTurn in afterTurn, and strict hot-lower p
   assert.equal(snap.lastInputTokens, 10053);
   assert.equal(snap.lastTurnAt, 5000);
 
+  store.observeStreamRow(
+    'whatsapp:agy@g.us',
+    'agy',
+    { type: 'acp-usage', used: 14200 },
+    6000,
+  );
+  snap = store.getChat('whatsapp:agy@g.us');
+  assert.equal(snap.lastInputTokens, 14200);
+  assert.equal(snap.lastTurnAt, 6000);
+
   // touchTurn refreshes lastTurnAt at turn end for active chats and ignores unknown chats.
   store.touchTurn('whatsapp:agy@g.us', 9000);
   store.touchTurn('whatsapp:unknown@g.us', 9000);

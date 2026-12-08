@@ -226,7 +226,9 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
         if (item.__kind === 'update') {
           const u: Msg = item.u;
           if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') pendingText += String(u.content.text ?? '');
-          else if (u.sessionUpdate === 'tool_call') {
+          else if (u.sessionUpdate === 'usage_update' && typeof u.used === 'number' && Number.isFinite(u.used) && u.used > 0) {
+            try { this.opts.onStreamRow?.({ type: 'acp-usage', used: u.used }); } catch { /* observer must not fail a turn */ }
+          } else if (u.sessionUpdate === 'tool_call') {
             this.onToolCall(u);
             const t = pendingText.trim();
             if (t && t !== lastFlushed) { lastFlushed = t; yield { kind: 'progress', text: t }; }
