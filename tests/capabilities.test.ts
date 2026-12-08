@@ -293,7 +293,7 @@ test('every profile is denied every CLI\'s transcripts, history and user config,
     routes: [],
   });
   const claude = profileFloor(cfg, 'c', state, home);
-  for (const r of ['Read(~/.claude/projects/**)', 'Edit(~/.claude/projects/**)', 'Read(~/.claude/history.jsonl)', 'Read(~/.claude/file-history/**)', 'Read(~/.claude/paste-cache/**)',
+  for (const r of ['Read(~/.claude/projects/**/*.jsonl)', 'Read(~/.claude/projects/**/subagents/**)', 'Edit(~/.claude/projects/**)', 'Read(~/.claude/history.jsonl)', 'Read(~/.claude/file-history/**)', 'Read(~/.claude/paste-cache/**)',
     'Read(~/.claude.json)', 'Edit(~/.claude.json)', 'Read(~/.codex/sessions/**)', 'Read(~/.codex/history.jsonl)', 'Read(~/.codex/config.toml)', 'Read(~/.grok/sessions/**)', 'Read(~/.grok/config.toml)', 'Read(~/.pi/agent/sessions/**)'])
     assert.ok(claude.includes(r), r);
   assert.ok(!claude.some((r) => /shell-snapshots|session-env/.test(r)), "Claude's shell sources these before every command");
@@ -302,7 +302,7 @@ test('every profile is denied every CLI\'s transcripts, history and user config,
   assert.deepEqual(sandbox.skipped, [], "every rule reaches Codex's sandbox");
   for (const p of ['.claude/projects', '.codex/sessions', '.claude.json', '.codex/config.toml']) assert.equal(sandbox.entries[join(home, p)], 'deny', p);
   const review = profileFloor(cfg, 'review', state, home);
-  assert.ok(!review.includes('Read(~/.claude/projects/**)'), 'named in add_dirs: lifted');
+  assert.ok(!review.some((r) => r.startsWith('Read(~/.claude/projects/') || r.startsWith('Edit(~/.claude/projects/')), 'named in add_dirs: lifted');
   assert.ok(review.includes('Read(~/.codex/sessions/**)'), 'and only that one');
   const moved = cliStores(home, { CLAUDE_CONFIG_DIR: join(home, 'cc'), CODEX_HOME: join(home, 'cx') });
   for (const d of [join(home, 'cc', 'projects'), join(home, '.claude', 'projects'), join(home, 'cx', 'sessions'), join(home, '.codex', 'sessions')]) assert.ok(moved.dirs.includes(d), d);
@@ -441,7 +441,7 @@ test('the floor: other profiles\' folders and your credentials are denied, unles
   assert.ok(!floor('deploy').includes('Read(~/.ssh/**)') && floor('deploy').includes('Read(~/.aws/**)'), 'naming the folder lifts that one only');
   // A folder inside another profile's: the outer is not denied to the inner (it would lock it out), and check-config says so.
   const nested = Config.parse({ profiles: { outer: { cwd: ws }, inner: { cwd: dir('inner') } }, routes: [] });
-  assert.ok(!profileFloor(nested, 'inner', join(home, '.angelia'), home).some((r) => r.includes('workspace/**')));
+  assert.ok(!profileFloor(nested, 'inner', join(home, '.angelia'), home).some((r) => r.includes('workspace/**') && !r.includes('.claude/projects/')));
   assert.equal(nestingWarnings(nested, home).length, 1);
 });
 
@@ -683,4 +683,31 @@ test('keys/: a wider grant does not lift it, a link is denied by name and target
   assert.deepEqual(floorWarnings(cfg, state, home), [], 'compiled: no warning');
   mkdirSync(join(state, 'keys', 'new'));
   assert.match(floorWarnings(cfg, state, home).join('\n'), /profiles\.w: .*deny rules missing/, 'a key folder made after the compile is flagged');
+});
+
+test('a Claude Code profile reads its own project folder\'s tool-results, and no transcript or other folder', async () => {
+  const { claudeProjectsRules, otherFolderGlobs, credentialRules } = await import('../src/capabilities/compile.js');
+  const { Config } = await import('../src/instance/config/schema.js');
+  // Claude Code's matching, as measured on 2.1.339: * ** ? and positive classes, case-insensitive.
+  const re = (g: string) => new RegExp('^' + g.split(/(\*\*\/|\*\*|\*|\?|\[[^\]]*\])/).map((t) => t === '**/' ? '(?:.*/)?' : t === '**' ? '.*'
+    : t === '*' ? '[^/]*' : t === '?' ? '[^/]' : t.startsWith('[') ? t : t.replace(/[.+^${}()|\\[\]]/g, '\\$&')).join('') + '$', 'i');
+  const home = '/Users/example', dir = join(home, '.claude', 'projects'), own = '-Users-example-agents-sales';
+  const rules = claudeProjectsRules(dir, own, home);
+  const denied = (tool: string, path: string) => rules.some((r) => r.startsWith(`${tool}(`) && re(join(home, r.slice(tool.length + 3, -1))).test(path));
+  const at = (f: string, rest: string) => join(dir, f, rest);
+  assert.ok(!denied('Read', at(own, 'abc/tool-results/t1.txt')), 'own tool-results readable');
+  assert.ok(denied('Read', at(own, 'abc.jsonl')), 'own transcript denied');
+  assert.ok(denied('Read', at(own, 'abc/subagents/agent-1.jsonl')) && denied('Read', at(own, 'abc/subagents/x.meta.json')), 'own subagents denied');
+  assert.ok(denied('Edit', at(own, 'abc/tool-results/t1.txt')), 'Edit stays denied');
+  for (const other of ['-Users-example', '-Users-example-agents-sale', '-Users-example-agents-salesX', '-Users-example-agents-sales-2', '-Users-example-agents-sale5', '-Users-example-agents-xales', '-Users-example-agents-s-les', 'Users-me-agents-sales', '-', 'a'])
+    assert.ok(denied('Read', at(other, 'abc/tool-results/t1.txt')) && denied('Read', at(other, 'abc.jsonl')), other);
+  // Every class leaves out both cases of the own character and holds no dash (both break the rule).
+  for (const g of otherFolderGlobs(own)) assert.ok(!/\[[^\]]*-\]/.test(g) && !g.includes('[!') && !g.includes('[^'), g);
+  assert.ok(!otherFolderGlobs('ab').some((g) => re(g).test('AB')), 'own name in another case is the same folder to Claude');
+  // A name Angelia cannot be sure of keeps the whole folder closed.
+  assert.ok(claudeProjectsRules(dir, 'x'.repeat(201), home).includes('Read(~/.claude/projects/**)'));
+  // Other backends keep the blanket deny.
+  const cfg = Config.parse({ profiles: { c: { cwd: '/Users/example/agents/sales' }, g: { cwd: '/Users/example/agents/sales', backend: 'grok' } }, routes: [] });
+  assert.ok(credentialRules(cfg.profiles.c, home, {}).includes(`Read(~/.claude/projects/${own}?*/**)`));
+  assert.ok(credentialRules(cfg.profiles.g, home, {}, 'grok').includes(`Read(${dir}/**)`));
 });

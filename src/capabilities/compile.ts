@@ -11,6 +11,7 @@ import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
 import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblems, agyTrashNote } from '../brain/agy-instructions.js';
 import { fileURLToPath } from 'node:url';
+import { projectFolder } from '../brain/transcripts.js';
 import { jobSandboxed, profileJobSandboxed } from '../jobs/jobs.js';
 
 /**
@@ -738,8 +739,75 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
   const lifted = (x: string) => p.add_dirs.some((d) => isInside(d, x, home));
   const stores = cliStores(home, env, backend);
   const dirs = [...HOME_PRIVATE.dirs.map((d) => join(home, d)), ...stores.dirs], files = [...HOME_PRIVATE.files.map((f) => join(home, f)), ...stores.files];
-  return [...dirs.filter((d) => !lifted(d)).map(glob), ...files.filter((f) => !lifted(f))]
-    .flatMap((x) => [pathRule('Read', x, backend, home), pathRule('Edit', x, backend, home)]);
+  // A Claude Code profile reads its own project folder's tool-results (see claudeProjectsRules).
+  const projects = backend === 'claude-code' ? new Set(claudeProjectsDirs(home, env)) : new Set<string>();
+  return [
+    ...[...dirs.filter((d) => !lifted(d) && !projects.has(d)).map(glob), ...files.filter((f) => !lifted(f))]
+      .flatMap((x) => [pathRule('Read', x, backend, home), pathRule('Edit', x, backend, home)]),
+    ...[...projects].filter((d) => !lifted(d)).flatMap((d) => claudeProjectsRules(d, projectFolder(p.cwd), home)),
+  ];
+}
+
+/** Claude Code's `projects` folders, as cliStores names them. */
+const claudeProjectsDirs = (home: string, env: NodeJS.ProcessEnv): string[] =>
+  [join(home, '.claude'), ...(env.CLAUDE_CONFIG_DIR ? [resolve(env.CLAUDE_CONFIG_DIR)] : [])].map((r) => join(r, 'projects'));
+
+/** Character classes of the folder alphabet [A-Za-z0-9] without one character, in both cases. */
+function classWithout(c: string): string {
+  const ranges: string[] = [];
+  for (const [a, z] of [['A', 'Z'], ['a', 'z'], ['0', '9']]) {
+    let start: string | undefined, prev = '';
+    for (let i = a.charCodeAt(0); i <= z.charCodeAt(0); i++) {
+      const ch = String.fromCharCode(i), skip = ch.toLowerCase() === c.toLowerCase();
+      if (!skip && start === undefined) start = ch;
+      if (skip && start !== undefined) { ranges.push(start === prev ? start : `${start}-${prev}`); start = undefined; }
+      prev = ch;
+    }
+    if (start !== undefined) ranges.push(start === prev ? start : `${start}-${prev}`);
+  }
+  return `[${ranges.join('')}]`;
+}
+
+/**
+ * Folder-name globs that together match every Claude Code project folder name ([A-Za-z0-9-]+, the
+ * encoding of projectFolder) except `own`. Claude Code's permission globs have no negation (measured on
+ * 2.1.339: `!(x)`, a `!` rule and `[!x]`/`[^x]` all fail to exclude, and an allow never beats a deny),
+ * but plain character classes and `?` work, in the Read rules and in the sandbox it builds from them. So
+ * a name other than `own` is shorter (one of own's proper prefixes, exactly), longer (own then `?*`), or
+ * differs first at some position i (own's first i characters, then any other character). Matching is
+ * case-insensitive there, so a class leaves out both cases of own's character, and a `-` inside a class
+ * breaks the rule, so `-` gets a glob of its own.
+ */
+export function otherFolderGlobs(own: string): string[] {
+  const out: string[] = [];
+  for (let i = 1; i < own.length; i++) out.push(own.slice(0, i));
+  out.push(`${own}?*`);
+  for (let i = 0; i < own.length; i++) {
+    const head = own.slice(0, i), c = own[i];
+    out.push(c === '-' ? `${head}[A-Za-z0-9]*` : `${head}${classWithout(c)}*`);
+    if (c !== '-') out.push(`${head}-*`);
+  }
+  return out;
+}
+
+/**
+ * Claude Code saves a large tool output under `projects/<own folder>/<session>/tool-results/` and tells
+ * the agent to read that file, so its own project folder cannot be closed whole. Writing stays denied
+ * in every project folder, reading every transcript (`*.jsonl`, `subagents/`) too, and reading
+ * anything in a project folder other than the profile's own (otherFolderGlobs). A folder name Angelia
+ * cannot work out (a cwd past Claude's length limit, which it shortens with a hash) leaves the own
+ * folder closed too: the agent just cannot read its tool-results.
+ */
+export function claudeProjectsRules(dir: string, own: string, home = homedir()): string[] {
+  const name = /^[A-Za-z0-9-]+$/.test(own) && own.length <= 200 ? own : undefined;
+  return [
+    pathRule('Edit', glob(dir), 'claude-code', home),
+    ...(name === undefined ? [pathRule('Read', glob(dir), 'claude-code', home)] : [
+      pathRule('Read', join(dir, '**', '*.jsonl'), 'claude-code', home),
+      pathRule('Read', join(dir, '**', 'subagents', '**'), 'claude-code', home),
+      ...otherFolderGlobs(name).map((g) => pathRule('Read', `${join(dir, g)}/**`, 'claude-code', home)),
+    ]),
+  ];
 }
 
 /** Every other profile's folder: one chat's instructions, memory and received files stay its own. A
