@@ -226,7 +226,9 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
         if (item.__kind === 'update') {
           const u: Msg = item.u;
           if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') pendingText += String(u.content.text ?? '');
-          else if (u.sessionUpdate === 'tool_call') {
+          else if (u.sessionUpdate === 'usage_update' && typeof u.used === 'number' && Number.isFinite(u.used) && u.used > 0) {
+            try { this.opts.onStreamRow?.({ type: 'acp-usage', used: u.used }); } catch { /* observer must not fail a turn */ }
+          } else if (u.sessionUpdate === 'tool_call') {
             this.onToolCall(u);
             const t = pendingText.trim();
             if (t && t !== lastFlushed) { lastFlushed = t; yield { kind: 'progress', text: t }; }
@@ -265,6 +267,9 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
           const stop = String((done as Msg)?.stopReason ?? 'end_turn');
           const text = pendingText.trim();
           if (stop === 'refusal' && !text) { yield { kind: 'result', text: '', isError: true, reason: 'refusal' }; return; }
+          if (done && typeof done === 'object' && done.usage && typeof done.usage === 'object' && !Array.isArray(done.usage)) {
+            try { this.opts.onStreamRow?.({ type: 'acp-usage', usage: done.usage as Record<string, unknown> }); } catch { /* observer must not fail a completed turn */ }
+          }
           yield { kind: 'result', text: text || this.emptyAnswer([...this.refusedThisTurn]), isError: false };
           return;
         }

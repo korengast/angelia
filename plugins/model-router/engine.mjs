@@ -90,7 +90,7 @@ export function buildClassifierPrompt({ config, mode, currentTier, recentMessage
   const bodyText = `${sanitizeUntrustedText(newText, 2000)}${mediaNote}`;
 
   const ruleText = mode === 'hot-lower'
-    ? `Cache state: WARM on tier "${currentTier}". Preserve prompt cache: NEVER downgrade below "${currentTier}". Pick a higher tier ONLY with "confidence": "high" when "${currentTier}" is clearly insufficient; otherwise return "${currentTier}".`
+    ? `Cache state: WARM on tier "${currentTier}". Switching tiers invalidates the prompt cache (full re-prefill and extra latency). NEVER downgrade below "${currentTier}". Stay on "${currentTier}" unless a heavier tier is strictly necessary because "${currentTier}" would likely fail or miss critical requirements. If an upgrade is strictly necessary, pick the LOWEST heavier tier that suffices and set "confidence": "high"; whenever there is any doubt, return "${currentTier}" (or use "confidence": "medium"/"low").`
     : `Cache state: COLD. Pick the best fitting tier for this request.`;
 
   return [

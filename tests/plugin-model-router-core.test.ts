@@ -23,7 +23,7 @@ import {
 import { RouterStateStore } from '../plugins/model-router/state.mjs';
 import { buildClassifierPrompt, decideTurn, parseClassifierOutput } from '../plugins/model-router/engine.mjs';
 import { runOneShot, sanitizedEnv } from '../plugins/model-router/runner.mjs';
-import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager } from '../plugins/model-router/setup.mjs';
+import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager, pickFastSetupModel, pickSetupRouter } from '../plugins/model-router/setup.mjs';
 import { handleSessionReset } from '../plugins/model-router/commands.mjs';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -1265,4 +1265,255 @@ test('commands: /backend session reset bounds catalog wait cleanly and preserves
   );
   assert.equal(piReset, undefined);
   assert.equal(piSetCalled, false);
+});
+
+test('setup: pickSetupRouter prefers fast low-effort models over heavy profile models', async () => {
+  const seen: { backend: string; model: string; effort?: string }[] = [];
+  const setup = new SetupManager({
+    runOneShot: async (opts: { backend: string; model: string; effort?: string }) => {
+      seen.push({ backend: opts.backend, model: opts.model, effort: opts.effort });
+      return '{"status":"question","message":"ok"}';
+    },
+  });
+
+  // 1. Unconfigured agy profile on gemini-pro-orchestrator-neon with heavy-first catalog picks gemini-4-hydrogen (low).
+  const agyCatalog = {
+    models: [
+      { id: 'gemini-4-neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'gemini-4-carbon', efforts: ['low', 'medium', 'high'] },
+      { id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'gemini-pro-orchestrator-neon' },
+    ],
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+  };
+  await setup.start(
+    {
+      key: 'whatsapp:agy-heavy',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      catalog: async (b: string) => (b === 'agy' ? agyCatalog : undefined),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'draft setup',
+    undefined,
+  );
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' });
+
+  // 2. Same heavy agy profile when catalog is empty still invokes helper with gemini-4-hydrogen (low).
+  await setup.start(
+    {
+      key: 'whatsapp:agy-empty',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      catalog: async () => undefined,
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'draft setup',
+    undefined,
+  );
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' });
+
+  // 3. Unconfigured claude-code profile on opus with heavy-first catalog picks sonnet (low).
+  await setup.start(
+    {
+      key: 'whatsapp:claude-heavy',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'claude-code', model: 'opus', effort: 'high' },
+      catalog: async (b: string) => (
+        b === 'claude-code'
+          ? { models: [{ id: 'fable' }, { id: 'opus' }, { id: 'sonnet' }, { id: 'haiku' }], efforts: ['low', 'medium', 'high'] }
+          : undefined
+      ),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'draft setup',
+    undefined,
+  );
+  assert.equal(seen.length, 3);
+  assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'sonnet', effort: 'low' });
+
+  // 4. Existing activeConfig.router is preserved unchanged.
+  await setup.start(
+    {
+      key: 'whatsapp:existing',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      catalog: async (b: string) => (b === 'agy' ? agyCatalog : undefined),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'adjust setup',
+    {
+      router: { backend: 'agy', model: 'gemini-4-carbon', effort: 'medium' },
+      tiers: { fast: { model: 'gemini-4-hydrogen' }, heavy: { model: 'gemini-4-neon' } },
+      default: 'fast',
+      tierOrder: ['fast', 'heavy'],
+    },
+  );
+  assert.equal(seen.length, 4);
+  assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-carbon', effort: 'medium' });
+
+  // 5. Unsupported target backend (grok) uses extraCatalogs (pick differs from hardcoded sonnet fallback).
+  await setup.start(
+    {
+      key: 'whatsapp:grok-target',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'grok', model: 'grok-heavy' },
+      catalog: async (b: string) => (
+        b === 'grok'
+          ? { models: [{ id: 'grok-heavy' }] }
+          : b === 'claude-code'
+            ? { models: [{ id: 'fable' }, { id: 'opus' }, { id: 'haiku' }], efforts: ['low', 'medium', 'high'] }
+            : undefined
+      ),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'setup grok',
+    undefined,
+  );
+  assert.equal(seen.length, 5);
+  assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'haiku', effort: 'low' });
+
+  // Direct pickFastSetupModel branch coverage (H1 token boundaries, M2/M3 edge cases).
+  assert.deepEqual(
+    pickFastSetupModel('agy', {
+      models: [
+        { id: 'gemini-4-neon', efforts: ['low', 'high'] },
+        { id: 'gemini-3-flash', efforts: ['low', 'high'] },
+      ],
+    }, 'gemini-4-neon'),
+    { backend: 'agy', model: 'gemini-3-flash', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', {
+      models: [
+        { id: 'gemini-4-neon', efforts: ['medium', 'high'] },
+        { id: 'gemini-4-carbon', isDefault: true, efforts: ['medium', 'high'] },
+      ],
+    }, 'gemini-4-neon'),
+    { backend: 'agy', model: 'gemini-4-carbon' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', { models: [{ id: 'gemini-pro-orchestrator-neon' }] }, 'gemini-pro-orchestrator-neon'),
+    { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', undefined, 'gemini-4-neon'),
+    { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', undefined, 'gemini-3-flash'),
+    { backend: 'agy', model: 'gemini-3-flash', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('pi', {
+      models: [{ id: 'google/gemini-4-pro' }, { id: 'openai/gpt-5-mini', efforts: ['low', 'high'] }],
+    }, 'google/gemini-4-pro'),
+    { backend: 'pi', model: 'openai/gpt-5-mini', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('codex', {
+      models: [{ id: 'gpt-5-codex', isDefault: true, efforts: ['medium', 'high'] }],
+    }, undefined),
+    { backend: 'codex', model: 'gpt-5-codex' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', {
+      models: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }],
+      efforts: ['low', 'medium', 'high'],
+    }, 'opus'),
+    { backend: 'claude-code', model: 'claude-sonnet-5-5', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', undefined, 'opus'),
+    { backend: 'claude-code', model: 'sonnet', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', undefined, 'haiku'),
+    { backend: 'claude-code', model: 'haiku', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', { models: [{ id: 'claude-opus-5-5' }] }, 'missing-model'),
+    { backend: 'claude-code', model: 'claude-opus-5-5', effort: 'low' },
+  );
+  assert.equal(pickFastSetupModel('codex', undefined, undefined), undefined);
+  assert.deepEqual(
+    pickSetupRouter({ targetBackend: 'grok', extraCatalogs: {} }, undefined),
+    { backend: 'claude-code', model: 'sonnet', effort: 'low' },
+  );
+});
+
+test('stickiness: agy usage rows, touchTurn in afterTurn, and strict hot-lower prompt', (t) => {
+  const dir = tmp('angelia-mr-agy-usage-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new RouterStateStore(dir);
+
+  // agy usage row populates lastInputTokens and refreshes lastTurnAt (ignores non-acp-usage rows).
+  store.recordDecision('whatsapp:agy@g.us', { tier: 'fast', model: 'gemini-4-hydrogen', effort: 'low', now: 1000 });
+  store.observeStreamRow(
+    'whatsapp:agy@g.us',
+    'agy',
+    { type: 'result', usage: { inputTokens: 99999 } },
+    4000,
+  );
+  assert.equal(store.getChat('whatsapp:agy@g.us').lastInputTokens, null);
+  store.observeStreamRow(
+    'whatsapp:agy@g.us',
+    'agy',
+    { type: 'acp-usage', usage: { inputTokens: 2137, cachedReadTokens: 7916, cachedWriteTokens: 0 } },
+    5000,
+  );
+  let snap = store.getChat('whatsapp:agy@g.us');
+  assert.equal(snap.lastInputTokens, 10053);
+  assert.equal(snap.lastTurnAt, 5000);
+
+  store.observeStreamRow(
+    'whatsapp:agy@g.us',
+    'agy',
+    { type: 'acp-usage', used: 14200 },
+    6000,
+  );
+  snap = store.getChat('whatsapp:agy@g.us');
+  assert.equal(snap.lastInputTokens, 14200);
+  assert.equal(snap.lastTurnAt, 6000);
+
+  // touchTurn refreshes lastTurnAt at turn end for active chats and ignores unknown chats.
+  store.touchTurn('whatsapp:agy@g.us', 9000);
+  store.touchTurn('whatsapp:unknown@g.us', 9000);
+  snap = store.getChat('whatsapp:agy@g.us');
+  assert.equal(snap.lastTurnAt, 9000);
+  assert.equal(store.getChat('whatsapp:unknown@g.us').lastTurnAt, null);
+
+  // Strict hot-lower prompt warns about cache invalidation and asks for the lowest sufficient tier.
+  const cfg = validateRouterConfig({
+    router: { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' },
+    tiers: {
+      fast: { model: 'gemini-4-hydrogen', effort: 'low' },
+      standard: { model: 'gemini-4-neon', effort: 'low' },
+      heavy: { model: 'gemini-pro-orchestrator-neon' },
+    },
+    default: 'standard',
+  });
+  assert.equal(cfg.ok, true);
+  if (!cfg.ok) return;
+  const prompt = buildClassifierPrompt({
+    config: cfg.config,
+    mode: 'hot-lower',
+    currentTier: 'fast',
+    newText: 'small follow-up',
+  });
+  assert.match(prompt, /invalidates the prompt cache/i);
+  assert.match(prompt, /strictly necessary/i);
+  assert.match(prompt, /LOWEST heavier tier/i);
 });

@@ -289,6 +289,14 @@ export class RouterStateStore {
     this.flush();
   }
 
+  touchTurn(key, now = Date.now()) {
+    if (BANNED_KEYS.has(key) || !Object.hasOwn(this.chats, key)) return;
+    const c = this.chats[key];
+    if (!c.activeTier) return;
+    c.lastTurnAt = now;
+    this.scheduleFlush();
+  }
+
   setPin(key, tier) {
     const c = this.ensureMutableChat(key);
     c.pinnedTier = tier ?? null;
@@ -303,10 +311,34 @@ export class RouterStateStore {
     this.flush();
   }
 
-  /** Observe Claude Code `message.usage` / `result.usage` rows to learn actual cache TTL & prompt size. */
+  /** Observe Claude Code `message.usage`/`result.usage` or agy `acp-usage` rows for cache TTL & prompt size. */
   observeStreamRow(key, backend, row, now = Date.now()) {
-    if (backend !== 'claude-code' || !isRecord(row) || BANNED_KEYS.has(key)) return;
+    if ((backend !== 'claude-code' && backend !== 'agy') || !isRecord(row) || BANNED_KEYS.has(key)) return;
     if (row.parent_tool_use_id) return;
+    if (backend === 'agy') {
+      if (row.type !== 'acp-usage') return;
+      // Prefer ACP `usage_update.used` (exact current context tokens); fall back to `session/prompt` usage sum.
+      const used = Number(row.used ?? 0);
+      const total = Number.isFinite(used) && used > 0
+        ? used
+        : (() => {
+            if (!isRecord(row.usage)) return 0;
+            const input = Number(row.usage.inputTokens ?? 0);
+            const cacheRead = Number(row.usage.cachedReadTokens ?? 0);
+            const cacheWrite = Number(row.usage.cachedWriteTokens ?? 0);
+            return (Number.isFinite(input) && input > 0 ? input : 0)
+              + (Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : 0)
+              + (Number.isFinite(cacheWrite) && cacheWrite > 0 ? cacheWrite : 0);
+          })();
+      if (total > 0) {
+        const c = this.ensureMutableChat(key);
+        c.lastInputTokens = total;
+        c.lastTurnAt = now;
+        this.scheduleFlush();
+      }
+      return;
+    }
+
     const usage = isRecord(row.message) && isRecord(row.message.usage)
       ? row.message.usage
       : isRecord(row.usage)

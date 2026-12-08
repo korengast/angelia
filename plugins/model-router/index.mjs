@@ -70,6 +70,9 @@ export default definePlugin({
           log: (line) => api.log(line),
         });
       },
+      afterTurn(ctx) {
+        if (ctx.ok) store.touchTurn(ctx.key);
+      },
       async onSessionReset(ctx) {
         return await handleSessionReset(ctx, store, setup);
       },

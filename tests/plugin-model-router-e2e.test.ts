@@ -377,6 +377,39 @@ test('e2e: model-router cross-backend routing, stickiness, /router commands, /ro
   assert.equal(disabledAfterBackend3.default, 'fast');
   assert.equal(pendingRefusal(loadConfig(table), dir), undefined);
 
+  // 4e. afterTurn hook refreshes lastTurnAt on ok: true and leaves it unchanged on ok: false.
+  await reg.stopAll();
+  const statePath = join(dir, 'model-router', 'state.json');
+  const readLastTurn = () =>
+    (JSON.parse(readFileSync(statePath, 'utf8')) as { chats: Record<string, { lastTurnAt?: number }> }).chats['whatsapp:1@g.us']?.lastTurnAt;
+  const beforeAfterTurn = readLastTurn();
+  assert.equal(typeof beforeAfterTurn, 'number');
+  await new Promise((r) => setTimeout(r, 15));
+  await reg.runAfterTurn(cfg, {
+    key: 'whatsapp:1@g.us',
+    profileName: 'main',
+    route: cfg.routes[0],
+    profile: cfg.profiles.main,
+    text: 'failed',
+    reply: '',
+    ok: false,
+    sessionId: orch.map.getActive('whatsapp:1@g.us')?.id,
+  });
+  await reg.stopAll();
+  assert.equal(readLastTurn(), beforeAfterTurn);
+  await reg.runAfterTurn(cfg, {
+    key: 'whatsapp:1@g.us',
+    profileName: 'main',
+    route: cfg.routes[0],
+    profile: cfg.profiles.main,
+    text: 'ok',
+    reply: 'done',
+    ok: true,
+    sessionId: orch.map.getActive('whatsapp:1@g.us')?.id,
+  });
+  await reg.stopAll();
+  assert.ok((readLastTurn() ?? 0) > beforeAfterTurn!);
+
   // 5. /new & /resume reset session state while keeping cumulativeStats.
   const firstSid = orch.map.getActive('whatsapp:1@g.us')!.id;
   await orch.handle(wa('1@g.us', '15550000001', '/new'));
