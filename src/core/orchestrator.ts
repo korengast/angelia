@@ -26,6 +26,7 @@ import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transc
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
+import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
@@ -482,6 +483,8 @@ export class Orchestrator {
   private log: (line: string) => void;
   /** The state folder (~/.angelia, or a test's). */
   private readonly stateDir: string;
+  /** defaults.hold_unmatched_minutes: messages no route knew yet, kept until one does. */
+  private readonly heldUnmatched: HeldUnmatched;
   private readonly histories: ChatHistories;
   private readonly questioner: Questions;
   private readonly pool: BrainPool;
@@ -517,6 +520,7 @@ export class Orchestrator {
     const dir = opts.stateDir ?? join(homedir(), '.angelia');
     this.stateDir = dir;
     this.log = opts.log ?? (() => {});
+    this.heldUnmatched = new HeldUnmatched(dir, cfg.defaults.hold_unmatched_minutes ?? 0, (l) => this.log(l), this.now);
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
     this.outbound = new Outbound({
@@ -625,7 +629,9 @@ export class Orchestrator {
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
   }
 
-  async handle(raw: Inbound): Promise<void> {
+  /** `inQueue`: called from a job of the chat's own queue (replayHeld at start): the turn runs in that
+   *  job, never enqueued behind it, so nothing that queued meanwhile runs ahead of it. */
+  async handle(raw: Inbound, inQueue = false): Promise<void> {
     // The quote is someone else's text as much as the message is: cleaned the same way, so a `\r` in it
     // cannot start a line of its own when the turn is pasted into a pane.
     const i = { ...raw, text: cleanText(raw.text), ...(raw.senderName !== undefined ? { senderName: cleanText(raw.senderName) } : {}), ...(raw.quoted !== undefined ? { quoted: cleanText(raw.quoted) } : {}) };
@@ -634,15 +640,22 @@ export class Orchestrator {
     // Even a message the gate drops says who is in a group (the line a question leaves there).
     this.questioner.spoke(i, matched);
     const key = sessionKey(i);
+    // Only a file, not downloaded because no route knows the chat (adapters): nothing for a turn; the
+    // hold for unknown chats keeps a note of it.
+    if (!i.text && !i.media.length) {
+      if (!g.ok && g.reason === 'unmatched') this.dropped(key, `reason=unmatched-file-only${this.holdUnmatched(i, key)}`);
+      return;
+    }
     if (!g.ok) {
       // An owner armed a profile for this chat's platform: the chat goes to it, whatever unmatched says.
       // The bot was just added here and the chat is being routed (joined): the message waits for that,
       // then goes through the gate again. Run, not awaited, from the queue: its own turn queues behind.
       if (g.reason === 'unmatched' && this.joining.has(key)) {
+        if (inQueue) { void this.handle(raw).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`)); return; }
         return this.queue.enqueue(key, async () => { void this.handle(raw).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`)); });
       }
-      if (g.reason === 'unmatched' && this.connectable(i)) return this.queue.enqueue(key, () => this.connect(i, key));
-      return this.notRouted(i, key, g.reason);
+      if (g.reason === 'unmatched' && this.connectable(i)) return inQueue ? this.connect(i, key) : this.queue.enqueue(key, () => this.connect(i, key));
+      return this.notRouted(i, key, g.reason, inQueue);
     }
     const { route } = g;
     const profile = effectiveProfile(this.cfg.profiles[route.profile], route);
@@ -670,7 +683,10 @@ export class Orchestrator {
         return;
       }
     }
-    const perm = parsePermissionReply(i.text);
+    // A message held while its chat had no route (replayHeld) was typed before anyone routed the chat:
+    // plain text for the agent, never a permission answer, a router command or a CLI command.
+    const replayed = i.heldAt !== undefined;
+    const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
       const b = this.brains.get(key);
       if (b?.hasPendingPermission(perm.id)) {
@@ -684,21 +700,21 @@ export class Orchestrator {
     // "no <id> <reason>", or "no, <reason>" as a reply to the request's own message: a refusal whose
     // words reach the agent (denyMessage). Only for a request open here, and only from an owner;
     // anything else is a message like any other.
-    const why = perm || i.media.length ? null : parseDenyReason(i.text);
+    const why = perm || replayed || i.media.length ? null : parseDenyReason(i.text);
     if (why && await this.denyWithReason(i, key, route, why)) return;
     // No await for any other message: its place in the chat's queue is taken at once, as before.
-    const word = perm || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
+    const word = perm || replayed || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
     // bareAnswer gives a promise only when the word is taken; "not an answer" is known with no await.
     const taking = word !== null ? this.bareAnswer(i, key, route, word) : false;
     if (taking) { await taking; return; }
-    const cmd = parseCommand(i.text);
+    const cmd = replayed ? null : parseCommand(i.text);
     if (cmd && OWNER_COMMANDS.has(cmd.name) && !isOwner(i, route)) {
       this.log(`${cmd.name} refused key=${key} sender=${i.sender} reason=not-owner`);
       return this.reply(i, NOT_OWNER_LINE);
     }
     if (cmd?.name === 'sh') return this.shell(i, key, route.profile, profile, cmd.script);
     if (cmd) return this.command(i, key, route.profile, cmd, isOwner(i, route));
-    const pluginCmd = this.opts.plugins?.matchChatCommand(i.text, this.cfg, route.profile, route);
+    const pluginCmd = replayed ? undefined : this.opts.plugins?.matchChatCommand(i.text, this.cfg, route.profile, route);
     if (pluginCmd) {
       const owner = isOwner(i, route);
       if (pluginCmd.command.ownerOnly !== false && !owner) {
@@ -731,8 +747,8 @@ export class Orchestrator {
     // custom one) only from an owner, or for a command the profile opens to everyone. From anyone else
     // it is a message like any other, in the envelope: in tmux mode the CLI's commands reach plugins,
     // MCP, permissions and the user-wide default model.
-    const bare = isAgentCommand(i) && (isOwner(i, route) || profile.agent_commands.includes(agentCommandName(i.text)));
-    if (isAgentCommand(i) && !bare) this.log(`agent command sent as text key=${key} sender=${i.sender} reason=not-owner`);
+    const bare = !replayed && isAgentCommand(i) && (isOwner(i, route) || profile.agent_commands.includes(agentCommandName(i.text)));
+    if (isAgentCommand(i) && !bare && !replayed) this.log(`agent command sent as text key=${key} sender=${i.sender} reason=not-owner`);
     if (this.queueFull(key)) {
       // One chat cannot line up an hour of turns, each drawing on the platform's one bucket; said once per pile-up.
       this.dropped(key, 'reason=queue-full');
@@ -745,9 +761,10 @@ export class Orchestrator {
     while (this.closingDown && !this.cutDone) await this.untilCut();
     // The daemon stops: the message is not run here (atStop).
     if (this.stopping) return this.atStop(i, key, bare);
-    const into = this.intoTurn(i, key, route.profile, profile, bare);
+    const into = inQueue ? null : this.intoTurn(i, key, route.profile, profile, bare);
     if (into) { await into; return; }
     this.chatTurns.add(i);
+    if (inQueue) { await this.turn(i, key, route.profile, { bare }); return; }
     await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare }), { inbound: i, bare } satisfies AdoptWaiting);
   }
 
@@ -1265,7 +1282,7 @@ export class Orchestrator {
       // group the message must address the bot, as the new route will (onboard.mention, required by
       // default): an owner chatting in a group the bot happens to be in must not wake up to a new
       // profile. With mention: any the owner wants the bot to answer every message there anyway.
-      if (!this.cfg.onboard?.owners.includes(i.sender)) { this.dropped(key, `reason=unmatched-not-owner sender=${i.sender}`); return; }
+      if (!this.cfg.onboard?.owners.includes(i.sender)) { this.dropped(key, `reason=unmatched-not-owner sender=${i.sender}${this.holdUnmatched(i, key)}`); return; }
       if (i.isGroup && !i.mentioned && this.cfg.onboard?.mention !== 'any') { this.dropped(key, 'reason=unmatched-not-mentioned'); return; }
       // An arm waits for this platform's next new chat: an owner's unmentioned line in a group the bot is
       // in must neither take it (connectable) nor make a new profile instead (review fix C1).
@@ -1273,9 +1290,51 @@ export class Orchestrator {
       return inQueue ? this.onboard(i, key) : this.queue.enqueue(key, () => this.onboard(i, key));
     }
     // The sender is named when it is the reason, so an allow list missing someone can be fixed.
-    this.dropped(key, `reason=${reason}${reason === 'sender' ? ` sender=${i.sender}` : ''}`);
+    this.dropped(key, `reason=${reason}${reason === 'sender' ? ` sender=${i.sender}` : ''}${reason === 'unmatched' ? this.holdUnmatched(i, key) : ''}`);
     if (reason === 'unmatched' && this.cfg.defaults.unmatched === 'reply') await this.notifyUnmatched(i);
   }
+
+  /** defaults.hold_unmatched_minutes: keep a message no route knows (a DM, or a group message that
+   *  addresses the bot) until a route for its chat exists. ' held' for the drop line when kept; the
+   *  text never goes to the log. */
+  private holdUnmatched(i: Inbound, key: string): string {
+    if (!this.heldUnmatched.enabled || (i.isGroup && !i.mentioned)) return '';
+    // Another gateway serves a skipped chat: it never gets a route here.
+    if (this.cfg.onboard?.skip.includes(`${i.platform}:${i.chat}`)) return '';
+    return this.heldUnmatched.hold(key, i) ? ' held' : '';
+  }
+
+  /**
+   * Messages held while their chat had no route, handed in order to `handle` (every gate applies
+   * again: allow_from, mention, max_in_per_hour, owners) once a route for the chat exists. Called at
+   * daemon start and when a route is added live (connect, onboard). A message the gate drops now is
+   * dropped for good: it is no longer unmatched, so it is not held again.
+   * `ready` (daemon start): taken and given their place in each chat's queue at once, so a live message
+   * queues behind them, but run only once it settles (the platforms and plugins are up).
+   */
+  replayHeld(ready?: Promise<void>): void {
+    const out = this.heldUnmatched.take((i) => matchRoute(this.cfg, i) !== undefined);
+    if (!out.length) return;
+    const counts = new Map<string, number>();
+    for (const e of out) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+    for (const [key, n] of counts) this.log(`replayed key=${key} n=${n}`);
+    // Marked on both paths (kept by this run or read back): an old message, plain text, no file.
+    const mark = (e: (typeof out)[number]): Inbound => ({ ...e.i, media: [], heldAt: e.receivedAt, origin: { kind: 'turn', sender: HELD_ORIGIN, chat: e.key } });
+    if (!ready) {
+      for (const e of out) void this.handle(mark(e)).catch((err: Error) => this.log(`handle error key=${e.key}: ${err.message}`));
+      return;
+    }
+    for (const key of counts.keys()) {
+      const mine = out.filter((e) => e.key === key);
+      void this.queue.enqueue(key, async () => {
+        await ready;
+        for (const e of mine) await this.handle(mark(e), true).catch((err: Error) => this.log(`handle error key=${key}: ${err.message}`));
+      }).catch((err: Error) => this.log(`held replay failed key=${key}: ${err.message}`));
+    }
+  }
+
+  /** The daemon's 60 s timer: held messages past hold_unmatched_minutes go. */
+  expireHeld(): void { this.heldUnmatched.expireNow(); }
 
   /** Is a profile armed for this platform now? A failed check counts as armed: nothing is onboarded on it. */
   private armedFor(platform: Platform): boolean {
@@ -1328,6 +1387,7 @@ export class Orchestrator {
         const chatName = await this.senders[platform]?.chatName?.(chat).catch(() => undefined);
         const made = await c.bind({ platform, chat }, chatName);
         this.log(`connected key=${key} profile=${made.name} on=join`);
+        this.replayHeld();
         void made.git?.then((g) => this.log(`connect git key=${key} profile=${made.name} ${g}`));
       } catch (e) {
         const code = (e as { code?: string }).code;
@@ -1357,6 +1417,8 @@ export class Orchestrator {
       return;
     }
     this.log(`connected key=${key} profile=${made.name}`);
+    // Held earlier messages of this chat queue behind this turn.
+    this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`connect git key=${key} profile=${name} ${g}`));
     // No "Connected" line: in a group already in use, the others would read it. The log has it.
@@ -1377,6 +1439,7 @@ export class Orchestrator {
       return this.reply(i, ONBOARD_FAILED_LINE);
     }
     this.log(`onboarded key=${key} profile=${made.name}`);
+    this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`onboard git key=${key} profile=${name} ${g}`));
     await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.`);
@@ -1842,7 +1905,8 @@ export class Orchestrator {
         inbound: i,
         text: agentText(i, bare),
         bare,
-        isOwner: !!route && (app || (humanSender && isOwner(i, route))),
+        // A message replayed from the hold for unknown chats (heldAt) is never an owner's for a hook.
+        isOwner: !!route && i.heldAt === undefined && (app || (humanSender && isOwner(i, route))),
         sessionId: row.id,
         sessionStarted: row.started,
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
@@ -3601,7 +3665,11 @@ export class Orchestrator {
     for (const n of names) if (!kept.has(n)) rmSync(join(tui, n, 'permissions', 'relay.json'), { force: true });
   }
 
+  /** Write the hold for unknown chats now; from here on each change is written at once (a stop). */
+  flushHeld(): void { this.heldUnmatched.flush(); }
+
   async shutdown(): Promise<void> {
+    this.heldUnmatched.flush();
     // A message waiting for a safe moment in a running turn, or a turn injected behind one, is dropped
     // from here on, never typed (intoTurn, injectTurn).
     await this.beforeStop();
@@ -3682,6 +3750,9 @@ function noteSource(source: string): { kind: 'profile' | 'job' | 'turn'; sender:
 }
 
 /** A message read back from a file after a restart: its kind is `turn`, whatever sender the file says (H5). */
+/** The origin label of a message replayed from the hold for unknown chats. */
+export const HELD_ORIGIN = 'held before the chat was routed';
+
 export function markFromDisk(i: Inbound, key: string): Inbound {
   i.origin = { kind: 'turn', sender: 'read back from a file after a restart', chat: key } satisfies OriginTag;
   return i;

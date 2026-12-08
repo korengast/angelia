@@ -84,6 +84,8 @@ export function configNotes(cfg: Config): string[] {
     out.push(`profiles.${n}: connectors: all: every Claude app connector of your claude.ai account, including ones you add later in the Claude app, reaches it at its next start${dropped.length ? `; it drops ${dropped.join(', ')}` : ''}`);
     for (const [c] of droppedConnectors(cfg, n)) out.push(`profiles.${n}: ${droppedConnectorNote(c)}`);
   }
+  const hold = cfg.defaults.hold_unmatched_minutes;
+  if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
   return out;
 }
 

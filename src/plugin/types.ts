@@ -202,10 +202,12 @@ export interface BeforeTurnContext {
   profileName: string;
   profile: Profile;
   route?: ResolvedRoute;
+  /** `inbound.heldAt` set: a message replayed from the hold for unknown chats
+   *  (`defaults.hold_unmatched_minutes`), typed before the chat had a route; plain text, never a command. */
   inbound: Inbound;
   text: string;
   bare: boolean;
-  /** True for a real human chat owner or trusted desk-app owner turn (`injectTurn` with `surface === 'app'`, `!fromAgent`, and `!fromKey`); false for group non-owners, plugin-injected non-app `local` turns, and peer `profile` turns. */
+  /** True for a real human chat owner or trusted desk-app owner turn (`injectTurn` with `surface === 'app'`, `!fromAgent`, and `!fromKey`); false for group non-owners, plugin-injected non-app `local` turns, peer `profile` turns, and a replayed held message (`inbound.heldAt` set), even an owner's. */
   isOwner: boolean;
   sessionId: string;
   sessionStarted: boolean;

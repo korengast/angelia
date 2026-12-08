@@ -31,6 +31,9 @@ export interface WhatsAppAdapterOptions {
   phone?: string;
   /** Profile cwd for a message that would pass routing and gating, else undefined: nothing is downloaded for anyone else. */
   inboxFor: (i: Omit<Inbound, 'media'>) => string | undefined;
+  /** No route knows this chat (the hold for unknown chats): a file sent there is marked mediaNotFetched.
+   *  Unset (the pairing wizard): never marked. */
+  unrouted?: (i: Omit<Inbound, 'media'>) => boolean;
   onInbound: (i: Inbound) => Promise<void>;
   /** The bot was added to a group: the group, the one who added it by every id known (phone, lid), and
    *  when the add was seen (ms). Baileys gives the event no time of its own, so an add that arrives while
@@ -477,7 +480,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
         }
         finally { clearTimeout(timer); }
       }
-      if (!head.text && !media.length) return;
+      // A chat no route knows gets no download: said so, for the hold for unknown chats (held-unmatched.ts).
+      if (!inbox && p.media && p.media.kind !== 'sticker' && this.opts.unrouted?.(head)) head.mediaNotFetched = true;
+      if (!head.text && !media.length && !head.mediaNotFetched) return;
       // Not awaited: the chat's turn queue keeps the order from here, and a turn can run for hours.
       void this.opts.onInbound({ ...head, media }).catch((e) => this.log(`whatsapp: handler error ${(e as Error).message}`));
     });

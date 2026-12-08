@@ -130,7 +130,8 @@ export function waitForWhatsAppChat(authDir: string): Promise<FirstChat> {
       authDir, pairing: 'qr', say: () => {},
       inboxFor: () => undefined,
       onInbound: async (i) => {
-        if (done || Date.now() - openedAt < BACKLOG_MS) return;
+        // Only a message with words picks the chat: a file with no caption is not one.
+        if (done || !i.text || Date.now() - openedAt < BACKLOG_MS) return;
         done = true;
         const name = i.isGroup ? await wa.chatName(i.chat).catch(() => undefined) : undefined;
         await wa.stop();
