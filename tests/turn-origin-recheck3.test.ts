@@ -93,6 +93,7 @@ test('M2: isolated must be compiled: no _common deny rules, no grant; M4: settin
   for (const [s, re] of [
     [{ sandbox: { excludedCommands: ['git'] } }, /excludedCommands/],
     [{ sandbox: { filesystem: { allowRead: ['/'] } } }, /sandbox\.filesystem/],
+    [{ sandbox: { filesystem: null } }, /sandbox\.filesystem/],
     [{ mcpServers: { x: { command: 'x' } } }, /MCP servers/],
     [{ enableAllProjectMcpServers: true }, /project MCP/],
   ] as const) {
