@@ -299,6 +299,10 @@ export const Config = z.object({
     .object({
       /** drop: say nothing. reply: one line an hour. onboard: an owner's message makes a new profile (needs onboard:). */
       unmatched: z.enum(['drop', 'reply', 'onboard']).default('drop'),
+      /** Minutes a message dropped as unmatched (a DM, or a group message that mentions the bot) is kept,
+       *  in the state folder's kept/held-unmatched.json (mode 0600), to be handed in again once a route for
+       *  its chat exists. At most 5 per chat and 200 in all. 0: off, nothing kept. At most a week. */
+      hold_unmatched_minutes: z.number().int().nonnegative().max(10_080).default(0),
       /** Messages out per minute, per platform. Progress lines always leave one free for the answer. */
       max_out_per_min: z.number().int().positive().default(10),
       /** Messages in per hour from each sender who is not an owner, for each profile. 0: no limit. */

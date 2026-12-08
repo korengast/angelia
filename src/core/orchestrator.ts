@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createReadStream, readdirSync, rmSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
@@ -26,6 +26,7 @@ import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transc
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
+import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
@@ -482,6 +483,8 @@ export class Orchestrator {
   private log: (line: string) => void;
   /** The state folder (~/.angelia, or a test's). */
   private readonly stateDir: string;
+  /** defaults.hold_unmatched_minutes: messages no route knew yet, kept until one does. */
+  private readonly heldUnmatched: HeldUnmatched;
   private readonly histories: ChatHistories;
   private readonly questioner: Questions;
   private readonly pool: BrainPool;
@@ -517,6 +520,7 @@ export class Orchestrator {
     const dir = opts.stateDir ?? join(homedir(), '.angelia');
     this.stateDir = dir;
     this.log = opts.log ?? (() => {});
+    this.heldUnmatched = new HeldUnmatched(dir, cfg.defaults.hold_unmatched_minutes ?? 0, (l) => this.log(l), this.now);
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
     this.outbound = new Outbound({
@@ -1265,7 +1269,7 @@ export class Orchestrator {
       // group the message must address the bot, as the new route will (onboard.mention, required by
       // default): an owner chatting in a group the bot happens to be in must not wake up to a new
       // profile. With mention: any the owner wants the bot to answer every message there anyway.
-      if (!this.cfg.onboard?.owners.includes(i.sender)) { this.dropped(key, `reason=unmatched-not-owner sender=${i.sender}`); return; }
+      if (!this.cfg.onboard?.owners.includes(i.sender)) { this.dropped(key, `reason=unmatched-not-owner sender=${i.sender}${this.holdUnmatched(i, key)}`); return; }
       if (i.isGroup && !i.mentioned && this.cfg.onboard?.mention !== 'any') { this.dropped(key, 'reason=unmatched-not-mentioned'); return; }
       // An arm waits for this platform's next new chat: an owner's unmentioned line in a group the bot is
       // in must neither take it (connectable) nor make a new profile instead (review fix C1).
@@ -1273,8 +1277,37 @@ export class Orchestrator {
       return inQueue ? this.onboard(i, key) : this.queue.enqueue(key, () => this.onboard(i, key));
     }
     // The sender is named when it is the reason, so an allow list missing someone can be fixed.
-    this.dropped(key, `reason=${reason}${reason === 'sender' ? ` sender=${i.sender}` : ''}`);
+    this.dropped(key, `reason=${reason}${reason === 'sender' ? ` sender=${i.sender}` : ''}${reason === 'unmatched' ? this.holdUnmatched(i, key) : ''}`);
     if (reason === 'unmatched' && this.cfg.defaults.unmatched === 'reply') await this.notifyUnmatched(i);
+  }
+
+  /** defaults.hold_unmatched_minutes: keep a message no route knows (a DM, or a group message that
+   *  addresses the bot) until a route for its chat exists. ' held' for the drop line when kept; the
+   *  text never goes to the log. */
+  private holdUnmatched(i: Inbound, key: string): string {
+    if (!this.heldUnmatched.enabled || (i.isGroup && !i.mentioned)) return '';
+    return this.heldUnmatched.hold(key, i) ? ' held' : '';
+  }
+
+  /**
+   * Messages held while their chat had no route, handed in order to `handle` (every gate applies
+   * again: allow_from, mention, max_in_per_hour, owners) once a route for the chat exists. Called at
+   * daemon start and when a route is added live (connect, onboard). A message the gate drops now is
+   * dropped for good: it is no longer unmatched, so it is not held again.
+   */
+  replayHeld(): void {
+    const out = this.heldUnmatched.take((i) => matchRoute(this.cfg, i) !== undefined);
+    if (!out.length) return;
+    const counts = new Map<string, number>();
+    for (const e of out) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+    for (const [key, n] of counts) this.log(`replayed key=${key} n=${n}`);
+    for (const e of out) {
+      const i = this.heldUnmatched.fromDisk(e) ? markFromDisk(e.i, e.key) : e.i;
+      const missing = i.media.filter((m) => !existsSync(m));
+      if (missing.length) this.log(`replayed key=${e.key}: ${missing.length} media file(s) missing`);
+      const media = i.media.filter((m) => existsSync(m));
+      void this.handle({ ...i, media }).catch((err: Error) => this.log(`handle error key=${e.key}: ${err.message}`));
+    }
   }
 
   /** Is a profile armed for this platform now? A failed check counts as armed: nothing is onboarded on it. */
@@ -1328,6 +1361,7 @@ export class Orchestrator {
         const chatName = await this.senders[platform]?.chatName?.(chat).catch(() => undefined);
         const made = await c.bind({ platform, chat }, chatName);
         this.log(`connected key=${key} profile=${made.name} on=join`);
+        this.replayHeld();
         void made.git?.then((g) => this.log(`connect git key=${key} profile=${made.name} ${g}`));
       } catch (e) {
         const code = (e as { code?: string }).code;
@@ -1357,6 +1391,8 @@ export class Orchestrator {
       return;
     }
     this.log(`connected key=${key} profile=${made.name}`);
+    // Held earlier messages of this chat queue behind this turn.
+    this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`connect git key=${key} profile=${name} ${g}`));
     // No "Connected" line: in a group already in use, the others would read it. The log has it.
@@ -1377,6 +1413,7 @@ export class Orchestrator {
       return this.reply(i, ONBOARD_FAILED_LINE);
     }
     this.log(`onboarded key=${key} profile=${made.name}`);
+    this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`onboard git key=${key} profile=${name} ${g}`));
     await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.`);

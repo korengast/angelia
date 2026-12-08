@@ -420,6 +420,8 @@ export async function runDaemon(configPath: string): Promise<void> {
   await orch.restoreBackground().catch((e) => logLine(`background restore failed: ${(e as Error).message}`));
   // /resends the owner set before this restart: set again, or the chat told it was too late.
   await orch.restoreResends().catch((e) => logLine(`resend restore failed: ${(e as Error).message}`));
+  // Messages held while their chat had no route (defaults.hold_unmatched_minutes): those whose chat has one now.
+  try { orch.replayHeld(); } catch (e) { logLine(`held replay failed: ${(e as Error).message}`); }
   const reapTimer = setInterval(() => void reap().catch((e) => logLine(`idle reap failed: ${(e as Error).message}`)), 60_000);
   // A /restart asked for this: tell that chat we are back.
   const note = takeRestartNote(STATE_DIR);
