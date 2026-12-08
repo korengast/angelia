@@ -712,7 +712,8 @@ test('a Claude Code profile reads its own project folder\'s tool-results, and no
   for (const rest of ['memory/MEMORY.md', 'notes.txt', 'abc/notes.txt', 'abc/other/x.txt', 'abc/tool-resultsx/x.txt', 'abc/tool_results/x.txt', 'abc/tool-result/x.txt', 'abc/noext'])
     assert.ok(denied('Read', at(own, rest)), rest);
   // Punctuation Claude Code never writes, at any position (L5).
-  for (const other of [`${own}.bak`, `${own}_x`, `${own} x`, '-Users.example-agents-sales', '-Users-example-agents_sales'])
+  for (const other of [`${own}.bak`, `${own}_x`, `${own} x`, '-Users.example-agents-sales', '-Users-example-agents_sales',
+    '-Users-example-agents~sales', '+Users-example-agents-sales', '-Users-example@agents-sales', '-Users-example-agents,sales', '-Users-example-agents=sales', '-Users-example-agents(sales)'])
     assert.ok(denied('Read', at(other, 'abc/tool-results/t1.txt')), other);
   // Other backends keep the blanket deny.
   const cfg = Config.parse({ profiles: { c: { cwd: '/Users/example/agents/sales' }, g: { cwd: '/Users/example/agents/sales', backend: 'grok' } }, routes: [] });
@@ -740,9 +741,28 @@ test('a Claude Code profile: Linux sandbox denies the projects folders by path; 
   assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: { CLAUDE_CONFIG_DIR: '/cfg' }, platform: 'linux' }).apply();
   assert.deepEqual(settings().sandbox.filesystem.denyRead, [projects, '/cfg/projects']);
+  // M1: an allowRead in either file may re-open the folder, so the start is refused.
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
+  const s0 = settings();
+  writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ ...s0, sandbox: { ...s0.sandbox, filesystem: { ...s0.sandbox.filesystem, allowRead: [projects] } } }));
+  assert.match(launchCheck(r.cfg(), 'home', state).join('\n'), /allowRead in \.claude\/settings\.json/);
+  writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify(s0));
+  writeFileSync(join(r.cwd, '.claude', 'settings.local.json'), JSON.stringify({ sandbox: { filesystem: { allowRead: ['/'] } } }));
+  assert.match(launchCheck(r.cfg(), 'home', state).join('\n'), /allowRead in \.claude\/settings\.local\.json/);
+  rmSync(join(r.cwd, '.claude', 'settings.local.json'));
+  // M2: sandbox off in the table still writes and checks it, for a sandbox turned on by hand.
   writeTable(r.path, (t) => { t.profiles.home.sandbox = false; });
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
-  assert.equal(settings().sandbox.filesystem, undefined, 'sandbox off: ours removed');
+  assert.deepEqual(settings().sandbox.filesystem, { denyRead: [projects] }, 'kept with sandbox: false (M2)');
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
+  writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ ...settings(), sandbox: { enabled: true } }));
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), [`sandbox denyRead ${projects}`], 'hand-made sandbox without it: refused');
+  // L9: a profile that lifts the projects folder in add_dirs gets no denyRead for it.
+  writeTable(r.path, (t) => { t.profiles.home.add_dirs = [join(projects, 'x')]; });
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
+  assert.equal(settings().sandbox?.filesystem, undefined, 'lifted: no denyRead (L9)');
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'darwin' }).apply();
+  assert.equal(settings().sandbox?.filesystem, undefined, 'macOS: none');
 });
 
 test('two profile folders Claude Code names alike keep the projects folder closed, and check-config warns (M4)', async () => {
@@ -759,4 +779,8 @@ test('two profile folders Claude Code names alike keep the projects folder close
   assert.ok(!profileFloor(one, 'x', join(home, '.angelia'), home).includes(blanket), 'alone: the own folder opens');
   const same = Config.parse({ profiles: { x: { cwd: join(home, 'a-b') }, z: { cwd: join(home, 'a-b') } }, routes: [] });
   assert.ok(!profileFloor(same, 'x', join(home, '.angelia'), home).includes(blanket), 'one real folder is not a clash (shared-cwd limit, docs)');
+  // L6: names that differ in case only are one folder to Claude Code's matching.
+  mkdirSync(join(home, 'A', 'B'), { recursive: true });
+  const cased = Config.parse({ profiles: { x: { cwd: join(home, 'a-b') }, w: { cwd: join(home, 'A', 'B') } }, routes: [] });
+  assert.ok(profileFloor(cased, 'x', join(home, '.angelia'), home).includes(blanket), 'case twin: closed (L6)');
 });

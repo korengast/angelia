@@ -396,8 +396,14 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   if (g.sandbox) {
     if (settings.sandbox?.enabled !== true || settings.sandbox?.allowUnsandboxedCommands !== false) out.push('sandbox off');
     if (local.sandbox?.enabled === false || local.sandbox?.allowUnsandboxedCommands === true) out.push('sandbox off in settings.local.json');
+  }
+  // Linux: the projects folders, closed to commands by path, for every Claude Code profile, sandbox on
+  // by the table or by hand (review M2). An allowRead in either file may re-open them (review M1).
+  if (g.denyRead?.length) {
     const dr: unknown = settings.sandbox?.filesystem?.denyRead;
-    for (const x of g.denyRead ?? []) if (!Array.isArray(dr) || !dr.includes(x)) out.push(`sandbox denyRead ${x}`);
+    for (const x of g.denyRead) if (!Array.isArray(dr) || !dr.includes(x)) out.push(`sandbox denyRead ${x}`);
+    for (const [f, x] of [['settings.json', settings], ['settings.local.json', local]] as const)
+      if (x.sandbox?.filesystem?.allowRead !== undefined) out.push(`sandbox allowRead in .claude/${f} may open the projects folders again; remove it`);
   }
   // Codex's and pi's sandboxes come from the table, not a settings file: turning one off there needs
   // a compile. (A guard from another backend returned above.)
@@ -646,7 +652,7 @@ export function originOpenedRefusal(cfg: Config, name: string): string | undefin
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; return `profile ${name}'s .claude/${f} cannot be read, so what it opens cannot be told`; }
     const sb = x.sandbox ?? {};
     if (sb.excludedCommands !== undefined) return `profile ${name} sets sandbox.excludedCommands in .claude/${f}: those commands run outside the sandbox, so no grant`;
-    if (sb.filesystem !== undefined && !(f === 'settings.json' && typeof sb.filesystem === 'object' && Object.keys(sb.filesystem).every((k) => k === 'denyRead'))) return `profile ${name} sets sandbox.filesystem in .claude/${f}: an allow list there may open the owner's token, so no grant`;
+    if (sb.filesystem !== undefined && !(f === 'settings.json' && typeof sb.filesystem === 'object' && sb.filesystem !== null && Object.keys(sb.filesystem).every((k) => k === 'denyRead'))) return `profile ${name} sets sandbox.filesystem in .claude/${f}: an allow list there may open the owner's token, so no grant`;
     if (sb.network !== undefined && Object.keys(sb.network).some((k) => /unix|socket/i.test(k))) return `profile ${name} opens sockets to the sandbox in .claude/${f}, so no grant`;
     if (x.mcpServers && Object.keys(x.mcpServers).length) return `profile ${name} has MCP servers in .claude/${f}: they run outside the sandbox, so no grant`;
     if (x.enableAllProjectMcpServers === true || (Array.isArray(x.enabledMcpjsonServers) && x.enabledMcpjsonServers.length)) return `profile ${name} turns on project MCP servers in .claude/${f}: they run outside the sandbox, so no grant`;
@@ -757,8 +763,9 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
 /** What compile puts in a Claude Code profile's sandbox.filesystem.denyRead: on Linux the projects
  *  folders, literal, since bwrap skips glob rules; elsewhere nothing (macOS's sandbox takes the globs,
  *  measured on 2.1.339). */
-export function sandboxDenyRead(home = homedir(), env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
-  return platform === 'linux' ? claudeProjectsDirs(home, env) : [];
+export function sandboxDenyRead(home = homedir(), env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, addDirs: string[] = []): string[] {
+  // A folder add_dirs lifts (credentialRules' lift) is not denied here either (review L9).
+  return platform === 'linux' ? claudeProjectsDirs(home, env).filter((x) => !addDirs.some((d) => isInside(d, x, home))) : [];
 }
 
 /** Claude Code's `projects` folders, as cliStores names them. */
@@ -806,7 +813,7 @@ export function otherFolderGlobs(own: string): string[] {
 }
 
 /** The punctuation class otherFolderGlobs adds at each position. */
-const PUNCT = '[._ ]';
+const PUNCT = '[._ ~+@,=()]';
 
 /** Past this many characters of folder name, the own folder stays closed (review L6): the rules grow
  *  with the name, and long names were not measured. */
@@ -834,6 +841,9 @@ export function claudeProjectsRules(dir: string, own: string, home = homedir(), 
     ...otherFolderGlobs(name).map((g) => read(`${join(dir, g)}/**`)),
     read(`${join(mine, 'memory')}/**`),
     read(join(mine, '*.*')),
+    // A dotless file directly in the own folder stays readable (review L7): a rule for it (`own/*`) also
+    // names the session folders, and Claude Code denies a file under a denied folder (measured on
+    // 2.1.339: it closed tool-results too). Nothing known writes such a file; docs/security.md says so.
     read(join(mine, '*', '*.*')),
     ...otherFolderGlobs('tool-results').flatMap((g) => [read(join(mine, '*', g)), read(`${join(mine, '*', g)}/**`)]),
   ];
@@ -904,7 +914,7 @@ export function keyRules(cfg: Config, name: string, stateDir: string, home = hom
 export function projectFolderClash(cfg: Config, name: string): string[] {
   const real = (x: string) => { try { return realpathSync(x); } catch { return resolve(x); } };
   const p = cfg.profiles[name], own = projectFolder(p.cwd), me = real(p.cwd);
-  return Object.entries(cfg.profiles).filter(([n, q]) => n !== name && projectFolder(q.cwd) === own && real(q.cwd) !== me).map(([n]) => n);
+  return Object.entries(cfg.profiles).filter(([n, q]) => n !== name && projectFolder(q.cwd).toLowerCase() === own.toLowerCase() && real(q.cwd) !== me).map(([n]) => n);
 }
 
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
@@ -1810,8 +1820,9 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   }
   // Linux: Claude Code's bwrap sandbox skips every Read rule with a glob in it, so the projects folders,
   // which the Read tool opens by globs (claudeProjectsRules), are denied to commands whole, by path.
-  // Set with `sandbox: true`, as the sandbox keys are; a sandbox the owner turns on by hand gets none.
-  const wantDenyRead = wantSandbox ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform) : [];
+  // Set for every Claude Code profile, sandbox: true or not, so a sandbox the owner turns on by hand
+  // keeps it too (review M2); with no sandbox it binds nothing and costs nothing.
+  const wantDenyRead = has('claude-code') ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform, p.add_dirs) : [];
   {
     const fsb: Record<string, any> = { ...sb.filesystem };
     const dr: string[] = [...(fsb.denyRead ?? [])];
