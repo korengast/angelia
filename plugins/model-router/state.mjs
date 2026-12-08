@@ -311,7 +311,7 @@ export class RouterStateStore {
     this.flush();
   }
 
-  /** Observe Claude Code or agy usage rows to learn actual cache TTL & prompt size. */
+  /** Observe Claude Code `message.usage`/`result.usage` or agy `acp-usage` rows for cache TTL & prompt size. */
   observeStreamRow(key, backend, row, now = Date.now()) {
     if ((backend !== 'claude-code' && backend !== 'agy') || !isRecord(row) || BANNED_KEYS.has(key)) return;
     if (row.parent_tool_use_id) return;
@@ -323,6 +323,8 @@ export class RouterStateStore {
     if (!usage) return;
 
     if (backend === 'agy') {
+      if (row.type !== 'acp-usage') return;
+      // On agy ACP (1.5.25), `inputTokens` is non-cached input tokens (exclusive of `cachedReadTokens`).
       const input = Number(usage.inputTokens ?? 0);
       const cacheRead = Number(usage.cachedReadTokens ?? 0);
       const cacheWrite = Number(usage.cachedWriteTokens ?? 0);

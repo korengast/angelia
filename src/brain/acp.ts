@@ -262,12 +262,12 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
         if (item.__kind === 'done') {
           this.lastUsedAt = Date.now();
           if (done instanceof Error) { yield { kind: 'result', text: '', isError: true, reason: this.exited ? exitReason(this.failure) : done.message }; return; }
-          if (done && typeof done === 'object' && done.usage && typeof done.usage === 'object' && !Array.isArray(done.usage)) {
-            this.opts.onStreamRow?.({ type: 'result', usage: done.usage as Record<string, unknown> });
-          }
           const stop = String((done as Msg)?.stopReason ?? 'end_turn');
           const text = pendingText.trim();
           if (stop === 'refusal' && !text) { yield { kind: 'result', text: '', isError: true, reason: 'refusal' }; return; }
+          if (done && typeof done === 'object' && done.usage && typeof done.usage === 'object' && !Array.isArray(done.usage)) {
+            try { this.opts.onStreamRow?.({ type: 'acp-usage', usage: done.usage as Record<string, unknown> }); } catch { /* observer must not fail a completed turn */ }
+          }
           yield { kind: 'result', text: text || this.emptyAnswer([...this.refusedThisTurn]), isError: false };
           return;
         }

@@ -396,3 +396,110 @@ test('/backend invokes onSessionReset with catalog, owner setConfig, and reply N
   assert.equal(loadConfig(table).routes[0].plugins?.compat, false);
   assert.equal(pendingRefusal(loadConfig(table), dir), undefined);
 });
+
+test('AcpBrain forwards session/prompt usage as acp-usage to onStreamRow and isolates throwing observers', async (t) => {
+  const dir = tmp('angelia-acp-usage-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const profDir = join(dir, 'prof');
+  const gdir = join(dir, 'gemini');
+  mkdirSync(profDir, { recursive: true });
+  mkdirSync(gdir, { recursive: true });
+  writeFileSync(join(profDir, 'CLAUDE.md'), '# agy\n');
+
+  const fakeAgy = join(dir, 'fake-agy-usage.mjs');
+  writeFileSync(
+    fakeAgy,
+    [
+      '#!/usr/bin/env node',
+      'let buf = "";',
+      'const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");',
+      'process.stdin.setEncoding("utf8");',
+      'process.stdin.on("data", (d) => {',
+      '  buf += d;',
+      '  let i;',
+      '  while ((i = buf.indexOf("\\n")) !== -1) {',
+      '    const line = buf.slice(0, i); buf = buf.slice(i + 1);',
+      '    if (!line.trim()) continue;',
+      '    const m = JSON.parse(line);',
+      '    if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });',
+      '    else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "u1", models: { availableModels: [{ modelId: "gemini-4-hydrogen-low" }] } } });',
+      '    else if (m.method === "session/set_model" || m.method === "session/set_mode") send({ jsonrpc: "2.0", id: m.id, result: {} });',
+      '    else if (m.method === "session/prompt") {',
+      '      const text = String(m.params?.prompt?.[0]?.text ?? "");',
+      '      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "u1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + text } } } });',
+      '      const usage = text === "array" ? [] : text === "none" ? undefined : { inputTokens: 1200, cachedReadTokens: 4800, cachedWriteTokens: 0 };',
+      '      send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn", ...(usage !== undefined ? { usage } : {}) } });',
+      '    }',
+      '  }',
+      '});',
+      '',
+    ].join('\n'),
+  );
+  chmodSync(fakeAgy, 0o755);
+
+  const rows: Record<string, unknown>[] = [];
+  let shouldThrow = false;
+  const brain = new AgyBrain(
+    {
+      cwd: profDir,
+      backend: 'agy',
+      model: 'gemini-4-hydrogen',
+      effort: 'low',
+      sandbox: false,
+      permission_mode: 'default',
+      add_dirs: [],
+      plugins: {},
+      shell: false,
+      shell_timeout_seconds: 30,
+      isolated: false,
+      shared_write: false,
+      unsafe_ok: true,
+      tui: false,
+      midturn: false,
+      woken_line: true,
+      capabilities: [],
+      mcp_servers: {},
+      permissions: { approve: [], refuse: [], ask: [], deny: [] },
+      accept_from: [],
+      answer_from: [],
+      jobs: { agent_edit: false, agent_jobs_max: 5, turn_runs_per_day: 24, send_runs_per_day: 24, run_runs_per_day: 24, run_unsandboxed: false },
+    },
+    { id: 'u1', started: false },
+    {
+      bin: fakeAgy,
+      geminiDir: gdir,
+      stateDir: dir,
+      onStreamRow: (row) => {
+        rows.push(row);
+        if (shouldThrow) throw new Error('observer boom');
+      },
+    },
+  );
+  brain.start();
+  t.after(() => brain.stop());
+
+  const runTurn = async (text: string) => {
+    let finalText = '';
+    let isError = false;
+    for await (const ev of brain.turn(text)) {
+      if (ev.kind === 'result') { finalText = ev.text; isError = ev.isError; }
+    }
+    return { finalText, isError };
+  };
+
+  assert.deepEqual(await runTurn('hello'), { finalText: 'ok:hello', isError: false });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].type, 'acp-usage');
+  assert.deepEqual(rows[0].usage, { inputTokens: 1200, cachedReadTokens: 4800, cachedWriteTokens: 0 });
+
+  // Throwing observer must not fail the turn.
+  shouldThrow = true;
+  assert.deepEqual(await runTurn('boom'), { finalText: 'ok:boom', isError: false });
+  assert.equal(rows.length, 2);
+
+  // Missing or array usage emits nothing.
+  shouldThrow = false;
+  assert.deepEqual(await runTurn('none'), { finalText: 'ok:none', isError: false });
+  assert.deepEqual(await runTurn('array'), { finalText: 'ok:array', isError: false });
+  assert.equal(rows.length, 2);
+});

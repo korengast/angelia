@@ -1459,12 +1459,19 @@ test('stickiness: agy usage rows, touchTurn in afterTurn, and strict hot-lower p
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new RouterStateStore(dir);
 
-  // agy usage row populates lastInputTokens and refreshes lastTurnAt.
+  // agy usage row populates lastInputTokens and refreshes lastTurnAt (ignores non-acp-usage rows).
   store.recordDecision('whatsapp:agy@g.us', { tier: 'fast', model: 'gemini-4-hydrogen', effort: 'low', now: 1000 });
   store.observeStreamRow(
     'whatsapp:agy@g.us',
     'agy',
-    { type: 'result', usage: { inputTokens: 2137, cachedReadTokens: 7916, cachedWriteTokens: 0 } },
+    { type: 'result', usage: { inputTokens: 99999 } },
+    4000,
+  );
+  assert.equal(store.getChat('whatsapp:agy@g.us').lastInputTokens, null);
+  store.observeStreamRow(
+    'whatsapp:agy@g.us',
+    'agy',
+    { type: 'acp-usage', usage: { inputTokens: 2137, cachedReadTokens: 7916, cachedWriteTokens: 0 } },
     5000,
   );
   let snap = store.getChat('whatsapp:agy@g.us');
