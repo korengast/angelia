@@ -265,6 +265,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   // Where an adapter may put a file from a chat: the profile folder, and only for a message that would
   // pass routing and gating. Nothing is downloaded for anyone else.
   const inboxFor = (i: Omit<Inbound, 'media'>) => { const r = matchRoute(cfg, i); return r && routeGate(i, r).ok ? cfg.profiles[r.profile].cwd : undefined; };
+  const unrouted = (i: Omit<Inbound, 'media'>) => matchRoute(cfg, i) === undefined;
   const onInbound = (i: Inbound) => orch.handle(i).catch((e) => logLine(`handle error: ${(e as Error).message}`));
   // What `angelia status` shows, and the API's `/status`. The platform states are set further down.
   // Telegram's state is the adapter's own: a copy here would go on saying polling after polling died.
@@ -313,7 +314,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   // A stop no turn can cause (the WhatsApp self-exit, a restart or update the owner ran) does not count
   // toward a turn's recovery cap (Orchestrator.cutTurns).
   const counted = (sig: string) => sig !== 'whatsapp dead' && !restartUnderWay(STATE_DIR);
-  const earlyStop = (sig: string) => { logLine(`shutdown on ${sig} while starting`); try { orch.cutTurns(owedCut(), counted(sig)); } catch (e) { logLine(`shutdown: ${(e as Error).message}`); } clearRunning(STATE_DIR); process.exit(0); };
+  const earlyStop = (sig: string) => { logLine(`shutdown on ${sig} while starting`); orch.flushHeld(); try { orch.cutTurns(owedCut(), counted(sig)); } catch (e) { logLine(`shutdown: ${(e as Error).message}`); } clearRunning(STATE_DIR); process.exit(0); };
   const earlyTerm = () => earlyStop('SIGTERM'), earlyInt = () => earlyStop('SIGINT');
   process.on('SIGTERM', earlyTerm);
   process.on('SIGINT', earlyInt);
@@ -333,19 +334,22 @@ export async function runDaemon(configPath: string): Promise<void> {
   adapters.push({ stop: () => api.close() });
 
   // Messages held while their chat had no route (defaults.hold_unmatched_minutes): those whose chat has
-  // one now. Before the platforms start, so no live message of the chat runs ahead of older held ones.
-  try { orch.replayHeld(); } catch (e) { logLine(`held replay failed: ${(e as Error).message}`); }
+  // one now. Queued before the platforms start, so no live message of the chat runs ahead of older held
+  // ones; run once the platforms and plugins are up (heldReady), as restoreTurns waits for whenUp.
+  let heldUp!: () => void;
+  const heldReady = new Promise<void>((r) => { heldUp = r; });
+  try { orch.replayHeld(heldReady); } catch (e) { logLine(`held replay failed: ${(e as Error).message}`); }
   if (cfg.telegram) {
     const token = process.env[cfg.telegram.token_env] ?? secrets[cfg.telegram.token_env];
     if (!token) throw new Error(`telegram: ${cfg.telegram.token_env} is not set`);
-    const tg = new TelegramAdapter({ token, log: logLine, inboxFor, onInbound, onJoined: (chat, by, at) => orch.joined('telegram', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('telegram', chat), onPress: (i, id, allow) => orch.pressed(i, id, allow), menuChats: cfg.routes.filter((r) => r.platform === 'telegram').map((r) => r.chat) });
+    const tg = new TelegramAdapter({ token, log: logLine, inboxFor, unrouted, onInbound, onJoined: (chat, by, at) => orch.joined('telegram', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('telegram', chat), onPress: (i, id, allow) => orch.pressed(i, id, allow), menuChats: cfg.routes.filter((r) => r.platform === 'telegram').map((r) => r.chat) });
     senders.telegram = tg;
     telegram = tg;
     adapters.push(tg);
     await startPlatform('telegram', () => tg.start());
   }
   if (cfg.whatsapp) {
-    const wa = new WhatsAppAdapter({ authDir: cfg.whatsapp.auth_dir, pairing: cfg.whatsapp.pairing, phone: cfg.whatsapp.phone, log: logLine, inboxFor, onInbound, onJoined: (chat, by, at) => orch.joined('whatsapp', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('whatsapp', chat) });
+    const wa = new WhatsAppAdapter({ authDir: cfg.whatsapp.auth_dir, pairing: cfg.whatsapp.pairing, phone: cfg.whatsapp.phone, log: logLine, inboxFor, unrouted, onInbound, onJoined: (chat, by, at) => orch.joined('whatsapp', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('whatsapp', chat) });
     senders.whatsapp = wa;
     waAdapter = wa;
     wa.on('open', () => { waState = 'connected'; });
@@ -390,6 +394,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   };
   await plugins.startAll(pluginRuntime);
   adapters.push({ stop: () => plugins.stopAll() });
+  heldUp();
 
   // Written aside and renamed into place: a reader (angelia status, a restart looking for the table
   // it should use) must never catch half a file. A failure is logged once, not every ten seconds.
@@ -460,6 +465,8 @@ export async function runDaemon(configPath: string): Promise<void> {
     // A stop that hangs (a tmux that does not answer, a socket that never ends) must still end in an
     // exit, or nothing restarts us; 20 s is more than a stop ever took.
     setTimeout(() => process.exit(code), 20_000).unref();
+    // Held messages are on disk before anything that can hang (the forced exit above skips the rest).
+    orch.flushHeld();
     clearInterval(statusTimer); clearInterval(watchTimer); clearInterval(reapTimer); clearInterval(deferTimer); clearInterval(dialogTimer);
     try {
       // The chats with a turn running, for the next daemon to tell: before anything that can hang.

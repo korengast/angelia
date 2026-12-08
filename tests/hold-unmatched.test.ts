@@ -321,3 +321,60 @@ test('check-config notes the setting when on', () => {
   assert.ok(configNotes(instance({ hold: 30 }).cfg).some((l) => l.startsWith('defaults.hold_unmatched_minutes: 30')));
   assert.ok(!configNotes(instance().cfg).some((l) => l.includes('hold_unmatched')));
 });
+
+/** A restart with a route for telegram:555 on the same state folder (the held DMs read back). */
+function restarted(t: { after(fn: () => unknown): void }, dir: string) {
+  const r = instance({ hold: 60, route555: true, dir });
+  const sent: string[] = [], logs: string[] = [];
+  const o = new Orchestrator(r.cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: r.inst, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l) });
+  t.after(() => o.shutdown());
+  return { ...r, o, sent, logs };
+}
+
+test('start: replay waits for ready, keeps its place ahead of a live message, and is off the disk at once', async (t) => {
+  const s = orch(t, { hold: 60 });
+  await s.o.handle(dm('u1', 'old one'));
+  await s.o.handle(dm('u1', 'old two'));
+  flushHeld(s.o);
+  const r = restarted(t, s.dir);
+  let up!: () => void;
+  const ready = new Promise<void>((res) => { up = res; });
+  r.o.replayHeld(ready);
+  // Taken and written at once, before any turn runs (no 1 s window).
+  assert.ok(!existsSync(s.file), 'removal is durable before the replay runs');
+  const live = r.o.handle(dm('u1', 'live'));
+  await new Promise((res) => setTimeout(res, 300));
+  assert.equal(r.sent.length, 0, 'nothing runs before the platforms and plugins are up');
+  up();
+  await live;
+  await until(() => r.sent.length >= 3);
+  assert.match(r.sent[0], /old one$/);
+  assert.match(r.sent[1], /old two$/);
+  assert.match(r.sent[2], /live$/);
+});
+
+test('replay: with a permission request open, yes and yes <id> never answer it and reach the agent', async (t) => {
+  const s = orch(t, { hold: 60 });
+  await s.o.handle(dm('u1', 'yes'));
+  await s.o.handle(dm('u1', 'yes abcd'));
+  flushHeld(s.o);
+  const r = restarted(t, s.dir);
+  let answered = 0, asked = 0;
+  const fake = { alive: false, hasPendingPermission: () => { asked++; return true; }, answerPermission: () => { answered++; return true; } };
+  (r.o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:555', fake);
+  r.o.replayHeld();
+  await until(() => r.sent.length >= 2);
+  assert.equal(answered, 0);
+  assert.equal(asked, 0, 'not even looked up as an answer');
+  assert.ok(r.sent[0].endsWith('\n\nyes'), r.sent[0]);
+  assert.ok(r.sent[1].endsWith('\n\nyes abcd'), r.sent[1]);
+});
+
+test('flush: from then on every change is written at once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-hold-'));
+  const h = new HeldUnmatched(dir, 60, () => {});
+  const file = join(dir, KEPT_DIR, HELD_UNMATCHED_FILE);
+  h.flush();
+  h.hold('telegram:555', dm('u', 'late'));
+  assert.deepEqual(heldTexts(file), ['late']);
+});

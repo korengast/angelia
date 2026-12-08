@@ -629,7 +629,9 @@ export class Orchestrator {
     this.screen = new ScreenAsks({ panes: () => this.dialogPanes(), tell: (a) => this.tellScreen(a), log: (l) => this.log(l), env: () => this.childEnv().env });
   }
 
-  async handle(raw: Inbound): Promise<void> {
+  /** `inQueue`: called from a job of the chat's own queue (replayHeld at start): the turn runs in that
+   *  job, never enqueued behind it, so nothing that queued meanwhile runs ahead of it. */
+  async handle(raw: Inbound, inQueue = false): Promise<void> {
     // The quote is someone else's text as much as the message is: cleaned the same way, so a `\r` in it
     // cannot start a line of its own when the turn is pasted into a pane.
     const i = { ...raw, text: cleanText(raw.text), ...(raw.senderName !== undefined ? { senderName: cleanText(raw.senderName) } : {}), ...(raw.quoted !== undefined ? { quoted: cleanText(raw.quoted) } : {}) };
@@ -649,10 +651,11 @@ export class Orchestrator {
       // The bot was just added here and the chat is being routed (joined): the message waits for that,
       // then goes through the gate again. Run, not awaited, from the queue: its own turn queues behind.
       if (g.reason === 'unmatched' && this.joining.has(key)) {
+        if (inQueue) { void this.handle(raw).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`)); return; }
         return this.queue.enqueue(key, async () => { void this.handle(raw).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`)); });
       }
-      if (g.reason === 'unmatched' && this.connectable(i)) return this.queue.enqueue(key, () => this.connect(i, key));
-      return this.notRouted(i, key, g.reason);
+      if (g.reason === 'unmatched' && this.connectable(i)) return inQueue ? this.connect(i, key) : this.queue.enqueue(key, () => this.connect(i, key));
+      return this.notRouted(i, key, g.reason, inQueue);
     }
     const { route } = g;
     const profile = effectiveProfile(this.cfg.profiles[route.profile], route);
@@ -758,9 +761,10 @@ export class Orchestrator {
     while (this.closingDown && !this.cutDone) await this.untilCut();
     // The daemon stops: the message is not run here (atStop).
     if (this.stopping) return this.atStop(i, key, bare);
-    const into = this.intoTurn(i, key, route.profile, profile, bare);
+    const into = inQueue ? null : this.intoTurn(i, key, route.profile, profile, bare);
     if (into) { await into; return; }
     this.chatTurns.add(i);
+    if (inQueue) { await this.turn(i, key, route.profile, { bare }); return; }
     await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare }), { inbound: i, bare } satisfies AdoptWaiting);
   }
 
@@ -1305,17 +1309,27 @@ export class Orchestrator {
    * again: allow_from, mention, max_in_per_hour, owners) once a route for the chat exists. Called at
    * daemon start and when a route is added live (connect, onboard). A message the gate drops now is
    * dropped for good: it is no longer unmatched, so it is not held again.
+   * `ready` (daemon start): taken and given their place in each chat's queue at once, so a live message
+   * queues behind them, but run only once it settles (the platforms and plugins are up).
    */
-  replayHeld(): void {
+  replayHeld(ready?: Promise<void>): void {
     const out = this.heldUnmatched.take((i) => matchRoute(this.cfg, i) !== undefined);
     if (!out.length) return;
     const counts = new Map<string, number>();
     for (const e of out) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
     for (const [key, n] of counts) this.log(`replayed key=${key} n=${n}`);
-    for (const e of out) {
-      // Marked on both paths (kept by this run or read back): an old message, plain text, no file.
-      const i: Inbound = { ...e.i, media: [], heldAt: e.receivedAt, origin: { kind: 'turn', sender: HELD_ORIGIN, chat: e.key } };
-      void this.handle(i).catch((err: Error) => this.log(`handle error key=${e.key}: ${err.message}`));
+    // Marked on both paths (kept by this run or read back): an old message, plain text, no file.
+    const mark = (e: (typeof out)[number]): Inbound => ({ ...e.i, media: [], heldAt: e.receivedAt, origin: { kind: 'turn', sender: HELD_ORIGIN, chat: e.key } });
+    if (!ready) {
+      for (const e of out) void this.handle(mark(e)).catch((err: Error) => this.log(`handle error key=${e.key}: ${err.message}`));
+      return;
+    }
+    for (const key of counts.keys()) {
+      const mine = out.filter((e) => e.key === key);
+      void this.queue.enqueue(key, async () => {
+        await ready;
+        for (const e of mine) await this.handle(mark(e), true).catch((err: Error) => this.log(`handle error key=${key}: ${err.message}`));
+      }).catch((err: Error) => this.log(`held replay failed key=${key}: ${err.message}`));
     }
   }
 
@@ -1891,7 +1905,8 @@ export class Orchestrator {
         inbound: i,
         text: agentText(i, bare),
         bare,
-        isOwner: !!route && (app || (humanSender && isOwner(i, route))),
+        // A message replayed from the hold for unknown chats (heldAt) is never an owner's for a hook.
+        isOwner: !!route && i.heldAt === undefined && (app || (humanSender && isOwner(i, route))),
         sessionId: row.id,
         sessionStarted: row.started,
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
@@ -3649,6 +3664,9 @@ export class Orchestrator {
     try { names = readdirSync(tui); } catch { return; }
     for (const n of names) if (!kept.has(n)) rmSync(join(tui, n, 'permissions', 'relay.json'), { force: true });
   }
+
+  /** Write the hold for unknown chats now; from here on each change is written at once (a stop). */
+  flushHeld(): void { this.heldUnmatched.flush(); }
 
   async shutdown(): Promise<void> {
     this.heldUnmatched.flush();

@@ -34,6 +34,8 @@ export class HeldUnmatched {
   private entries: HeldEntry[] = [];
   private readonly path: string;
   private timer: NodeJS.Timeout | undefined;
+  /** flush() ran (a stop): every later change is written at once, no timer left to fire. */
+  private closed = false;
 
   constructor(stateDir: string, private readonly minutes: number, private readonly log: (l: string) => void, private readonly now: () => number = Date.now) {
     this.path = join(stateDir, KEPT_DIR, HELD_UNMATCHED_FILE);
@@ -83,15 +85,22 @@ export class HeldUnmatched {
     if (!out.length) { if (expired) this.save(); return []; }
     const taken = new Set(out);
     this.entries = this.entries.filter((e) => !taken.has(e));
-    this.save();
+    // On disk before any of them runs: a stop right after never replays them a second time.
+    this.cancelTimer();
+    this.saveNow();
     return out;
   }
 
   /** Drop what has expired (the daemon's 60 s timer), so text never outlives the setting by more than a minute. */
   expireNow(): void { if (this.enabled && this.expire()) this.save(); }
 
-  /** Write what is pending now (shutdown). */
-  flush(): void { if (this.timer) { clearTimeout(this.timer); this.timer = undefined; this.saveNow(); } }
+  /** Write what is pending now (a stop). From here on every change is written at once. */
+  flush(): void {
+    this.closed = true;
+    if (this.timer) { this.cancelTimer(); this.saveNow(); }
+  }
+
+  private cancelTimer(): void { if (this.timer) { clearTimeout(this.timer); this.timer = undefined; } }
 
   private expire(): boolean {
     const cut = this.now() - this.minutes * 60_000, before = this.entries.length;
@@ -100,6 +109,7 @@ export class HeldUnmatched {
   }
 
   private save(): void {
+    if (this.closed) { this.saveNow(); return; }
     if (this.timer) return;
     this.timer = setTimeout(() => { this.timer = undefined; this.saveNow(); }, HELD_SAVE_MS);
     this.timer.unref?.();

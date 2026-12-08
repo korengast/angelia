@@ -51,8 +51,8 @@ export interface Inbound {
    *  turn`, a peer, the app, or a message read back from a file. Never `owner` (core/turn-origin.ts):
    *  a value read from disk can only lower what the sender id says. */
   origin?: OriginTag;
-  /** A file came with it and was not downloaded because no route knew the chat (adapters): the
-   *  message may then have no text. Only the hold for unknown chats (held-unmatched.ts) uses it. */
+  /** A file came with it and was not downloaded because no route matches the chat at all (adapters;
+   *  a routed chat whose gate fails is never marked): the message may then have no text. Only the hold for unknown chats (held-unmatched.ts) uses it. */
   mediaNotFetched?: boolean;
   /** Set only on a message replayed from the hold for unknown chats: when the daemon received it (ms).
    *  Such a message is plain text to the agent: never a command, a permission answer or a CLI command. */

@@ -14,6 +14,9 @@ export interface TelegramAdapterOptions {
   token: string;
   /** Profile cwd for a message that would pass routing and gating, else undefined: nothing is downloaded for anyone else. */
   inboxFor: (i: Omit<Inbound, 'media'>) => string | undefined;
+  /** No route knows this chat (the hold for unknown chats): a file sent there is marked mediaNotFetched.
+   *  Unset (the pairing wizard): never marked. */
+  unrouted?: (i: Omit<Inbound, 'media'>) => boolean;
   /** Called once per message and never awaited. grammY handles updates one at a time, and a turn can
    *  run for hours: waiting here would hold every later update behind it, including the owner's
    *  `yes <id>` to that turn's own permission prompt, and `/stop`. The call is synchronous up to its
@@ -309,7 +312,7 @@ export class TelegramAdapter implements Sender {
         }
       }
       // A chat no route knows gets no download: said so, for the hold for unknown chats (held-unmatched.ts).
-      const unfetched = !inbox && !!(m.document ?? m.photo?.at(-1) ?? m.voice ?? m.audio ?? m.video);
+      const unfetched = !inbox && !!(m.document ?? m.photo?.at(-1) ?? m.voice ?? m.audio ?? m.video) && !!this.opts.unrouted?.(head);
       if (!head.text && !media.length && !unfetched) return;
       if (unfetched) head.mediaNotFetched = true;
       try { void Promise.resolve(this.opts.onInbound({ ...head, media })).catch(failed); } catch (e) { failed(e); }
