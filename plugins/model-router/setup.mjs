@@ -161,6 +161,9 @@ function buildSetupPrompt(entry, validationErrors = []) {
   ].join('\n');
 }
 
+const AGY_FAST_RE = /(?:^|[-_.:/])(?:hydrogen|flash|lite|mini)(?:$|[-_.:/\d])/i;
+const GENERIC_FAST_RE = /(?:^|[-_.:/])(?:mini|flash|haiku|small|lite)(?:$|[-_.:/\d])/i;
+
 function withEffort(backend, model, effort) {
   return { backend, model, ...(effort ? { effort } : {}) };
 }
@@ -168,21 +171,30 @@ function withEffort(backend, model, effort) {
 function lowEffortFrom(chosen, catalog, fallback = false) {
   const efforts = Array.isArray(chosen?.efforts) && chosen.efforts.length
     ? chosen.efforts
-    : Array.isArray(catalog?.efforts) ? catalog.efforts : (fallback ? ['low'] : []);
+    : Array.isArray(catalog?.efforts) && catalog.efforts.length
+      ? catalog.efforts
+      : (fallback ? ['low'] : []);
   return efforts.includes('low') ? 'low' : undefined;
 }
 
 function pickAgySetupModel(models, profileModel) {
   const notOrch = (m) => !/orchestrator/i.test(m.id);
   const fromCatalog = models.find((m) => m.id === 'gemini-4-hydrogen')
-    ?? models.find((m) => notOrch(m) && /(?:hydrogen|flash|lite|mini)/i.test(m.id))
+    ?? models.find((m) => notOrch(m) && AGY_FAST_RE.test(m.id))
     ?? models.find((m) => Boolean(m.isDefault) && notOrch(m))
     ?? [...models].reverse().find(notOrch);
   if (fromCatalog) {
     const effort = Array.isArray(fromCatalog.efforts) && fromCatalog.efforts.includes('low') ? 'low' : undefined;
     return withEffort('agy', fromCatalog.id, effort);
   }
-  const fallbackId = profileModel && !/orchestrator/i.test(profileModel) ? profileModel : 'gemini-4-hydrogen';
+  if (models.length) {
+    const only = models.find((m) => m.id === profileModel) ?? models[0];
+    const effort = Array.isArray(only.efforts) && only.efforts.includes('low') ? 'low' : undefined;
+    return withEffort('agy', only.id, effort);
+  }
+  const fallbackId = profileModel && !/orchestrator/i.test(profileModel) && AGY_FAST_RE.test(profileModel)
+    ? profileModel
+    : 'gemini-4-hydrogen';
   return withEffort('agy', fallbackId, 'low');
 }
 
@@ -199,7 +211,7 @@ function pickGenericSetupModel(backend, models, catalog, profileModel) {
   const profInCatalog = profileModel && (!models.length || models.some((m) => m.id === profileModel))
     ? (models.find((m) => m.id === profileModel) ?? { id: profileModel })
     : undefined;
-  const chosen = models.find((m) => /(?:mini|flash|haiku|small|lite)/i.test(m.id))
+  const chosen = models.find((m) => GENERIC_FAST_RE.test(m.id))
     ?? models.find((m) => Boolean(m.isDefault))
     ?? profInCatalog
     ?? models[0]
@@ -210,7 +222,9 @@ function pickGenericSetupModel(backend, models, catalog, profileModel) {
 
 /** Pick a fast, low-effort model from `catalog` to run the `/router set` helper cleanly within its 16 s budget. */
 export function pickFastSetupModel(backend, catalog, profileModel) {
-  const models = Array.isArray(catalog?.models) ? catalog.models : [];
+  const models = Array.isArray(catalog?.models)
+    ? catalog.models.filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
+    : [];
   if (backend === 'agy') return pickAgySetupModel(models, profileModel);
   if (backend === 'claude-code') return pickClaudeSetupModel(models, catalog, profileModel);
   if (backend === 'codex' || backend === 'pi') return pickGenericSetupModel(backend, models, catalog, profileModel);

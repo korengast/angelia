@@ -23,7 +23,7 @@ import {
 import { RouterStateStore } from '../plugins/model-router/state.mjs';
 import { buildClassifierPrompt, decideTurn, parseClassifierOutput } from '../plugins/model-router/engine.mjs';
 import { runOneShot, sanitizedEnv } from '../plugins/model-router/runner.mjs';
-import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager } from '../plugins/model-router/setup.mjs';
+import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager, pickFastSetupModel } from '../plugins/model-router/setup.mjs';
 import { handleSessionReset } from '../plugins/model-router/commands.mjs';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -1299,9 +1299,10 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
     'draft setup',
     undefined,
   );
+  assert.equal(seen.length, 1);
   assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' });
 
-  // 2. Same heavy agy profile when catalog is empty still falls back to gemini-4-hydrogen (low), not orchestrator.
+  // 2. Same heavy agy profile when catalog is empty still invokes helper with gemini-4-hydrogen (low).
   await setup.start(
     {
       key: 'whatsapp:agy-empty',
@@ -1315,6 +1316,7 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
     'draft setup',
     undefined,
   );
+  assert.equal(seen.length, 2);
   assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' });
 
   // 3. Unconfigured claude-code profile on opus with heavy-first catalog picks sonnet (low).
@@ -1335,6 +1337,7 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
     'draft setup',
     undefined,
   );
+  assert.equal(seen.length, 3);
   assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'sonnet', effort: 'low' });
 
   // 4. Existing activeConfig.router is preserved unchanged.
@@ -1356,9 +1359,10 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
       tierOrder: ['fast', 'heavy'],
     },
   );
+  assert.equal(seen.length, 4);
   assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-carbon', effort: 'medium' });
 
-  // 5. Unsupported target backend (grok) picks fast low-effort model from extraCatalogs rather than heavy models[0].
+  // 5. Unsupported target backend (grok) uses extraCatalogs (pick differs from hardcoded sonnet fallback).
   await setup.start(
     {
       key: 'whatsapp:grok-target',
@@ -1369,10 +1373,8 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
         b === 'grok'
           ? { models: [{ id: 'grok-heavy' }] }
           : b === 'claude-code'
-            ? { models: [{ id: 'fable' }, { id: 'opus' }, { id: 'sonnet' }, { id: 'haiku' }], efforts: ['low', 'medium', 'high'] }
-            : b === 'agy'
-              ? agyCatalog
-              : undefined
+            ? { models: [{ id: 'fable' }, { id: 'opus' }, { id: 'haiku' }], efforts: ['low', 'medium', 'high'] }
+            : undefined
       ),
       setConfig: () => ({ ok: true }),
     },
@@ -1380,5 +1382,50 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
     'setup grok',
     undefined,
   );
-  assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'sonnet', effort: 'low' });
+  assert.equal(seen.length, 5);
+  assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'haiku', effort: 'low' });
+
+  // Direct pickFastSetupModel branch coverage (H1 token boundaries, M2/M3 edge cases).
+  assert.deepEqual(
+    pickFastSetupModel('agy', {
+      models: [
+        { id: 'gemini-4-neon', efforts: ['low', 'high'] },
+        { id: 'gemini-3-flash', efforts: ['low', 'high'] },
+      ],
+    }, 'gemini-4-neon'),
+    { backend: 'agy', model: 'gemini-3-flash', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', {
+      models: [
+        { id: 'gemini-4-neon', efforts: ['medium', 'high'] },
+        { id: 'gemini-4-carbon', isDefault: true, efforts: ['medium', 'high'] },
+      ],
+    }, 'gemini-4-neon'),
+    { backend: 'agy', model: 'gemini-4-carbon' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', { models: [{ id: 'gemini-pro-orchestrator-neon' }] }, 'gemini-pro-orchestrator-neon'),
+    { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', undefined, 'gemini-4-neon'),
+    { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('agy', undefined, 'gemini-3-flash'),
+    { backend: 'agy', model: 'gemini-3-flash', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('pi', {
+      models: [{ id: 'google/gemini-4-pro' }, { id: 'openai/gpt-5-mini', efforts: ['low', 'high'] }],
+    }, 'google/gemini-4-pro'),
+    { backend: 'pi', model: 'openai/gpt-5-mini', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('codex', {
+      models: [{ id: 'gpt-5-codex', isDefault: true, efforts: ['medium', 'high'] }],
+    }, undefined),
+    { backend: 'codex', model: 'gpt-5-codex' },
+  );
 });
