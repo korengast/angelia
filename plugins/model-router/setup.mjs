@@ -162,6 +162,7 @@ function buildSetupPrompt(entry, validationErrors = []) {
 }
 
 const AGY_FAST_RE = /(?:^|[-_.:/])(?:hydrogen|flash|lite|mini)(?:$|[-_.:/\d])/i;
+const CLAUDE_FAST_RE = /(?:^|[-_.:/])(?:sonnet|haiku)(?:$|[-_.:/\d[])/i;
 const GENERIC_FAST_RE = /(?:^|[-_.:/])(?:mini|flash|haiku|small|lite)(?:$|[-_.:/\d])/i;
 
 function withEffort(backend, model, effort) {
@@ -199,9 +200,13 @@ function pickAgySetupModel(models, profileModel) {
 }
 
 function pickClaudeSetupModel(models, catalog, profileModel) {
+  const profInCatalog = profileModel && (!models.length || models.some((m) => m.id === profileModel))
+    ? (models.find((m) => m.id === profileModel) ?? { id: profileModel })
+    : undefined;
   const chosen = models.find((m) => m.id === 'sonnet')
     ?? models.find((m) => m.id === 'haiku')
-    ?? (profileModel ? (models.find((m) => m.id === profileModel) ?? { id: profileModel }) : undefined)
+    ?? models.find((m) => CLAUDE_FAST_RE.test(m.id))
+    ?? profInCatalog
     ?? (models.length ? [...models].reverse()[0] : undefined)
     ?? { id: 'sonnet' };
   return withEffort('claude-code', chosen.id, lowEffortFrom(chosen, catalog, true));

@@ -1428,4 +1428,11 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
     }, undefined),
     { backend: 'codex', model: 'gpt-5-codex' },
   );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', {
+      models: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }],
+      efforts: ['low', 'medium', 'high'],
+    }, 'opus'),
+    { backend: 'claude-code', model: 'claude-sonnet-5-5', effort: 'low' },
+  );
 });
