@@ -348,7 +348,9 @@ test('sandbox: the API socket is always reachable; sandbox: true turns it on wit
   mkdirSync(join(r.cwd, '.claude'), { recursive: true });
   writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ sandbox: { network: { allowedDomains: ['example.com'] } } }));
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state }).apply();
-  assert.deepEqual(settings().sandbox, { network: { allowedDomains: ['example.com'], allowUnixSockets: [join(state, 'api.sock')] } }, 'the socket, next to what the owner wrote');
+  // On Linux every Claude Code profile also gets the literal projects deny (bwrap ignores globs).
+  const linuxDeny = process.platform === 'linux' ? { filesystem: { denyRead: [join(r.home, '.claude', 'projects')] } } : {};
+  assert.deepEqual(settings().sandbox, { ...linuxDeny, network: { allowedDomains: ['example.com'], allowUnixSockets: [join(state, 'api.sock')] } }, 'the socket, next to what the owner wrote');
   assert.equal(settings().sandbox.enabled, undefined, 'off unless the profile asks');
 
   writeTable(r.path, (t) => { t.profiles.home.sandbox = true; });
@@ -367,7 +369,7 @@ test('sandbox: the API socket is always reachable; sandbox: true turns it on wit
 
   writeTable(r.path, (t) => { t.profiles.home.sandbox = false; });
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state }).apply();
-  assert.deepEqual(settings().sandbox, { network: { allowedDomains: ['example.com'], allowUnixSockets: [join(state, 'api.sock')] } });
+  assert.deepEqual(settings().sandbox, { ...linuxDeny, network: { allowedDomains: ['example.com'], allowUnixSockets: [join(state, 'api.sock')] } });
 });
 
 test('launch guard: fails closed when never compiled, when a rule the compile wrote is gone, when the settings or the record break', () => {
