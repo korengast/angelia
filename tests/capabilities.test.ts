@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, ConfigError, configWarnings } from '../src/instance/config/load.js';
 import { resolveProfile } from '../src/capabilities/resolve.js';
-import { planProfile, planText, readRecord, strictMcpArgs, pathRule, linkText, RECORD, launchCheck, seedGuards, floorWarnings, profileFloor, nestingWarnings } from '../src/capabilities/compile.js';
+import { planProfile, planText, readRecord, strictMcpArgs, pathRule, linkText, RECORD, launchCheck, seedGuards, floorWarnings, profileFloor, nestingWarnings, originOpenedRefusal } from '../src/capabilities/compile.js';
 import { claudeArgv, piArgv } from '../src/brain/argv.js';
 import { SELF_START } from '../src/daemon/self.js';
 
@@ -705,9 +705,58 @@ test('a Claude Code profile reads its own project folder\'s tool-results, and no
   for (const g of otherFolderGlobs(own)) assert.ok(!/\[[^\]]*-\]/.test(g) && !g.includes('[!') && !g.includes('[^'), g);
   assert.ok(!otherFolderGlobs('ab').some((g) => re(g).test('AB')), 'own name in another case is the same folder to Claude');
   // A name Angelia cannot be sure of keeps the whole folder closed.
-  assert.ok(claudeProjectsRules(dir, 'x'.repeat(201), home).includes('Read(~/.claude/projects/**)'));
+  assert.ok(claudeProjectsRules(dir, 'x'.repeat(121), home).includes('Read(~/.claude/projects/**)'), 'past 120 characters (L6)');
+  assert.ok(!claudeProjectsRules(dir, 'x'.repeat(120), home).includes('Read(~/.claude/projects/**)'));
+  assert.ok(claudeProjectsRules(dir, own, home, true).includes('Read(~/.claude/projects/**)'), 'a name another profile shares (M4)');
+  // Inside the own folder only <session>/tool-results is open (M2).
+  for (const rest of ['memory/MEMORY.md', 'notes.txt', 'abc/notes.txt', 'abc/other/x.txt', 'abc/tool-resultsx/x.txt', 'abc/tool_results/x.txt', 'abc/tool-result/x.txt', 'abc/noext'])
+    assert.ok(denied('Read', at(own, rest)), rest);
+  // Punctuation Claude Code never writes, at any position (L5).
+  for (const other of [`${own}.bak`, `${own}_x`, `${own} x`, '-Users.example-agents-sales', '-Users-example-agents_sales'])
+    assert.ok(denied('Read', at(other, 'abc/tool-results/t1.txt')), other);
   // Other backends keep the blanket deny.
   const cfg = Config.parse({ profiles: { c: { cwd: '/Users/example/agents/sales' }, g: { cwd: '/Users/example/agents/sales', backend: 'grok' } }, routes: [] });
   assert.ok(credentialRules(cfg.profiles.c, home, {}).includes(`Read(~/.claude/projects/${own}?*/**)`));
   assert.ok(credentialRules(cfg.profiles.g, home, {}, 'grok').includes(`Read(${dir}/**)`));
+});
+
+test('a Claude Code profile: Linux sandbox denies the projects folders by path; macOS adds nothing (H1)', () => {
+  const r = rig();
+  const state = join(r.home, '.angelia');
+  const settings = () => JSON.parse(readFileSync(join(r.cwd, '.claude', 'settings.json'), 'utf8'));
+  const projects = join(r.home, '.claude', 'projects');
+  writeTable(r.path, (t) => { t.profiles.home.sandbox = true; });
+  const linux = planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' });
+  linux.apply();
+  assert.deepEqual(settings().sandbox.filesystem, { denyRead: [projects] }, 'literal, no glob: bwrap skips globs');
+  assert.ok(settings().permissions.deny.includes('Read(~/.claude/projects/**/*.jsonl)'), 'the Read tool keeps its glob rules');
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
+  assert.doesNotMatch(originOpenedRefusal(r.cfg(), 'home') ?? '', /filesystem/, 'a denyRead of our own opens nothing');
+  writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ ...settings(), sandbox: { ...settings().sandbox, filesystem: {} } }));
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), [`sandbox denyRead ${projects}`], 'removed by hand: refused');
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'darwin' }).apply();
+  assert.equal(settings().sandbox.filesystem, undefined, 'macOS: the sandbox takes the glob rules (measured on 2.1.339)');
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: { CLAUDE_CONFIG_DIR: '/cfg' }, platform: 'linux' }).apply();
+  assert.deepEqual(settings().sandbox.filesystem.denyRead, [projects, '/cfg/projects']);
+  writeTable(r.path, (t) => { t.profiles.home.sandbox = false; });
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
+  assert.equal(settings().sandbox.filesystem, undefined, 'sandbox off: ours removed');
+});
+
+test('two profile folders Claude Code names alike keep the projects folder closed, and check-config warns (M4)', async () => {
+  const { Config } = await import('../src/instance/config/schema.js');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-clash-')));
+  mkdirSync(join(home, 'a-b'), { recursive: true }); mkdirSync(join(home, 'a', 'b'), { recursive: true });
+  const blanket = 'Read(~/.claude/projects/**)';
+  const both = Config.parse({ profiles: { x: { cwd: join(home, 'a-b') }, y: { cwd: join(home, 'a', 'b') } }, routes: [] });
+  assert.ok(profileFloor(both, 'x', join(home, '.angelia'), home).includes(blanket));
+  assert.ok(profileFloor(both, 'y', join(home, '.angelia'), home).includes(blanket));
+  const w = nestingWarnings(both, home).filter((l) => /names both folders/.test(l));
+  assert.equal(w.length, 1, w.join('\n'));
+  const one = Config.parse({ profiles: { x: { cwd: join(home, 'a-b') } }, routes: [] });
+  assert.ok(!profileFloor(one, 'x', join(home, '.angelia'), home).includes(blanket), 'alone: the own folder opens');
+  const same = Config.parse({ profiles: { x: { cwd: join(home, 'a-b') }, z: { cwd: join(home, 'a-b') } }, routes: [] });
+  assert.ok(!profileFloor(same, 'x', join(home, '.angelia'), home).includes(blanket), 'one real folder is not a clash (shared-cwd limit, docs)');
 });
