@@ -63,5 +63,12 @@ export function envelope(i: Inbound): string {
   const who = name ? `${name} (${i.sender})` : i.sender;
   const chat = `${i.platform} ${kind} ${i.chat}${i.thread ? ` thread ${i.thread}` : ''}`;
   if (i.surface === 'app') return `[desk app · the owner (local) · session of ${chat}]`;
+  if (i.heldAt !== undefined) return `[${chat} · ${who} · sent ${localTime(i.at ?? i.heldAt)}, held until the chat was connected]`;
   return `[${chat} · ${who}]`;
+}
+
+/** `2026-12-08 19:47`, in this machine's time zone. */
+function localTime(ms: number): string {
+  const d = new Date(ms), p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }

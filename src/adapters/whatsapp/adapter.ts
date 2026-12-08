@@ -477,7 +477,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
         }
         finally { clearTimeout(timer); }
       }
-      if (!head.text && !media.length) return;
+      // A chat no route knows gets no download: said so, for the hold for unknown chats (held-unmatched.ts).
+      if (!inbox && p.media && p.media.kind !== 'sticker') head.mediaNotFetched = true;
+      if (!head.text && !media.length && !head.mediaNotFetched) return;
       // Not awaited: the chat's turn queue keeps the order from here, and a turn can run for hours.
       void this.opts.onInbound({ ...head, media }).catch((e) => this.log(`whatsapp: handler error ${(e as Error).message}`));
     });

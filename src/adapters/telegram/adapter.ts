@@ -308,7 +308,10 @@ export class TelegramAdapter implements Sender {
           note('the file sent could not be downloaded');
         }
       }
-      if (!head.text && !media.length) return;
+      // A chat no route knows gets no download: said so, for the hold for unknown chats (held-unmatched.ts).
+      const unfetched = !inbox && !!(m.document ?? m.photo?.at(-1) ?? m.voice ?? m.audio ?? m.video);
+      if (!head.text && !media.length && !unfetched) return;
+      if (unfetched) head.mediaNotFetched = true;
       try { void Promise.resolve(this.opts.onInbound({ ...head, media })).catch(failed); } catch (e) { failed(e); }
     }).catch(failed);
   }

@@ -332,6 +332,9 @@ export async function runDaemon(configPath: string): Promise<void> {
   }
   adapters.push({ stop: () => api.close() });
 
+  // Messages held while their chat had no route (defaults.hold_unmatched_minutes): those whose chat has
+  // one now. Before the platforms start, so no live message of the chat runs ahead of older held ones.
+  try { orch.replayHeld(); } catch (e) { logLine(`held replay failed: ${(e as Error).message}`); }
   if (cfg.telegram) {
     const token = process.env[cfg.telegram.token_env] ?? secrets[cfg.telegram.token_env];
     if (!token) throw new Error(`telegram: ${cfg.telegram.token_env} is not set`);
@@ -407,6 +410,7 @@ export async function runDaemon(configPath: string): Promise<void> {
   const reap = async () => {
     // Not awaited: a platform that is down holds a send for minutes, and the reap goes on.
     void orch.sendHeld();
+    orch.expireHeld();
     await orch.reapIdle();
     const { keep, prefixes } = orch.tuiPanes();
     const gone = await sweepPanes(keep, prefixes, tmuxEnv);
@@ -420,8 +424,6 @@ export async function runDaemon(configPath: string): Promise<void> {
   await orch.restoreBackground().catch((e) => logLine(`background restore failed: ${(e as Error).message}`));
   // /resends the owner set before this restart: set again, or the chat told it was too late.
   await orch.restoreResends().catch((e) => logLine(`resend restore failed: ${(e as Error).message}`));
-  // Messages held while their chat had no route (defaults.hold_unmatched_minutes): those whose chat has one now.
-  try { orch.replayHeld(); } catch (e) { logLine(`held replay failed: ${(e as Error).message}`); }
   const reapTimer = setInterval(() => void reap().catch((e) => logLine(`idle reap failed: ${(e as Error).message}`)), 60_000);
   // A /restart asked for this: tell that chat we are back.
   const note = takeRestartNote(STATE_DIR);

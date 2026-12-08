@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, readdirSync, rmSync } from 'node:fs';
+import { createReadStream, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
@@ -638,6 +638,12 @@ export class Orchestrator {
     // Even a message the gate drops says who is in a group (the line a question leaves there).
     this.questioner.spoke(i, matched);
     const key = sessionKey(i);
+    // Only a file, not downloaded because no route knows the chat (adapters): nothing for a turn; the
+    // hold for unknown chats keeps a note of it.
+    if (!i.text && !i.media.length) {
+      if (!g.ok && g.reason === 'unmatched') this.dropped(key, `reason=unmatched-file-only${this.holdUnmatched(i, key)}`);
+      return;
+    }
     if (!g.ok) {
       // An owner armed a profile for this chat's platform: the chat goes to it, whatever unmatched says.
       // The bot was just added here and the chat is being routed (joined): the message waits for that,
@@ -674,7 +680,10 @@ export class Orchestrator {
         return;
       }
     }
-    const perm = parsePermissionReply(i.text);
+    // A message held while its chat had no route (replayHeld) was typed before anyone routed the chat:
+    // plain text for the agent, never a permission answer, a router command or a CLI command.
+    const replayed = i.heldAt !== undefined;
+    const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
       const b = this.brains.get(key);
       if (b?.hasPendingPermission(perm.id)) {
@@ -688,21 +697,21 @@ export class Orchestrator {
     // "no <id> <reason>", or "no, <reason>" as a reply to the request's own message: a refusal whose
     // words reach the agent (denyMessage). Only for a request open here, and only from an owner;
     // anything else is a message like any other.
-    const why = perm || i.media.length ? null : parseDenyReason(i.text);
+    const why = perm || replayed || i.media.length ? null : parseDenyReason(i.text);
     if (why && await this.denyWithReason(i, key, route, why)) return;
     // No await for any other message: its place in the chat's queue is taken at once, as before.
-    const word = perm || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
+    const word = perm || replayed || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
     // bareAnswer gives a promise only when the word is taken; "not an answer" is known with no await.
     const taking = word !== null ? this.bareAnswer(i, key, route, word) : false;
     if (taking) { await taking; return; }
-    const cmd = parseCommand(i.text);
+    const cmd = replayed ? null : parseCommand(i.text);
     if (cmd && OWNER_COMMANDS.has(cmd.name) && !isOwner(i, route)) {
       this.log(`${cmd.name} refused key=${key} sender=${i.sender} reason=not-owner`);
       return this.reply(i, NOT_OWNER_LINE);
     }
     if (cmd?.name === 'sh') return this.shell(i, key, route.profile, profile, cmd.script);
     if (cmd) return this.command(i, key, route.profile, cmd, isOwner(i, route));
-    const pluginCmd = this.opts.plugins?.matchChatCommand(i.text, this.cfg, route.profile, route);
+    const pluginCmd = replayed ? undefined : this.opts.plugins?.matchChatCommand(i.text, this.cfg, route.profile, route);
     if (pluginCmd) {
       const owner = isOwner(i, route);
       if (pluginCmd.command.ownerOnly !== false && !owner) {
@@ -735,8 +744,8 @@ export class Orchestrator {
     // custom one) only from an owner, or for a command the profile opens to everyone. From anyone else
     // it is a message like any other, in the envelope: in tmux mode the CLI's commands reach plugins,
     // MCP, permissions and the user-wide default model.
-    const bare = isAgentCommand(i) && (isOwner(i, route) || profile.agent_commands.includes(agentCommandName(i.text)));
-    if (isAgentCommand(i) && !bare) this.log(`agent command sent as text key=${key} sender=${i.sender} reason=not-owner`);
+    const bare = !replayed && isAgentCommand(i) && (isOwner(i, route) || profile.agent_commands.includes(agentCommandName(i.text)));
+    if (isAgentCommand(i) && !bare && !replayed) this.log(`agent command sent as text key=${key} sender=${i.sender} reason=not-owner`);
     if (this.queueFull(key)) {
       // One chat cannot line up an hour of turns, each drawing on the platform's one bucket; said once per pile-up.
       this.dropped(key, 'reason=queue-full');
@@ -1286,6 +1295,8 @@ export class Orchestrator {
    *  text never goes to the log. */
   private holdUnmatched(i: Inbound, key: string): string {
     if (!this.heldUnmatched.enabled || (i.isGroup && !i.mentioned)) return '';
+    // Another gateway serves a skipped chat: it never gets a route here.
+    if (this.cfg.onboard?.skip.includes(`${i.platform}:${i.chat}`)) return '';
     return this.heldUnmatched.hold(key, i) ? ' held' : '';
   }
 
@@ -1302,13 +1313,14 @@ export class Orchestrator {
     for (const e of out) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
     for (const [key, n] of counts) this.log(`replayed key=${key} n=${n}`);
     for (const e of out) {
-      const i = this.heldUnmatched.fromDisk(e) ? markFromDisk(e.i, e.key) : e.i;
-      const missing = i.media.filter((m) => !existsSync(m));
-      if (missing.length) this.log(`replayed key=${e.key}: ${missing.length} media file(s) missing`);
-      const media = i.media.filter((m) => existsSync(m));
-      void this.handle({ ...i, media }).catch((err: Error) => this.log(`handle error key=${e.key}: ${err.message}`));
+      // Marked on both paths (kept by this run or read back): an old message, plain text, no file.
+      const i: Inbound = { ...e.i, media: [], heldAt: e.receivedAt, origin: { kind: 'turn', sender: HELD_ORIGIN, chat: e.key } };
+      void this.handle(i).catch((err: Error) => this.log(`handle error key=${e.key}: ${err.message}`));
     }
   }
+
+  /** The daemon's 60 s timer: held messages past hold_unmatched_minutes go. */
+  expireHeld(): void { this.heldUnmatched.expireNow(); }
 
   /** Is a profile armed for this platform now? A failed check counts as armed: nothing is onboarded on it. */
   private armedFor(platform: Platform): boolean {
@@ -3639,6 +3651,7 @@ export class Orchestrator {
   }
 
   async shutdown(): Promise<void> {
+    this.heldUnmatched.flush();
     // A message waiting for a safe moment in a running turn, or a turn injected behind one, is dropped
     // from here on, never typed (intoTurn, injectTurn).
     await this.beforeStop();
@@ -3719,6 +3732,9 @@ function noteSource(source: string): { kind: 'profile' | 'job' | 'turn'; sender:
 }
 
 /** A message read back from a file after a restart: its kind is `turn`, whatever sender the file says (H5). */
+/** The origin label of a message replayed from the hold for unknown chats. */
+export const HELD_ORIGIN = 'held before the chat was routed';
+
 export function markFromDisk(i: Inbound, key: string): Inbound {
   i.origin = { kind: 'turn', sender: 'read back from a file after a restart', chat: key } satisfies OriginTag;
   return i;

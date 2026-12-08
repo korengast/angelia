@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,8 @@ import { loadConfig, configNotes } from '../src/instance/config/load.js';
 import { writeAccepted } from '../src/instance/accepted.js';
 import { arm, connectWiring } from '../src/instance/connect.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { HeldUnmatched, HELD_UNMATCHED_FILE } from '../src/core/session/held-unmatched.js';
+import { HeldUnmatched, HELD_MAX_MESSAGE_BYTES, HELD_MEDIA_NOTE, HELD_UNMATCHED_FILE } from '../src/core/session/held-unmatched.js';
+import { QUOTE_MAX } from '../src/core/envelope.js';
 import { KEPT_DIR } from '../src/core/session/kept-file.js';
 import type { Inbound } from '../src/core/types.js';
 
@@ -64,7 +65,9 @@ async function until(f: () => boolean, ms = 8000): Promise<void> {
   while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 25)); }
 }
 
-const heldTexts = (file: string) => existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')).held as { i: Inbound }[]).map((e) => e.i.text) : [];
+/** Writes are gathered for a second: flush first. */
+const flushHeld = (o: Orchestrator) => (o as unknown as { heldUnmatched: HeldUnmatched }).heldUnmatched.flush();
+const heldTexts = (file: string, o?: Orchestrator) => (o && flushHeld(o), existsSync(file)) ? (JSON.parse(readFileSync(file, 'utf8')).held as { i: Inbound }[]).map((e) => e.i.text) : [];
 
 test('off by default: nothing is kept, the drop line has no held', async (t) => {
   const s = orch(t);
@@ -88,10 +91,11 @@ test('kept: a DM is held (file mode 600, no text in the log), replayed at start 
   const s = orch(t, { hold: 60 });
   await s.o.handle(dm('u2', SECRET));
   await s.o.handle(dm('u2', 'second'));
-  assert.deepEqual(heldTexts(s.file), [SECRET, 'second']);
+  assert.deepEqual(heldTexts(s.file, s.o), [SECRET, 'second']);
   assert.equal(statSync(s.file).mode & 0o777, 0o600);
   assert.ok(s.logs.some((l) => l === 'drop key=telegram:555 reason=unmatched held'), s.logs.join('\n'));
   // Restart with a route for the chat: same state folder, new table.
+  flushHeld(s.o);
   const r = instance({ hold: 60, route555: true, dir: s.dir });
   const sent: string[] = [], logs: string[] = [];
   const o2 = new Orchestrator(r.cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: r.inst, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l) });
@@ -101,6 +105,7 @@ test('kept: a DM is held (file mode 600, no text in the log), replayed at start 
   assert.match(sent[0], new RegExp(`${SECRET}$`));
   assert.match(sent[1], /second$/);
   assert.ok(logs.includes('replayed key=telegram:555 n=2'), logs.join('\n'));
+  flushHeld(o2);
   assert.ok(!existsSync(s.file), 'handed over: removed from the store');
   for (const l of [...s.logs, ...logs]) assert.ok(!l.includes(SECRET), `text in the log: ${l}`);
 });
@@ -108,7 +113,8 @@ test('kept: a DM is held (file mode 600, no text in the log), replayed at start 
 test('gates still apply on replay: a group sender not in allow_from is dropped, not held again', async (t) => {
   const s = orch(t, { hold: 60 });
   await s.o.handle(grp('stranger', SECRET));
-  assert.deepEqual(heldTexts(s.file), [SECRET]);
+  assert.deepEqual(heldTexts(s.file, s.o), [SECRET]);
+  flushHeld(s.o);
   const r = instance({ hold: 60, route555: true, dir: s.dir });
   const sent: string[] = [], logs: string[] = [];
   const o2 = new Orchestrator(r.cfg, { whatsapp: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: r.inst, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l) });
@@ -116,6 +122,7 @@ test('gates still apply on replay: a group sender not in allow_from is dropped, 
   o2.replayHeld();
   await until(() => logs.some((l) => l.startsWith('drop key=whatsapp:new@g.us reason=sender sender=stranger')));
   assert.ok(!logs.some((l) => l.includes(' held')));
+  flushHeld(o2);
   assert.ok(!existsSync(s.file));
   o2.replayHeld();
   assert.equal(sent.length, 0);
@@ -130,7 +137,7 @@ test('live: a group mention is held, a group message with no mention is not; bot
   await s.o.handle(grp('u2', 'first'));
   await s.o.handle(grp('u3', 'not allowed'));
   await s.o.handle(grp('u2', 'second'));
-  assert.deepEqual(heldTexts(s.file), ['first', 'not allowed', 'second']);
+  assert.deepEqual(heldTexts(s.file, s.o), ['first', 'not allowed', 'second']);
   arm(s.inst, { profile: 'recipes', platform: 'whatsapp' });
   await s.o.joined('whatsapp', 'new@g.us', ['u1'], Date.now());
   await until(() => s.sent.length >= 2 && s.logs.some((l) => l.includes('reason=sender sender=u3')));
@@ -138,6 +145,7 @@ test('live: a group mention is held, a group message with no mention is not; bot
   assert.match(s.sent[1].text, /second$/);
   assert.equal(s.sent.length, 2);
   assert.ok(s.logs.includes('replayed key=whatsapp:new@g.us n=3'), s.logs.join('\n'));
+  flushHeld(s.o);
   assert.ok(!existsSync(s.file));
 });
 
@@ -147,7 +155,7 @@ test('unmatched: onboard, a non-owner is held with the drop line marked', async 
   assert.ok(s.logs.includes('drop key=telegram:555 reason=unmatched-not-owner sender=u2 held'), s.logs.join('\n'));
   await s.o.handle(grp('u1', 'owner, no mention', { mentioned: false }));
   assert.ok(s.logs.includes('drop key=whatsapp:new@g.us reason=unmatched-not-mentioned'));
-  assert.deepEqual(heldTexts(s.file), ['hello']);
+  assert.deepEqual(heldTexts(s.file, s.o), ['hello']);
 });
 
 test('store: caps of 5 per chat and 200 in all, oldest go first', () => {
@@ -173,6 +181,7 @@ test('store: expiry by receive time, on load and on write; survives a restart; o
   now += 6 * 60_000;
   h.hold('telegram:2', dm('u', 'mid', { chat: '2' }));
   h.hold('telegram:3', dm('u', 'other', { chat: '3' }));
+  h.flush();
   // Restart: read back.
   const h2 = new HeldUnmatched(dir, 10, () => {}, () => now);
   assert.equal(h2.size, 3);
@@ -182,26 +191,130 @@ test('store: expiry by receive time, on load and on write; survives a restart; o
   assert.equal(h3.size, 2, 'expired on load');
   const got = h3.take((i) => i.chat === '2');
   assert.deepEqual(got.map((e) => e.i.text), ['mid']);
-  assert.ok(h3.fromDisk(got[0]));
   now += 10 * 60_000;
   h3.hold('telegram:4', dm('u', 'new', { chat: '4' }));
+  h3.flush();
   const file = join(dir, KEPT_DIR, HELD_UNMATCHED_FILE);
   assert.deepEqual(heldTexts(file), ['new'], 'expired on write');
 });
 
-test('media refs are kept as paths; a file gone by replay is noted as missing', async (t) => {
+test('media: never kept as paths; a fixed note stands for a file, alone when there is no caption', async (t) => {
   const s = orch(t, { hold: 60 });
   const pic = join(s.dir, 'pic.jpg');
   writeFileSync(pic, 'x');
-  await s.o.handle(dm('u2', 'with a file', { media: [pic, join(s.dir, 'gone.jpg')] }));
-  const kept = JSON.parse(readFileSync(s.file, 'utf8')).held[0].i;
-  assert.deepEqual(kept.media, [pic, join(s.dir, 'gone.jpg')]);
+  await s.o.handle(dm('u2', 'with a file', { media: [pic] }));
+  await s.o.handle(dm('u2', 'caption', { mediaNotFetched: true }));
+  await s.o.handle(dm('u2', '', { mediaNotFetched: true }));
+  flushHeld(s.o);
+  const kept = (JSON.parse(readFileSync(s.file, 'utf8')).held as { i: Inbound }[]).map((e) => e.i);
+  assert.deepEqual(kept.map((i) => i.media), [[], [], []]);
+  assert.deepEqual(kept.map((i) => i.text), [`with a file\n${HELD_MEDIA_NOTE}`, `caption\n${HELD_MEDIA_NOTE}`, HELD_MEDIA_NOTE]);
+  assert.ok(s.logs.includes('drop key=telegram:555 reason=unmatched-file-only held'), s.logs.join('\n'));
+  // A path written into the file never reaches the agent.
+  const raw = JSON.parse(readFileSync(s.file, 'utf8'));
+  raw.held[0].i.media = ['/etc/passwd'];
+  writeFileSync(s.file, JSON.stringify(raw));
   const r = instance({ hold: 60, route555: true, dir: s.dir });
-  const logs: string[] = [];
-  const o2 = new Orchestrator(r.cfg, { telegram: { send: async () => {} } }, { stateDir: r.inst, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l) });
+  const sent: string[] = [];
+  const o2 = new Orchestrator(r.cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: r.inst, bins: { 'claude-code': FAKE }, log: () => {} });
   t.after(() => o2.shutdown());
   o2.replayHeld();
-  assert.ok(logs.includes('replayed key=telegram:555: 1 media file(s) missing'), logs.join('\n'));
+  await until(() => sent.length >= 3);
+  assert.ok(!sent.some((x) => x.includes('/etc/passwd') || x.includes('[file:')), sent.join('\n---\n'));
+  assert.ok(sent.some((x) => x.endsWith(`\n\n${HELD_MEDIA_NOTE}`)), sent.join('\n---\n'));
+});
+
+test('replay: yes, yes <id>, /sh, /restart, /new, /compact are plain text in an envelope that says when they were sent', async (t) => {
+  const s = orch(t, { hold: 60 });
+  const lines = ['yes', 'yes abcd', '/sh echo hi', '/restart', '/new'];
+  for (const l of lines) await s.o.handle(dm('u1', l));
+  await s.o.handle(dm('u1', '/compact', { chat: '556' }));
+  flushHeld(s.o);
+  const r = instance({ hold: 60, route555: true, dir: s.dir });
+  const sent: string[] = [], logs: string[] = [];
+  const o2 = new Orchestrator(r.cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: r.inst, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l) });
+  t.after(() => o2.shutdown());
+  o2.replayHeld();
+  await until(() => sent.length >= 5);
+  for (const [n, l] of lines.entries()) {
+    assert.match(sent[n], /\[telegram dm 555 · u1 · sent \d{4}-\d\d-\d\d \d\d:\d\d, held until the chat was connected\]/, sent[n]);
+    assert.ok(sent[n].endsWith(`\n\n${l}`), sent[n]);
+  }
+  assert.ok(!logs.some((l) => /^(sh |new|restart|permission)/.test(l) || l.includes('refused')), logs.join('\n'));
+  assert.ok(!existsSync(join(r.inst, 'restart-note.json')));
+});
+
+test('a held message over 8 KB is not kept; a long quote is cut', async (t) => {
+  const s = orch(t, { hold: 60 });
+  await s.o.handle(dm('u2', 'x'.repeat(HELD_MAX_MESSAGE_BYTES + 1)));
+  await s.o.handle(dm('u2', 'short', { quoted: 'q'.repeat(5000) }));
+  flushHeld(s.o);
+  const kept = (JSON.parse(readFileSync(s.file, 'utf8')).held as { i: Inbound }[]).map((e) => e.i);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].quoted?.length, QUOTE_MAX);
+  assert.ok(s.logs.includes(`not held key=telegram:555 reason=over-${HELD_MAX_MESSAGE_BYTES}-bytes`), s.logs.join('\n'));
+});
+
+test('writes are gathered: one write for a burst, made at flush', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-hold-'));
+  const h = new HeldUnmatched(dir, 60, () => {});
+  const file = join(dir, KEPT_DIR, HELD_UNMATCHED_FILE);
+  for (let n = 0; n < 10; n++) h.hold('telegram:555', dm('u', `m${n}`));
+  assert.ok(!existsSync(file), 'not written yet');
+  h.flush();
+  assert.equal(heldTexts(file).length, 5);
+});
+
+test('expireNow drops what has expired with no new message', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-hold-'));
+  let now = 1_000_000_000;
+  const h = new HeldUnmatched(dir, 10, () => {}, () => now);
+  h.hold('telegram:1', dm('u', 'old', { chat: '1' }));
+  h.flush();
+  now += 11 * 60_000;
+  h.expireNow();
+  h.flush();
+  assert.equal(h.size, 0);
+  assert.ok(!existsSync(join(dir, KEPT_DIR, HELD_UNMATCHED_FILE)));
+});
+
+test('setting 0 deletes the temporary and every damaged copy too', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-hold-'));
+  const k = join(dir, KEPT_DIR);
+  mkdirSync(k, { recursive: true });
+  for (const n of [HELD_UNMATCHED_FILE, `${HELD_UNMATCHED_FILE}.tmp`, `${HELD_UNMATCHED_FILE}.damaged-1`, `${HELD_UNMATCHED_FILE}.damaged-${Date.now()}`, 'answers.json']) writeFileSync(join(k, n), '{}');
+  new HeldUnmatched(dir, 0, () => {});
+  assert.deepEqual(readdirSync(k), ['answers.json']);
+});
+
+test('load: entries are rebuilt from known fields; bad types, a future time and a forged key are dropped or fixed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-hold-'));
+  const now = 1_000_000_000;
+  const file = join(dir, KEPT_DIR, HELD_UNMATCHED_FILE);
+  mkdirSync(dirname(file), { recursive: true });
+  const ok = { platform: 'telegram', chat: '1', sender: 'u', text: 'ok', isGroup: false, mentioned: false, media: ['/etc/passwd'], surface: 'app', turnId: 't', origin: { kind: 'job' }, reply: { ours: true } };
+  writeFileSync(file, JSON.stringify({ held: [
+    { key: 'forged\nkey', receivedAt: now - 1000, i: ok },
+    { key: 'x', receivedAt: now - 1000, i: { ...ok, isGroup: undefined } },
+    { key: 'x', receivedAt: now - 1000, i: { ...ok, mentioned: 'yes' } },
+    { key: 'x', receivedAt: now + 60_000, i: ok },
+    { key: 'x', receivedAt: now - 1000, i: { ...ok, platform: 'irc' } },
+    { key: 'x', receivedAt: now - 1000, i: { ...ok, at: 'soon' } },
+  ] }));
+  const h = new HeldUnmatched(dir, 60, () => {}, () => now);
+  const got = h.take(() => true);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].key, 'telegram:1');
+  assert.deepEqual(got[0].i, { platform: 'telegram', chat: '1', sender: 'u', text: 'ok', isGroup: false, mentioned: false, media: [] });
+});
+
+test('a chat in onboard.skip is not held', async (t) => {
+  const s = orch(t, { hold: 60 });
+  (s.cfg.onboard ??= { owners: [], skip: [] } as never).skip.push('telegram:555');
+  await s.o.handle(dm('u2', 'hi'));
+  flushHeld(s.o);
+  assert.ok(s.logs.includes('drop key=telegram:555 reason=unmatched'), s.logs.join('\n'));
+  assert.ok(!existsSync(s.file));
 });
 
 test('check-config notes the setting when on', () => {
