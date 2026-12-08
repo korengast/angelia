@@ -161,25 +161,78 @@ function buildSetupPrompt(entry, validationErrors = []) {
   ].join('\n');
 }
 
-function pickSetupRouter(entry, activeConfig) {
+function withEffort(backend, model, effort) {
+  return { backend, model, ...(effort ? { effort } : {}) };
+}
+
+function lowEffortFrom(chosen, catalog, fallback = false) {
+  const efforts = Array.isArray(chosen?.efforts) && chosen.efforts.length
+    ? chosen.efforts
+    : Array.isArray(catalog?.efforts) ? catalog.efforts : (fallback ? ['low'] : []);
+  return efforts.includes('low') ? 'low' : undefined;
+}
+
+function pickAgySetupModel(models, profileModel) {
+  const notOrch = (m) => !/orchestrator/i.test(m.id);
+  const fromCatalog = models.find((m) => m.id === 'gemini-4-hydrogen')
+    ?? models.find((m) => notOrch(m) && /(?:hydrogen|flash|lite|mini)/i.test(m.id))
+    ?? models.find((m) => Boolean(m.isDefault) && notOrch(m))
+    ?? [...models].reverse().find(notOrch);
+  if (fromCatalog) {
+    const effort = Array.isArray(fromCatalog.efforts) && fromCatalog.efforts.includes('low') ? 'low' : undefined;
+    return withEffort('agy', fromCatalog.id, effort);
+  }
+  const fallbackId = profileModel && !/orchestrator/i.test(profileModel) ? profileModel : 'gemini-4-hydrogen';
+  return withEffort('agy', fallbackId, 'low');
+}
+
+function pickClaudeSetupModel(models, catalog, profileModel) {
+  const chosen = models.find((m) => m.id === 'sonnet')
+    ?? models.find((m) => m.id === 'haiku')
+    ?? (profileModel ? (models.find((m) => m.id === profileModel) ?? { id: profileModel }) : undefined)
+    ?? (models.length ? [...models].reverse()[0] : undefined)
+    ?? { id: 'sonnet' };
+  return withEffort('claude-code', chosen.id, lowEffortFrom(chosen, catalog, true));
+}
+
+function pickGenericSetupModel(backend, models, catalog, profileModel) {
+  const profInCatalog = profileModel && (!models.length || models.some((m) => m.id === profileModel))
+    ? (models.find((m) => m.id === profileModel) ?? { id: profileModel })
+    : undefined;
+  const chosen = models.find((m) => /(?:mini|flash|haiku|small|lite)/i.test(m.id))
+    ?? models.find((m) => Boolean(m.isDefault))
+    ?? profInCatalog
+    ?? models[0]
+    ?? (profileModel ? { id: profileModel } : undefined);
+  if (!chosen) return undefined;
+  return withEffort(backend, chosen.id, lowEffortFrom(chosen, catalog));
+}
+
+/** Pick a fast, low-effort model from `catalog` to run the `/router set` helper cleanly within its 16 s budget. */
+export function pickFastSetupModel(backend, catalog, profileModel) {
+  const models = Array.isArray(catalog?.models) ? catalog.models : [];
+  if (backend === 'agy') return pickAgySetupModel(models, profileModel);
+  if (backend === 'claude-code') return pickClaudeSetupModel(models, catalog, profileModel);
+  if (backend === 'codex' || backend === 'pi') return pickGenericSetupModel(backend, models, catalog, profileModel);
+  return undefined;
+}
+
+/** Select the router `{ backend, model, effort? }` used by `/router set` one-shot calls. */
+export function pickSetupRouter(entry, activeConfig) {
   if (activeConfig?.router && VALID_ROUTER_BACKENDS.includes(activeConfig.router.backend)) {
     return activeConfig.router;
   }
   if (VALID_ROUTER_BACKENDS.includes(entry.targetBackend)) {
-    const fallbackModel = entry.profileModel
-      || currentTargetCatalog(entry)?.models?.[0]?.id
-      || (entry.targetBackend === 'claude-code' ? 'sonnet' : 'gemini-4-hydrogen');
-    return {
-      backend: entry.targetBackend,
-      model: fallbackModel,
-      ...(entry.profileEffort ? { effort: entry.profileEffort } : {}),
-    };
+    const fast = pickFastSetupModel(entry.targetBackend, currentTargetCatalog(entry), entry.profileModel);
+    if (fast) return fast;
   }
   for (const b of VALID_ROUTER_BACKENDS) {
-    const first = entry.extraCatalogs?.[b]?.models?.[0]?.id;
-    if (first) return { backend: b, model: first };
+    if (entry.extraCatalogs?.[b]?.models?.length) {
+      const fast = pickFastSetupModel(b, entry.extraCatalogs[b], undefined);
+      if (fast) return fast;
+    }
   }
-  return { backend: 'claude-code', model: 'sonnet' };
+  return { backend: 'claude-code', model: 'sonnet', effort: 'low' };
 }
 
 /**

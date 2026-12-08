@@ -1266,3 +1266,119 @@ test('commands: /backend session reset bounds catalog wait cleanly and preserves
   assert.equal(piReset, undefined);
   assert.equal(piSetCalled, false);
 });
+
+test('setup: pickSetupRouter prefers fast low-effort models over heavy profile models', async () => {
+  const seen: { backend: string; model: string; effort?: string }[] = [];
+  const setup = new SetupManager({
+    runOneShot: async (opts: { backend: string; model: string; effort?: string }) => {
+      seen.push({ backend: opts.backend, model: opts.model, effort: opts.effort });
+      return '{"status":"question","message":"ok"}';
+    },
+  });
+
+  // 1. Unconfigured agy profile on gemini-pro-orchestrator-neon with heavy-first catalog picks gemini-4-hydrogen (low).
+  const agyCatalog = {
+    models: [
+      { id: 'gemini-4-neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'gemini-4-carbon', efforts: ['low', 'medium', 'high'] },
+      { id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { id: 'gemini-pro-orchestrator-neon' },
+    ],
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+  };
+  await setup.start(
+    {
+      key: 'whatsapp:agy-heavy',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      catalog: async (b: string) => (b === 'agy' ? agyCatalog : undefined),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'draft setup',
+    undefined,
+  );
+  assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' });
+
+  // 2. Same heavy agy profile when catalog is empty still falls back to gemini-4-hydrogen (low), not orchestrator.
+  await setup.start(
+    {
+      key: 'whatsapp:agy-empty',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      catalog: async () => undefined,
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'draft setup',
+    undefined,
+  );
+  assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' });
+
+  // 3. Unconfigured claude-code profile on opus with heavy-first catalog picks sonnet (low).
+  await setup.start(
+    {
+      key: 'whatsapp:claude-heavy',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'claude-code', model: 'opus', effort: 'high' },
+      catalog: async (b: string) => (
+        b === 'claude-code'
+          ? { models: [{ id: 'fable' }, { id: 'opus' }, { id: 'sonnet' }, { id: 'haiku' }], efforts: ['low', 'medium', 'high'] }
+          : undefined
+      ),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'draft setup',
+    undefined,
+  );
+  assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'sonnet', effort: 'low' });
+
+  // 4. Existing activeConfig.router is preserved unchanged.
+  await setup.start(
+    {
+      key: 'whatsapp:existing',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      catalog: async (b: string) => (b === 'agy' ? agyCatalog : undefined),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'adjust setup',
+    {
+      router: { backend: 'agy', model: 'gemini-4-carbon', effort: 'medium' },
+      tiers: { fast: { model: 'gemini-4-hydrogen' }, heavy: { model: 'gemini-4-neon' } },
+      default: 'fast',
+      tierOrder: ['fast', 'heavy'],
+    },
+  );
+  assert.deepEqual(seen.at(-1), { backend: 'agy', model: 'gemini-4-carbon', effort: 'medium' });
+
+  // 5. Unsupported target backend (grok) picks fast low-effort model from extraCatalogs rather than heavy models[0].
+  await setup.start(
+    {
+      key: 'whatsapp:grok-target',
+      config: {},
+      inbound: { sender: '1' },
+      profile: { backend: 'grok', model: 'grok-heavy' },
+      catalog: async (b: string) => (
+        b === 'grok'
+          ? { models: [{ id: 'grok-heavy' }] }
+          : b === 'claude-code'
+            ? { models: [{ id: 'fable' }, { id: 'opus' }, { id: 'sonnet' }, { id: 'haiku' }], efforts: ['low', 'medium', 'high'] }
+            : b === 'agy'
+              ? agyCatalog
+              : undefined
+      ),
+      setConfig: () => ({ ok: true }),
+    },
+    'route',
+    'setup grok',
+    undefined,
+  );
+  assert.deepEqual(seen.at(-1), { backend: 'claude-code', model: 'sonnet', effort: 'low' });
+});
