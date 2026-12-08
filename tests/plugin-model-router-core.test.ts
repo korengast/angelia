@@ -23,7 +23,7 @@ import {
 import { RouterStateStore } from '../plugins/model-router/state.mjs';
 import { buildClassifierPrompt, decideTurn, parseClassifierOutput } from '../plugins/model-router/engine.mjs';
 import { runOneShot, sanitizedEnv } from '../plugins/model-router/runner.mjs';
-import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager, pickFastSetupModel } from '../plugins/model-router/setup.mjs';
+import { SETUP_IDLE_MS, SETUP_TOTAL_BUDGET_MS, SetupManager, pickFastSetupModel, pickSetupRouter } from '../plugins/model-router/setup.mjs';
 import { handleSessionReset } from '../plugins/model-router/commands.mjs';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -1434,5 +1434,22 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
       efforts: ['low', 'medium', 'high'],
     }, 'opus'),
     { backend: 'claude-code', model: 'claude-sonnet-5-5', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', undefined, 'opus'),
+    { backend: 'claude-code', model: 'sonnet', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', undefined, 'haiku'),
+    { backend: 'claude-code', model: 'haiku', effort: 'low' },
+  );
+  assert.deepEqual(
+    pickFastSetupModel('claude-code', { models: [{ id: 'claude-opus-5-5' }] }, 'missing-model'),
+    { backend: 'claude-code', model: 'claude-opus-5-5', effort: 'low' },
+  );
+  assert.equal(pickFastSetupModel('codex', undefined, undefined), undefined);
+  assert.deepEqual(
+    pickSetupRouter({ targetBackend: 'grok', extraCatalogs: {} }, undefined),
+    { backend: 'claude-code', model: 'sonnet', effort: 'low' },
   );
 });

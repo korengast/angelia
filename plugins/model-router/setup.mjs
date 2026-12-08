@@ -200,8 +200,8 @@ function pickAgySetupModel(models, profileModel) {
 }
 
 function pickClaudeSetupModel(models, catalog, profileModel) {
-  const profInCatalog = profileModel && (!models.length || models.some((m) => m.id === profileModel))
-    ? (models.find((m) => m.id === profileModel) ?? { id: profileModel })
+  const profInCatalog = profileModel
+    ? (models.length ? models.find((m) => m.id === profileModel) : (CLAUDE_FAST_RE.test(profileModel) ? { id: profileModel } : undefined))
     : undefined;
   const chosen = models.find((m) => m.id === 'sonnet')
     ?? models.find((m) => m.id === 'haiku')
