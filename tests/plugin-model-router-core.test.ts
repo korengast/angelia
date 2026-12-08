@@ -1453,3 +1453,50 @@ test('setup: pickSetupRouter prefers fast low-effort models over heavy profile m
     { backend: 'claude-code', model: 'sonnet', effort: 'low' },
   );
 });
+
+test('stickiness: agy usage rows, touchTurn in afterTurn, and strict hot-lower prompt', (t) => {
+  const dir = tmp('angelia-mr-agy-usage-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new RouterStateStore(dir);
+
+  // agy usage row populates lastInputTokens and refreshes lastTurnAt.
+  store.recordDecision('whatsapp:agy@g.us', { tier: 'fast', model: 'gemini-4-hydrogen', effort: 'low', now: 1000 });
+  store.observeStreamRow(
+    'whatsapp:agy@g.us',
+    'agy',
+    { type: 'result', usage: { inputTokens: 2137, cachedReadTokens: 7916, cachedWriteTokens: 0 } },
+    5000,
+  );
+  let snap = store.getChat('whatsapp:agy@g.us');
+  assert.equal(snap.lastInputTokens, 10053);
+  assert.equal(snap.lastTurnAt, 5000);
+
+  // touchTurn refreshes lastTurnAt at turn end for active chats and ignores unknown chats.
+  store.touchTurn('whatsapp:agy@g.us', 9000);
+  store.touchTurn('whatsapp:unknown@g.us', 9000);
+  snap = store.getChat('whatsapp:agy@g.us');
+  assert.equal(snap.lastTurnAt, 9000);
+  assert.equal(store.getChat('whatsapp:unknown@g.us').lastTurnAt, null);
+
+  // Strict hot-lower prompt warns about cache invalidation and asks for the lowest sufficient tier.
+  const cfg = validateRouterConfig({
+    router: { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' },
+    tiers: {
+      fast: { model: 'gemini-4-hydrogen', effort: 'low' },
+      standard: { model: 'gemini-4-neon', effort: 'low' },
+      heavy: { model: 'gemini-pro-orchestrator-neon' },
+    },
+    default: 'standard',
+  });
+  assert.equal(cfg.ok, true);
+  if (!cfg.ok) return;
+  const prompt = buildClassifierPrompt({
+    config: cfg.config,
+    mode: 'hot-lower',
+    currentTier: 'fast',
+    newText: 'small follow-up',
+  });
+  assert.match(prompt, /invalidates the prompt cache/i);
+  assert.match(prompt, /strictly necessary/i);
+  assert.match(prompt, /LOWEST heavier tier/i);
+});

@@ -289,6 +289,14 @@ export class RouterStateStore {
     this.flush();
   }
 
+  touchTurn(key, now = Date.now()) {
+    if (BANNED_KEYS.has(key) || !Object.hasOwn(this.chats, key)) return;
+    const c = this.chats[key];
+    if (!c.activeTier) return;
+    c.lastTurnAt = now;
+    this.scheduleFlush();
+  }
+
   setPin(key, tier) {
     const c = this.ensureMutableChat(key);
     c.pinnedTier = tier ?? null;
@@ -303,9 +311,9 @@ export class RouterStateStore {
     this.flush();
   }
 
-  /** Observe Claude Code `message.usage` / `result.usage` rows to learn actual cache TTL & prompt size. */
+  /** Observe Claude Code or agy usage rows to learn actual cache TTL & prompt size. */
   observeStreamRow(key, backend, row, now = Date.now()) {
-    if (backend !== 'claude-code' || !isRecord(row) || BANNED_KEYS.has(key)) return;
+    if ((backend !== 'claude-code' && backend !== 'agy') || !isRecord(row) || BANNED_KEYS.has(key)) return;
     if (row.parent_tool_use_id) return;
     const usage = isRecord(row.message) && isRecord(row.message.usage)
       ? row.message.usage
@@ -313,6 +321,22 @@ export class RouterStateStore {
         ? row.usage
         : undefined;
     if (!usage) return;
+
+    if (backend === 'agy') {
+      const input = Number(usage.inputTokens ?? 0);
+      const cacheRead = Number(usage.cachedReadTokens ?? 0);
+      const cacheWrite = Number(usage.cachedWriteTokens ?? 0);
+      const total = (Number.isFinite(input) && input > 0 ? input : 0)
+        + (Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : 0)
+        + (Number.isFinite(cacheWrite) && cacheWrite > 0 ? cacheWrite : 0);
+      if (total > 0) {
+        const c = this.ensureMutableChat(key);
+        c.lastInputTokens = total;
+        c.lastTurnAt = now;
+        this.scheduleFlush();
+      }
+      return;
+    }
 
     const cc = isRecord(usage.cache_creation) ? usage.cache_creation : undefined;
     const eph1h = Number(cc?.ephemeral_1h_input_tokens ?? 0);
