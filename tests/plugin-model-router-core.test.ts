@@ -1657,3 +1657,98 @@ test('L5 modelMatchesCatalog handles negative/positive suffix & anyModel cases, 
   assert.equal(calls, 0);
   assert.equal(unpinnedResend.model, 'opus');
 });
+
+test('engine: logs one line per turn with cache state and downgrade reason', async (t) => {
+  const dir = tmp('angelia-mr-log-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new RouterStateStore(join(dir, 'state'));
+  const v = validateRouterConfig({
+    router: { backend: 'agy', model: 'gemini-4-hydrogen', effort: 'low' },
+    tiers: {
+      fast: { model: 'haiku', when: 'quick' },
+      heavy: { model: 'opus', when: 'hard' },
+    },
+    default: 'fast',
+  });
+  assert.equal(v.ok, true);
+  assert.ok(v.config);
+
+  const logs: string[] = [];
+  const makeCtx = (overrides: Record<string, unknown> = {}) => ({
+    key: 'telegram:log1',
+    profileName: 'work',
+    profile: { cwd: dir, backend: 'agy' },
+    inbound: { platform: 'telegram', chat: 'log1', sender: '1', text: 'hi', isGroup: false, mentioned: true, media: [] },
+    text: 'hi',
+    bare: false,
+    isOwner: true,
+    sessionId: 's1',
+    sessionStarted: true,
+    recentMessages: [],
+    hasOpenTasks: false,
+    pinned: false,
+    retried: false,
+    resending: false,
+    ...overrides,
+  });
+
+  // Turn 1: heavy on cold start (sessionTurns=0 -> 1).
+  await decideTurn({
+    ctx: makeCtx({ sessionStarted: false }),
+    config: v.config,
+    store,
+    runClassifier: async () => '{"tier":"heavy","confidence":"high"}',
+    notifyOwner: async () => true,
+    log: (line: string) => logs.push(line),
+    now: 1000,
+  });
+  assert.match(
+    logs.at(-1) ?? '',
+    /^model-router turn key=telegram:log1 mode=cold isCacheHot=false tinyContext=true withinTtl=false sessionTurns=0 currentTier=none chosen=heavy$/,
+  );
+
+  // Turn 2 (within TTL, but sessionTurns=1 < tinyContextTurns=2 and lastInputTokens=null): downgrades to fast with explicit reason.
+  await decideTurn({
+    ctx: makeCtx({ sessionStarted: true }),
+    config: v.config,
+    store,
+    runClassifier: async () => '{"tier":"fast","confidence":"high"}',
+    notifyOwner: async () => true,
+    log: (line: string) => logs.push(line),
+    now: 2000,
+  });
+  assert.match(
+    logs.at(-1) ?? '',
+    /^model-router turn key=telegram:log1 mode=cold isCacheHot=false tinyContext=true withinTtl=true sessionTurns=1 currentTier=heavy chosen=fast downgrade=tiny_context_turns\(1<2\)$/,
+  );
+
+  // Turn 3 (within TTL, sessionTurns=2): warm on fast, upgrades to heavy without downgrade field.
+  await decideTurn({
+    ctx: makeCtx({ sessionStarted: true }),
+    config: v.config,
+    store,
+    runClassifier: async () => '{"tier":"heavy","confidence":"high"}',
+    notifyOwner: async () => true,
+    log: (line: string) => logs.push(line),
+    now: 3000,
+  });
+  assert.match(
+    logs.at(-1) ?? '',
+    /^model-router turn key=telegram:log1 mode=hot-lower isCacheHot=true tinyContext=false withinTtl=true sessionTurns=2 currentTier=fast chosen=heavy$/,
+  );
+
+  // Turn 4 (within TTL, sessionTurns=3): warm on heavy -> hot-heaviest 0ms skip.
+  await decideTurn({
+    ctx: makeCtx({ sessionStarted: true }),
+    config: v.config,
+    store,
+    runClassifier: async () => { throw new Error('should not classify on hot-heaviest'); },
+    notifyOwner: async () => true,
+    log: (line: string) => logs.push(line),
+    now: 4000,
+  });
+  assert.match(
+    logs.at(-1) ?? '',
+    /^model-router turn key=telegram:log1 mode=hot-heaviest isCacheHot=true tinyContext=false withinTtl=true sessionTurns=3 currentTier=heavy chosen=heavy$/,
+  );
+});
