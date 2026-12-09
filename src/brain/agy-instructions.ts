@@ -738,6 +738,9 @@ export function agyClearOwn(geminiDir: string, h: ClearHooks = {}): string[] {
  * Finder's `.DS_Store` is not counted. No `.manifest` (the sandbox kept agy from writing it, or another
  * agy is writing it): nothing to compare, so nothing.
  */
+const EXTRAS_MAX_ENTRIES = 500;
+const EXTRAS_MAX_DEPTH = 8;
+
 export function agyBuiltinExtras(geminiDir: string): string[] {
   const b = join(geminiDir, 'antigravity-cli', 'builtin');
   const st = lst(b);
@@ -749,19 +752,24 @@ export function agyBuiltinExtras(geminiDir: string): string[] {
   } catch { return []; }
   for (const own of ['.manifest', '.checksum']) listed.add(own);
   const out: string[] = [];
-  const walk = (dir: string, rel: string) => {
+  let seen = 0;
+  let truncated = false;
+  const walk = (dir: string, rel: string, depth: number) => {
+    if (truncated || depth > EXTRAS_MAX_DEPTH) { truncated = true; return; }
     let names: string[];
     try { names = readdirSync(dir); } catch { out.push(`${rel ? quoted(rel, { path: true }) : '.'} (cannot be read)`); return; }
     for (const n of names) {
       if (n === '.DS_Store') continue;
+      if (++seen > EXTRAS_MAX_ENTRIES) { truncated = true; return; }
       const f = join(dir, n), r = rel ? `${rel}/${n}` : n, e = lst(f);
-      if (e?.isDirectory()) { walk(f, r); continue; }
+      if (e?.isDirectory()) { walk(f, r, depth + 1); continue; }
       // Names the agent may have chosen: quoted and cut (recheck of agy-carry, 2).
       if (!e?.isFile()) out.push(`${quoted(r, { path: true })} (a link)`);
       else if (!listed.has(r)) out.push(quoted(r, { path: true }));
     }
   };
-  walk(b, '');
+  walk(b, '', 0);
+  if (truncated) out.push('… (too many entries to check)');
   return out;
 }
 

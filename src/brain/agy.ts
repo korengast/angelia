@@ -79,7 +79,11 @@ const refreshOf = (text: string | undefined): string | undefined => { try { retu
  * file is missing or holds another sign-in (the owner signed in again); a file agy refreshed itself
  * is kept. True when the file is there afterwards.
  */
-export function agySeedLogin(geminiDir: string, read: () => string | undefined = ownerAgyLogin): boolean {
+export function agySeedLogin(
+  geminiDir: string,
+  read: () => string | undefined = ownerAgyLogin,
+  rename: typeof renameSync = renameSync,
+): boolean {
   // The folder is the agent's to write in: a link planted at it, or at the gemini dir, would carry the
   // owner's sign-in, or the daemon's write, somewhere else. It is looked at first, as a plain folder,
   // and every step below runs only while it is still that folder (review L2 of agy-carry).
@@ -107,22 +111,29 @@ export function agySeedLogin(geminiDir: string, read: () => string | undefined =
   const login = read();
   const fresh = login && refreshOf(login);
   if (fresh && fresh !== refreshOf(have)) {
-    const tmpName = `${name}.${randomBytes(8).toString('hex')}.tmp`, tmp = join(d.dir, tmpName);
-    let done = false;
-    try {
-      // A write that fails (ENOSPC) throws after the file is made: the finally removes it.
-      if (createIn(d, tmpName, login, 0o600) !== 'made') return false;
-      // rename replaces a link, never writes through one; checked again so a link planted meanwhile is
-      // refused, not replaced silently, and the folder must still be the one checked.
-      if (isLink(dest) || !sameDir(d.dir, d.st)) return false;
-      renameSync(tmp, dest);
-      done = true;
-      return true;
-    } catch { return false; } finally {
-      // Never left behind on a failure (recheck of agy-carry, 3): it holds the sign-in, and the launch
-      // check accepts it as a temp file.
-      if (!done) { try { unlinkSync(tmp); } catch { /* not made, or gone */ } }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const tmpName = `${name}.${randomBytes(8).toString('hex')}.tmp`, tmp = join(d.dir, tmpName);
+      let done = false;
+      try {
+        // A write that fails (ENOSPC) throws after the file is made: the finally removes it.
+        if (createIn(d, tmpName, login, 0o600) !== 'made') return false;
+        // rename replaces a link, never writes through one; checked again so a link planted meanwhile is
+        // refused, not replaced silently, and the folder must still be the one checked.
+        if (isLink(dest) || !sameDir(d.dir, d.st)) return false;
+        rename(tmp, dest);
+        done = true;
+        return true;
+      } catch (e) {
+        // A concurrent agySeedLogin sweep (e.g. export/replay) can unlink our temp before rename; retry once.
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT' && attempt === 0) continue;
+        return false;
+      } finally {
+        // Never left behind on a failure (recheck of agy-carry, 3): it holds the sign-in, and the launch
+        // check accepts it as a temp file.
+        if (!done) { try { unlinkSync(tmp); } catch { /* not made, or gone */ } }
+      }
     }
+    return false;
   }
   return !!have?.trim();
 }
