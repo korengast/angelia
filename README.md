@@ -34,6 +34,8 @@ Angelia runs no model of its own. It carries messages, files and approvals betwe
 <tr><td><b>New chat, new assistant</b></td><td>Mention the bot in a new group (or just write there, with <code>onboard.mention: any</code>) and it sets up its own folder, then asks what the group is for.</td></tr>
 <tr><td><b>Scheduled check-ins</b></td><td>A morning summary, a weekly report. Your operating system runs the timer; the answer lands in the chat.</td></tr>
 <tr><td><b>Safe by default</b></td><td>Every profile is compiled with deny rules for your credentials and the other profiles' folders, and one whose rules were loosened is not started. Releases are signed, and the installer checks them.</td></tr>
+<tr><td><b>Nothing lost when a platform is down</b></td><td>An answer that cannot go out while WhatsApp or Telegram is down is kept, also through a restart, and sent when the platform is back. With <code>hold_unmatched_minutes</code> on, a message from a chat with no route yet is held and replayed once you route it.</td></tr>
+<tr><td><b>Plugins, if you want them</b></td><td>Experimental. Small in-process extensions that run only after you accept them, such as a reply-language guard and a model router. Off unless you turn one on.</td></tr>
 <tr><td><b>No new bill</b></td><td>No second model, no Angelia server, no telemetry. API keys are kept out of the agent's environment, so no chat can move you to per-token billing.</td></tr>
 </table>
 
@@ -93,6 +95,8 @@ angelia accept [--check]             # take your edits to routing.yaml (or list 
 angelia pair                         # link WhatsApp by QR
 angelia jobs install                 # turn each profile's angelia-jobs.yaml into timers
 angelia jobs add <job> --every 8h --turn <text> --profile <p>   # one job, checked and installed (a profile's agent too, with jobs.agent_edit: true)
+angelia plugin install <name>        # a first-party plugin by short name (language-guard, model-router)
+angelia worktree add <branch>        # a git worktree for a sandboxed agent, made by the daemon outside the sandbox
 angelia send <chat> <text>           # post into a chat from any script
 angelia turn <chat> <text>           # ask that chat's agent; the answer lands in the chat
 angelia update                       # install the newest signed release; your profiles are not touched
@@ -124,6 +128,8 @@ routes:
 telegram: { token_env: TELEGRAM_BOT_TOKEN }
 ```
 
+A route can also set its own `backend`, `model`, `effort`, `bin` or `tui`, so one profile folder and its memory can answer one chat on Claude Code and another on Codex ([ADR 0019](docs/decisions/0019-route-backend.md)).
+
 The wizard writes this file for you, in `~/.angelia/workspace/routing.yaml`. With onboarding on, a new chat adds its own profile and route the first time you mention the bot there; with `onboard.mention: any`, your first message there is enough.
 
 ---
@@ -147,7 +153,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/restart` | Check the routing table, then restart Angelia; it says "back up" when it is |
 | `/help` | The list |
 
-Owners only, except `/help` and `/status`. Any other slash command goes to your CLI, so its own commands (`/compact`, a custom one) work from the chat too.
+Owners only, except `/help` and `/status`. A plugin can add owner-only commands of its own, such as `/router` from the [model-router plugin](plugins/model-router/README.md). Any other slash command goes to your CLI, so its own commands (`/compact`, a custom one) work from the chat too.
 
 ### From the terminal to the chat
 
@@ -177,7 +183,9 @@ Back at your desk? In a Claude Code chat, `/status` ends with a line such as `cd
 An assistant that can read your files can be talked into reading them aloud. Read the [security model](docs/security.md) before you give the bot to anyone but yourself.
 
 - Only chats in the table reach the agent. In a group, only the owners are heard unless you name others.
-- Only owners approve commands, change the session or restart. A group member's "yes" approves nothing.
+- Only owners approve commands, change the session or restart. A group member's "yes" approves nothing. In a group where every member is an owner, a bare `yes` answers as in a direct chat.
+- A Claude Code profile may read its own large tool outputs (`tool-results`), never a transcript or another profile's folder.
+- A helper outside the agent can ask the daemon whether the running turn came only from owners before it does an admin action ([turn origin](docs/reference.md#features-in-detail)).
 - What the agent may do is its CLI's own permission mode. For a profile other people talk to, keep a cautious mode or set `sandbox: true`.
 - Prompt injection is not solved: a web page or a forwarded message can still talk the agent into anything its permission mode allows.
 
@@ -196,7 +204,7 @@ Found a hole? Report it privately: [SECURITY.md](SECURITY.md).
 | Antigravity CLI | `agy` | supported | 1.5.14 or newer (Gemini models), macOS, a Google sign-in (run `agy` once) |
 | OpenCode | | coming soon | |
 
-Each chat keeps one warm process, so a message never waits for a CLI to start. Permission prompts reach the chat on all five. Codex runs inside its own sandbox, which the operating system enforces: Angelia hands it the profile's rules, so it writes only in its folders and cannot read your credentials or the other profiles, shell commands included. pi has no sandbox of its own, so Angelia puts every pi shell command and every file read and write inside macOS's sandbox, made from the same rules. agy runs whole inside macOS's sandbox the same way, and Angelia's gate answers each of its permission requests from the rules; tmux mode and `chrome: true` stay Claude Code only, and subagents are partial on agy ([what works on each backend](docs/reference.md#what-works-on-each-backend)). agy reads a `GEMINI.md` that Angelia writes from `CLAUDE.md` before each start. Every CLI plugs into the same small interface in `src/brain/`, and nothing else in Angelia knows which one is running.
+Each chat keeps one warm process, so a message never waits for a CLI to start. Permission prompts reach the chat on all five. Codex runs inside its own sandbox, which the operating system enforces: Angelia hands it the profile's rules, so it writes only in its folders and cannot read your credentials or the other profiles, shell commands included. pi has no sandbox of its own, so Angelia puts every pi shell command and every file read and write inside macOS's sandbox, made from the same rules. agy runs whole inside macOS's sandbox the same way, and Angelia's gate answers each of its permission requests from the rules; tmux mode and `chrome: true` stay Claude Code only, and subagents are partial on agy ([what works on each backend](docs/reference.md#what-works-on-each-backend)). agy reads a `GEMINI.md` that Angelia writes from `CLAUDE.md` before each start, and a model change can apply in place, in the same session. A sandboxed agent (pi, agy) gets a git worktree from `angelia worktree add <branch>`: the daemon runs git outside the sandbox, and `.git` stays closed inside it. A route can override its profile's backend. Every CLI plugs into the same small interface in `src/brain/`, and nothing else in Angelia knows which one is running.
 
 ---
 
@@ -209,6 +217,7 @@ Each chat keeps one warm process, so a message never waits for a CLI to start. P
 | [Setting things up by hand](docs/reference.md#setting-things-up-by-hand) | Profiles, Telegram, the table, WhatsApp, Chrome, `/sh`, the service, updates |
 | [The instance](docs/reference.md#the-instance) | `~/.angelia`: the workspace in git, and the state that never is |
 | [Files](docs/reference.md#files) | Every file Angelia keeps, and what is in it |
+| [Plugins](docs/reference.md#features-in-detail) | Installing, accepting and configuring plugins per instance, profile or chat; [language-guard](plugins/language-guard/README.md) and [model-router](plugins/model-router/README.md) |
 | [Local API](docs/api.md) | Scripts and agents talk to the daemon: tokens, routes, events, the OpenAPI document, tested example clients |
 | [Security model](docs/security.md) | Who can reach and command the agent, secrets, the sandbox, logs, what leaves your machine |
 | [Runbook](docs/runbook.md) | Day-to-day commands, known failures and their fixes, cutting a release, uninstalling |
