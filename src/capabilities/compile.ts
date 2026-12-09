@@ -9,6 +9,7 @@ import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, comm
 import { expandHome, isInside, openNoFollow, readPlainText } from '../core/paths.js';
 import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
+import { agyPlainSubdir, createIn } from '../brain/agy.js';
 import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblems, agyTrashNote } from '../brain/agy-instructions.js';
 import { fileURLToPath } from 'node:url';
 import { projectFolder } from '../brain/transcripts.js';
@@ -1916,12 +1917,16 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       if (keyMissing) record.connectorsDenied = droppedUrls.map((u) => deniedHash(u, recordKey(stateDir, true)));
       if (gdir) {
         // agy makes this file on its first start; made empty here first, so the sandbox can close it.
+        // Check plain directories before creating skills/ or seed files so compile never writes through a link.
         agyGeminiDir(stateDir, name);
-        mkdirSync(join(gdir, 'config', 'skills'), { recursive: true, mode: 0o700 });
-        const mcp = join(gdir, 'config', 'mcp_config.json');
-        if (!existsOrLink(mcp)) writeFileSync(mcp, '', { mode: 0o600, flag: 'wx' });
-        const conf = join(gdir, 'config', 'config.json');
-        if (!existsOrLink(conf)) writeFileSync(conf, AGY_CONFIG_DEFAULT, { mode: 0o600, flag: 'wx' });
+        const cfgDir = agyPlainSubdir(gdir, 'config');
+        if ('problem' in cfgDir) throw new Error(cfgDir.problem);
+        const skillsDirCheck = agyPlainSubdir(cfgDir.dir, 'skills');
+        if ('problem' in skillsDirCheck) throw new Error(skillsDirCheck.problem);
+        const mcp = join(cfgDir.dir, 'mcp_config.json');
+        if (!existsOrLink(mcp)) createIn(cfgDir, 'mcp_config.json', '', 0o600);
+        const conf = join(cfgDir.dir, 'config.json');
+        if (!existsOrLink(conf)) createIn(cfgDir, 'config.json', AGY_CONFIG_DEFAULT, 0o600);
       }
       for (const op of linkOps) op();
       mcpOp?.();

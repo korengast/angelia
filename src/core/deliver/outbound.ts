@@ -241,7 +241,17 @@ export class Outbound {
     const mentions = !held;
     if (!profile.media_tags || i.surface === 'app') return this.reply(i, text, held, mentions, plain);
     const { text: rest, media } = extractMediaTags(text);
-    if (rest) await this.reply(i, rest, held, mentions, plain);
+    if (rest) {
+      try { await this.reply(i, rest, held, mentions, plain); }
+      catch (e) {
+        if (media.length && e && typeof e === 'object') {
+          const err = e as { unsent?: string; sentParts?: number };
+          if (!err.sentParts) err.unsent = text;
+          else if (err.unsent) err.unsent = `${err.unsent}\n${media.map((m) => `MEDIA:${m.path}`).join('\n')}`;
+        }
+        throw e;
+      }
+    }
     for (const req of media) {
       try { await this.sendMediaTo(sessionKey(i), req); }
       catch (e) {

@@ -3304,18 +3304,22 @@ export class Orchestrator {
    * or onboard's), else a DM with a session whose route names that chat an owner. Never a group.
    */
   ownerChat(p: Platform): string | undefined {
-    const owners = (r: Route) => [...(this.cfg.onboard?.owners ?? []), ...r.owners].map(String);
+    const instance = (this.cfg.onboard?.owners ?? []).map(String);
     const bare = (chat: string) => chat.replace(/@.*$/, '');
-    for (const r of this.cfg.routes) {
-      const chat = String(r.chat);
-      if (r.platform === p && r.thread === undefined && !isGroupChat(p, chat) && owners(r).includes(bare(chat))) return sessionKey({ platform: p, chat });
-    }
-    return this.map.keys().find((key) => {
-      const k = parseSessionKey(key);
-      if (k.platform !== p || k.thread || isGroupChat(k.platform, k.chat)) return false;
-      const route = matchRoute(this.cfg, k);
-      return !!route && owners(route).includes(bare(k.chat));
-    });
+    const pick = (idsOf: (r: Route) => string[]): string | undefined => {
+      for (const r of this.cfg.routes) {
+        const chat = String(r.chat);
+        if (r.platform === p && r.thread === undefined && !isGroupChat(p, chat) && idsOf(r).includes(bare(chat))) return sessionKey({ platform: p, chat });
+      }
+      return this.map.keys().find((key) => {
+        const k = parseSessionKey(key);
+        if (k.platform !== p || k.thread || isGroupChat(k.platform, k.chat)) return false;
+        const route = matchRoute(this.cfg, k);
+        return !!route && idsOf(route).includes(bare(k.chat));
+      });
+    };
+    // Instance owners first (onboard.owners), matching watchdog.ts, then a route's owner.
+    return (instance.length ? pick(() => instance) : undefined) ?? pick((r) => r.owners.map(String));
   }
 
   private replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
@@ -3706,6 +3710,7 @@ export class Orchestrator {
     // A message waiting for a safe moment in a running turn, or a turn injected behind one, is dropped
     // from here on, never typed (intoTurn, injectTurn).
     await this.beforeStop();
+    this.queue.dropAll();
     this.questioner.abortAll();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
     await Promise.allSettled(this.pendingDrops);

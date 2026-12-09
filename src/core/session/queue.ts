@@ -103,6 +103,14 @@ export class KeyedQueue {
     return n + (held?.size ?? 0);
   }
 
+  /** Take back every waiting job and held message across all keys. Returns how many were dropped. */
+  dropAll(): number {
+    const keys = new Set([...this.waiting.keys(), ...this.held.keys()]);
+    let total = 0;
+    for (const k of keys) total += this.drop(k);
+    return total;
+  }
+
   private bump(m: Map<string, number>, key: string, by: number): void {
     const v = (m.get(key) ?? 0) + by;
     if (v > 0) m.set(key, v); else m.delete(key);
