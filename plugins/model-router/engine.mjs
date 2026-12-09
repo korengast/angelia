@@ -19,6 +19,40 @@ function tierIndex(config, name) {
   return config.tierOrder.indexOf(name);
 }
 
+function getColdReasons({ ctx, config, chat, withinTtl, tinyContext }) {
+  const reasons = [];
+  if (!ctx.sessionStarted) reasons.push('session_not_started');
+  if (!withinTtl) reasons.push(chat.lastTurnAt === null ? 'no_last_turn' : 'ttl_expired');
+  if (tinyContext) {
+    reasons.push(
+      chat.lastInputTokens !== null
+        ? `tiny_context_tokens(${chat.lastInputTokens}<${config.tinyContextTokens})`
+        : `tiny_context_turns(${chat.sessionTurns}<${config.tinyContextTurns})`,
+    );
+  }
+  return reasons.length ? reasons.join('+') : 'cold';
+}
+
+function formatTurnLog({ ctx, config, chat, mode, isCacheHot, tinyContext, withinTtl, currentTier, chosenTier, downgradeReason }) {
+  const parts = [
+    `model-router turn key=${ctx.key}`,
+    `mode=${mode}`,
+    `isCacheHot=${isCacheHot}`,
+    `tinyContext=${tinyContext}`,
+    `withinTtl=${withinTtl}`,
+    `sessionTurns=${chat.sessionTurns}`,
+    `currentTier=${currentTier ?? 'none'}`,
+    `chosen=${chosenTier}`,
+  ];
+  const curIdx = tierIndex(config, currentTier);
+  const chosenIdx = tierIndex(config, chosenTier);
+  if (curIdx >= 0 && chosenIdx >= 0 && chosenIdx < curIdx) {
+    const reason = downgradeReason || getColdReasons({ ctx, config, chat, withinTtl, tinyContext });
+    parts.push(`downgrade=${reason}`);
+  }
+  return parts.join(' ');
+}
+
 /**
  * Parse classifier response (`{"tier":"...","confidence":"high|medium|low"}` or single tier token).
  * Rejects any tier not present in `allowedTiers`.
@@ -204,6 +238,7 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
   // Q4 Case 3: Cache HOT on heaviest tier -> 0ms skip, stay on heaviest.
   if (isCacheHot && currentTier === heaviestTier) {
     const tierCfg = config.tiers[heaviestTier];
+    log(formatTurnLog({ ctx, config, chat, mode: 'hot-heaviest', isCacheHot, tinyContext, withinTtl, currentTier, chosenTier: heaviestTier }));
     store.recordDecision(ctx.key, { tier: heaviestTier, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
     return makeResult({ backend, tierName: heaviestTier, tierCfg, showFooter: config.badge === 'always' });
   }
@@ -218,6 +253,7 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
     const tierName = isCacheHot && currentTier ? currentTier : config.default;
     const tierCfg = config.tiers[tierName];
     const switched = tierName !== currentTier;
+    log(formatTurnLog({ ctx, config, chat, mode: 'bare-media', isCacheHot, tinyContext, withinTtl, currentTier, chosenTier: tierName }));
     store.recordDecision(ctx.key, { tier: tierName, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
     const showFooter = config.badge === 'always' || (config.badge === 'switch' && switched);
     return makeResult({ backend, tierName, tierCfg, showFooter });
@@ -276,6 +312,7 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
 
   const tierCfg = config.tiers[chosenTier];
   const switched = chosenTier !== currentTier;
+  log(formatTurnLog({ ctx, config, chat, mode, isCacheHot, tinyContext, withinTtl, currentTier, chosenTier }));
   store.recordDecision(ctx.key, { tier: chosenTier, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
   const showFooter = config.badge === 'always' || (config.badge === 'switch' && switched);
   return makeResult({ backend, tierName: chosenTier, tierCfg, showFooter });
