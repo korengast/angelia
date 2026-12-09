@@ -59,7 +59,7 @@
     "_test": "The slow group (a real pack and a global install into an empty prefix) gets its own limit: node applies --test-timeout to the file as a whole, and a cold machine needs minutes for it.",
     "test": "tsc --noEmit && node --test --import tsx --test-timeout=20000 --test-force-exit tests/*.test.ts tests/voice/*.test.ts && node --test --import tsx --test-timeout=600000 --test-force-exit tests/slow/*.test.ts",
     "_lint": "Run with npx at pinned versions, not as devDependencies: every install and `angelia update` runs npm ci, and the linter's native binaries (about 37 MB) would be downloaded by every user for nothing.",
-    "lint": "npx -y -p oxlint@1.86.0 -p oxlint-tsgolint@7.0.2003 oxlint --type-aware --deny-warnings src tests tools scripts",
+    "lint": "npx -y -p oxlint@1.86.0 -p oxlint-tsgolint@7.0.2003 oxlint --type-aware --deny-warnings src tests tools scripts plugins",
     "dev": "tsx src/cli/cli.ts",
     "_openapi": "Writes docs/api/openapi.json from the route table; a test fails while the file is out of date.",
     "openapi": "tsx src/cli/cli.ts api spec > docs/api/openapi.json"

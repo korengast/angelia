@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import {
   closeSync,
   constants,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS } from './schema.mjs';
 
 export const STRIP_ENV = [
@@ -77,7 +78,7 @@ function codexUserMcpServers(home, env = process.env) {
       names.add(m[1] ?? m[2] ?? m[3]);
     }
   }
-  const sorted = [...names].sort();
+  const sorted = [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const n of sorted) {
     if (!/^[A-Za-z0-9_-]+$/.test(n)) {
       throw new Error(`Codex MCP server "${n}" cannot be switched off safely from model-router`);
@@ -86,7 +87,7 @@ function codexUserMcpServers(home, env = process.env) {
   return sorted;
 }
 
-export function resolveBin(backend, bins, env = process.env, cfg = undefined) {
+export function resolveBin(backend, bins, env = process.env, cfg) {
   if (bins && typeof bins[backend] === 'string' && bins[backend].trim()) return bins[backend].trim();
   const envKey = `ANGELIA_MODEL_ROUTER_BIN_${backend.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
   const envVal = env?.[envKey];
@@ -212,6 +213,11 @@ function stopChildAndWait(child, graceMs = 300) {
     }, graceMs);
     sigkillTimer.unref?.();
   });
+}
+
+function isUnderDir(childPath, parentPath) {
+  const rel = relative(resolve(parentPath), resolve(childPath));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function appendBounded(current, chunk) {
@@ -417,7 +423,11 @@ export async function runOneShot({
   const clampedTimeout = Math.min(Math.max(Math.trunc(timeoutMs), MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
   const bin = resolveBin(backend, bins, env, cfg);
   const childEnv = sanitizedEnv(env);
-  const scratch = mkdtempSync(join(tmpdir(), 'angelia-mr-'));
+  const sysTmp = tmpdir();
+  const scratchBase = backend === 'codex' && isUnderDir(sysTmp, resolvedHome) && existsSync('/tmp') && !isUnderDir('/tmp', resolvedHome)
+    ? '/tmp'
+    : sysTmp;
+  const scratch = mkdtempSync(join(scratchBase, 'angelia-mr-'));
   let seededTokenFile = '';
 
   const remainingTimeout = () => Math.max(500, clampedTimeout - (Date.now() - startedAt));
@@ -474,6 +484,14 @@ export async function runOneShot({
 
     if (backend === 'codex') {
       const mcpServers = codexUserMcpServers(resolvedHome, env);
+      const codexEnv = { ...childEnv };
+      if (typeof codexEnv.TMPDIR === 'string' && codexEnv.TMPDIR && isUnderDir(codexEnv.TMPDIR, resolvedHome) && !isUnderDir(scratchBase, resolvedHome)) {
+        codexEnv.TMPDIR = scratchBase;
+      }
+      const fsPolicy = {
+        [resolvedHome]: 'deny',
+        ...(isUnderDir(scratch, resolvedHome) ? { [scratch]: 'read' } : {}),
+      };
       const args = [
         'exec',
         '--ephemeral',
@@ -492,7 +510,7 @@ export async function runOneShot({
         '-c',
         'permissions.angelia_router.extends=":read-only"',
         '-c',
-        `permissions.angelia_router.filesystem=${tomlTable({ [resolvedHome]: 'deny' })}`,
+        `permissions.angelia_router.filesystem=${tomlTable(fsPolicy)}`,
         '-c',
         'permissions.angelia_router.network.enabled=false',
         '-c',
@@ -505,7 +523,7 @@ export async function runOneShot({
         ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
         '-',
       ];
-      const out = await runSpawnedText({ bin, args, cwd: scratch, env: childEnv, stdinText: prompt, timeoutMs: remainingTimeout() });
+      const out = await runSpawnedText({ bin, args, cwd: scratch, env: codexEnv, stdinText: prompt, timeoutMs: remainingTimeout() });
       return out.trim();
     }
 

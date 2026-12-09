@@ -15,7 +15,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { parseDocument } from 'yaml';
 import { pendingRefusal, effectiveTable, writeAccepted } from '../src/instance/accepted.js';
@@ -382,7 +383,8 @@ test('bundled plugins install by short name (bundled-first over cwd decoy), reje
   process.chdir(decoyParent);
   try {
     const bundledOut = await pluginCommand(['install', 'model-router'], { stateDir: dir, configPath: table, env: {} });
-    assert.match(bundledOut, /Installed plugin model-router@0\.1\.0/);
+    const routerPkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'model-router', 'package.json'), 'utf8')) as { version: string };
+    assert.match(bundledOut, new RegExp(`Installed plugin model-router@${routerPkg.version.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}`));
     assert.equal(existsSync(join(dir, 'plugins', 'model-router', 'engine.mjs')), true);
 
     const localOut = await pluginCommand(['install', './model-router', '--force'], { stateDir: dir, configPath: table, env: {} });
@@ -390,4 +392,90 @@ test('bundled plugins install by short name (bundled-first over cwd decoy), reje
   } finally {
     process.chdir(prevCwd);
   }
+});
+
+test('bundled plugins B1-B4, L4 global disable note guard, and L7 --route enable/disable', async (t) => {
+  const dir = tmp('angelia-plg-bundled-lows-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = setupWorkspace(dir, ['plugins:', '  demoplg: false'].join('\n'));
+  const doc = parseDocument(readFileSync(table, 'utf8'));
+  doc.setIn(['profiles', 'main', 'plugins'], doc.createNode({ demoplg: true }));
+  doc.setIn(['routes', 0, 'plugins'], doc.createNode({ demoplg: { custom: 1 } }));
+  writeFileSync(table, doc.toString());
+
+  // L4: globally disabled plugin suppresses route-override note on disable --profile.
+  const l4Out = await pluginCommand(['disable', 'demoplg', '--profile', 'main'], { stateDir: dir, configPath: table, env: {} });
+  assert.doesNotMatch(l4Out, /still override/);
+
+  // B1/B3: bundledPlugins skips symlinked package.json / id mismatch, and resolve throws instead of falling back to cwd decoy.
+  const bRoot = join(dir, 'bundled');
+  mkdirSync(bRoot, { recursive: true });
+  makeSamplePlugin(join(bRoot, 'good-one'), { name: 'good-one', version: '1.2.0' });
+  makeSamplePlugin(join(bRoot, 'extra-one'), { name: 'extra-one', version: '1.3.0' });
+  mkdirSync(join(bRoot, 'sym-pkg'), { recursive: true });
+  writeFileSync(join(dir, 'real-pkg.json'), JSON.stringify({ name: 'sym-pkg', version: '1.0.0', angelia: { apiVersion: 1 } }));
+  symlinkSync(join(dir, 'real-pkg.json'), join(bRoot, 'sym-pkg', 'package.json'));
+  mkdirSync(join(bRoot, 'bad-id'), { recursive: true });
+  writeFileSync(join(bRoot, 'bad-id', 'package.json'), JSON.stringify({ name: 'bad-id', version: '1.0.0', angelia: { apiVersion: 1, name: 'other-id' } }));
+  writeFileSync(join(bRoot, 'bad-id', 'index.mjs'), 'export default { apiVersion: 1, register() {} };\n');
+  assert.deepEqual(bundledPlugins(bRoot), ['extra-one', 'good-one']);
+
+  const decoyCwd = join(dir, 'decoy-cwd');
+  makeSamplePlugin(join(decoyCwd, 'sym-pkg'), { name: 'sym-pkg', version: '9.9.9' });
+  const prev = process.cwd();
+  process.chdir(decoyCwd);
+  try {
+    await assert.rejects(
+      () => pluginCommand(['install', 'sym-pkg'], { stateDir: dir, configPath: table, env: {}, bundledDir: bRoot }),
+      /bundled plugin "sym-pkg" is invalid/,
+    );
+    await assert.rejects(
+      () => pluginCommand(['install', 'bad-id'], { stateDir: dir, configPath: table, env: {}, bundledDir: bRoot }),
+      /bundled plugin "bad-id" is invalid/,
+    );
+  } finally {
+    process.chdir(prev);
+  }
+
+  // B2: a plugin stored inside a parent directory named `.git` installs fine while its own inner `.git` is stripped.
+  const gitParentSrc = join(dir, '.git', 'parent-plg');
+  makeSamplePlugin(gitParentSrc, { name: 'git-parent-plg', version: '1.0.0' });
+  mkdirSync(join(gitParentSrc, '.git'), { recursive: true });
+  writeFileSync(join(gitParentSrc, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const b2Out = await pluginCommand(['install', gitParentSrc], { stateDir: dir, configPath: table, env: {}, bundledDir: bRoot });
+  assert.match(b2Out, /Installed plugin git-parent-plg@1\.0\.0/);
+  assert.equal(existsSync(join(dir, 'plugins', 'git-parent-plg', 'index.mjs')), true);
+  assert.equal(existsSync(join(dir, 'plugins', 'git-parent-plg', '.git')), false);
+
+  // B4: list shows remaining non-installed bundled plugins while --json stays a plain array.
+  const table2 = setupWorkspace(dir);
+  await pluginCommand(['install', 'good-one'], { stateDir: dir, configPath: table2, env: {}, bundledDir: bRoot });
+  const listOut = await pluginCommand(['list'], { stateDir: dir, configPath: table2, env: {}, bundledDir: bRoot });
+  assert.match(listOut, /Bundled plugins available to install: extra-one/);
+  const listJson = JSON.parse(await pluginCommand(['list', '--json'], { stateDir: dir, configPath: table2, env: {}, bundledDir: bRoot })) as { id: string }[];
+  assert.equal(Array.isArray(listJson), true);
+
+  // L7: --route enable/disable with --accept, refusal with --profile, missing route, and config map.
+  const enRoute = await pluginCommand(['enable', 'good-one', '--route', 'telegram:1', '--accept'], { stateDir: dir, configPath: table2, env: {}, bundledDir: bRoot });
+  assert.match(enRoute, /Enabled routes\.telegram:1\.plugins\.good-one.*marked accepted/);
+  assert.equal(loadConfig(table2).routes[0].plugins?.['good-one'], true);
+  assert.equal(pendingRefusal(loadConfig(table2), dir), undefined);
+  const disRoute = await pluginCommand(['disable', 'good-one', '--route', 'telegram:1', '--accept'], { stateDir: dir, configPath: table2, env: {}, bundledDir: bRoot });
+  assert.match(disRoute, /Disabled routes\.telegram:1\.plugins\.good-one.*marked accepted/);
+  assert.equal(loadConfig(table2).routes[0].plugins?.['good-one'], false);
+  await assert.rejects(
+    () => pluginCommand(['enable', 'good-one', '--profile', 'main', '--route', 'telegram:1'], { stateDir: dir, configPath: table2, env: {} }),
+    /cannot use --profile and --route together/,
+  );
+  await assert.rejects(
+    () => pluginCommand(['enable', 'good-one', '--route', 'telegram:999'], { stateDir: dir, configPath: table2, env: {} }),
+    /no route "telegram:999"/,
+  );
+  const rDoc = parseDocument(readFileSync(table2, 'utf8'));
+  rDoc.setIn(['routes', 0, 'plugins'], rDoc.createNode({ 'good-one': { level: 2 } }));
+  writeFileSync(table2, rDoc.toString());
+  await assert.rejects(
+    () => pluginCommand(['disable', 'good-one', '--route', 'telegram:1'], { stateDir: dir, configPath: table2, env: {} }),
+    /holds config/,
+  );
 });

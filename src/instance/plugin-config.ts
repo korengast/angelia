@@ -221,8 +221,9 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): { path: string } {
 
   const stamp = (o.now ?? new Date()).toISOString().replace(/[:.]/g, '-').slice(0, 23);
   const mode = statSync(table).mode & 0o777;
-  writeAtomic(`${table}.${stamp}-${++backupSeq}.bak`, text, 0o600);
-  prunePluginBackups(table);
+  const backupName = `${basename(table)}.${stamp}-${++backupSeq}.bak`;
+  writeAtomic(join(dirname(table), backupName), text, 0o600);
+  prunePluginBackups(table, 20, backupName);
   writeAtomic(table, next, mode);
   try {
     writeAccepted(fresh, state);
@@ -244,19 +245,26 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): { path: string } {
 
 let backupSeq = 0;
 
-function prunePluginBackups(table: string, keep = 20): void {
+function prunePluginBackups(table: string, keep = 20, preserve?: string): void {
   try {
     const dir = dirname(table);
     const escapedBase = basename(table).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`^${escapedBase}\\.(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}(?:-\\d{3})?)(?:-(\\d+))?\\.bak$`);
+    const re = new RegExp(`^${escapedBase}\\.(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3})-(\\d+)\\.bak$`);
     const found: { name: string; stamp: string; seq: number }[] = [];
     for (const name of readdirSync(dir)) {
       const m = re.exec(name);
-      if (m) found.push({ name, stamp: m[1], seq: m[2] ? Number(m[2]) : 0 });
+      if (m) found.push({ name, stamp: m[1], seq: Number(m[2]) });
     }
     found.sort((a, b) => (b.stamp !== a.stamp ? b.stamp.localeCompare(a.stamp) : b.seq - a.seq));
-    for (const old of found.slice(keep)) {
-      try { unlinkSync(join(dir, old.name)); } catch { /* best-effort */ }
+    const kept = new Set<string>();
+    if (preserve && found.some((f) => f.name === preserve)) kept.add(preserve);
+    for (const f of found) {
+      if (kept.size >= keep) break;
+      kept.add(f.name);
+    }
+    for (const f of found) {
+      if (kept.has(f.name)) continue;
+      try { unlinkSync(join(dir, f.name)); } catch { /* best-effort */ }
     }
   } catch { /* best-effort */ }
 }

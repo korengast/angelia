@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import {
   checkConfigWarnings,
+  modelMatchesCatalog,
   sanitizeRouterConfigObject,
   validateRouterConfig,
 } from '../plugins/model-router/schema.mjs';
@@ -860,26 +861,67 @@ test('runner: invokes supported router backends zero-tool in empty scratch dir, 
     `
     import { spawn } from 'node:child_process';
     import { writeFileSync } from 'node:fs';
-    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    writeFileSync(${JSON.stringify(subPidFile)}, String(sub.pid));
+    const child = spawn(
+      process.execPath,
+      ['-e', "const { spawn } = require('node:child_process'); const { writeFileSync } = require('node:fs'); const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); gc.unref(); writeFileSync(" + JSON.stringify(${JSON.stringify(subPidFile)}) + ", String(process.pid) + ',' + String(gc.pid)); setInterval(() => {}, 1000);"],
+      { stdio: 'ignore' },
+    );
+    child.unref();
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      try { const { readFileSync } = await import('node:fs'); if (readFileSync(${JSON.stringify(subPidFile)}, 'utf8').includes(',')) break; } catch {}
+    }
     process.stdout.write('{"ok":true}');
     process.exit(0);
     `,
   );
-  const leakOut = JSON.parse(await runOneShot({ backend: 'pi', model: 'm', prompt: 'x', bins: { pi: leakerBin }, env: dirtyEnv }));
-  assert.equal(leakOut.ok, true);
-  const subPid = Number(readFileSync(subPidFile, 'utf8').trim());
-  let descendantGone = false;
-  for (let i = 0; i < 20; i++) {
-    try {
-      process.kill(subPid, 0);
-      await new Promise((r) => setTimeout(r, 25));
-    } catch {
-      descendantGone = true;
-      break;
+  let trackedPids: number[] = [];
+  try {
+    const leakOut = JSON.parse(await runOneShot({ backend: 'pi', model: 'm', prompt: 'x', bins: { pi: leakerBin }, env: dirtyEnv }));
+    assert.equal(leakOut.ok, true);
+    trackedPids = readFileSync(subPidFile, 'utf8').trim().split(',').map((s) => Number(s)).filter((n) => Number.isInteger(n) && n > 0);
+    assert.equal(trackedPids.length, 2);
+    for (const subPid of trackedPids) {
+      let descendantGone = false;
+      for (let i = 0; i < 20; i++) {
+        try {
+          process.kill(subPid, 0);
+          await new Promise((r) => setTimeout(r, 25));
+        } catch {
+          descendantGone = true;
+          break;
+        }
+      }
+      assert.equal(descendantGone, true);
+    }
+  } finally {
+    for (const pid of trackedPids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
   }
-  assert.equal(descendantGone, true);
+
+  // codex TMPDIR under $HOME is moved out of $HOME so the read-only sandbox can still use temp files.
+  const codexHome = join(dir, 'codex-home');
+  const codexTmp = join(codexHome, 'tmp');
+  mkdirSync(codexTmp, { recursive: true });
+  const fakeCodex = makeCli(
+    'fake-codex',
+    `
+    process.stdin.resume();
+    process.stdin.on('end', () => {
+      process.stdout.write(JSON.stringify({ tmpdir: process.env.TMPDIR ?? null, cwd: process.cwd(), argv: process.argv.slice(2) }));
+    });
+    `,
+  );
+  const codexTmpOut = JSON.parse(await runOneShot({
+    backend: 'codex',
+    model: 'gpt-5-codex',
+    prompt: 'classify',
+    bins: { codex: fakeCodex },
+    home: codexHome,
+    env: { ...dirtyEnv, TMPDIR: codexTmp },
+  }));
+  assert.equal(String(codexTmpOut.tmpdir).startsWith(codexHome), false);
 });
 
 test('setup: expiration, catalog validation, deadlines, cancellation, turn limit, and app identity', async () => {
@@ -1516,4 +1558,102 @@ test('stickiness: agy usage rows, touchTurn in afterTurn, and strict hot-lower p
   assert.match(prompt, /invalidates the prompt cache/i);
   assert.match(prompt, /strictly necessary/i);
   assert.match(prompt, /LOWEST heavier tier/i);
+});
+
+test('L5 modelMatchesCatalog handles negative/positive suffix & anyModel cases, and /router pin beats /resend', async (t) => {
+  // claude-code anyModel pattern.
+  assert.equal(modelMatchesCatalog('claude-sonnet-5-5', 'claude-code', { models: [{ id: 'claude-opus-5-5' }], anyModel: true }), true);
+  assert.equal(modelMatchesCatalog('gpt-5', 'claude-code', { models: [{ id: 'claude-opus-5-5' }], anyModel: true }), false);
+  assert.equal(modelMatchesCatalog('claude-a', 'claude-code', { models: [{ id: 'claude-opus-5-5' }], anyModel: true }), false);
+  assert.equal(modelMatchesCatalog('claude-foo bar', 'claude-code', { models: [{ id: 'claude-opus-5-5' }], anyModel: true }), false);
+  assert.equal(modelMatchesCatalog(`claude-${'x'.repeat(70)}`, 'claude-code', { models: [{ id: 'claude-opus-5-5' }], anyModel: true }), false);
+  assert.equal(modelMatchesCatalog('claude-sonnet-5-5', 'claude-code', { models: [{ id: 'claude-opus-5-5' }], anyModel: false }), false);
+
+  // agy suffix stripping (strictly single -low|-medium|-high|-xhigh, not applied to other backends).
+  assert.equal(modelMatchesCatalog('gemini-4-pro-high', 'agy', { models: [{ id: 'gemini-4-pro' }], anyModel: false }), true);
+  assert.equal(modelMatchesCatalog('gemini-4-pro-ultra', 'agy', { models: [{ id: 'gemini-4-pro' }], anyModel: false }), false);
+  assert.equal(modelMatchesCatalog('gemini-4-pro-high-low', 'agy', { models: [{ id: 'gemini-4-pro' }], anyModel: false }), false);
+  assert.equal(modelMatchesCatalog('unknown-high', 'agy', { models: [{ id: 'gemini-4-pro' }], anyModel: false }), false);
+  assert.equal(modelMatchesCatalog('gpt-5-high', 'codex', { models: [{ id: 'gpt-5' }], anyModel: false }), false);
+
+  // pi provider/model pattern.
+  assert.equal(modelMatchesCatalog('anthropic/claude-haiku', 'pi', { models: [{ id: 'openai/gpt-5' }], anyModel: true }), true);
+  assert.equal(modelMatchesCatalog('claude-haiku', 'pi', { models: [{ id: 'openai/gpt-5' }], anyModel: true }), false);
+
+  // Explicit /router <tier> pin overrides chat.lastChoice when resending/retrying.
+  const dir = tmp('angelia-mr-resend-pin-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new RouterStateStore(dir);
+  const v = validateRouterConfig({
+    router: { backend: 'claude-code', model: 'haiku', effort: 'low' },
+    tiers: {
+      fast: { model: 'haiku', effort: 'low' },
+      medium: { model: 'sonnet', effort: 'medium' },
+      heavy: { model: 'opus', effort: 'high' },
+    },
+    default: 'medium',
+  });
+  assert.equal(v.ok, true);
+  if (!v.ok) return;
+
+  store.recordDecision('telegram:1', { tier: 'heavy', model: 'opus', effort: 'high', now: 1000 });
+  const turnsBefore = store.getChat('telegram:1').sessionTurns;
+  store.setPin('telegram:1', 'medium');
+  let calls = 0;
+  const pinnedResend = await decideTurn({
+    ctx: {
+      key: 'telegram:1',
+      profileName: 'work',
+      profile: { cwd: dir, backend: 'claude-code' },
+      inbound: { platform: 'telegram', chat: '1', sender: '1', text: 'retry', isGroup: false, mentioned: true, media: [] },
+      text: 'retry',
+      bare: false,
+      isOwner: true,
+      sessionId: 's1',
+      sessionStarted: true,
+      recentMessages: [],
+      hasOpenTasks: false,
+      pinned: false,
+      retried: false,
+      resending: true,
+    },
+    config: v.config,
+    store,
+    runClassifier: async () => { calls += 1; return '{"tier":"heavy","confidence":"high"}'; },
+    notifyOwner: async () => true,
+    now: 2000,
+  });
+  assert.equal(calls, 0);
+  assert.equal(pinnedResend.model, 'sonnet');
+  assert.equal(pinnedResend.effort, 'medium');
+  assert.equal(store.getChat('telegram:1').sessionTurns, turnsBefore);
+
+  // Without a pin, resend still reuses lastChoice.
+  store.setPin('telegram:1', null);
+  store.recordDecision('telegram:1', { tier: 'heavy', model: 'opus', effort: 'high', countTurn: false, now: 2500 });
+  const unpinnedResend = await decideTurn({
+    ctx: {
+      key: 'telegram:1',
+      profileName: 'work',
+      profile: { cwd: dir, backend: 'claude-code' },
+      inbound: { platform: 'telegram', chat: '1', sender: '1', text: 'retry2', isGroup: false, mentioned: true, media: [] },
+      text: 'retry2',
+      bare: false,
+      isOwner: true,
+      sessionId: 's1',
+      sessionStarted: true,
+      recentMessages: [],
+      hasOpenTasks: false,
+      pinned: false,
+      retried: false,
+      resending: true,
+    },
+    config: v.config,
+    store,
+    runClassifier: async () => { calls += 1; return '{"tier":"fast","confidence":"high"}'; },
+    notifyOwner: async () => true,
+    now: 3000,
+  });
+  assert.equal(calls, 0);
+  assert.equal(unpinnedResend.model, 'opus');
 });

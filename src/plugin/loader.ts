@@ -211,7 +211,7 @@ function buildPluginApi(
     workspaceDir: wsDir,
     configPath: cfgPath,
     cfg,
-    config: instancePluginConfig(cfg, id),
+    get config() { return instancePluginConfig(cfg, id); },
     ...(opts.apiSocket ? { apiSocket: opts.apiSocket } : {}),
     ...(opts.mode === 'daemon' && opts.apiToken ? { apiToken: opts.apiToken } : {}),
     profileConfig: (profileName) => profilePluginConfig(cfg, profileName, id),

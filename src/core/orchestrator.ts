@@ -364,6 +364,8 @@ export class Orchestrator {
   private turnIds = new Map<string, string>();
   /** Set at shutdown: a message waiting for a safe moment in the running turn is dropped, never typed. */
   private closingDown = false;
+  /** Live brain drops triggered by plugin disable writes (L2), awaited at shutdown. */
+  private readonly pendingDrops = new Set<Promise<void>>();
   /** Settles when cutTurns has run (a message held for a running turn waits for it at a stop). */
   private cutMade!: () => void;
   private cut = new Promise<void>((r) => { this.cutMade = r; });
@@ -591,13 +593,14 @@ export class Orchestrator {
       childEnv: (profileName) => this.childEnv(profileName),
       reply: (i, text) => this.reply(i, text),
       log: (line) => this.log(line),
-      onBackendSwitch: async (keys, from, to, sender) => {
+      onBackendSwitch: async (keys, from, to, sender, sourceKey) => {
         if (!this.opts.plugins) return [];
         const notes: string[] = [];
         for (const k of keys) {
           const route = this.resolveRoute(k);
           const profile = this.profileFor(k) ?? (route ? this.cfg.profiles[route.profile] : undefined);
           if (!route || !profile) continue;
+          const canEditRoute = k === sourceKey || this.instanceOwner(k, sender);
           const got = await this.opts.plugins.runSessionReset(
             this.cfg,
             {
@@ -610,7 +613,9 @@ export class Orchestrator {
               toBackend: to,
               catalog: (backend) => this.pluginCatalog(k, route.profile, backend),
             },
-            (pluginId, isHookActive) => this.pluginSetConfig(pluginId, k, sender, profile, route, isHookActive),
+            canEditRoute
+              ? (pluginId, isHookActive) => this.pluginSetConfig(pluginId, k, sender, profile, route, isHookActive)
+              : undefined,
           );
           notes.push(...got);
         }
@@ -723,6 +728,7 @@ export class Orchestrator {
       }
       const pluginCfg = effectivePluginConfig(this.cfg, route.profile, pluginCmd.pluginId, route);
       let active = true;
+      const drops: Promise<void>[] = [];
       const ctx: ChatCommandContext = {
         key,
         profileName: route.profile,
@@ -732,13 +738,13 @@ export class Orchestrator {
         args: pluginCmd.args,
         isOwner: owner,
         config: pluginCfg,
-        setConfig: owner ? this.pluginSetConfig(pluginCmd.pluginId, key, i.sender, profile, route, () => active) : undefined,
+        setConfig: owner ? this.pluginSetConfig(pluginCmd.pluginId, key, i.sender, profile, route, () => active, (p) => drops.push(p)) : undefined,
         catalog: (backend) => this.pluginCatalog(key, route.profile, backend),
         reply: (text: string) => this.reply(i, text),
       };
       let res: Awaited<ReturnType<PluginRegistry['runChatCommand']>>;
       try { res = await this.opts.plugins!.runChatCommand(pluginCmd, ctx); }
-      finally { active = false; }
+      finally { active = false; await Promise.allSettled(drops); }
       if (!res.ok) await this.reply(i, 'That command failed; check the daemon log.');
       else if (res.reply) await this.reply(i, res.reply);
       return;
@@ -1483,6 +1489,16 @@ export class Orchestrator {
     return mcp ? { mcp, settingsFile: launchSettingsFile(state, name, mcp.settings) } : {};
   }
 
+  private scheduleBrainDrop(key: string): Promise<void> {
+    if (this.running.has(key)) return Promise.resolve();
+    this.turnOverrides.delete(key);
+    const p = this.pool.dropBrain(key)
+      .catch((e) => this.log(`plugin config brain drop failed key=${key}: ${(e as Error).message}`))
+      .finally(() => { this.pendingDrops.delete(p); });
+    this.pendingDrops.add(p);
+    return p;
+  }
+
   /** Return an owner-only, revocable plugin config updater bound strictly to `pluginId` on `route`. */
   private pluginSetConfig(
     pluginId: string,
@@ -1491,6 +1507,7 @@ export class Orchestrator {
     profile: Profile,
     route: ResolvedRoute,
     isActive: () => boolean,
+    onDrop?: (p: Promise<void>) => void,
   ): ChatCommandContext['setConfig'] {
     if (!this.opts.setPluginConfig) return undefined;
     return (scope, value): PluginConfigResult => {
@@ -1521,6 +1538,19 @@ export class Orchestrator {
           value,
         });
         this.log(`plugin config updated key=${key} sender=${sender} plugin=${pluginId} scope=${scope}${res?.path ? ` path=${res.path}` : ''}`);
+        const disabled = value === false || value === null || (typeof value === 'object' && value !== null && (value as { enabled?: unknown }).enabled === false);
+        if (disabled) {
+          const allKeys = new Set([...this.pool.brains.keys(), ...this.pool.parked.keys()]);
+          const affected = scope === 'route'
+            ? (allKeys.has(key) ? [key] : [])
+            : scope === 'profile'
+              ? [...allKeys].filter((k) => this.profileName(k) === route.profile)
+              : [...allKeys];
+          for (const k of affected) {
+            const p = this.scheduleBrainDrop(k);
+            onDrop?.(p);
+          }
+        }
         return { ok: true, ...(res?.path ? { path: res.path } : {}) };
       } catch (e) {
         return refuse(e instanceof Error ? e.message : String(e));
@@ -1921,18 +1951,21 @@ export class Orchestrator {
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
         return 'plugin cancelled';
       }
-      const hasOverride = pluginTurn.model !== undefined || pluginTurn.effort !== undefined || pluginTurn.system !== undefined;
+      const sessionPinned = row.model !== undefined || row.effort !== undefined;
+      const effPluginModel = sessionPinned ? undefined : pluginTurn.model;
+      const effPluginEffort = sessionPinned ? undefined : pluginTurn.effort;
+      const hasOverride = effPluginModel !== undefined || effPluginEffort !== undefined || pluginTurn.system !== undefined;
       const override = hasOverride
         ? {
-            ...(pluginTurn.model !== undefined ? { model: pluginTurn.model } : {}),
-            ...(pluginTurn.effort !== undefined ? { effort: pluginTurn.effort } : {}),
+            ...(effPluginModel !== undefined ? { model: effPluginModel } : {}),
+            ...(effPluginEffort !== undefined ? { effort: effPluginEffort } : {}),
             ...(pluginTurn.system !== undefined ? { system: pluginTurn.system } : {}),
           }
         : undefined;
       const aliveBrain = this.brains.get(key);
       const st = aliveBrain?.alive ? this.brainState.get(aliveBrain) : undefined;
-      const desiredModel = row.model ?? pluginTurn.model ?? st?.baseModel ?? profile.model;
-      const desiredEffort = (row.effort as Profile['effort'] | undefined) ?? pluginTurn.effort ?? st?.baseEffort ?? profile.effort;
+      const desiredModel = row.model ?? effPluginModel ?? st?.baseModel ?? profile.model;
+      const desiredEffort = (row.effort as Profile['effort'] | undefined) ?? effPluginEffort ?? st?.baseEffort ?? profile.effort;
       const systemChanged = (st?.system ?? '') !== (override?.system ?? '');
       const modelOrEffortChanged = aliveBrain?.alive
         ? (aliveBrain.profile.model !== desiredModel || aliveBrain.profile.effort !== desiredEffort)
@@ -3675,6 +3708,7 @@ export class Orchestrator {
     await this.beforeStop();
     this.questioner.abortAll();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
+    await Promise.allSettled(this.pendingDrops);
     await Promise.all([...this.brains.keys()].map((k) => this.dropBrain(k, false, true)));
     for (const k of this.resends.keys()) this.dropResend(k, 'the daemon stops');
     // Stopped: an orchestrator used after its shutdown (a test, an embedding) takes turns again.
