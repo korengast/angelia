@@ -207,7 +207,7 @@ export interface BeforeTurnContext {
   inbound: Inbound;
   text: string;
   bare: boolean;
-  /** True for a real human chat owner or trusted desk-app owner turn (`injectTurn` with `surface === 'app'`, `!fromAgent`, and `!fromKey`); false for group non-owners, plugin-injected non-app `local` turns, peer `profile` turns, and a replayed held message (`inbound.heldAt` set), even an owner's. */
+  /** True for a real human chat owner or trusted desk-app owner turn (`injectTurn` with `surface === 'app'`, `!fromAgent`, and `!fromKey`); false for group non-owners, all non-app `local` turns (scheduled jobs, API/plugin `injectTurn`), peer `profile` turns, and a replayed held message (`inbound.heldAt` set), even an owner's. */
   isOwner: boolean;
   sessionId: string;
   sessionStarted: boolean;

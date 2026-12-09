@@ -147,8 +147,8 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
 
   const chat = store.getChat(ctx.key);
 
-  // L3 + Edge Case 4: Automatic API retry or /resend reuses previous choice BEFORE pin counting.
-  if ((ctx.retried || ctx.resending) && chat.lastChoice) {
+  // L3 + Edge Case 4: Automatic API retry reuses previous choice BEFORE pin counting.
+  if (ctx.retried && chat.lastChoice) {
     const reusedTier = findTierName(config, chat.lastChoice.tier);
     if (reusedTier) {
       const tierCfg = config.tiers[reusedTier];
@@ -157,13 +157,23 @@ export async function decideTurn({ ctx, config, store, runClassifier, notifyOwne
     }
   }
 
-  // Q12: /router <tier> pin forces that tier with zero classification calls.
+  // Q12: /router <tier> pin forces that tier with zero classification calls (honored on /resend without double-counting).
   if (chat.pinnedTier) {
     const pinnedTier = findTierName(config, chat.pinnedTier);
     if (pinnedTier) {
       const tierCfg = config.tiers[pinnedTier];
-      store.recordDecision(ctx.key, { tier: pinnedTier, model: tierCfg.model, effort: tierCfg.effort ?? null, now });
+      store.recordDecision(ctx.key, { tier: pinnedTier, model: tierCfg.model, effort: tierCfg.effort ?? null, countTurn: !ctx.resending, now });
       return makeResult({ backend, tierName: pinnedTier, tierCfg, showFooter: config.badge === 'always' });
+    }
+  }
+
+  // Edge Case 4: Unpinned /resend reuses previous choice without classifying or double-counting.
+  if (ctx.resending && chat.lastChoice) {
+    const reusedTier = findTierName(config, chat.lastChoice.tier);
+    if (reusedTier) {
+      const tierCfg = config.tiers[reusedTier];
+      store.recordDecision(ctx.key, { tier: reusedTier, model: tierCfg.model, effort: tierCfg.effort ?? null, countTurn: false, now });
+      return makeResult({ backend, tierName: reusedTier, tierCfg, showFooter: config.badge === 'always' });
     }
   }
 

@@ -243,7 +243,7 @@ test('Claude/TUI backends fall back to --resume relaunch and pinned /model overr
   res = JSON.parse(sent.at(-1)!) as { spawns: number; model: string; effort: string; argv: string[] };
   assert.equal(res.spawns, 4);
   assert.equal(res.model, 'opus');
-  assert.equal(res.effort, 'low');
+  assert.equal(res.effort, 'high');
 
   // Pin effort too via /effort high; subsequent low-effort override stays pinned at high.
   await orch.handle(wa('/effort high'));
@@ -252,6 +252,14 @@ test('Claude/TUI backends fall back to --resume relaunch and pinned /model overr
   assert.equal(res.spawns, 5);
   assert.equal(res.model, 'opus');
   assert.equal(res.effort, 'high');
+
+  // Pin effort only (clear /model pin first) -> model override from beforeTurn is ignored too.
+  await orch.handle(wa('/model default'));
+  await orch.handle(wa('/effort low'));
+  await orch.handle(wa('USE_OPUS 8'));
+  res = JSON.parse(sent.at(-1)!) as { spawns: number; model: string; effort: string; argv: string[] };
+  assert.equal(res.model, 'sonnet');
+  assert.equal(res.effort, 'low');
 });
 
 test('/backend invokes onSessionReset with catalog, owner setConfig, and reply Note while /new and /resume omit setConfig', async (t) => {
@@ -502,4 +510,115 @@ test('AcpBrain forwards session/prompt usage as acp-usage to onStreamRow and iso
   assert.deepEqual(await runTurn('none'), { finalText: 'ok:none', isError: false });
   assert.deepEqual(await runTurn('array'), { finalText: 'ok:array', isError: false });
   assert.equal(rows.length, 2);
+});
+
+test('R2-L2: /backend on one route omits setConfig for another route whose owner differs', async (t) => {
+  const dir = tmp('angelia-backend-owner-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prof = join(dir, 'prof');
+  const plgDir = join(dir, 'plugins', 'compat2');
+  mkdirSync(prof, { recursive: true });
+  mkdirSync(plgDir, { recursive: true });
+  writeFileSync(join(prof, 'CLAUDE.md'), '# work\n');
+
+  const resetLog = join(dir, 'resets.jsonl');
+  writeFileSync(join(plgDir, 'package.json'), JSON.stringify({ name: 'compat2', version: '1.0.0', type: 'module', angelia: { apiVersion: 1 } }));
+  writeFileSync(
+    join(plgDir, 'index.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "import { definePlugin } from 'angelia-gateway/plugin';",
+      `const resetLog = ${JSON.stringify(resetLog)};`,
+      'export default definePlugin({',
+      '  apiVersion: 1,',
+      '  register(api) {',
+      '    api.registerTurnHook({',
+      '      onSessionReset(ctx) {',
+      '        if (ctx.reason === "backend") {',
+      '          appendFileSync(resetLog, JSON.stringify({ key: ctx.key, hasSetConfig: typeof ctx.setConfig === "function" }) + "\\n");',
+      '          if (ctx.setConfig) ctx.setConfig("route", false);',
+      '        }',
+      '      },',
+      '    });',
+      '  },',
+      '});',
+      '',
+    ].join('\n'),
+  );
+
+  const table = join(dir, 'routing.yaml');
+  writeFileSync(
+    table,
+    [
+      'profiles:',
+      `  work: { cwd: ${JSON.stringify(prof)}, backend: claude-code }`,
+      'routes:',
+      '  - platform: telegram',
+      '    chat: "1"',
+      '    profile: work',
+      '    owners: ["100"]',
+      '    allow_from: ["*"]',
+      '    plugins:',
+      '      compat2: true',
+      '  - platform: telegram',
+      '    chat: "2"',
+      '    profile: work',
+      '    owners: ["200"]',
+      '    allow_from: ["*"]',
+      '    plugins:',
+      '      compat2: true',
+      'telegram: {}',
+      'defaults:',
+      '  max_out_per_min: 1000',
+      '',
+    ].join('\n'),
+  );
+
+  const cfg = loadConfig(table);
+  writeAccepted(cfg, dir);
+  pinPlugins(cfg, dir);
+  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+
+  const countFile = join(dir, 'spawns.txt');
+  const fakeBin = makeSpawnCountingClaude(dir, countFile);
+  const orch = new Orchestrator(
+    cfg,
+    { telegram: { send: async () => {} } },
+    {
+      stateDir: dir,
+      bins: { 'claude-code': fakeBin, grok: '/bin/true' },
+      plugins: reg,
+      setPluginConfig: (o) => setPluginConfig({
+        table,
+        cfg,
+        pluginId: o.pluginId,
+        scope: o.scope === 'instance' ? { kind: 'instance' } : o.scope === 'profile' ? { kind: 'profile', profile: o.profile } : { kind: 'route', profile: o.profile, route: o.route! },
+        value: o.value,
+        instance: dir,
+      }),
+      switchBackend: async (profile, backend, route) => switchBackend({ table, cfg, profile, backend, route, instance: dir, home: dir }),
+    },
+  );
+  t.after(() => orch.shutdown());
+
+  const sendTg = (chat: string, sender: string, text: string) => orch.handle({
+    platform: 'telegram',
+    chat,
+    sender,
+    senderName: 'U',
+    text,
+    isGroup: true,
+    mentioned: true,
+    media: [],
+  });
+
+  await sendTg('1', '100', 'hi 1');
+  await sendTg('2', '200', 'hi 2');
+  await sendTg('1', '100', '/backend grok');
+
+  const events = readFileSync(resetLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { key: string; hasSetConfig: boolean });
+  assert.deepEqual(events.find((e) => e.key === 'telegram:1'), { key: 'telegram:1', hasSetConfig: true });
+  assert.deepEqual(events.find((e) => e.key === 'telegram:2'), { key: 'telegram:2', hasSetConfig: false });
+  assert.equal(loadConfig(table).routes[0].plugins?.compat2, false);
+  assert.equal(loadConfig(table).routes[1].plugins?.compat2, true);
 });

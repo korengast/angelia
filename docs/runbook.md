@@ -459,10 +459,10 @@ this session only; `/model default` once the limit resets.
 
 ## Linux server over Tailscale
 
-Run these once on a fresh Ubuntu 22.04+ VPS before a release, reaching it with `tailscale ssh`. Angelia needs no inbound port; Tailscale is only your way in.
+Run these once on a fresh Ubuntu 22.04+ VPS before a release, reaching it with plain `ssh` over its Tailscale address (see `docs/linux-server.md`). Angelia needs no inbound port; Tailscale is only your way in.
 
 1. **Install the service.** `angelia service install`, then `systemctl --user is-active angelia`. Success: `active`, and `angelia service status` says "loaded yes". If it printed a `sudo loginctl enable-linger $USER` line, run it, then check `loginctl show-user $USER -p Linger` says `Linger=yes`.
-2. **Reboot with nobody logged in.** `sudo reboot`, wait, then from a new `tailscale ssh` session: `angelia service status` and `tail ~/.angelia/daemon.log`. Success: the daemon is up with a start time after the boot, and a chat message gets an answer.
+2. **Reboot with nobody logged in.** `sudo reboot`, wait, then from a new `ssh` session over Tailscale: `angelia service status` and `tail ~/.angelia/daemon.log`. Success: the daemon is up with a start time after the boot, and a chat message gets an answer.
 3. **`/restart` from a chat.** Open a TUI pane first (`tmux -L angelia ls`), send `/restart`. Success: the same panes are still listed afterwards, and the chat hears "back up". Ubuntu's apt tmux is older than 3.7, so `angelia check-config` and `daemon.log` show a tmux version warning: expected, not a failure.
 4. **`angelia update`, then `/restart`.** Success: `angelia --version` shows the new version, and after the restart the chat hears "back up" with the new version in `daemon.log`.
 5. **`/restart` with a `$` in the config path.** `mkdir -p '/tmp/a$b' && cp ~/.angelia/workspace/routing.yaml '/tmp/a$b/'`, then `angelia service install '/tmp/a$b/routing.yaml'` and `/restart` from a chat. Success: the chat hears "back up" and `systemctl --user show angelia -p ExecStart` names `/tmp/a$b/routing.yaml`. This checks the `$` escaping on the `systemd-run` side, which no test measures. Install the service on your real table again afterwards.

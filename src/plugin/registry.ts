@@ -48,7 +48,7 @@ const FEATURE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // Built-in platforms and the key prefixes core uses for its own chats and callers.
 const RESERVED_PLATFORMS = new Set(['whatsapp', 'telegram', 'app', 'peer', 'local', 'profile', 'plugin', 'angelia']);
 const RESERVED_TOKENS = new Set(['none', 'owner', 'any', 'chat', 'peer']);
-const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 'thinking', 'reasoning']);
+const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 'thinking', 'reasoning', 'compact', 'clear']);
 
 export const CHAT_COMMAND_MAX_TIMEOUT_MS = 30_000;
 export const TURN_HOOK_MAX_TIMEOUT_MS = 30_000;

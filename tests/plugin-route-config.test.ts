@@ -9,6 +9,7 @@ import { Config } from '../src/instance/config/schema.js';
 import { setPluginConfig } from '../src/instance/plugin-config.js';
 import { pluginCommand } from '../src/plugin/cli.js';
 import { effectivePluginConfig, enabledPluginIds } from '../src/plugin/config.js';
+import { loadPlugins } from '../src/plugin/loader.js';
 import { pinPlugins, pluginCodeState, pluginHash } from '../src/plugin/pins.js';
 
 const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -317,6 +318,8 @@ test('L3: setPluginConfig uses distinct backup names in same millisecond and pru
   );
   const manualBak = join(ws, 'routing.yaml.bak-before-manual');
   writeFileSync(manualBak, 'keep me');
+  const legacyBak = join(ws, 'routing.yaml.2026-12-05T10-00-00.bak');
+  writeFileSync(legacyBak, 'legacy second-resolution backup');
 
   const cfg = loadConfig(table);
   writeAccepted(cfg, dir);
@@ -335,7 +338,88 @@ test('L3: setPluginConfig uses distinct backup names in same millisecond and pru
     });
   }
 
-  const baks = readdirSync(ws).filter((n) => n.startsWith('routing.yaml.2026-') && n.endsWith('.bak'));
+  const baks = readdirSync(ws).filter((n) => n.startsWith('routing.yaml.2026-12-06T') && n.endsWith('.bak'));
   assert.equal(baks.length, 20);
+  const seqs = baks.map((n) => Number(/-(\d+)\.bak$/.exec(n)![1])).sort((a, b) => a - b);
+  assert.equal(seqs[seqs.length - 1] - seqs[0], 19);
   assert.equal(existsSync(manualBak), true);
+  assert.equal(existsSync(legacyBak), true);
+
+  // L2: A newly written backup whose timestamp looks older than existing ones is still preserved.
+  const olderNow = new Date('2025-01-01T00:00:00.000Z');
+  setPluginConfig({
+    table,
+    cfg,
+    pluginId: 'bak-plg',
+    scope: { kind: 'profile', profile: 'work' },
+    value: { step: 99 },
+    instance: dir,
+    now: olderNow,
+  });
+  const allMsBaks = readdirSync(ws).filter((n) => /^routing\.yaml\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}-\d+\.bak$/.test(n));
+  assert.equal(allMsBaks.length, 20);
+  assert.equal(allMsBaks.some((n) => n.startsWith('routing.yaml.2025-01-01T')), true);
+});
+
+test('L10: PluginApi.config reflects live instance config changes after setPluginConfig', async (t) => {
+  const dir = tmp('angelia-plg-apicfg-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pWork = join(dir, 'work');
+  mkdirSync(pWork, { recursive: true });
+  writeFileSync(join(pWork, 'CLAUDE.md'), '# work\n');
+
+  const plgDir = join(dir, 'plugins', 'livecfg');
+  mkdirSync(plgDir, { recursive: true });
+  writeFileSync(join(plgDir, 'package.json'), JSON.stringify({ name: 'livecfg', version: '1.0.0', type: 'module', angelia: { apiVersion: 1 } }));
+  writeFileSync(
+    join(plgDir, 'index.mjs'),
+    [
+      "import { definePlugin } from 'angelia-gateway/plugin';",
+      'export default definePlugin({',
+      '  apiVersion: 1,',
+      '  register(api) {',
+      '    api.registerChatCommand({',
+      "      name: 'livecfg',",
+      "      description: 'read live api.config',",
+      '      run() { return JSON.stringify(api.config ?? null); },',
+      '    });',
+      '  },',
+      '});',
+      '',
+    ].join('\n'),
+  );
+
+  const ws = join(dir, 'workspace');
+  mkdirSync(ws, { recursive: true });
+  const table = join(ws, 'routing.yaml');
+  writeFileSync(
+    table,
+    [
+      'profiles:',
+      `  work: { cwd: ${JSON.stringify(pWork)} }`,
+      'routes:',
+      '  - { platform: telegram, chat: 1, profile: work }',
+      'telegram: {}',
+      'plugins:',
+      '  livecfg: { enabled: true, config: { tier: fast } }',
+      '',
+    ].join('\n'),
+  );
+
+  const cfg = loadConfig(table);
+  writeAccepted(cfg, dir);
+  pinPlugins(cfg, dir);
+  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+  const cmd = reg.matchChatCommand('/livecfg', cfg, 'work', cfg.routes[0])!;
+  assert.deepEqual(JSON.parse(String(await cmd.command.run({} as never))), { tier: 'fast' });
+
+  setPluginConfig({
+    table,
+    cfg,
+    pluginId: 'livecfg',
+    scope: { kind: 'instance' },
+    value: { enabled: true, config: { tier: 'heavy' } },
+    instance: dir,
+  });
+  assert.deepEqual(JSON.parse(String(await cmd.command.run({} as never))), { tier: 'heavy' });
 });

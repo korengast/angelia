@@ -55,7 +55,7 @@ export interface CommandHost {
   childEnv(profileName: string): ChildEnv;
   reply(i: Inbound, text: string): Promise<void>;
   log(line: string): void;
-  onBackendSwitch?(keys: string[], from: BackendName, to: BackendName, sender: string): Promise<string[] | void> | string[] | void;
+  onBackendSwitch?(keys: string[], from: BackendName, to: BackendName, sender: string, sourceKey: string): Promise<string[] | void> | string[] | void;
 }
 
 /** /model, /effort and /backend command handlers and CLI model catalog cache. */
@@ -206,7 +206,7 @@ export class ChatCommands {
     }
     const resetKeys = [...new Set([key, ...[...this.h.map.keys()].filter(affected)])];
     const row = this.h.map.startNew(key, '', b);
-    const hookNotes = (await this.h.onBackendSwitch?.(resetKeys, from, b, i.sender)) ?? [];
+    const hookNotes = (await this.h.onBackendSwitch?.(resetKeys, from, b, i.sender, key)) ?? [];
     if (this.h.cfg.defaults.session_brief) {
       for (const k of this.h.recent.keys()) {
         if (!affected(k)) continue;

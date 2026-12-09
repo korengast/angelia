@@ -15,12 +15,12 @@ import {
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDocument, YAMLMap } from 'yaml';
+import { parseDocument, YAMLMap, YAMLSeq } from 'yaml';
 import { safeGitEnv } from '../brain/argv.js';
 import { expandHome, isInside } from '../core/paths.js';
-import { beyond, pendingRefusal, tablePath, writeAccepted } from '../instance/accepted.js';
+import { beyond, pendingRefusal, routeTableKey, tablePath, writeAccepted } from '../instance/accepted.js';
 import { loadConfig, loadConfigText } from '../instance/config/load.js';
 import { PluginId, type Config } from '../instance/config/schema.js';
 import { backupConfig, withTableLock, writeTable } from '../instance/init.js';
@@ -32,19 +32,20 @@ import { pinPlugins, pluginCodeState } from './pins.js';
 export const PLUGIN_USAGE = [
   'usage: angelia plugin install <name|source> [--name <id>] [--ref <git-ref>] [--force] [--no-install]',
   '       angelia plugin list [--json] [--config <routing.yaml>]',
-  '       angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
-  '       angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]',
+  '       angelia plugin enable <id> [--profile <name> | --route <platform:chat[#thread]>] [--accept] [--config <routing.yaml>]',
+  '       angelia plugin disable <id> [--profile <name> | --route <platform:chat[#thread]>] [--accept] [--config <routing.yaml>]',
   '       angelia plugin rm <id> [--force] [--config <routing.yaml>]',
 ].join('\n');
 
 const PACKAGE_PLUGINS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugins');
 
 /** Return sorted IDs of non-symlink first-party plugins bundled with this Angelia package. */
-export function bundledPlugins(): string[] {
+export function bundledPlugins(bundledRoot = PACKAGE_PLUGINS_DIR): string[] {
   let realRoot: string;
-  try { realRoot = realpathSync(PACKAGE_PLUGINS_DIR); } catch { return []; }
   try {
-    if (lstatSync(PACKAGE_PLUGINS_DIR).isSymbolicLink() || !statSync(realRoot).isDirectory()) return [];
+    if (lstatSync(bundledRoot).isSymbolicLink()) return [];
+    realRoot = realpathSync(bundledRoot);
+    if (!statSync(realRoot).isDirectory()) return [];
   } catch { return []; }
   const out: string[] = [];
   for (const entry of readdirSync(realRoot, { withFileTypes: true })) {
@@ -53,39 +54,59 @@ export function bundledPlugins(): string[] {
     try {
       const lst = lstatSync(full);
       if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
-      if (!isInside(realpathSync(full), realRoot)) continue;
-      if (existsSync(join(full, 'package.json'))) out.push(entry.name);
-    } catch { /* skip unreadable entry */ }
+      const realCand = realpathSync(full);
+      if (!isInside(realCand, realRoot)) continue;
+      const pkgStat = lstatSync(join(realCand, 'package.json'));
+      if (pkgStat.isSymbolicLink() || !pkgStat.isFile()) continue;
+      readPluginManifest(realCand, entry.name);
+      out.push(entry.name);
+    } catch { /* skip invalid entry */ }
   }
-  return out.sort();
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function resolveBundledPlugin(source: string): string | undefined {
+export function resolveBundledPlugin(source: string, bundledRoot = PACKAGE_PLUGINS_DIR): string | undefined {
   if (source.includes('/') || source.includes('\\') || source.startsWith('.') || source.startsWith('~')) return undefined;
   if (!PluginId.safeParse(source).success) return undefined;
-  let realRoot: string;
-  try {
-    if (lstatSync(PACKAGE_PLUGINS_DIR).isSymbolicLink()) return undefined;
-    realRoot = realpathSync(PACKAGE_PLUGINS_DIR);
-  } catch { return undefined; }
+  if (!lstatSafe(bundledRoot)) return undefined;
+  if (lstatSync(bundledRoot).isSymbolicLink()) {
+    throw new Error(`bundled plugins directory must not be a symbolic link: ${bundledRoot}`);
+  }
+  const realRoot = realpathSync(bundledRoot);
   const candidate = join(realRoot, source);
+  if (!lstatSafe(candidate)) return undefined;
   try {
     const lst = lstatSync(candidate);
-    if (lst.isSymbolicLink() || !lst.isDirectory()) return undefined;
+    if (lst.isSymbolicLink()) throw new Error('must not be a symbolic link');
+    if (!lst.isDirectory()) throw new Error('not a directory');
     const realCand = realpathSync(candidate);
-    if (!isInside(realCand, realRoot)) return undefined;
-    if (!existsSync(join(realCand, 'package.json'))) return undefined;
+    if (!isInside(realCand, realRoot)) throw new Error(`escapes ${realRoot}`);
+    const pkgPath = join(realCand, 'package.json');
+    if (!lstatSafe(pkgPath)) throw new Error('missing package.json');
+    const pkgStat = lstatSync(pkgPath);
+    if (pkgStat.isSymbolicLink() || !pkgStat.isFile()) throw new Error('package.json must be a plain file');
+    readPluginManifest(realCand, source);
     return realCand;
-  } catch { return undefined; }
+  } catch (e) {
+    throw new Error(`bundled plugin "${source}" is invalid: ${(e as Error).message}`);
+  }
+}
+
+function excludeDotGit(root: string): (src: string) => boolean {
+  return (src: string) => {
+    const rel = relative(root, src);
+    return !rel || !rel.split(sep).includes('.git');
+  };
 }
 
 export interface PluginCliOptions {
   stateDir?: string;
   configPath?: string;
   env?: NodeJS.ProcessEnv;
+  bundledDir?: string;
 }
 
-const VALUE_FLAGS = new Set(['--name', '--ref', '--profile', '--config']);
+const VALUE_FLAGS = new Set(['--name', '--ref', '--profile', '--route', '--config']);
 
 function parseFlags(argv: string[]): { pos: string[]; vals: Record<string, string>; bools: Set<string> } {
   const pos: string[] = [];
@@ -158,14 +179,14 @@ function extractTarball(file: string, stagedDir: string): void {
   }
 }
 
-function copySourceIntoStage(source: string, stagedDir: string, ref: string | undefined, env: NodeJS.ProcessEnv): void {
-  const bundled = resolveBundledPlugin(source);
+function copySourceIntoStage(source: string, stagedDir: string, ref: string | undefined, env: NodeJS.ProcessEnv, bundledRoot: string): void {
+  const bundled = resolveBundledPlugin(source, bundledRoot);
   if (bundled) {
     if (ref !== undefined) throw new Error('--ref is only valid for git URL sources');
     cpSync(bundled, stagedDir, {
       recursive: true,
       verbatimSymlinks: true,
-      filter: (src) => basename(src) !== '.git' && !src.split(sep).includes('.git'),
+      filter: excludeDotGit(bundled),
     });
     assertNoEscapingSymlinks(stagedDir);
     return;
@@ -178,7 +199,7 @@ function copySourceIntoStage(source: string, stagedDir: string, ref: string | un
       cpSync(realSrc, stagedDir, {
         recursive: true,
         verbatimSymlinks: true,
-        filter: (src) => basename(src) !== '.git' && !src.split(sep).includes('.git'),
+        filter: excludeDotGit(realSrc),
       });
       assertNoEscapingSymlinks(stagedDir);
       return;
@@ -191,7 +212,7 @@ function copySourceIntoStage(source: string, stagedDir: string, ref: string | un
     throw new Error(`plugin source must be a directory, .tgz/.tar.gz archive, or git URL: ${source}`);
   }
   if (!isGitSource(source)) {
-    const avail = bundledPlugins();
+    const avail = bundledPlugins(bundledRoot);
     throw new Error(`plugin source not found: ${source}${avail.length ? ` (bundled plugins: ${avail.join(', ')})` : ''}`);
   }
   if (source.startsWith('-')) throw new Error(`invalid git URL: ${source}`);
@@ -228,7 +249,7 @@ function chmodTreePrivate(root: string): void {
   }
 }
 
-function installCommand(argv: string[], stateDir: string, env: NodeJS.ProcessEnv): string {
+function installCommand(argv: string[], stateDir: string, env: NodeJS.ProcessEnv, bundledRoot: string): string {
   const { pos, vals, bools } = parseFlags(argv);
   const source = pos[0];
   if (!source || pos.length > 1) throw new Error(PLUGIN_USAGE);
@@ -250,7 +271,7 @@ function installCommand(argv: string[], stateDir: string, env: NodeJS.ProcessEnv
   const nonce = randomBytes(6).toString('hex');
   const stagedDir = join(root, `.staging-${nonce}`);
   try {
-    copySourceIntoStage(source, stagedDir, ref, env);
+    copySourceIntoStage(source, stagedDir, ref, env, bundledRoot);
     const inspected = readPluginManifest(stagedDir, explicitName);
     const rawPkg = JSON.parse(readFileSync(join(stagedDir, 'package.json'), 'utf8')) as { dependencies?: Record<string, unknown> };
     const hasDeps = !!rawPkg.dependencies && Object.keys(rawPkg.dependencies).length > 0;
@@ -309,7 +330,7 @@ interface PluginListItem {
   daemonError?: string;
 }
 
-function listCommand(argv: string[], stateDir: string, defaultCfg?: string): string {
+function listCommand(argv: string[], stateDir: string, defaultCfg: string | undefined, bundledRoot: string): string {
   const { pos, vals, bools } = parseFlags(argv);
   if (pos.length) throw new Error(PLUGIN_USAGE);
   const json = bools.has('--json');
@@ -390,13 +411,13 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
 
   if (json) return JSON.stringify(items, null, 2);
   if (!items.length) {
-    const avail = bundledPlugins();
+    const avail = bundledPlugins(bundledRoot);
     const hint = avail.length
       ? ` Bundled plugins available: ${avail.join(', ')} (install with: angelia plugin install <name>).`
       : '';
     return `No plugins installed in ${root}.${hint}`;
   }
-  return items.map((item) => {
+  const lines = items.map((item) => {
     const ver = item.version ? `@${item.version}` : '';
     const where: string[] = [];
     if (!item.installed) where.push('missing');
@@ -408,7 +429,38 @@ function listCommand(argv: string[], stateDir: string, defaultCfg?: string): str
     if (!where.length) where.push('installed (not enabled)');
     if (item.daemonState) where.push(`daemon: ${item.daemonState}${item.daemonError ? ` (${item.daemonError})` : ''}`);
     return `${item.id}${ver} — ${where.join('; ')}`;
-  }).join('\n');
+  });
+  const notInstalled = bundledPlugins(bundledRoot).filter((id) => !installedIds.has(id));
+  if (notInstalled.length) {
+    lines.push(`Bundled plugins available to install: ${notInstalled.join(', ')} (install with: angelia plugin install <name>).`);
+  }
+  return lines.join('\n');
+}
+
+function parseRouteFlag(raw: string): { platform: 'whatsapp' | 'telegram'; chat: string; thread?: string } {
+  const colon = raw.indexOf(':');
+  if (colon <= 0) throw new Error(`invalid --route "${raw}" (expected whatsapp:<chat> or telegram:<chat>[#thread])`);
+  const platform = raw.slice(0, colon);
+  if (platform !== 'whatsapp' && platform !== 'telegram') {
+    throw new Error(`invalid --route platform "${platform}" (expected whatsapp or telegram)`);
+  }
+  const rest = raw.slice(colon + 1);
+  if (!rest) throw new Error(`invalid --route "${raw}" (missing chat id)`);
+  const hashAt = rest.indexOf('#');
+  if (hashAt >= 0) {
+    const chat = rest.slice(0, hashAt);
+    const thread = rest.slice(hashAt + 1);
+    if (!chat || !thread) throw new Error(`invalid --route "${raw}"`);
+    return { platform, chat, thread };
+  }
+  const threadColon = rest.indexOf(':');
+  if (threadColon >= 0) {
+    const chat = rest.slice(0, threadColon);
+    const thread = rest.slice(threadColon + 1);
+    if (!chat || !thread) throw new Error(`invalid --route "${raw}"`);
+    return { platform, chat, thread };
+  }
+  return { platform, chat: rest };
 }
 
 function toggleCommand(
@@ -425,6 +477,9 @@ function toggleCommand(
   if (!idCheck.success) throw new Error(idCheck.error.issues[0]?.message ?? `invalid plugin id "${id}"`);
 
   const profileName = vals['--profile'];
+  const routeArg = vals['--route'];
+  if (profileName && routeArg) throw new Error('cannot use --profile and --route together');
+  const targetRoute = routeArg ? parseRouteFlag(routeArg) : undefined;
   const accept = bools.has('--accept');
   const table = resolve(resolveConfigPath(vals['--config'] ?? defaultCfg));
   if (!existsSync(table)) throw new Error(`routing table not found: ${table}`);
@@ -447,6 +502,12 @@ function toggleCommand(
     if (profileName && !Object.hasOwn(live.profiles, profileName)) {
       throw new Error(`no profile "${profileName}" in ${table}`);
     }
+    const routeIdx = targetRoute
+      ? live.routes.findIndex((r) => r.platform === targetRoute.platform && r.chat === targetRoute.chat && (r.thread ?? undefined) === (targetRoute.thread ?? undefined))
+      : -1;
+    if (targetRoute && routeIdx < 0) {
+      throw new Error(`no route "${routeArg}" in ${table}`);
+    }
     if (accept) {
       const pending = pendingRefusal(live, stateDir);
       if (pending) throw new Error(`cannot --accept: ${pending}`);
@@ -460,6 +521,15 @@ function toggleCommand(
         throw new Error(`profiles.${profileName}.plugins.${id} holds config; edit it in ${table} by hand (remove the entry to turn the plugin off there)`);
       }
       doc.setIn(['profiles', profileName, 'plugins', id], enable);
+    } else if (targetRoute) {
+      const routesSeq = doc.getIn(['routes'], true);
+      if (!(routesSeq instanceof YAMLSeq)) throw new Error(`routes must be a sequence in ${table}`);
+      const rNode = doc.getIn(['routes', routeIdx], true);
+      if (!(rNode instanceof YAMLMap)) throw new Error(`route "${routeArg}" must be a mapping in ${table}`);
+      if (doc.getIn(['routes', routeIdx, 'plugins', id], true) instanceof YAMLMap) {
+        throw new Error(`routes.${routeTableKey(live, routeIdx)}.plugins.${id} holds config; edit it in ${table} by hand (remove the entry to turn the plugin off there)`);
+      }
+      doc.setIn(['routes', routeIdx, 'plugins', id], enable);
     } else {
       const existing = doc.getIn(['plugins', id], true);
       if (existing instanceof YAMLMap) doc.setIn(['plugins', id, 'enabled'], enable);
@@ -473,8 +543,14 @@ function toggleCommand(
       if (accept) {
         const own = profileName
           ? [tablePath('profiles', profileName, 'plugins', id)]
-          : [tablePath('plugins', id)];
-        const extra = beyond(stateDir, fresh, own);
+          : targetRoute
+            ? [tablePath('routes', routeTableKey(fresh, routeIdx), 'plugins', id)]
+            : [tablePath('plugins', id)];
+        const extra = beyond(stateDir, fresh, own).filter((line) => {
+          if (!targetRoute) return true;
+          const parent = tablePath('routes', routeTableKey(fresh, routeIdx), 'plugins');
+          return !(live.routes[routeIdx]?.plugins === undefined && fresh.routes[routeIdx]?.plugins !== undefined && line === `${parent}: new`);
+        });
         if (extra.length) {
           throw new Error(`refused --accept: routing table has unexpected changes (${extra.join('; ')})`);
         }
@@ -492,7 +568,7 @@ function toggleCommand(
       copyFileSync(backup, table);
       throw e;
     }
-    const overridden = !enable && profileName
+    const overridden = !enable && profileName && !isPluginGloballyDisabled(fresh, id)
       ? fresh.routes
           .filter((r) => r.profile === profileName && normalizeProfilePlugin(r.plugins?.[id]) !== undefined)
           .map((r) => `${r.platform}:${r.chat}${r.thread ? `#${r.thread}` : ''}`)
@@ -500,7 +576,11 @@ function toggleCommand(
     const warnNote = overridden.length
       ? `\nNote: ${overridden.length} route(s) on profile "${profileName}" still override plugins.${id} directly (${overridden.join(', ')}).`
       : '';
-    const scope = profileName ? `profiles.${profileName}.plugins.${id}` : `plugins.${id}`;
+    const scope = profileName
+      ? `profiles.${profileName}.plugins.${id}`
+      : targetRoute
+        ? `routes.${routeTableKey(fresh, routeIdx)}.plugins.${id}`
+        : `plugins.${id}`;
     const verb = enable ? 'Enabled' : 'Disabled';
     if (accept) return `${verb} ${scope} in ${table} and marked accepted. Restart the daemon to apply.${warnNote}`;
     return `${verb} ${scope} in ${table} (pending acceptance: run angelia accept or /restart confirm, then restart).${warnNote}`;
@@ -542,9 +622,10 @@ export async function pluginCommand(argv: string[], opts: PluginCliOptions = {})
   if (sub && HOST_ONLY.has(sub) && env.ANGELIA_SESSION_KEY) {
     throw new Error(`angelia plugin ${sub} is for the owner on a host terminal only (running as ${env.ANGELIA_SESSION_KEY}); ask the owner to run it`);
   }
+  const bundledRoot = opts.bundledDir ?? PACKAGE_PLUGINS_DIR;
   switch (sub) {
-    case 'install': return installCommand(rest, stateDir, env);
-    case 'list': return listCommand(rest, stateDir, opts.configPath);
+    case 'install': return installCommand(rest, stateDir, env, bundledRoot);
+    case 'list': return listCommand(rest, stateDir, opts.configPath, bundledRoot);
     case 'enable': return toggleCommand(true, rest, stateDir, opts.configPath, env);
     case 'disable': return toggleCommand(false, rest, stateDir, opts.configPath, env);
     case 'rm': return rmCommand(rest, stateDir, opts.configPath);

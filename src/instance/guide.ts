@@ -452,12 +452,13 @@ outside git, and inside every agent's deny floor so no agent can modify plugin c
 CLI commands:
   angelia plugin install <name|dir|tarball|git-url> [--name <id>] [--ref <git-ref>] [--force] [--no-install]
   angelia plugin list [--json] [--config <routing.yaml>]
-  angelia plugin enable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
-  angelia plugin disable <id> [--profile <name>] [--accept] [--config <routing.yaml>]
+  angelia plugin enable <id> [--profile <name> | --route <platform:chat[#thread]>] [--accept] [--config <routing.yaml>]
+  angelia plugin disable <id> [--profile <name> | --route <platform:chat[#thread]>] [--accept] [--config <routing.yaml>]
   angelia plugin rm <id> [--force] [--config <routing.yaml>]
 
 Bundled first-party plugins (install by name, e.g. angelia plugin install model-router):
   language-guard, model-router
+  Pass ./<name> to install a local folder whose name matches a bundled plugin.
 
 Three-level configuration in routing.yaml (all gated by the accepted table guard):
   plugins:

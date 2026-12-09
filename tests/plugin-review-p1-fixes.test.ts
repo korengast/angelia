@@ -626,3 +626,104 @@ test('N4/N5: empty onboard.owners enforces instanceOwner on non-isolated DM and 
   await orch.handle({ platform: 'telegram', chat: '66', sender: '888', senderName: 'Other', text: '/trycfg route', isGroup: true, mentioned: true, media: [] });
   assert.doesNotMatch(sent.at(-1)!, /"ok":true/);
 });
+
+test('L2: disabling a plugin via ctx.setConfig drops the affected idle live brain before the next turn', async (t) => {
+  const dir = tmp('angelia-rev-l2-drop-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prof = join(dir, 'workspace', 'profiles', 'work');
+  mkdirSync(prof, { recursive: true });
+  writeFileSync(join(prof, 'CLAUDE.md'), '# work\n');
+
+  const plgDir = join(dir, 'plugins', 'hookdrop');
+  mkdirSync(plgDir, { recursive: true });
+  writeFileSync(join(plgDir, 'package.json'), JSON.stringify({ name: 'hookdrop', version: '1.0.0', type: 'module', angelia: { apiVersion: 1 } }));
+  writeFileSync(
+    join(plgDir, 'index.mjs'),
+    [
+      "import { definePlugin } from 'angelia-gateway/plugin';",
+      'export default definePlugin({',
+      '  apiVersion: 1,',
+      '  register(api) {',
+      '    api.registerBrainHook({',
+      "      beforeLaunch() { return { extraArgs: ['--debug-file', '/dev/null'] }; },",
+      '    });',
+      '    api.registerChatCommand({',
+      "      name: 'dropme',",
+      "      description: 'disable plugin',",
+      '      run(ctx) {',
+      "        ctx.setConfig?.('route', false);",
+      "        return 'dropped';",
+      '      },',
+      '    });',
+      '  },',
+      '});',
+      '',
+    ].join('\n'),
+  );
+
+  const table = join(dir, 'workspace', 'routing.yaml');
+  writeFileSync(
+    table,
+    [
+      'profiles:',
+      `  work: { cwd: ${JSON.stringify(prof)} }`,
+      'routes:',
+      '  - platform: telegram',
+      '    chat: "1"',
+      '    profile: work',
+      '    owners: ["1"]',
+      '    allow_from: ["*"]',
+      '    plugins:',
+      '      hookdrop: true',
+      'telegram: {}',
+      'defaults:',
+      '  max_out_per_min: 1000',
+      '',
+    ].join('\n'),
+  );
+
+  const cfg = loadConfig(table);
+  writeAccepted(cfg, dir);
+  pinPlugins(cfg, dir);
+  const reg = await loadPlugins(cfg, { mode: 'daemon', stateDir: dir, configPath: table });
+
+  const sent: string[] = [];
+  const orch = new Orchestrator(
+    cfg,
+    { telegram: { send: async (_c, text) => { sent.push(text); } } },
+    {
+      stateDir: dir,
+      bins: { 'claude-code': makeStreamMockClaude(dir) },
+      plugins: reg,
+      setPluginConfig: (o) => {
+        cfg.routes[0].plugins = { ...cfg.routes[0].plugins, [o.pluginId]: o.value as boolean };
+        return { path: `routes.telegram:1.plugins.${o.pluginId}` };
+      },
+    },
+  );
+  t.after(() => orch.shutdown());
+
+  const tg = (text: string) => ({
+    platform: 'telegram' as const,
+    chat: '1',
+    sender: '1',
+    senderName: 'Owner',
+    text,
+    isGroup: false,
+    mentioned: true,
+    media: [],
+  });
+
+  await orch.handle(tg('first'));
+  assert.equal(orch.brains.get('telegram:1')?.alive, true);
+  const firstBrain = orch.brains.get('telegram:1');
+
+  await orch.handle(tg('/dropme'));
+  assert.equal(sent.at(-1), 'dropped');
+  assert.equal(orch.brains.has('telegram:1'), false);
+  assert.equal(firstBrain?.alive, false);
+
+  await orch.handle(tg('second'));
+  assert.equal(orch.brains.get('telegram:1')?.alive, true);
+  assert.notEqual(orch.brains.get('telegram:1'), firstBrain);
+});
