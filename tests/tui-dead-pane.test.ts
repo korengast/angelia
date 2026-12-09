@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,8 @@ process.env.ANGELIA_TMUX_SOCKET = `angelia-test-dead-pane-${process.pid}`;
 const answer = (n: number, p: { rows: (...r: object[]) => void; prompt: () => object; stop: (t: string) => void }) => {
   p.rows(p.prompt(), ROW.text(`Answer ${n}.`)); p.stop(`Answer ${n}.`);
 };
+
+describe('dead pane', { concurrency: true }, () => {
 
 test('a warm pane whose session is gone before the next message: launched again (resumed), and the message is answered', { timeout: 30_000 }, async (t) => {
   const c = await stubChat(); t.after(() => c.o.shutdown());
@@ -118,4 +120,6 @@ test('a has-session that times out while the message waits: the pane is kept, it
   assert.equal(p.launches.length, 0, 'not launched again');
   assert.ok(!c.log.some((l) => /is gone before the message was typed/.test(l)), c.log.join('\n'));
   assert.ok(b.ours.has('toolu_1'), 'the live process\'s task is still the chat\'s');
+});
+
 });
