@@ -532,13 +532,18 @@ gh workflow run release.yml -f version=X.Y.Z -f commit=<full commit id>
 gh run cancel <run id>                                 # to stop it during the wait
 ```
 
-The workflow checks the commit (on top of `main`, version in `package.json`, tag still free), runs
+The workflow checks the commit (on top of `main`, version in `package.json`, tag still free or this release's own), runs
 the whole suite on macOS, waits, then signs the tag, pushes `main` and the tag together, and makes
 the GitHub release with the tag's `install.sh` and the commit message as notes, then publishes the same
 tarball `install.sh` builds to npm as `angelia-gateway` (trusted publishing: no npm token is stored;
 the package's npm settings trust this repository's `release.yml` in the `release` environment). If
-that last step fails, the release is out without npm: publish that tag's tarball by hand
-(`npm ci --ignore-scripts && npm run build && npm pack --ignore-scripts`, then `npm publish <tgz>`). The
+that last step fails, the release is out without npm. Resume it: run the same
+`gh workflow run release.yml -f version=X.Y.Z -f commit=<full commit id>` again. The run accepts the
+existing tag only if it points at that commit and verifies against its `allowed_signers` (and `main`
+contains the commit), runs the suite, waits, skips signing, the push and the existing GitHub release,
+and publishes to npm. A tag that points elsewhere or does not verify still fails the run. A hand
+publish of that tag's tarball (`npm ci --ignore-scripts && npm run build && npm pack --ignore-scripts`,
+then `npm publish <tgz>`) also works but needs the owner's npm security key. The
 tarball holds no native binaries (sharp and the other platform packages are installed on the user's
 machine), so it does not matter which OS builds it. The very first publish was by hand, since npm
 lets a package trust a workflow only once the package exists. Know what it trades:
