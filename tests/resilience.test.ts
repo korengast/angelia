@@ -108,7 +108,7 @@ test('router commands that change the session are owners-only in a group', async
   const { o, sent } = setup(); t.after(() => o.shutdown());
   const fromGroup = (text: string, sender: string) =>
     o.handle(msg(text, { platform: 'whatsapp', chat: 'g@g.us', isGroup: true, mentioned: true, sender, allow_from: ['*'] }));
-  for (const cmd of ['/new', '/stop', '/resume', '/model opus', '/effort high', '/thinking high', '/reasoning high', '/sh echo hi']) {
+  for (const cmd of ['/new', '/stop', '/resume', '/model opus', '/effort high', '/thinking high', '/reasoning high', '/router on', '/sh echo hi']) {
     sent.length = 0;
     await fromGroup(cmd, 'stranger');
     assert.equal(sent.length, 1, cmd);

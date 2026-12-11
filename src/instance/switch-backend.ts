@@ -9,7 +9,7 @@ import { INSTANCE_DIR } from './instance.js';
 import { beyond, routeTableKey, tablePath, pendingRefusal, writeAccepted } from './accepted.js';
 
 /** Fields that belong to one CLI and mean nothing, or something wrong, to another. */
-const CLI_FIELDS = ['model', 'effort', 'bin'] as const;
+const CLI_FIELDS = ['model', 'effort', 'router', 'bin'] as const;
 
 export interface SwitchOpts {
   table: string;

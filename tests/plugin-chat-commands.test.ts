@@ -30,7 +30,7 @@ test('collision guard refuses core chat commands and duplicate plugin chat comma
   const reg = new PluginRegistry();
   reg.initPlugin({ id: 'p1' });
   reg.initPlugin({ id: 'p2' });
-  for (const core of ['help', 'model', 'thinking', 'reasoning', 'compact', 'clear', 'sh', 'backend', 'new', 'stop', 'status']) {
+  for (const core of ['help', 'model', 'effort', 'thinking', 'reasoning', 'router', 'compact', 'clear', 'sh', 'backend', 'new', 'stop', 'status']) {
     assert.throws(
       () => reg.addChatCommand('p1', { name: core, description: 'dup', run: () => 'x' }),
       /collides with a built-in command/,

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { mcpLaunch, readRecord, type McpLaunch } from '../capabilities/compile.js';
+import { isAgyOrchestrator, NATIVE_AUTO_MODEL, resolveAgyRouterModel, resolveClaudeRouter } from './native-router.js';
 
 /** Variables that switch a CLI from the user's subscription to per-token API billing, or send it
  *  to another endpoint. None of them reaches any agent, whatever its backend: a grok profile's shell
@@ -47,16 +48,23 @@ export function printHookSettings(
   };
 }
 
+/** Resolve effective Claude Code model and advisorModel from profile. */
+function claudeEffective(p: Profile): { model: string | undefined; advisor: string | undefined } {
+  const { model, advisor } = resolveClaudeRouter(p.model, p.router);
+  return { model, advisor };
+}
+
 /** tmux mode's settings file: the hooks the pane runs (tui.ts), plugin extra settings, and the
  *  profile's MCP keys (mcpLaunch), in the one --settings the pane is started with. Of two --settings
  *  flags only the last counts (measured on claude 2.1.332: an allow list in the first was dropped). */
 export function tuiSettings(
-  _p: Profile,
+  p: Profile,
   hooks: unknown,
-  mcp: McpLaunch = mcpLaunch(_p.cwd),
+  mcp: McpLaunch = mcpLaunch(p.cwd),
   extraSettings?: Record<string, unknown>,
 ): Record<string, unknown> {
-  return { ...mcp.settings, ...extraSettings, ...(hooks as Record<string, unknown>) };
+  const { advisor } = claudeEffective(p);
+  return { ...mcp.settings, ...(advisor !== undefined ? { advisorModel: advisor } : {}), ...extraSettings, ...(hooks as Record<string, unknown>) };
 }
 
 /** `mcp`: the MCP launch the daemon took from the profile's guard (guardMcpLaunch); unset, it is read
@@ -75,7 +83,8 @@ export function claudeArgv(
   if (p.permission_mode === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', p.permission_mode);
   a.push(s.started ? '--resume' : '--session-id', s.id);
-  if (p.model) a.push('--model', p.model);
+  const { model, advisor } = claudeEffective(p);
+  if (model) a.push('--model', model);
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
@@ -83,10 +92,11 @@ export function claudeArgv(
   for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push(...mcp.args);
   if (extra?.extraArgs?.length) a.push(...extra.extraArgs);
-  const baseSettings = { ...mcp.settings, ...extra?.extraSettings };
+  const advisorSettings = advisor !== undefined ? { advisorModel: advisor } : undefined;
+  const baseSettings = { ...mcp.settings, ...advisorSettings, ...extra?.extraSettings };
   const settingsObj = extra?.stopChecksFile ? printHookSettings(extra.stopChecksFile, baseSettings) : baseSettings;
   if (Object.keys(settingsObj).length) {
-    if (!extra?.stopChecksFile && !Object.keys(extra?.extraSettings ?? {}).length && settingsFile && sameKeys(settingsFile, mcp.settings)) {
+    if (!extra?.stopChecksFile && !advisorSettings && !Object.keys(extra?.extraSettings ?? {}).length && settingsFile && sameKeys(settingsFile, mcp.settings)) {
       a.push('--settings', settingsFile);
     } else if (settingsFile && Object.keys(mcp.settings).length && sameKeys(settingsFile, mcp.settings)) {
       const out = `${settingsFile.replace(/\.json$/, '')}.${s.id.slice(0, 8)}.print.json`;
@@ -132,7 +142,8 @@ export function claudeTuiArgv(
   else a.push('--permission-mode', p.permission_mode);
   a.push('--settings', settings);
   a.push(s.started ? '--resume' : '--session-id', s.id);
-  if (p.model) a.push('--model', p.model);
+  const { model } = claudeEffective(p);
+  if (model) a.push('--model', model);
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
@@ -167,7 +178,8 @@ export function claudeTerminalLine(p: Profile, id: string, home = homedir(), o: 
   if (p.permission_mode === 'bypassPermissions') a.push('--dangerously-skip-permissions');
   else if (p.permission_mode !== 'default') a.push('--permission-mode', p.permission_mode);
   a.push('--resume', id);
-  if (p.model) a.push('--model', w(p.model));
+  const { model, advisor } = claudeEffective(p);
+  if (model) a.push('--model', w(model));
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', w(d));
   if (p.chrome) a.push('--chrome');
@@ -175,7 +187,8 @@ export function claudeTerminalLine(p: Profile, id: string, home = homedir(), o: 
   a.push(...mcp.args.map(w));
   // The file only when it holds exactly these keys: one that is gone or another would start a session
   // with other MCP servers than the chat's.
-  if (Object.keys(mcp.settings).length) a.push('--settings', w(o.settingsFile && sameKeys(o.settingsFile, mcp.settings) ? o.settingsFile : JSON.stringify(mcp.settings)));
+  const settingsObj = advisor !== undefined ? { ...mcp.settings, advisorModel: advisor } : mcp.settings;
+  if (Object.keys(settingsObj).length) a.push('--settings', w(advisor === undefined && o.settingsFile && sameKeys(o.settingsFile, mcp.settings) ? o.settingsFile : JSON.stringify(settingsObj)));
   return a.join(' ');
 }
 
@@ -245,7 +258,8 @@ export function grokArgv(p: Profile, bin = 'grok'): string[] {
   const a = [bin];
   a.push('--permission-mode', p.permission_mode);
   a.push('agent');
-  if (p.model) a.push('-m', p.model);
+  const model = (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
+  if (model) a.push('-m', model);
   // Passed as is: measured 2026-09-21 on grok 1.0.40, every level from low to max answers a turn.
   if (p.effort) a.push('--reasoning-effort', p.effort);
   if (p.permission_mode === 'bypassPermissions') a.push('--always-approve');
@@ -262,7 +276,8 @@ export const PI_PLAN_TOOLS = 'read,grep,find,ls';
  *  profile's skills are passed one by one; pi does not read Claude's skills folder. */
 export function piArgv(p: Profile, s: BrainSession, bin = 'pi', system?: string, gate?: string): string[] {
   const a = [bin, '--mode', 'rpc', '--session-id', s.id];
-  if (p.model) a.push('--model', p.model);
+  const model = (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
+  if (model) a.push('--model', model);
   // Passed as is: pi's levels (off, minimal, low, medium, high, xhigh, max) include all of Angelia's.
   if (p.effort) a.push('--thinking', p.effort);
   if (p.permission_mode === 'plan') a.push('--tools', PI_PLAN_TOOLS);
@@ -280,8 +295,9 @@ const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 /** The model id agy is set to: the profile's model, else the default. agy has no effort setting of its
  *  own: the level is the id's suffix, so an `effort` replaces the suffix the id has, or is added
  *  (max, which agy has not, becomes xhigh). */
-export function agyModel(p: Profile): string {
-  const model = p.model ?? AGY_DEFAULT_MODEL;
+export function agyModel(p: Profile, available: string[] = []): string {
+  const model = resolveAgyRouterModel(p.model, p.router, available) ?? AGY_DEFAULT_MODEL;
+  if (isAgyOrchestrator(model)) return model;
   if (!p.effort) return model;
   const level = p.effort === 'max' ? 'xhigh' : p.effort;
   const parts = model.split('-');

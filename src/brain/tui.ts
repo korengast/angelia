@@ -8,6 +8,7 @@ import { cleanText, type BrainEvent, type SelfPermission, type SelfWork, type Un
 import { isLimitText, NOT_RUN, TMUX_STALLED } from '../core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorRow } from './api-error.js';
 import { childEnv, CLAUDE_ENV, claudeTuiArgv, remoteControlName, STRIP_ENV, tuiSettings } from './argv.js';
+import { resolveClaudeRouter } from './native-router.js';
 import { blockedShort, deniedConnectorCount, PermissionBook, type Brain, type BrainOptions, type BrainSession, type OwnWork, type PermissionAnswer, type TurnFlags } from './brain.js';
 import { addDirAccepted, addDirDialog, boxHoldsOnly, boxText, boxTyped, exact, importsAccepted, INVISIBLE_CLASS, importsDialogOpen, loadBuffer, paneAboveFoot, paneBusy, paneHasBox, paneIdle, paneMidTurn, pasteLanded, permissionDialog, resumeDialog, submitPasted, tmux, TMUX_SOCKET, trustAccepted, trustDialogOpen } from './tmux.js';
 import { HOOK_GIVE_UP_MS, originOf, paneVerdict, PermissionRelay, REJECTED, RELAY_BEAT_MS, relayedPermission, ScreenDialogs, type RelayedRequest, type RequestOrigin } from './tui-permissions.js';
@@ -895,6 +896,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     ];
     if (this.opts.stopChecks?.length) extra.push(`stop-checks=${JSON.stringify(this.opts.stopChecks)}`);
     if (this.opts.extraSettings && Object.keys(this.opts.extraSettings).length) extra.push(`extra-settings=${JSON.stringify(this.opts.extraSettings)}`);
+    const { advisor } = resolveClaudeRouter(this.profile.model, this.profile.router);
+    if (advisor !== undefined) extra.push(`advisor=${advisor}`);
     return launchFingerprint(this.argv(resume), HOOK, extra);
   }
 

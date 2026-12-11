@@ -66,6 +66,7 @@ export const ConnectorMode = z.enum(['granted', 'all']);
 export const BACKENDS = ['claude-code', 'grok', 'pi', 'codex', 'agy'] as const;
 // One word that cannot pass for a flag: it goes on the CLI's command line, and needs no confirm (accepted.ts).
 const Model = z.string().regex(/^[^\s-]\S*$/, 'a model name: one word, not starting with -');
+export const RouterSetting = z.union([z.boolean(), Model]);
 
 /** Installed plugin identifier (`~/.angelia/plugins/<id>`). */
 export const PluginId = z.string().regex(
@@ -88,7 +89,7 @@ export const ProfilePluginEntry = z.union([
   z.record(z.string(), z.unknown()),
 ]);
 
-const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional(), bin: z.string().optional(), tui: z.boolean().optional() }).strict();
+const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional(), router: RouterSetting.optional(), bin: z.string().optional(), tui: z.boolean().optional() }).strict();
 
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
   .refine((s) => !/^angelia-canary(-|$)/i.test(s), 'session_prefix: angelia-canary is the self-test\'s own');
@@ -118,6 +119,7 @@ export const Profile = z.object({
   max_auto_approvals_per_day: z.number().int().nonnegative().optional(),
   model: Model.optional(),
   effort: Effort.optional(),
+  router: RouterSetting.optional(),
   add_dirs: z.array(z.string()).default([]),
   unsafe_ok: z.boolean().default(false),
   shell: z.boolean().default(false),
@@ -235,6 +237,7 @@ export const Route = z.object({
   backend: z.enum(BACKENDS).optional(),
   model: Model.optional(),
   effort: Effort.optional(),
+  router: RouterSetting.optional(),
   tui: z.boolean().optional(),
   bin: z.string().optional(),
   backends: z.partialRecord(z.enum(BACKENDS), SavedBackend).optional(),
@@ -390,10 +393,10 @@ export type ProfilePluginEntry = z.infer<typeof ProfilePluginEntry>;
  *  instead what `profile.backends.<route.backend>` saved for its CLI. */
 export function effectiveProfile(
   profile: Profile,
-  route?: Pick<Route, 'backend' | 'model' | 'effort' | 'tui' | 'bin' | 'backends'>,
+  route?: Pick<Route, 'backend' | 'model' | 'effort' | 'router' | 'tui' | 'bin' | 'backends'>,
 ): Profile {
   if (!route || (route.backend === undefined && route.model === undefined && route.effort === undefined
-    && route.tui === undefined && route.bin === undefined && route.backends === undefined)) {
+    && route.router === undefined && route.tui === undefined && route.bin === undefined && route.backends === undefined)) {
     return profile;
   }
   const sameCli = route.backend === undefined || route.backend === profile.backend;
@@ -406,6 +409,7 @@ export function effectiveProfile(
     backend: route.backend ?? profile.backend,
     model: route.model !== undefined ? route.model : (sameCli ? profile.model : saved?.model),
     effort: route.effort !== undefined ? route.effort : (sameCli ? profile.effort : saved?.effort),
+    router: route.router !== undefined ? route.router : (sameCli ? profile.router : saved?.router),
     tui: route.tui !== undefined ? route.tui : (sameCli ? profile.tui : saved?.tui ?? false),
     bin: route.bin !== undefined ? route.bin : (sameCli ? profile.bin : saved?.bin),
     backends: route.backends ?? (sameCli ? profile.backends : undefined),
