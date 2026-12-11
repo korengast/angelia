@@ -75,6 +75,8 @@ export interface Sender {
   send(chat: string, text: string, thread?: string, o?: SendOptions): Promise<Sent | void>;
   /** Attach a file that already passed `resolveMedia`. Absent on an adapter that cannot. */
   sendMedia?(chat: string, m: Media, thread?: string, o?: SendOptions): Promise<Sent | void>;
+  /** The latest status the platform reported of a message this daemon sent, if it knows one. */
+  statusOf?(id: string): DeliveryStatus | undefined;
   typing?(chat: string, on: boolean): Promise<void>;
   /** The chat's own name (a group's subject), for naming a new profile. */
   chatName?(chat: string): Promise<string | undefined>;
@@ -3273,7 +3275,9 @@ export class Orchestrator {
     if (own) this.agentPosted(key);
     const said = fromKey ? `[from ${this.profileName(fromKey) ?? fromKey}] ${text}` : text;
     if (await this.opts.plugins?.onNotify(key, said, { fromKey, source: o.source, byChat: o.byChat, mentions: o.mentions }, this.cfg)) {
-      this.keepSent(key, said, fromKey, o.source);
+      // A plugin platform took the line: the agent's own send is still kept for export, with no ids
+      // and no ack (the plugin says nothing of either).
+      this.keepSent(key, said, fromKey, o.source, own ? { own: true, statuses: {} } : undefined);
       return [];
     }
     const i: Inbound = { ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] };
@@ -3294,7 +3298,16 @@ export class Orchestrator {
    *  `null` when the chat's own agent posted it, which it already knows. */
   private keepSent(key: string, text: string, fromKey?: string, source?: string | null, own?: OwnSend): void {
     // The agent's own send: kept for export and delivery checks, already seen (it knows what it sent).
-    if (own) { this.notes.add(key, this.map.getActive(key)?.id ?? null, text, 'agent send', new Date(), { seen: true, ids: own.ids, status: own.status }); return; }
+    if (own) {
+      this.notes.add(key, this.map.getActive(key)?.id ?? null, text, 'agent send', new Date(), { seen: true, statuses: own.statuses, lost: own.lost });
+      // A receipt that came while the parts were still going out found no line yet: apply it now.
+      const sender = this.senders[parseSessionKey(key).platform];
+      for (const id of Object.keys(own.statuses)) {
+        const st = sender?.statusOf?.(id);
+        if (st) this.notes.setStatus(id, st, key);
+      }
+      return;
+    }
     if (source === null) return;
     const label = fromKey ? `profile ${this.profileName(fromKey) ?? fromKey}` : source ?? 'angelia';
     this.notes.add(key, this.map.getActive(key)?.id ?? null, text, label);

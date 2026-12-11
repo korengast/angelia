@@ -10,7 +10,7 @@ import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, statSync, un
 import { extractMediaTags, MediaError, type MediaRequest } from '../../core/deliver/media.js';
 import { HandoffError } from '../../core/handoff.js';
 import type { AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core/orchestrator.js';
-import type { DeliveryStatus } from '../../core/session/notes.js';
+import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
 import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TURN_FILES_MAX } from './routes.js';
@@ -678,7 +678,6 @@ function readJson(req: IncomingMessage): Promise<Record<string, any>> {
  *  the least delivered status among them (`sent`: handed over, no ack yet; `acked`: the server took it). */
 function delivery(made: Sent[]): { ids?: string[]; status?: DeliveryStatus } {
   const ids = made.flatMap((s) => (s.id ? [s.id] : []));
-  const order: DeliveryStatus[] = ['failed', 'sent', 'acked', 'delivered', 'read'];
   const st = made.map((s) => s.status).filter((x): x is DeliveryStatus => !!x);
-  return { ...(ids.length ? { ids } : {}), ...(st.length ? { status: st.reduce((a, b) => (order.indexOf(b) < order.indexOf(a) ? b : a)) } : {}) };
+  return { ...(ids.length ? { ids } : {}), ...(st.length ? { status: worstStatus(st) } : {}) };
 }

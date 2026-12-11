@@ -205,7 +205,7 @@
                       }
                     },
                     "status": {
-                      "description": "How far the least delivered part got: `acked` the platform's server took it; `sent` handed over with no ack within 10 s (`angelia export` shows a later one). A refusal is an error, not this.",
+                      "description": "How far the least delivered part got: `acked` the platform's server took it; `sent` handed over with no ack within 10 s, even after one resend under the same id (the CLI prints `not confirmed` and exits 1; `angelia export` shows a later ack). In a group, `read` means one member read it, not the owner. A refusal is an error, not this.",
                       "type": "string",
                       "enum": [
                         "sent",
@@ -316,7 +316,7 @@
                       }
                     },
                     "status": {
-                      "description": "How far the least delivered part got: `acked` the platform's server took it; `sent` handed over with no ack within 10 s (`angelia export` shows a later one). A refusal is an error, not this.",
+                      "description": "How far the least delivered part got: `acked` the platform's server took it; `sent` handed over with no ack within 10 s, even after one resend under the same id (the CLI prints `not confirmed` and exits 1; `angelia export` shows a later ack). In a group, `read` means one member read it, not the owner. A refusal is an error, not this.",
                       "type": "string",
                       "enum": [
                         "sent",

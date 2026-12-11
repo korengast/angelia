@@ -12,7 +12,7 @@ import { Orchestrator, type Sent, type SendOptions } from '../src/core/orchestra
 import { Config } from '../src/instance/config/schema.js';
 import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import { exportChat } from '../src/instance/export.js';
-import { sentLine } from '../src/daemon/api/client.js';
+import { sentLine, unconfirmed } from '../src/daemon/api/client.js';
 import { request } from 'node:http';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -53,12 +53,21 @@ class AckSocket {
   ws = new EventEmitter();
   user = { id: '1@s.whatsapp.net' };
   posts: { chat: string; content: Record<string, unknown> }[] = [];
-  constructor(readonly config: Record<string, unknown>, private readonly ack: (id: string) => 'ok' | 'error' | 'none') {}
+  relays: string[] = [];
+  constructor(readonly config: Record<string, unknown>, private readonly ack: (id: string, resend: boolean) => 'ok' | 'error' | 'none') {}
+  /** A resend under the same id (B051's one retry). */
+  async relayMessage(chat: string, _m: unknown, o: { messageId: string }) {
+    this.relays.push(o.messageId);
+    this.answer(chat, o.messageId, this.ack(o.messageId, true));
+    return o.messageId;
+  }
+  private answer(chat: string, id: string, how: 'ok' | 'error' | 'none') {
+    if (how !== 'none') setImmediate(() => this.ws.emit('CB:ack,class:message', { attrs: { id, from: chat, ...(how === 'error' ? { error: '479' } : {}) } }));
+  }
   async sendMessage(chat: string, content: Record<string, unknown>) {
     this.posts.push({ chat, content });
     const id = `M${this.posts.length}`;
-    const how = this.ack(id);
-    if (how !== 'none') setImmediate(() => this.ws.emit('CB:ack,class:message', { attrs: { id, from: chat, ...(how === 'error' ? { error: '479' } : {}) } }));
+    this.answer(chat, id, this.ack(id, false));
     return { key: { id, remoteJid: chat, fromMe: true }, message: { conversation: 'x' } };
   }
   async groupMetadata(jid: string) { return { id: jid, subject: 'G', participants: [] }; }
@@ -66,7 +75,7 @@ class AckSocket {
   open() { this.ev.emit('connection.update', { connection: 'open' }); }
 }
 
-async function waRig(ack: (id: string) => 'ok' | 'error' | 'none') {
+async function waRig(ack: (id: string, resend: boolean) => 'ok' | 'error' | 'none') {
   const root = mkdtempSync(join(tmpdir(), 'angelia-b051-wa-'));
   const statuses: string[] = [];
   let sock!: AckSocket;
@@ -98,28 +107,46 @@ test('whatsapp: a confirmed bare-URL send waits for the server\'s ack and names 
   await a.stop();
 });
 
-test('whatsapp: the stanza written but never acked (a quietly dead socket) is `sent`, not passed off as delivered', async () => {
-  const { a } = await waRig(() => 'none');
+test('whatsapp: the stanza written but never acked (a quietly dead socket) is sent again once, then `sent`, not passed off as delivered', async () => {
+  const { a, sock } = await waRig(() => 'none');
   // Before B051 this resolved the same as a delivered one, and the API said ok with nothing else.
   assert.deepEqual(await a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), { id: 'M1', status: 'sent' });
+  assert.deepEqual(sock().relays, ['M1'], 'one resend, under the same id');
+  assert.equal((a as unknown as { acks: Acks }).acks.pending, 0, 'a timed-out wait leaves nothing behind');
+  // An owner's or a job's line, an answer, a file: no wait, no resend.
   assert.deepEqual(await a.send('1555@s.whatsapp.net', 'answer text'), { id: 'M2' }, 'an answer does not wait');
+  const file = join(here, 'fake-claude.mjs');
+  assert.deepEqual(await a.sendMedia('1555@s.whatsapp.net', { path: file, kind: 'document', mime: 'text/plain', bytes: 1, fileName: 'f' } as never), { id: 'M3' }, 'an owner\'s file does not wait');
+  assert.deepEqual(sock().relays, ['M1']);
+  await a.stop();
+});
+
+test('whatsapp: no ack, then an ack on the resend: acked', async () => {
+  const { a, sock } = await waRig((_id, resend) => (resend ? 'ok' : 'none'));
+  assert.deepEqual(await a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), { id: 'M1', status: 'acked' });
+  assert.deepEqual(sock().relays, ['M1']);
+  assert.equal(a.statusOf('M1'), 'acked');
   await a.stop();
 });
 
 test('whatsapp: a refused stanza throws a final error naming the message, so it is not retried', async () => {
   const { a } = await waRig(() => 'error');
-  await assert.rejects(a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), (e: Error & { final?: boolean; sentId?: string }) => e.final === true && e.sentId === 'M1');
+  await assert.rejects(a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), (e: Error & { final?: boolean; sentId?: string }) => e.final === true && e.sentId === 'M1' && /\(error 479\)/.test(e.message));
   await a.stop();
 });
 
 /** An orchestrator on a sender whose answer each test sets. */
-function orch(send: (chat: string, text: string, o?: SendOptions) => Promise<Sent | void>) {
+function orch(send: (chat: string, text: string, o?: SendOptions) => Promise<Sent | void>, extra: { sendMedia?: (path: string, o?: SendOptions) => Promise<Sent>; statusOf?: (id: string) => 'delivered' | undefined; plugins?: unknown } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'angelia-b051-'));
   const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'whatsapp', chat: '120363000000000000@g.us', profile: 'a' }], defaults: { max_out_per_min: 1000 } });
   const media: string[] = [];
   const o = new Orchestrator(cfg, {
-    whatsapp: { send: async (c: string, t: string, _th?: string, opt?: SendOptions) => send(c, t, opt), sendMedia: async (_c: string, m: { path: string }) => { media.push(m.path); return { id: 'F1', status: 'acked' as const }; } },
-  }, { stateDir: dir, sendRetryMs: [], bins: { 'claude-code': join(here, 'fake-claude.mjs') } });
+    whatsapp: {
+      send: async (c: string, t: string, _th?: string, opt?: SendOptions) => send(c, t, opt),
+      sendMedia: async (_c: string, m: { path: string }, _th?: string, opt?: SendOptions) => { media.push(m.path); return extra.sendMedia ? extra.sendMedia(m.path, opt) : { id: 'F1', status: 'acked' as const }; },
+      ...(extra.statusOf ? { statusOf: extra.statusOf } : {}),
+    },
+  }, { stateDir: dir, sendRetryMs: [], bins: { 'claude-code': join(here, 'fake-claude.mjs') }, ...(extra.plugins ? { plugins: extra.plugins as never } : {}) });
   return { o, dir, cfg, media, key: 'whatsapp:120363000000000000@g.us' };
 }
 
@@ -167,12 +194,90 @@ test('api: /send and /send-media with the chat\'s own token answer the ids and s
   const mine = sessionToken(token, key);
   const r = await call('/send', { token: mine, key, text: 'https://example.com' });
   assert.deepEqual(r, { ok: true, ids: ['W2'], status: 'sent' });
-  assert.match(sentLine(r), /^sent id=W2 status=sent \(no ack from the platform yet/);
+  assert.match(sentLine(r), /^not confirmed id=W2 status=sent \(no ack from the platform, even after one resend/);
+  assert.equal(unconfirmed(r), true, 'the CLI exits non-zero');
   const file = join(here, 'fake-claude.mjs');
   const m = await call('/send-media', { token: mine, key, path: file, caption: 'chart' });
   assert.deepEqual(m, { ok: true, ids: ['F1'], status: 'acked' });
   assert.equal(sentLine(m), 'sent id=F1 status=acked');
+  assert.equal(unconfirmed(m), false);
+  // The owner's file says only ok (ids are the chat's own token's).
+  const own = await call('/send-media', { token, key, path: file });
+  assert.deepEqual(own, { ok: true });
   assert.equal(sentLine({ ok: true }), 'sent', 'an owner\'s or a job\'s send prints as before');
   const kept = new ChatNotes(join(dir, 'posted-lines.json')).sentOf(key);
-  assert.deepEqual(kept.map((n) => [n.text, n.source, n.status]), [['https://example.com', 'agent send', 'sent'], ['[file: fake-claude.mjs] chart', 'agent send', 'acked']]);
+  assert.deepEqual(kept.map((n) => [n.text, n.source, n.status]), [['https://example.com', 'agent send', 'sent'], ['[file: fake-claude.mjs] chart', 'agent send', 'acked'], ['[file: fake-claude.mjs]', 'owner', undefined]]);
+});
+
+const kept = (dir: string, key: string) => new ChatNotes(join(dir, 'posted-lines.json')).sentOf(key).map((n) => [n.source, n.ids, n.status]);
+
+test('a two-part agent send whose second part is refused: kept failed, and a receipt for part one never lifts it', async (t) => {
+  let n = 0;
+  const { o, dir, key } = orch(async () => {
+    n++;
+    if (n === 1) return { id: 'P1', status: 'acked' };
+    throw Object.assign(new Error('whatsapp: the server refused message P2'), { final: true, sentId: 'P2' });
+  });
+  t.after(() => o.shutdown());
+  await assert.rejects(o.postLine(key, `${'a'.repeat(3400)}\n\n${'b'.repeat(3400)}`, undefined, { source: null, byChat: true }), /refused/);
+  assert.deepEqual(kept(dir, key), [['agent send', ['P1', 'P2'], 'failed']]);
+  o.deliveryStatus('P1', 'delivered');
+  o.deliveryStatus('P1', 'read');
+  assert.deepEqual(kept(dir, key), [['agent send', ['P1', 'P2'], 'failed']], 'part one read, part two still refused');
+});
+
+test('a two-part agent send: the line is as far as its least delivered part', async (t) => {
+  let n = 0;
+  const { o, dir, key } = orch(async () => ({ id: `Q${++n}`, status: 'acked' }));
+  t.after(() => o.shutdown());
+  await o.postLine(key, `${'a'.repeat(3400)}\n\n${'b'.repeat(3400)}`, undefined, { source: null, byChat: true });
+  o.deliveryStatus('Q1', 'read');
+  assert.deepEqual(kept(dir, key), [['agent send', ['Q1', 'Q2'], 'acked']], 'one part read is not the line read');
+  o.deliveryStatus('Q2', 'delivered');
+  assert.deepEqual(kept(dir, key), [['agent send', ['Q1', 'Q2'], 'delivered']]);
+});
+
+test('a long agent send goes as parts plus a file, and the file counts in the line', async (t) => {
+  let n = 0;
+  const { o, dir, key, media } = orch(async (_c, _t, opt) => { assert.equal(opt?.confirm, true); return { id: `L${++n}`, status: 'acked' }; },
+    { sendMedia: async (_p, opt) => { assert.equal(opt?.confirm, true); return { id: 'LF', status: 'sent' }; } });
+  t.after(() => o.shutdown());
+  const made = await o.postLine(key, Array.from({ length: 6 }, (_, i) => String(i).repeat(3400)).join('\n\n'), undefined, { source: null, byChat: true });
+  assert.equal(media.length, 1);
+  assert.deepEqual(made.map((s) => s.id), ['L1', 'L2', 'L3', 'L4', 'LF']);
+  assert.deepEqual(kept(dir, key), [['agent send', ['L1', 'L2', 'L3', 'L4', 'LF'], 'sent']], 'the file had no ack: the line has none');
+});
+
+test('an agent file the platform refuses is kept as failed', async (t) => {
+  const { o, dir, key } = orch(async () => ({}), { sendMedia: async () => { throw Object.assign(new Error('whatsapp: the server refused message F9'), { final: true, sentId: 'F9' }); } });
+  t.after(() => o.shutdown());
+  await assert.rejects(o.sendMediaTo(key, { path: join(here, 'fake-claude.mjs') }, false, null, true), /refused/);
+  assert.deepEqual(kept(dir, key), [['agent send', ['F9'], 'failed']]);
+});
+
+test('a receipt that came before the line was kept is applied when it is kept', async (t) => {
+  const { o, dir, key } = orch(async () => ({ id: 'E1', status: 'acked' }), { statusOf: (id) => (id === 'E1' ? 'delivered' : undefined) });
+  t.after(() => o.shutdown());
+  o.deliveryStatus('E1', 'delivered'); // no line yet: nothing to change
+  await o.postLine(key, 'https://example.com', undefined, { source: null, byChat: true });
+  assert.deepEqual(kept(dir, key), [['agent send', ['E1'], 'delivered']]);
+});
+
+test('setStatus: an unknown id, or no change, is false (no log line)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-b051-n-'));
+  const notes = new ChatNotes(join(dir, 'p.json'));
+  assert.equal(notes.setStatus('nope', 'read'), false);
+  notes.add('k', null, 'x', 'agent send', new Date(), { seen: true, statuses: { A: 'acked' } });
+  assert.equal(notes.setStatus('A', 'acked'), false, 'nothing new');
+  assert.equal(notes.setStatus('A', 'sent'), false, 'never back');
+  assert.equal(notes.setStatus('A', 'delivered'), true);
+  assert.deepEqual(new ChatNotes(join(dir, 'p.json')).sentOf('k').map((n) => n.status), ['delivered'], 'kept across a reload');
+});
+
+test('an agent send a plugin platform takes is still kept for export', async (t) => {
+  const plugins = { onNotify: async () => true, platformSenders: () => ({}) };
+  const { o, dir, key } = orch(async () => { throw new Error('not here'); }, { plugins: new Proxy(plugins, { get: (tg, p) => (p in tg ? tg[p as keyof typeof tg] : undefined) }) });
+  t.after(() => o.shutdown());
+  assert.deepEqual(await o.postLine(key, 'via plugin', undefined, { source: null, byChat: true }), []);
+  assert.deepEqual(kept(dir, key), [['agent send', undefined, 'sent']]);
 });

@@ -79,6 +79,7 @@ export async function localCall(kind: 'send' | 'turn', argv: string[]): Promise<
   let r: Record<string, unknown>;
   try { r = await apiCall(kind, key, text, source); } catch (e) { throw failed(what, e); }
   console.log(kind === 'send' ? sentLine(r) : 'queued');
+  if (kind === 'send' && unconfirmed(r)) process.exitCode = 1;
 }
 
 /** `angelia ask <platform:chat> <text | - | @file>`: a question another chat's agent answers in a
@@ -124,7 +125,9 @@ export async function sendMediaCall(argv: string[]): Promise<void> {
   const [key, path, ...rest] = words;
   if (!key || !path) throw new Error('usage: angelia send-media <platform:chat> <absolute path> [caption] [--name FILE] [--no-voice] [--source LABEL]');
   if (rest.length && flags.caption === undefined) flags.caption = rest.join(' ');
-  console.log(sentLine(await post('/send-media', { token: token(), key, path: resolve(path), ...flags })));
+  const r = await post('/send-media', { token: token(), key, path: resolve(path), ...flags });
+  console.log(sentLine(r));
+  if (unconfirmed(r)) process.exitCode = 1;
 }
 
 /** `angelia worktree add <branch> [--from <ref>] [--repo <dir>] | list | remove <name>`, from a chat's
@@ -163,6 +166,10 @@ export function sentLine(r: Record<string, unknown>): string {
   const ids = Array.isArray(r.ids) ? r.ids.map(String) : [];
   const st = typeof r.status === 'string' ? r.status : undefined;
   if (!ids.length && !st) return 'sent';
-  const head = `sent${ids.length ? ` id=${ids.join(',')}` : ''}${st ? ` status=${st}` : ''}`;
-  return st === 'sent' ? `${head} (no ack from the platform yet; \`angelia export\` shows if it comes)` : head;
+  const tail = `${ids.length ? ` id=${ids.join(',')}` : ''}${st ? ` status=${st}` : ''}`;
+  // No ack even after one resend: the platform may never have taken it. Not "sent" (B051).
+  return st === 'sent' ? `not confirmed${tail} (no ack from the platform, even after one resend; it may be lost: \`angelia export\` shows if an ack comes)` : `sent${tail}`;
 }
+
+/** The send got no ack from the platform: the CLI exits non-zero. */
+export const unconfirmed = (r: Record<string, unknown>): boolean => r.status === 'sent';

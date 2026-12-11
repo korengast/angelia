@@ -21,7 +21,7 @@ interface AddStub {
 }
 import { GroupCache } from './groups.js';
 import { SentMessages } from './sent.js';
-import { Acks, waStatus } from './acks.js';
+import { Acks, ACK_WAIT_MS, waStatus } from './acks.js';
 import type { DeliveryStatus } from '../../core/session/notes.js';
 import { isOpus, type Media } from '../../core/deliver/media.js';
 import { asVoice } from '../../voice/opus.js';
@@ -273,7 +273,7 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     const ws = (sock as unknown as { ws?: { on?: (ev: string, f: (node: { attrs?: Record<string, string> }) => void) => void } }).ws;
     ws?.on?.('CB:ack,class:message', (node) => {
       const a = node?.attrs ?? {};
-      if (sock === this.sock && a.id) this.acks.report(a.from ?? '', a.id, a.error ? 'failed' : 'acked');
+      if (sock === this.sock && a.id) this.acks.report(a.from ?? '', a.id, a.error ? 'failed' : 'acked', a.error);
     });
     sock.ev.on('messages.update', (us) => {
       for (const u of us) {
@@ -568,10 +568,27 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     if (!id) return {};
     // `confirm`: the server's ack, not the socket's write, says it was taken (acks.ts).
     if (!confirm) return { id };
-    const status = await this.acks.wait(id, this.opts.ackWaitMs);
-    if (status === 'failed') throw Object.assign(new Error(`whatsapp: the server refused message ${id}`), { final: true, sentId: id });
+    let status = await this.acks.wait(id, this.opts.ackWaitMs);
+    // No ack: the socket took the stanza and may have lost it (B051). Sent once more under the same
+    // id, on the socket open now (a reconnect may have replaced the dead one): WhatsApp keeps one
+    // message per id, so a stanza that did arrive is not shown twice.
+    if (status === 'sent' && sent?.message && this.sock && this.connected) {
+      this.log(`whatsapp: no ack for message ${id} in ${this.opts.ackWaitMs ?? ACK_WAIT_MS} ms; sent again with the same id`);
+      try {
+        await this.sock.relayMessage(chat, sent.message, { messageId: id });
+        status = await this.acks.wait(id, this.opts.ackWaitMs);
+      } catch (e) { this.log(`whatsapp: message ${id} not sent again: ${String((e as Error).message ?? e).slice(0, 120)}`); }
+    }
+    if (status === 'failed') {
+      const code = this.acks.codeOf(id);
+      this.log(`whatsapp: the server refused message ${id}${code ? ` (error ${code})` : ''}`);
+      throw Object.assign(new Error(`whatsapp: the server refused message ${id}${code ? ` (error ${code})` : ''}`), { final: true, sentId: id });
+    }
     return { id, status };
   }
+
+  /** The latest status WhatsApp reported of a message this daemon sent (acks.ts). */
+  statusOf(id: string): DeliveryStatus | undefined { return this.acks.statusOf(id); }
 
   /** A group's subject, for naming its profile. A DM has no name here. */
   async chatName(chat: string): Promise<string | undefined> {

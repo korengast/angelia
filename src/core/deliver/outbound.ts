@@ -13,7 +13,7 @@ import { agentDenyRules } from '../../capabilities/compile.js';
 import type { ChatEventBody } from '../events.js';
 import type { SendOptions, Sender, Sent } from '../orchestrator.js';
 import type { ResolvedRoute } from '../../plugin/types.js';
-import type { DeliveryStatus } from '../session/notes.js';
+import { lineStatus, type DeliveryStatus } from '../session/notes.js';
 
 /** More chunks than this and an answer goes as its start plus a file. */
 const LONG_ANSWER_PARTS = 4;
@@ -26,7 +26,8 @@ const OWED_RETRY_MAX_MS = 30 * 60_000;
 
 /** The chat's own agent sent it (`angelia send`, `send-media`): kept for export as `agent send`, with
  *  the platform's ids and how far it got, and never told back to the agent. */
-export interface OwnSend { own: true; ids: string[]; status: DeliveryStatus }
+/** `statuses`: each message id's status; `lost`: a part never went out (no id), so the line failed. */
+export interface OwnSend { own: true; statuses: Record<string, DeliveryStatus>; lost?: boolean }
 
 /** How far a confirmed send got: the adapter's word, else a platform whose send call answers only once
  *  its server took the message (Telegram) counts as acked. */
@@ -102,13 +103,14 @@ export class Outbound {
       await this.rateFor(p).acquire(true);
       sent = await sender.sendMedia(chat, snap.media, thread, own ? { confirm: true } : {});
     } catch (e) {
-      if (own) this.h.keepSent(key, line, undefined, null, { own: true, ids: sentIds(e), status: 'failed' });
+      if (own) this.h.keepSent(key, line, undefined, null, { own: true, statuses: refused(e), lost: !sentIds(e).length });
       throw e;
     } finally { snap.cleanup(); }
     const status = own ? sentStatus(sent) : undefined;
     this.h.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}${own ? ` id=${sent?.id ?? '-'} status=${status}` : ''}`);
-    this.h.keepSent(key, line, undefined, source, own ? { own: true, ids: sent?.id ? [sent.id] : [], status: status! } : undefined);
-    return { ...sent, ...(status ? { status } : {}) };
+    this.h.keepSent(key, line, undefined, source, own ? { own: true, statuses: sent?.id ? { [sent.id]: status! } : {} } : undefined);
+    // Ids and status are the chat's own agent's alone (routes.ts): an owner's or a job's file says only ok.
+    return own ? { ...sent, status } : {};
   }
 
   /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
@@ -124,13 +126,16 @@ export class Outbound {
     let made: Sent[];
     try { made = await this.post(i, text, false, true, undefined, false, true); }
     catch (e) {
-      const parts = (e as { sentIds?: string[] }).sentIds ?? [];
-      this.h.keepSent(key, text, undefined, null, { own: true, ids: [...parts, ...sentIds(e)], status: 'failed' });
+      // The parts that went out keep their own status; the refused one is failed; a part that never
+      // got an id makes the line lost (failed whatever later receipts say of the others).
+      const before = (e as { sentMade?: Sent[] }).sentMade ?? [];
+      this.h.keepSent(key, text, undefined, null, { own: true, statuses: { ...byId(before), ...refused(e) }, lost: !sentIds(e).length });
       throw e;
     }
-    const status = worst(made.map(sentStatus));
-    this.h.log(`agent send key=${key} parts=${made.length} ids=${made.map((s) => s.id ?? '-').join(',')} status=${status}`);
-    this.h.keepSent(key, text, undefined, null, { own: true, ids: made.flatMap((s) => (s.id ? [s.id] : [])), status });
+    const statuses = byId(made);
+    const lost = made.some((s) => !s.id);
+    this.h.log(`agent send key=${key} parts=${made.length} ids=${made.map((s) => s.id ?? '-').join(',')} status=${lineStatus(statuses, lost)}`);
+    this.h.keepSent(key, text, undefined, null, { own: true, statuses, lost });
     return made;
   }
 
@@ -156,8 +161,8 @@ export class Outbound {
     const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia && !plain ? text : undefined;
     if (whole) parts = [...all.slice(0, LONG_ANSWER_PARTS - 1), `… ${all.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
     const failed = (e: unknown, sentParts: number): unknown => {
-      const err = e as { unsent?: string; sentParts?: number; sentIds?: string[] };
-      err.sentIds = made.flatMap((s) => (s.id ? [s.id] : []));
+      const err = e as { unsent?: string; sentParts?: number; sentMade?: Sent[] };
+      err.sentMade = [...made];
       err.unsent = sentParts ? all.slice(whole ? Math.min(sentParts, LONG_ANSWER_PARTS - 1) : sentParts).join('\n\n') : text;
       err.sentParts = sentParts;
       return e;
@@ -303,8 +308,7 @@ export class Outbound {
 /** The message id a refused send names (`sentId`, acks.ts), if any. */
 const sentIds = (e: unknown): string[] => { const id = (e as { sentId?: unknown } | undefined)?.sentId; return typeof id === 'string' ? [id] : []; };
 
-/** The least any part got: a line is only as delivered as its least delivered part. */
-function worst(all: DeliveryStatus[]): DeliveryStatus {
-  const order: DeliveryStatus[] = ['failed', 'sent', 'acked', 'delivered', 'read'];
-  return all.length ? all.reduce((a, b) => (order.indexOf(b) < order.indexOf(a) ? b : a)) : 'sent';
-}
+/** The refused message of a failed send, as failed. */
+const refused = (e: unknown): Record<string, DeliveryStatus> => Object.fromEntries(sentIds(e).map((id) => [id, 'failed' as const]));
+/** Each part's id with its status (sentStatus). */
+const byId = (made: Sent[]): Record<string, DeliveryStatus> => Object.fromEntries(made.flatMap((s) => (s.id ? [[s.id, sentStatus(s)]] : [])));
