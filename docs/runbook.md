@@ -164,6 +164,17 @@ before the chats use it, turn the background update off: set `DISABLE_AUTOUPDATE
 
 ## Known failures and their fixes
 
+**"The <name> connector is down; I restarted the session once and it is still down."** A claude.ai
+connector or another MCP server dropped inside a tmux pane. Claude Code does not connect a dropped
+server again by itself, so every later call of its tools fails ("Connection closed", "ECONNRESET",
+"ECONNREFUSED", "session expired"). Angelia saw such a failure in a turn, launched the pane again with
+the same conversation (as `/restart` does), typed the turn again once, and the connector still failed.
+Do this:
+
+1. Open Claude settings, Connectors, and reconnect the connector the line names (sign in again).
+2. Send the message again. The owner hears this line once per connector a day; `daemon.log` has a
+   `dead connector key=… servers=…` line for each relaunch and each notice (no tool input, no token).
+
 **"tmux mode canary FAILED".** The Claude Code build installed now does something tmux mode does not
 read right. Until it is fixed, chats on tmux profiles may get no answer or a cut one. Do this:
 

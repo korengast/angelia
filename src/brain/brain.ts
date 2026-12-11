@@ -135,6 +135,12 @@ export interface Brain extends EventEmitter {
   /** Print mode: tool calls the model made that have no result yet. The stall clock counts the time
    *  one is open as work (on its own clock). */
   openToolCount?(): number;
+  /** tmux mode: the MCP servers (mcp__<name>__) whose tool call failed with a dead connection in the
+   *  last turn (B062, mcp-dead.ts). */
+  deadConnectors?(): string[];
+  /** tmux mode: kill the pane and launch it again with --resume, as a daemon /restart does, so the CLI
+   *  connects its MCP servers again. Null once the new pane is at its prompt, else why not. */
+  relaunchForMcp?(): Promise<string | null>;
   /** Backend version when it reports one; empty otherwise. */
   version: string;
   /** The plan's usage as the CLI last reported it, where it reports it (print-mode Claude Code's

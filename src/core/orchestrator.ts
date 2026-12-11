@@ -24,6 +24,7 @@ import { createBrain, locateBin, profileBin, type Brain, type BackendName } from
 import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
+import { ConnectorNotices, connectorDownLine, connectorLabel, MCP_RETRY_PREFACE } from '../brain/mcp-dead.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { HeldUnmatched } from './session/held-unmatched.js';
@@ -198,7 +199,7 @@ export interface OrchestratorOptions {
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
-type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
+type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
 
 const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
@@ -336,6 +337,8 @@ export class Orchestrator {
   private drops = new Map<string, { at: number; held: number }>();
   /** The grants /restart last listed per chat, so /restart confirm accepts only what the owner saw. */
   private shownWider = new Map<string, string>();
+  /** B062: which owner heard of which dead connector today. */
+  private connectorNotices = new ConnectorNotices();
   /** Clients watching the chats live (the API's event stream), and the message each chat's running
    *  turn answers, so a permission answered from a client can tell the chat it was. */
   private listeners = new Set<ChatListener>();
@@ -2231,6 +2234,29 @@ export class Orchestrator {
     // None of them was given to the model (no row from their Enter on): each is typed again as a turn of
     // its own (turn(), intoTurnAgain), which answers it. Nothing to say to the chat before that.
     if (o.midturnFollow && result?.isError && result.reason === NOT_RUN) return NOT_RUN;
+    // B062: a connector (MCP server) died inside the long-lived session, and Claude Code does not
+    // connect it again by itself. Once: launch the pane again with --resume (what /restart did by hand)
+    // and type the turn again. Still dead after that: the owner hears it once per connector a day.
+    const dead = !bare && !follow && !o.midturnFollow && (this.era.get(key) ?? 0) === era ? b.deadConnectors?.() ?? [] : [];
+    if (dead.length && b.relaunchForMcp) {
+      if (!o.mcpRelaunched) {
+        this.log(`dead connector key=${key} servers=${dead.join(',')}: the session is launched again and the turn typed again, once`);
+        const why = await b.relaunchForMcp();
+        if (why === null && (this.era.get(key) ?? 0) === era && !this.stopping) {
+          if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
+          const again = preface?.includes(MCP_RETRY_PREFACE) ? preface : [MCP_RETRY_PREFACE, preface].filter(Boolean).join('\n\n');
+          return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, mcpRelaunched: true });
+        }
+        this.log(`dead connector key=${key}: not launched again (${why ?? 'stopped'}); the answer goes as it is`);
+      } else {
+        const to = this.ownerChat(i.platform) ?? this.ownerChat(i.platform === 'whatsapp' ? 'telegram' : 'whatsapp') ?? key;
+        for (const s of dead) {
+          if (!this.connectorNotices.take(`${to} ${s}`)) { this.log(`dead connector key=${key} server=${s}: still down after the relaunch; the owner was told today`); continue; }
+          this.log(`dead connector key=${key} server=${s}: still down after the relaunch; the owner is told`);
+          await this.notify(to, connectorDownLine(s)).catch((e) => this.log(`dead connector notice not sent key=${key} server=${connectorLabel(s)}: ${(e as Error).message}`));
+        }
+      }
+    }
     if (!result || result.isError) {
       // Released while the message waited for the prompt: it was never typed. Every release moves the
       // era on first (clearForHandoff, dropBrain), so this comes before the check for a stop below, or

@@ -17,6 +17,7 @@ import { readPlainText } from '../core/paths.js';
 import { writeKept } from '../core/session/kept-file.js';
 import { askedBy } from '../core/screen-asks.js';
 import { tuiBlockedConnectors } from './connectors-check.js';
+import { DeadMcpTracker } from './mcp-dead.js';
 import { HOOK, PERMISSION_HOOK, PRETOOL_HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, tuiLaunchProblem } from './tui-launch.js';
 
 export { transcriptPath } from './transcripts.js';
@@ -698,6 +699,8 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  ends or its reader changes. Not turnSentAt: adopt() sets that with the transcript read from its
    *  start, and a released pane keeps it. */
   private recording = false;
+  /** MCP servers seen dead in the turn read now (B062). */
+  private deadMcp = new DeadMcpTracker();
   /** The last turn typed here that ended with no Stop marker (the quiet path), until its marker comes
    *  or another turn begins: when it was typed, when it was closed, and what the chat got as its answer. */
   private quietEnd?: { sentAt: number; endedAt: number; said: string; key: string; taken: string[]; peer: boolean; cmd?: string };
@@ -1299,6 +1302,7 @@ export class TuiBrain extends EventEmitter implements Brain {
 
   async *turn(text: string, o: TurnFlags = {}): AsyncGenerator<BrainEvent> {
     this.lastUsedAt = Date.now();
+    this.deadMcp.reset();
     const problem = await (this.ready ?? Promise.resolve('brain not started'));
     if (problem) { yield { kind: 'result', text: '', isError: true, reason: problem }; return; }
     if (this.notice) { yield { kind: 'notice', text: this.notice }; this.notice = null; }
@@ -3392,6 +3396,7 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  it was started in proves to be (settleSpawns). A named teammate is open until its end is read; one
    *  the owner spawned from the app under a name of the chat's is theirs from then on. */
   private noteBackground(line: string): void {
+    if (this.recording) this.deadMcp.note(line);
     if (!line.includes('tool_result') && !line.includes('tool_use') && !line.includes('task-notification')) return;
     const { starts, ends } = backgroundRows(line, this.calls);
     for (const s of starts) {
@@ -3458,6 +3463,34 @@ export class TuiBrain extends EventEmitter implements Brain {
   }
 
   kill(): void { void this.stop(); }
+
+  deadConnectors(): string[] { return this.deadMcp.servers(); }
+
+  /** B062: Claude Code never connects a dropped MCP server again inside a running CLI; a new launch
+   *  that resumes the conversation does (what a daemon /restart did by hand). Not while background
+   *  tasks or teammates run: a relaunch would end them. */
+  async relaunchForMcp(): Promise<string | null> {
+    const read = existsSync(this.transcript) ? openTasksInTranscript(this.transcript) : 0;
+    const live = [...this.openTasks.values()].filter((at) => Date.now() - at < TEAMMATE_MAX_MS).length;
+    const open = Math.max(live, read ?? 0);
+    if (read === null || open > 0) return `${read === null ? 'the transcript cannot be read' : `${open} background task(s) still run`}`;
+    this.gen++;
+    this.permissions.clear();
+    this.forgetSelfAsks();
+    this.forgetTeammates();
+    this.ours.clear();
+    this.peerIds.clear();
+    this.calls.clear();
+    this.deadMcp.reset();
+    this.stopBeat();
+    this.stopIdle();
+    await this.tm(['kill-session', '-t', exact(this.name)]);
+    this.up = false;
+    const resume = this.session.started || fileSize(this.transcript) > 0;
+    const why = await this.ensure(resume);
+    this.emit('log', `tmux: pane ${this.name} launched again for a dead connector${resume ? ' (resume)' : ''}${why === null ? '' : `; the launch failed: ${why}`}`);
+    return why;
+  }
 }
 
 /**
