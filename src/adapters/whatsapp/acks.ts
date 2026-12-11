@@ -48,7 +48,8 @@ export class Acks {
         if (set && !set.size) this.waiting.delete(id);
         done('sent');
       }, ms);
-      timer.unref?.();
+      // Not unref'd: a send awaiting its ack is live work. Unref'd, a process with nothing else open
+      // (a CLI send, a test) exits with the send's promise pending instead of reporting `sent`.
       const f = (s: DeliveryStatus) => { clearTimeout(timer); done(s); };
       const set = this.waiting.get(id) ?? new Set();
       set.add(f);

@@ -618,7 +618,7 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     if (this.connected && this.sock) return Promise.resolve(true);
     return new Promise((done) => {
       const t = setTimeout(() => { this.off('open', f); done(false); }, ms);
-      t.unref?.();
+      // Not unref'd, as in Acks.wait(): the send waits on this, so it must keep the process alive.
       const f = () => { clearTimeout(t); done(true); };
       this.once('open', f);
     });
