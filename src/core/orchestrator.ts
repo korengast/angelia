@@ -24,6 +24,7 @@ import { createBrain, locateBin, profileBin, type Brain, type BackendName } from
 import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
+import { connectorDownLine, connectorLabel, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
 import { ChatNotes, sentPreface } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { HeldUnmatched } from './session/held-unmatched.js';
@@ -198,7 +199,7 @@ export interface OrchestratorOptions {
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
-type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
+type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
 
 const DROP_LOG_MS = 10 * 60_000;
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
@@ -336,6 +337,11 @@ export class Orchestrator {
   private drops = new Map<string, { at: number; held: number }>();
   /** The grants /restart last listed per chat, so /restart confirm accepts only what the owner saw. */
   private shownWider = new Map<string, string>();
+  /** B062: which owner heard of which dead connector in the last 24 hours (kept through a restart). */
+  private connectorNotices!: TimedMarks;
+  /** B062: per chat, the connectors a relaunch did not bring back: no other relaunch for 6 hours, or
+   *  until a call of theirs works (review fix H4). */
+  private mcpCooldown!: TimedMarks;
   /** Clients watching the chats live (the API's event stream), and the message each chat's running
    *  turn answers, so a permission answered from a client can tell the chat it was. */
   private listeners = new Set<ChatListener>();
@@ -522,6 +528,12 @@ export class Orchestrator {
     const dir = opts.stateDir ?? join(homedir(), '.angelia');
     this.stateDir = dir;
     this.log = opts.log ?? (() => {});
+    const marks = (file: string) => ({
+      read: () => readKept(join(dir, KEPT_DIR, file), 64 * 1024, (x) => typeof (x as { at?: unknown } | null)?.at === 'object', (l) => this.log(l)),
+      write: (data: unknown) => writeKept(join(dir, KEPT_DIR, file), data),
+    });
+    this.connectorNotices = new TimedMarks(MCP_NOTICE_MS, marks('mcp-notices.json'), () => this.now());
+    this.mcpCooldown = new TimedMarks(MCP_COOLDOWN_MS, marks('mcp-cooldown.json'), () => this.now());
     this.heldUnmatched = new HeldUnmatched(dir, cfg.defaults.hold_unmatched_minutes ?? 0, (l) => this.log(l), this.now);
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
@@ -1944,7 +1956,7 @@ export class Orchestrator {
         activeEffort: currentBrain ? currentBrain.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
         hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
         pinned: row.model !== undefined || row.effort !== undefined,
-        retried: retried || (o.apiRetries ?? 0) > 0,
+        retried: retried || (o.apiRetries ?? 0) > 0 || o.mcpRelaunched === true,
         resending: o.resending === true,
       });
       if (pluginTurn.cancel !== undefined) {
@@ -2231,7 +2243,65 @@ export class Orchestrator {
     // None of them was given to the model (no row from their Enter on): each is typed again as a turn of
     // its own (turn(), intoTurnAgain), which answers it. Nothing to say to the chat before that.
     if (o.midturnFollow && result?.isError && result.reason === NOT_RUN) return NOT_RUN;
+    // B062: a connector (MCP server) died inside the long-lived session, and Claude Code does not
+    // connect it again by itself. Once: launch the pane again with --resume (what /restart did by hand)
+    // and type the turn again. Still dead after that: the owner hears it once per connector a day, and
+    // that chat gets no other relaunch for it for 6 hours (or until a call of it works).
+    // Only a turn that ended well: a stalled read or an API error may still run in the pane, or go up the
+    // retry ladder (review fix H1).
+    const mcpOwn = !bare && !follow && !o.midturnFollow && (this.era.get(key) ?? 0) === era && !!result && !result.isError && !result.reason?.startsWith('held');
+    if (mcpOwn) for (const s of b.liveConnectors?.() ?? []) this.mcpCooldown.clear(`${key} ${s}`);
+    const dead = mcpOwn ? b.deadConnectors?.() ?? [] : [];
+    if (dead.length && b.relaunchForMcp) {
+      const to = this.ownerChat(i.platform) ?? this.ownerChat(i.platform === 'whatsapp' ? 'telegram' : 'whatsapp') ?? key;
+      const notice = async (mark: string, s: string, line: string, what: string) => {
+        if (!this.connectorNotices.take(`${to} ${mark}${s}`)) { this.log(`dead connector key=${key} server=${s}: ${what}; the owner was told in the last 24 hours`); return; }
+        this.log(`dead connector key=${key} server=${s}: ${what}; the owner is told`);
+        await this.notify(to, line).catch((e) => {
+          // Not sent: the 24-hour mark must not hold for a line nobody got (recheck L4).
+          this.connectorNotices.clear(`${to} ${mark}${s}`);
+          this.log(`dead connector notice not sent key=${key} server=${connectorLabel(s)}: ${(e as Error).message}`);
+        });
+      };
+      if (!o.mcpRelaunched) {
+        const fresh = dead.filter((s) => !this.mcpCooldown.has(`${key} ${s}`));
+        // Messages typed into this turn: those it did not take wait in Claude Code's own queue, which a
+        // relaunch would kill, and the retry could not tell which were taken (review fix H2).
+        const typedIn = this.intoTurnTaken.get(key)?.length ?? 0;
+        if (!fresh.length) this.log(`dead connector key=${key} servers=${dead.join(',')}: a relaunch did not bring it back in the last 6 hours; the answer goes as it is`);
+        else if (typedIn) this.log(`dead connector key=${key} servers=${fresh.join(',')}: not launched again, ${typedIn} message(s) were typed into the turn; the answer goes as it is`);
+        else {
+          this.log(`dead connector key=${key} servers=${fresh.join(',')}: the session is launched again and the turn typed again, once`);
+          // Provisional 6-hour mark, set before the relaunch: only a call of the server that works
+          // (liveConnectors) ends it, so a retry that never calls the tool cannot buy another relaunch
+          // and a doubled turn on each later message (recheck M-new-1).
+          for (const s of fresh) this.mcpCooldown.set(`${key} ${s}`);
+          const why = await b.relaunchForMcp();
+          if (why === null && (this.era.get(key) ?? 0) === era && !this.stopping) {
+            if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
+            const again = preface?.includes(MCP_RETRY_PREFACE) ? preface : [MCP_RETRY_PREFACE, preface].filter(Boolean).join('\n\n');
+            // The first answer is kept: when the retry finds the work done and says nothing, it goes (review fix M2).
+            return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, mcpRelaunched: true, mcpFirstAnswer: result?.text });
+          }
+          // /stop, /new or a shutdown during the relaunch: the chat moved on, nothing to post.
+          if ((this.era.get(key) ?? 0) !== era || this.stopping) { this.log(`dead connector key=${key}: the relaunch was cut (${this.stopping ? 'the daemon stops' : 'stopped by the user'})`); return 'stopped'; }
+          this.log(`dead connector key=${key}: not launched again (${why}); the answer goes as it is`);
+          // A refused relaunch is no proof the connector stays down: the provisional mark goes.
+          for (const s of fresh) this.mcpCooldown.clear(`${key} ${s}`);
+          for (const s of fresh) await notice('refused ', s, connectorRefusedLine(s, refusedKind(why)), 'not launched again');
+        }
+      } else {
+        for (const s of dead) {
+          this.mcpCooldown.set(`${key} ${s}`);
+          await notice('', s, connectorDownLine(s), 'still down after the relaunch');
+        }
+      }
+    }
     if (!result || result.isError) {
+      // B062: the retry after a relaunch failed. The first try's answer was good: it goes before any
+      // failure line, once (recheck M-new-2). The API ladder below types the turn again without it.
+      const first = o.mcpFirstAnswer?.trim();
+      if (first && first !== '[SILENT]' && (this.era.get(key) ?? 0) === era) unsent.unshift(o.mcpFirstAnswer!);
       // Released while the message waited for the prompt: it was never typed. Every release moves the
       // era on first (clearForHandoff, dropBrain), so this comes before the check for a stop below, or
       // the message would be lost without a word. One fixed line (review fix L3).
@@ -2289,7 +2359,7 @@ export class Orchestrator {
         // A message for the model gets one fixed line in front: check what the try before did, then go on.
         // A CLI command typed as is (bare) gets none.
         const again = bare || preface?.includes(RETRY_PREFACE) ? preface : [RETRY_PREFACE, preface].filter(Boolean).join('\n\n');
-        return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, apiRetries: tries + 1 });
+        return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, apiRetries: tries + 1, mcpFirstAnswer: undefined });
       }
       if (!retried && !row.started && freshRetry(result?.reason)) {
         // First turn of a brand-new session died: retry exactly once with a fresh id, per plan E.
@@ -2299,7 +2369,9 @@ export class Orchestrator {
         await this.forget(key);
         this.map.startNew(key, i.text);
         this.log(`retry with fresh session key=${key}`);
-        return this.runTurn(i, key, name, { ...o, retried: true });
+        // B062: the first try's good answer goes now, once (recheck M-new-2).
+        if (unsent[0] === o.mcpFirstAnswer && o.mcpFirstAnswer) await this.replyFromAgent(i, o.mcpFirstAnswer, profile).catch(() => {});
+        return this.runTurn(i, key, name, { ...o, retried: true, mcpFirstAnswer: undefined });
       }
       await this.forget(key);
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile);
@@ -2309,6 +2381,11 @@ export class Orchestrator {
       else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.told(i, LOGIN_LOST_LINE);
       else await this.told(i, failureLine(result?.reason, homedir(), i.isGroup));
       return result?.reason ?? 'exception';
+    }
+    // B062: the retry after a relaunch said nothing (the work was done in the first try): its answer goes.
+    if (o.mcpFirstAnswer?.trim() && o.mcpFirstAnswer.trim() !== '[SILENT]' && (!result.text?.trim() || result.text.trim() === '[SILENT]')) {
+      this.log(`dead connector key=${key}: the retry said nothing; the first answer goes`);
+      result = { ...result, text: o.mcpFirstAnswer };
     }
     // Backends that mint their own conversation id (grok) report it after the first turn;
     // the row takes that id so the next spawn can resume it.
