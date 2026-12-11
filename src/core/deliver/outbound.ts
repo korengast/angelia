@@ -108,7 +108,7 @@ export class Outbound {
     const status = own ? sentStatus(sent) : undefined;
     this.h.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}${own ? ` id=${sent?.id ?? '-'} status=${status}` : ''}`);
     this.h.keepSent(key, line, undefined, source, own ? { own: true, ids: sent?.id ? [sent.id] : [], status: status! } : undefined);
-    return { ...(sent ?? {}), ...(status ? { status } : {}) };
+    return { ...sent, ...(status ? { status } : {}) };
   }
 
   /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
