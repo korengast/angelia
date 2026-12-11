@@ -8,7 +8,9 @@ import {
   agyOrchestratorAlias,
   agyOrchestrators,
   catalogAutoModels,
+  effectiveRouterModel,
   isAgyOrchestrator,
+  isNativeRouterActive,
   parseClaudeRouterSpec,
   resolveAgyOrchestratorChoice,
   resolveAgyRouterModel,
@@ -100,6 +102,19 @@ test('native-router pure logic: agy Orchestrator & dynamic catalog auto detectio
   assert.equal(resolveAgyRouterModel('gemini-4-hydrogen', false, ['gemini-pro-orchestrator']), 'gemini-4-hydrogen');
   assert.equal(resolveAgyRouterModel('gemini-4-hydrogen', 'neon', ['gemini-4-hydrogen']), 'gemini-4-hydrogen');
 
+  // isNativeRouterActive and effectiveRouterModel reflect resolved state, not raw router flags.
+  assert.equal(isNativeRouterActive({ backend: 'codex', model: 'gpt-6', router: true }), false);
+  assert.equal(isNativeRouterActive({ backend: 'grok', model: 'grok-4.6', router: 'auto' }), true);
+  assert.equal(effectiveRouterModel({ backend: 'grok', model: 'grok-4.6', router: 'auto' }), 'auto');
+  assert.equal(isNativeRouterActive({ backend: 'claude-code', model: 'opus', router: 'opus[1m]' }), false);
+  assert.equal(isNativeRouterActive({ backend: 'claude-code', model: 'opus', router: 'haiku' }), false);
+  assert.equal(isNativeRouterActive({ backend: 'claude-code', model: 'opus', router: true }), true);
+  assert.equal(effectiveRouterModel({ backend: 'claude-code', model: 'opus', router: true }), 'sonnet');
+  assert.equal(isNativeRouterActive({ backend: 'agy', model: 'gemini-4-hydrogen', router: true }, ['gemini-4-hydrogen']), false);
+  assert.equal(effectiveRouterModel({ backend: 'agy', model: 'gemini-4-hydrogen', router: 'neon' }, ['gemini-4-hydrogen']), 'gemini-4-hydrogen');
+  assert.equal(isNativeRouterActive({ backend: 'agy', model: 'gemini-4-hydrogen', router: true }, ['gemini-4-hydrogen', 'gemini-pro-orchestrator']), true);
+  assert.equal(effectiveRouterModel({ backend: 'agy', model: 'gemini-4-hydrogen', router: true }, ['gemini-4-hydrogen', 'gemini-pro-orchestrator']), 'gemini-pro-orchestrator');
+
   // Dynamic catalog auto/router detection for Codex, Grok, pi.
   const emptyCodex: Catalog = { models: [{ id: 'gpt-6-luna', isDefault: true }], efforts: ['low', 'high'], anyModel: false };
   assert.equal(catalogAutoModels(emptyCodex).length, 0);
@@ -187,15 +202,17 @@ test('argv, settings, fingerprint, and agyModel respect native router without le
   const customArgv = claudeArgv({ ...base, router: 'sonnet+opus' }, sess, 'claude', undefined, mcp, mcpSettingsFile, { printSettingsFile: customPrintPath });
   assert.equal(customArgv[customArgv.indexOf('--settings') + 1], customPrintPath);
   assert.equal(statSync(customPrintPath).mode & 0o777, 0o600);
-  const lockedDir = join(dir, 'locked');
-  mkdirSync(lockedDir, { mode: 0o700 });
-  const lockedSettings = join(lockedDir, 'launch.json');
-  writeFileSync(lockedSettings, JSON.stringify(mcp.settings), { mode: 0o600 });
-  chmodSync(lockedDir, 0o500);
-  try {
-    assert.throws(() => claudeArgv({ ...base, router: 'sonnet+opus' }, sess, 'claude', undefined, mcp, lockedSettings));
-  } finally {
-    chmodSync(lockedDir, 0o700);
+  if (process.getuid?.() !== 0) {
+    const lockedDir = join(dir, 'locked');
+    mkdirSync(lockedDir, { mode: 0o700 });
+    const lockedSettings = join(lockedDir, 'launch.json');
+    writeFileSync(lockedSettings, JSON.stringify(mcp.settings), { mode: 0o600 });
+    chmodSync(lockedDir, 0o500);
+    try {
+      assert.throws(() => claudeArgv({ ...base, router: 'sonnet+opus' }, sess, 'claude', undefined, mcp, lockedSettings));
+    } finally {
+      chmodSync(lockedDir, 0o700);
+    }
   }
 
   // angelia ask inherits native router settings across backends.
@@ -649,4 +666,33 @@ test('Orchestrator native router pins TurnHooks when active and allows TurnHooks
   await o.handle(dm('turn 2'));
   assert.equal(seen.at(-1)?.pinned, false);
   assert.match(sent.at(-1)!, /--model fable/);
+
+  // Invalid/inert router: 'haiku' does not silently pin TurnHooks either.
+  const dirInert = mkdtempSync(join(tmpdir(), 'angelia-native-inert-'));
+  t.after(() => rmSync(dirInert, { recursive: true, force: true }));
+  const cfgInert = Config.parse({
+    profiles: { work: { cwd, backend: 'claude-code', model: 'opus', router: 'haiku' } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'work' }],
+    plugins: { switcher: true },
+    defaults: { max_out_per_min: 1000 },
+  });
+  const seenInert: { activeModel?: string; pinned: boolean }[] = [];
+  const regInert = new PluginRegistry(() => {});
+  regInert.initPlugin({ id: 'switcher' });
+  regInert.addTurnHook('switcher', {
+    beforeTurn(ctx) {
+      seenInert.push({ activeModel: ctx.activeModel, pinned: ctx.pinned });
+      return { model: 'sonnet' };
+    },
+  });
+  const sentInert: string[] = [];
+  const oInert = new Orchestrator(
+    cfgInert,
+    { telegram: { send: async (_c, text) => { sentInert.push(text); } } },
+    { stateDir: dirInert, bins: { 'claude-code': FAKE_CLAUDE }, env: { ...process.env, FAKE_CLAUDE_ECHO_ARGV: '1' }, plugins: regInert },
+  );
+  t.after(() => oInert.shutdown());
+  await oInert.handle(dm('turn 3'));
+  assert.deepEqual(seenInert.at(-1), { activeModel: 'opus', pinned: false });
+  assert.match(sentInert.at(-1)!, /--model sonnet/);
 });

@@ -199,10 +199,27 @@ export function resolveAgyRouterModel(
 
 export const NATIVE_AUTO_MODEL = /^(?:auto|router|auto-(?:cost|balance|intelligence))$/i;
 
+/** Whether a profile's native router actively controls model selection given optional known available models. */
+export function isNativeRouterActive(
+  p: { backend: BackendName; model?: string; router?: boolean | string },
+  available: string[] = [],
+): boolean {
+  if (p.router === undefined || p.router === false) return false;
+  if (p.backend === 'claude-code') return resolveClaudeRouter(p.model, p.router).active;
+  if (p.backend === 'agy') {
+    const resolved = resolveAgyRouterModel(p.model, p.router, available);
+    return !!resolved && isAgyOrchestrator(resolved);
+  }
+  return typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router);
+}
+
 /** Effective model name after native router resolution (for hooks/telemetry). */
-export function effectiveRouterModel(p: { backend: BackendName; model?: string; router?: boolean | string }): string | undefined {
+export function effectiveRouterModel(
+  p: { backend: BackendName; model?: string; router?: boolean | string },
+  available: string[] = [],
+): string | undefined {
   if (p.backend === 'claude-code') return resolveClaudeRouter(p.model, p.router).model;
-  if (p.backend === 'agy') return resolveAgyRouterModel(p.model, p.router);
+  if (p.backend === 'agy') return resolveAgyRouterModel(p.model, p.router, available);
   return (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
 }
 

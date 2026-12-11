@@ -33,7 +33,7 @@ import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
 import { remoteControlName } from '../brain/argv.js';
-import { effectiveRouterModel } from '../brain/native-router.js';
+import { effectiveRouterModel, isNativeRouterActive } from '../brain/native-router.js';
 import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
@@ -1951,9 +1951,10 @@ export class Orchestrator {
       const effAlive = alive?.alive ? alive : undefined;
       const currentBrain = effAlive ?? this.pool.parked.get(key);
       const humanSender = i.sender !== '' && i.sender !== 'local' && i.sender !== 'profile';
-      const effRouter = row.router !== undefined ? row.router : profile.router;
-      const routerActive = effRouter !== undefined && effRouter !== false;
-      const activeProf = currentBrain ? currentBrain.profile : withOverrides(profile, row);
+      const effProfile = withOverrides(profile, row);
+      const activeProf = currentBrain ? currentBrain.profile : effProfile;
+      const available = currentBrain?.availableModels ?? [];
+      const routerActive = isNativeRouterActive(effProfile, available);
       const modelPinned = row.model !== undefined || row.effort !== undefined || routerActive;
       pluginTurn = await this.opts.plugins.runBeforeTurn(this.cfg, {
         key,
@@ -1968,7 +1969,7 @@ export class Orchestrator {
         sessionId: row.id,
         sessionStarted: row.started,
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
-        activeModel: effectiveRouterModel(activeProf),
+        activeModel: effectiveRouterModel(activeProf, available),
         activeEffort: activeProf.effort,
         hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
         pinned: modelPinned,

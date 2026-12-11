@@ -105,7 +105,14 @@ export class ClaudeBrain extends EventEmitter implements Brain {
           ...(printSettingsFile ? { printSettingsFile } : {}),
         }
       : undefined;
-    const [bin, ...args] = claudeArgv(this.profile, session, this.opts.bin ?? 'claude', this.opts.system, this.opts.mcp, this.opts.mcpSettingsFile, extra);
+    let bin: string;
+    let args: string[];
+    try {
+      [bin, ...args] = claudeArgv(this.profile, session, this.opts.bin ?? 'claude', this.opts.system, this.opts.mcp, this.opts.mcpSettingsFile, extra);
+    } catch (e) {
+      this.cleanupStopFiles();
+      throw e;
+    }
     this.deniedConnectors = deniedConnectorCount((this.opts.mcp ?? mcpLaunch(this.profile.cwd)).settings);
     const child = spawn(bin, args, { cwd: this.profile.cwd, env: { ...childEnv(this.opts.env), ...CLAUDE_ENV }, stdio: ['pipe', 'pipe', 'pipe'], ...CHILD_GROUP });
     this.child = child;
