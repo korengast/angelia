@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { ClaudeBrain } from '../src/brain/claude.js';
-import { DeadMcpTracker, MCP_RETRY_PREFACE, TimedMarks, connectorDownLine, connectorLabel, connectorRefusedLine, deadMcpServers, isDeadMcpText, mcpServerOf } from '../src/brain/mcp-dead.js';
+import { DeadMcpTracker, MCP_RETRY_PREFACE, TimedMarks, connectorDownLine, connectorLabel, connectorRefusedLine, connectorStartLine, deadMcpServers, isDeadMcpText, mcpServerOf } from '../src/brain/mcp-dead.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -99,7 +99,7 @@ test('marks hold for their window, not a calendar day, and outlive a restart thr
 
 // The orchestrator, with a brain that reports a dead connector as the tmux brain does.
 type Over = { text?: string; isError?: boolean; reason?: string };
-function setup(deadTurns: number, opt: { relaunch?: () => string | null; over?: Over[]; live?: () => string[]; stateDir?: string } = {}) {
+function setup(deadTurns: number, opt: { relaunch?: () => string | null; over?: Over[]; live?: () => string[]; startFailed?: () => string[]; stateDir?: string } = {}) {
   const state = { dead: deadTurns, relaunches: 0, turns: [] as string[], onRelaunch: undefined as undefined | (() => void) };
   const proto = ClaudeBrain.prototype as unknown as Record<string, unknown>;
   const turn = proto.turn as (this: ClaudeBrain, text: string) => AsyncGenerator<{ kind: string }>;
@@ -111,7 +111,8 @@ function setup(deadTurns: number, opt: { relaunch?: () => string | null; over?: 
   proto.deadConnectors = () => (state.dead > 0 ? ['claude_ai_Facebook'] : []);
   proto.liveConnectors = () => opt.live?.() ?? [];
   proto.relaunchForMcp = async () => { state.relaunches++; state.onRelaunch?.(); const why = opt.relaunch ? opt.relaunch() : null; if (why === null) state.dead--; return why; };
-  const restore = () => { proto.turn = turn; delete proto.deadConnectors; delete proto.liveConnectors; delete proto.relaunchForMcp; };
+  proto.startFailedConnectors = () => opt.startFailed?.() ?? [];
+  const restore = () => { proto.turn = turn; delete proto.deadConnectors; delete proto.liveConnectors; delete proto.relaunchForMcp; delete proto.startFailedConnectors; };
   const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a', owners: ['1'] }], defaults: { max_out_per_min: 1000, api_retry_minutes: [] } });
   const sent: { chat: string; text: string }[] = [];
   const logs: string[] = [];
@@ -293,4 +294,48 @@ test('a held turn never relaunches (recheck L3)', async (t) => {
   const { o, state, restore } = setup(99, { over: [{ reason: 'held', text: '' }] }); t.after(() => { restore(); return o.shutdown(); });
   await o.handle(dm('post it'));
   assert.equal(state.relaunches, 0);
+});
+
+// Rows measured on Claude Code 2.1.345: stdio server "ping" worked, its process was killed, and the next
+// prompt got this row with no call at all; "never" (a command that does not exist) failed from the start.
+const delta = (a: Record<string, unknown>) => JSON.stringify({ parentUuid: 'x', isSidechain: false, type: 'attachment', attachment: { type: 'deferred_tools_delta', addedNames: [], addedLines: [], removedNames: [], causeNeutral: true, wireHiddenNames: [], readdedNames: [], pendingMcpServers: [], failedMcpServers: [], ...a } });
+const NEVER = { name: 'never', errorCode: 'ENOENT', error: "ENOENT: no such file or directory, posix_spawn 'stdio'" };
+const FIRST = delta({ addedNames: ['mcp__easel__chart', 'mcp__hp__hping', 'mcp__ping__ping'], failedMcpServers: [NEVER] });
+const KILLED = delta({ removedNames: ['mcp__ping__ping'], failedMcpServers: [NEVER, { name: 'ping' }] });
+
+test('a server that worked and then failed with no call is dead; one that failed from the start is not', () => {
+  const t = new DeadMcpTracker();
+  t.note(FIRST);
+  assert.deepEqual(t.servers(), []);
+  assert.deepEqual(t.startFailures(), ['never'], 'failed at the start: told, never relaunched');
+  t.reset();
+  t.note(KILLED);
+  assert.deepEqual(t.servers(), ['ping']);
+  assert.deepEqual(t.startFailures(), ['never']);
+  // Its tools listed again (a relaunch brought it back): no longer dead.
+  t.note(delta({ addedNames: ['mcp__ping__ping'], failedMcpServers: [NEVER] }));
+  assert.deepEqual(t.servers(), []);
+});
+
+test('a failed server counts as dead when a call of it worked earlier, also with no listing seen', () => {
+  const t = new DeadMcpTracker();
+  t.note(use('t1', 'mcp__ping__ping')); t.note(res('t1', [{ type: 'text', text: 'pong' }], false));
+  t.reset();
+  t.note(delta({ failedMcpServers: [{ name: 'ping' }] }));
+  assert.deepEqual(t.servers(), ['ping']);
+  assert.deepEqual(t.startFailures(), []);
+  // A subagent's row and an odd name are skipped.
+  const u = new DeadMcpTracker();
+  u.note(JSON.stringify({ isSidechain: true, attachment: { type: 'deferred_tools_delta', failedMcpServers: [{ name: 'x' }] } }));
+  u.note(delta({ failedMcpServers: [{ name: 'bad name\n' }, { name: 5 }] }));
+  assert.deepEqual([u.servers(), u.startFailures()], [[], []]);
+});
+
+test('a server that failed at the start: the owner is told once in 24 hours, no relaunch', async (t) => {
+  const { o, sent, state, restore } = setup(0, { startFailed: () => ['never'] }); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('hello'));
+  await o.handle(dm('hello again'));
+  assert.equal(state.relaunches, 0);
+  assert.equal(sent.filter((s) => s.text === connectorStartLine('never')).length, 1);
+  assert.equal(state.turns.length, 2);
 });

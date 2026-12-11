@@ -12,6 +12,17 @@
  * The print-mode stream adds `tool_result_meta[].mcp_error_source: "downstream_unreachable"`; the
  * transcript file does not carry it, so the words decide, and only for a call of an mcp__ tool. A tool's
  * own error (a 404 from the Graph API, a bad argument) is no dead connection and does not match.
+ *
+ * A stdio server whose process died gets no call at all: on the next prompt Claude Code has marked it
+ * failed and removed its tools, and the model only says the server "failed to connect". Measured on
+ * 2.1.345 (stdio server `ping` killed after a call that worked), the next turn has the row
+ *   attachment { type: "deferred_tools_delta", addedNames: [], removedNames: ["mcp__ping__ping"],
+ *                failedMcpServers: [{ name: "never", errorCode: "ENOENT", error: "ENOENT: …" }, { name: "ping" }] }
+ * The list is the whole set of failed servers, also those that failed from the start ("never", which
+ * had no tools in the first turn's delta). So a server in it counts as dead only when its tools were
+ * listed (addedNames) or one of its calls worked earlier in this session; the others failed at the
+ * start, which a relaunch does not mend: the owner is told (startFailures). An http server that stops
+ * stays listed with no row; its next call fails with "ECONNREFUSED: …" (above).
  */
 
 /** The error texts of a server Claude Code can no longer reach, or whose sign-in ran out: only the
@@ -77,18 +88,45 @@ export class DeadMcpTracker {
   /** Servers with a call that worked since this tracker began (the session): "No such tool" counts for these only. */
   private known = new Set<string>();
 
+  /** Servers whose tools Claude Code listed in this session (deferred_tools_delta addedNames). */
+  private listed = new Set<string>();
+  /** Servers in this turn's failedMcpServers that never had tools or a call that worked. */
+  private startFailed = new Set<string>();
+
   /** Forget the last turn's servers (a new turn starts). Open calls stay: their result may come. */
-  reset(): void { this.dead.clear(); this.worked.clear(); }
+  reset(): void { this.dead.clear(); this.worked.clear(); this.startFailed.clear(); }
+
+  private delta(a: { addedNames?: unknown; readdedNames?: unknown; failedMcpServers?: unknown }): void {
+    for (const list of [a.addedNames, a.readdedNames]) {
+      if (!Array.isArray(list)) continue;
+      for (const n of list) {
+        const s = typeof n === 'string' ? mcpServerOf(n) : undefined;
+        if (!s) continue;
+        // Tools listed again: the server is back.
+        this.dead.delete(s); this.startFailed.delete(s);
+        if (this.listed.size < 200) this.listed.add(s);
+      }
+    }
+    if (!Array.isArray(a.failedMcpServers)) return;
+    for (const f of a.failedMcpServers as { name?: unknown }[]) {
+      const s = typeof f?.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(f.name) ? f.name : undefined;
+      if (!s) continue;
+      if (this.listed.has(s) || this.known.has(s)) { this.dead.add(s); this.worked.delete(s); }
+      else this.startFailed.add(s);
+    }
+  }
 
   /** One transcript row (a JSON line or a parsed row). Rows of a subagent (isSidechain) are not the
    *  turn's own calls, as ranSince skips them (review fix L2). */
   note(line: unknown): void {
     let row: { type?: string; isSidechain?: unknown; message?: { content?: unknown } } | null;
     if (typeof line === 'string') {
-      if (!line.includes('mcp__') && !line.includes('tool_result')) return;
+      if (!line.includes('mcp__') && !line.includes('tool_result') && !line.includes('failedMcpServers')) return;
       try { row = JSON.parse(line); } catch { return; }
     } else row = line as typeof row;
     if (row?.isSidechain === true) return;
+    const att = (row as { attachment?: { type?: unknown } } | null)?.attachment;
+    if (att?.type === 'deferred_tools_delta') { this.delta(att as Parameters<DeadMcpTracker['delta']>[0]); return; }
     const content = row?.message?.content;
     if (!Array.isArray(content)) return;
     for (const b of content as { type?: string; id?: unknown; name?: unknown; tool_use_id?: unknown; is_error?: unknown; content?: unknown }[]) {
@@ -120,6 +158,9 @@ export class DeadMcpTracker {
 
   /** The servers with a call that worked in this turn. */
   liveServers(): string[] { return [...this.worked]; }
+
+  /** Servers this turn's rows named as failed that never worked in this session: failed at the start. */
+  startFailures(): string[] { return [...this.startFailed]; }
 }
 
 /** The dead servers in a chunk of transcript (JSON lines). */
@@ -132,6 +173,12 @@ export function deadMcpServers(chunk: string): string[] {
 /** Said to the owner when a relaunch did not bring the connector back. */
 export function connectorDownLine(server: string): string {
   return `The ${connectorLabel(server)} connector is down; I restarted the session once and it is still down. Reconnect it in Claude settings (Settings > Connectors), then send the message again.`;
+}
+
+/** Said to the owner when a connector failed to connect when the session started (no relaunch: a
+ *  fresh launch is what failed). */
+export function connectorStartLine(server: string): string {
+  return `The ${connectorLabel(server)} connector failed to connect when the session started, so its tools are not there. Check it (Claude settings > Connectors, or the MCP server's setup), then send /restart.`;
 }
 
 /** The line typed in front of the retried message. */

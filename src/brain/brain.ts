@@ -142,6 +142,8 @@ export interface Brain extends EventEmitter {
   deadConnectors?(): string[];
   /** tmux mode: the MCP servers with a call that worked in the last turn (a relaunch cooldown ends). */
   liveConnectors?(): string[];
+  /** tmux mode: MCP servers the last turn's rows named as failed that never worked in this session. */
+  startFailedConnectors?(): string[];
   /** tmux mode: kill the pane and launch it again with --resume, as a daemon /restart does, so the CLI
    *  connects its MCP servers again. Null once the new pane is at its prompt, else why not. */
   relaunchForMcp?(): Promise<string | null>;

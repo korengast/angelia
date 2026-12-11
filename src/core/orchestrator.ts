@@ -24,7 +24,7 @@ import { createBrain, locateBin, profileBin, type Brain, type BackendName } from
 import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
-import { connectorDownLine, connectorLabel, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
+import { connectorDownLine, connectorLabel, connectorStartLine, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
 import { ChatNotes, sentPreface, type DeliveryStatus } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { HeldUnmatched } from './session/held-unmatched.js';
@@ -2256,17 +2256,21 @@ export class Orchestrator {
     const mcpOwn = !bare && !follow && !o.midturnFollow && (this.era.get(key) ?? 0) === era && !!result && !result.isError && !result.reason?.startsWith('held');
     if (mcpOwn) for (const s of b.liveConnectors?.() ?? []) this.mcpCooldown.clear(`${key} ${s}`);
     const dead = mcpOwn ? b.deadConnectors?.() ?? [] : [];
+    const startFailed = mcpOwn ? b.startFailedConnectors?.() ?? [] : [];
+    const to = this.ownerChat(i.platform) ?? this.ownerChat(i.platform === 'whatsapp' ? 'telegram' : 'whatsapp') ?? key;
+    const notice = async (mark: string, s: string, line: string, what: string) => {
+      if (!this.connectorNotices.take(`${to} ${mark}${s}`)) { this.log(`dead connector key=${key} server=${s}: ${what}; the owner was told in the last 24 hours`); return; }
+      this.log(`dead connector key=${key} server=${s}: ${what}; the owner is told`);
+      await this.notify(to, line).catch((e) => {
+        // Not sent: the 24-hour mark must not hold for a line nobody got (recheck L4).
+        this.connectorNotices.clear(`${to} ${mark}${s}`);
+        this.log(`dead connector notice not sent key=${key} server=${connectorLabel(s)}: ${(e as Error).message}`);
+      });
+    };
+    // A server Claude Code names as failed that never worked in this session failed at the start: a
+    // relaunch is what failed already, so the owner is told once in 24 hours and nothing is retried.
+    for (const s of startFailed) await notice('start ', s, connectorStartLine(s), 'failed at the start of the session');
     if (dead.length && b.relaunchForMcp) {
-      const to = this.ownerChat(i.platform) ?? this.ownerChat(i.platform === 'whatsapp' ? 'telegram' : 'whatsapp') ?? key;
-      const notice = async (mark: string, s: string, line: string, what: string) => {
-        if (!this.connectorNotices.take(`${to} ${mark}${s}`)) { this.log(`dead connector key=${key} server=${s}: ${what}; the owner was told in the last 24 hours`); return; }
-        this.log(`dead connector key=${key} server=${s}: ${what}; the owner is told`);
-        await this.notify(to, line).catch((e) => {
-          // Not sent: the 24-hour mark must not hold for a line nobody got (recheck L4).
-          this.connectorNotices.clear(`${to} ${mark}${s}`);
-          this.log(`dead connector notice not sent key=${key} server=${connectorLabel(s)}: ${(e as Error).message}`);
-        });
-      };
       if (!o.mcpRelaunched) {
         const fresh = dead.filter((s) => !this.mcpCooldown.has(`${key} ${s}`));
         // Messages typed into this turn: those it did not take wait in Claude Code's own queue, which a

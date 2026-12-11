@@ -3467,6 +3467,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   deadConnectors(): string[] { return this.deadMcp.servers(); }
 
   liveConnectors(): string[] { return this.deadMcp.liveServers(); }
+  startFailedConnectors(): string[] { return this.deadMcp.startFailures(); }
 
   /** B062: Claude Code never connects a dropped MCP server again inside a running CLI; a new launch
    *  that resumes the conversation does (what a daemon /restart did by hand). Not while background
