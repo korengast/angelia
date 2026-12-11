@@ -13,6 +13,7 @@ import { agentDenyRules } from '../../capabilities/compile.js';
 import type { ChatEventBody } from '../events.js';
 import type { SendOptions, Sender, Sent } from '../orchestrator.js';
 import type { ResolvedRoute } from '../../plugin/types.js';
+import { lineStatus, type DeliveryStatus } from '../session/notes.js';
 
 /** More chunks than this and an answer goes as its start plus a file. */
 const LONG_ANSWER_PARTS = 4;
@@ -22,6 +23,15 @@ const SEND_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
  *  each failed round, up to OWED_RETRY_MAX_MS. */
 const OWED_RETRY_MS = 60_000;
 const OWED_RETRY_MAX_MS = 30 * 60_000;
+
+/** The chat's own agent sent it (`angelia send`, `send-media`): kept for export as `agent send`, with
+ *  the platform's ids and how far it got, and never told back to the agent. */
+/** `statuses`: each message id's status; `lost`: a part never went out (no id), so the line failed. */
+export interface OwnSend { own: true; statuses: Record<string, DeliveryStatus>; lost?: boolean }
+
+/** How far a confirmed send got: the adapter's word, else a platform whose send call answers only once
+ *  its server took the message (Telegram) counts as acked. */
+export const sentStatus = (s: Sent | void): DeliveryStatus => s?.status ?? (s?.id ? 'acked' : 'sent');
 
 /** What outbound delivery needs of the orchestrator. */
 export interface OutboundHost {
@@ -40,7 +50,7 @@ export interface OutboundHost {
   profileFor(key: string): Profile | undefined;
   chatOf(key: string): Inbound;
   emit(key: string, body: ChatEventBody): void;
-  keepSent(key: string, text: string, fromKey?: string, source?: string | null): void;
+  keepSent(key: string, text: string, fromKey?: string, source?: string | null, o?: OwnSend): void;
   log(line: string): void;
 }
 
@@ -74,7 +84,8 @@ export class Outbound {
   }
 
   /** Send a file to a routed chat (`angelia send-media`, or a `MEDIA:` line in the agent's text). */
-  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null): Promise<void> {
+  /** `own`: the chat's own agent sent it: the server's ack is waited for, and it is kept as `agent send`. */
+  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, own = false): Promise<Sent> {
     const { platform: p, chat, thread } = parseSessionKey(key);
     const sender = this.h.senders[p];
     if (!sender?.sendMedia) throw new MediaError(`${p}: this adapter cannot send files`);
@@ -86,18 +97,51 @@ export class Outbound {
     }
     const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny });
     const snap = snapshotMedia(m);
+    const line = `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`;
+    let sent: Sent | void;
     try {
       await this.rateFor(p).acquire(true);
-      await sender.sendMedia(chat, snap.media, thread);
+      sent = await sender.sendMedia(chat, snap.media, thread, own ? { confirm: true } : {});
+    } catch (e) {
+      if (own) this.h.keepSent(key, line, undefined, null, { own: true, statuses: refused(e), lost: !sentIds(e).length });
+      throw e;
     } finally { snap.cleanup(); }
-    this.h.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}`);
-    this.h.keepSent(key, `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`, undefined, source);
+    // No id: not tracked, the same as a text line from a platform that names no message (L-new-2).
+    const status = own && sent?.id ? sentStatus(sent) : undefined;
+    this.h.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}${own ? ` id=${sent?.id ?? '-'} status=${status}` : ''}`);
+    this.h.keepSent(key, line, undefined, source, own ? { own: true, statuses: sent?.id ? { [sent.id]: status! } : {} } : undefined);
+    // Ids and status are the chat's own agent's alone (routes.ts): an owner's or a job's file says only ok.
+    return own ? { ...sent, ...(status ? { status } : {}) } : {};
   }
 
   /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
    *  own words, which may tag group members (SendOptions); every other line goes as written. */
   async reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> {
     await this.post(i, text, held, mentions, undefined, plain);
+  }
+
+  /** The chat's own agent's `angelia send`: each part waits for the server's ack (SendOptions.confirm),
+   *  and the line is kept as `agent send` with its ids and status, a failed one too. */
+  async postOwn(i: Inbound, text: string): Promise<Sent[]> {
+    const key = sessionKey(i);
+    let made: Sent[];
+    try { made = await this.post(i, text, false, true, undefined, false, true); }
+    catch (e) {
+      // The parts that went out keep their own status; the refused one is failed; a part that never
+      // got an id makes the line lost (failed whatever later receipts say of the others).
+      const before = (e as { sentMade?: Sent[] }).sentMade ?? [];
+      this.h.keepSent(key, text, undefined, null, { own: true, statuses: { ...byId(before), ...refused(e) }, lost: !sentIds(e).length });
+      throw e;
+    }
+    const statuses = byId(made);
+    // A platform that names no message at all is not tracked: no status in the record or the API, as
+    // for a file with no id (L-new-2). Some parts named and one not: that one can get no receipt, so
+    // the record says failed and the API not confirmed.
+    const lost = made.some((s) => !s.id) && made.some((s) => s.id);
+    if (lost) made = made.map((s) => (s.id ? s : { ...s, status: 'sent' as const }));
+    this.h.log(`agent send key=${key} parts=${made.length} ids=${made.map((s) => s.id ?? '-').join(',')} status=${lineStatus(statuses, lost)}`);
+    this.h.keepSent(key, text, undefined, null, { own: true, statuses, lost });
+    return made;
   }
 
   /** A line of Angelia's own that ends or replaces a turn's answer: said to the chat and recorded as `angelia`. */
@@ -108,7 +152,7 @@ export class Outbound {
 
   /** `reply`, giving back what each part's send said of its message (nothing for a line that went to
    *  no platform). `ask`: the line is that permission request's (SendOptions). */
-  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> {
+  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false): Promise<Sent[]> {
     const made: Sent[] = [];
     // `held` is a batch of progress lines, which a client already saw as they came.
     if (!held) this.h.emit(sessionKey(i), { type: 'out', text });
@@ -122,15 +166,19 @@ export class Outbound {
     const whole = all.length > LONG_ANSWER_PARTS && sender.sendMedia && !plain ? text : undefined;
     if (whole) parts = [...all.slice(0, LONG_ANSWER_PARTS - 1), `… ${all.length - LONG_ANSWER_PARTS + 1} more messages' worth: the whole answer is in the attached file.`];
     const failed = (e: unknown, sentParts: number): unknown => {
-      const err = e as { unsent?: string; sentParts?: number };
+      const err = e as { unsent?: string; sentParts?: number; sentMade?: Sent[] };
+      err.sentMade = [...made];
       err.unsent = sentParts ? all.slice(whole ? Math.min(sentParts, LONG_ANSWER_PARTS - 1) : sentParts).join('\n\n') : text;
       err.sentParts = sentParts;
       return e;
     };
     const send = <T>(f: () => Promise<T>) => (held ? f() : this.retrySend(f));
+    const unacked = () => made.some((s) => s.status === 'sent');
     for (let n = 0; n < parts.length; n++) {
       if (!(held && n === 0)) await this.rateFor(i.platform).acquire(n === 0);
-      const o: SendOptions = ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions };
+      // After a part with no ack the rest go unconfirmed: each would wait the same 20 s or more, and a
+      // long answer would outlast the agent's shell call (L-new-5). The line is not confirmed anyway.
+      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}) };
       try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
       catch (e) { throw failed(e, n); }
     }
@@ -140,7 +188,9 @@ export class Outbound {
       try {
         writeFileSync(path, sender.hidePhones?.(i.chat, whole) ?? whole, { mode: 0o600 });
         await this.rateFor(i.platform).acquire(true);
-        await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread));
+        const file = await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread, confirm && !unacked() ? { confirm } : {}));
+        // A confirmed line counts its file too; for every other caller the parts stay the text's alone.
+        if (confirm) made.push(file ?? {});
       } catch (e) { throw failed(e, parts.length); }
       finally { rmSync(dir, { recursive: true, force: true }); }
     }
@@ -262,3 +312,11 @@ export class Outbound {
     }
   }
 }
+
+/** The message id a refused send names (`sentId`, acks.ts), if any. */
+const sentIds = (e: unknown): string[] => { const id = (e as { sentId?: unknown } | undefined)?.sentId; return typeof id === 'string' ? [id] : []; };
+
+/** The refused message of a failed send, as failed. */
+const refused = (e: unknown): Record<string, DeliveryStatus> => Object.fromEntries(sentIds(e).map((id) => [id, 'failed' as const]));
+/** Each part's id with its status (sentStatus). */
+const byId = (made: Sent[]): Record<string, DeliveryStatus> => Object.fromEntries(made.flatMap((s) => (s.id ? [[s.id, sentStatus(s)]] : [])));

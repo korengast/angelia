@@ -52,6 +52,11 @@ const from = z.string().optional().describe('An agent writing into another profi
 const legacyToken = z.string().optional().meta({ deprecated: true }).describe('The token, for clients that predate the Authorization header. Prefer the header.');
 const profile = z.string().describe('A profile name from the routing table.');
 const ok = z.object({ ok: z.literal(true) });
+/** /send and /send-media, for the chat's own agent's line: what the platform said of it. */
+const delivered = {
+  ids: z.array(z.string()).optional().describe('The platform\'s message ids, where it names them (the chat\'s own token, no `source`).'),
+  status: z.enum(['sent', 'acked', 'delivered', 'read', 'failed']).optional().describe('How far the least delivered part got: `acked` the platform\'s server took it; `sent` handed over with no ack within 10 s, even after the socket was reopened and the message relayed once under the same id (the CLI prints `not confirmed` and exits 1; do not send again before `angelia export` shows its status). In a group, `read` means one member read it, not the owner. A refusal is an error, not this.'),
+};
 
 export const ErrorBody = z.object({ error: z.string().describe('Says what went wrong; safe to show.') });
 
@@ -195,7 +200,7 @@ export const ROUTES: Route[] = [
     description: 'A line `MEDIA:<absolute path>` in the text attaches that file (not from another profile\'s agent). The chat\'s agent reads the line at its next turn, with who posted it, unless the chat\'s own token posts it with no `source`. '
       + 'Another profile\'s agent may post when neither profile is isolated and the hourly limit between profiles allows it; the line says who sent it.',
     body: z.object({ key, text: z.string().min(1), from, source: sourceField, token: legacyToken }),
-    response: ok.extend({ media: z.number().optional().describe('Files attached from MEDIA: lines.') }),
+    response: ok.extend({ media: z.number().optional().describe('Files attached from MEDIA: lines.'), ...delivered }),
     errors: [400, 404], example: { key: 'telegram:1', text: 'The backup finished.' }, answer: { ok: true },
   },
   {
@@ -205,7 +210,7 @@ export const ROUTES: Route[] = [
       key, path: z.string().min(1).describe('Absolute path.'), caption: z.string().optional(), voice: z.boolean().optional(),
       file_name: z.string().optional().describe('The name a document is sent under.'), source: sourceField, token: legacyToken,
     }),
-    response: ok, errors: [400, 404], answer: { ok: true },
+    response: ok.extend(delivered), errors: [400, 404], answer: { ok: true },
   },
   {
     method: 'POST', path: '/turn', summary: 'Type a prompt into a chat\'s session', token: 'any', stability: 'stable',

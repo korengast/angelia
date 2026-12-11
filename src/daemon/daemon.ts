@@ -349,7 +349,7 @@ export async function runDaemon(configPath: string): Promise<void> {
     await startPlatform('telegram', () => tg.start());
   }
   if (cfg.whatsapp) {
-    const wa = new WhatsAppAdapter({ authDir: cfg.whatsapp.auth_dir, pairing: cfg.whatsapp.pairing, phone: cfg.whatsapp.phone, log: logLine, inboxFor, unrouted, onInbound, onJoined: (chat, by, at) => orch.joined('whatsapp', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('whatsapp', chat) });
+    const wa = new WhatsAppAdapter({ authDir: cfg.whatsapp.auth_dir, pairing: cfg.whatsapp.pairing, phone: cfg.whatsapp.phone, log: logLine, inboxFor, unrouted, onInbound, onJoined: (chat, by, at) => orch.joined('whatsapp', chat, by, at), onMembersChanged: (chat) => orch.membersChanged('whatsapp', chat), onStatus: (_chat, id, st) => orch.deliveryStatus(id, st) });
     senders.whatsapp = wa;
     waAdapter = wa;
     wa.on('open', () => { waState = 'connected'; });

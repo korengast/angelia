@@ -23,7 +23,7 @@ import { lastRuns } from './jobs-view.js';
  *  the table's folder and pinned at install; a command's output with the chat's token, so the daemon
  *  holds its MEDIA: lines to the profile's rules like anything else the agent could have written. */
 const jobDeliver = async (kind: 'send' | 'turn', key: string, text: string, asChat?: boolean, source?: string): Promise<void> => {
-  if (!asChat) return apiCall(kind, key, text, source);
+  if (!asChat) { await apiCall(kind, key, text, source); return; }
   await post(`/${kind}`, { token: sessionToken(ownerToken(), key), key, text, ...(source ? { source } : {}) });
 };
 

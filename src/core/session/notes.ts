@@ -4,7 +4,38 @@ import { dirname, join } from 'node:path';
 /** A line posted into a chat past the chat's own agent (a job, another profile, the owner's
  *  `angelia send`, Angelia's own): when, the text as the chat saw it, and who posted it
  *  (`job <name>`, `profile <name>`, `owner`, `angelia`, or a caller's label). */
-export interface SentNote { at: string; text: string; source: string; session: string | null }
+export interface SentNote {
+  at: string; text: string; source: string; session: string | null;
+  /** The chat agent's own `angelia send` / `send-media` (source `agent send`): the platform's message
+   *  ids, and how far delivery got (DeliveryStatus), updated as the platform reports it. */
+  ids?: string[]; status?: DeliveryStatus;
+  /** Each id's own status: the line's `status` is the least of them (worstStatus), or `failed` when a
+   *  part never went out (`lost`). A receipt for one part never lifts another's failure. */
+  statuses?: Record<string, DeliveryStatus>; lost?: true;
+}
+
+/** How far a message got. `sent`: handed to the platform, no answer yet; `acked`: the platform's
+ *  server took it; `delivered` / `read`: a receipt from a reader; `failed`: the send threw, or the
+ *  server refused it. */
+export type DeliveryStatus = 'sent' | 'acked' | 'delivered' | 'read' | 'failed';
+const RANK: Record<DeliveryStatus, number> = { failed: -1, sent: 0, acked: 1, delivered: 2, read: 3 };
+/** The later of two statuses: a receipt never goes back, and a refusal counts over anything short of
+ *  a reader's receipt. */
+export function laterStatus(was: DeliveryStatus | undefined, now: DeliveryStatus): DeliveryStatus {
+  if (!was) return now;
+  if (now === 'failed') return RANK[was] >= RANK.delivered ? was : 'failed';
+  if (was === 'failed') return RANK[now] >= RANK.delivered ? now : 'failed';
+  return RANK[now] > RANK[was] ? now : was;
+}
+const STATUSES = new Set(Object.keys(RANK));
+/** The least any part got: a line is only as delivered as its least delivered part (`sent` for none). */
+export function worstStatus(all: DeliveryStatus[]): DeliveryStatus {
+  return all.length ? all.reduce((a, b) => (RANK[b] < RANK[a] ? b : a)) : 'sent';
+}
+/** A line's status from its parts' own: `failed` when a part never went out. */
+export function lineStatus(statuses: Record<string, DeliveryStatus>, lost = false): DeliveryStatus {
+  return lost ? 'failed' : worstStatus(Object.values(statuses));
+}
 
 interface Kept extends SentNote {
   kind: 'sent';
@@ -52,11 +83,45 @@ export class ChatNotes {
 
   constructor(private readonly path: string, private readonly warn: (line: string) => void = () => {}) {}
 
-  add(key: string, session: string | null, text: string, source: string, at = new Date()): void {
+  /** `o.seen`: the agent already knows the line (its own send): kept for export, never told back.
+   *  `o.ids` / `o.status`: the platform's message ids and delivery status (SentNote). */
+  /** `o.statuses` / `o.lost`: each id's own status, and whether a part never went out; `ids` and
+   *  `status` then follow from them. */
+  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean } = {}): void {
+    if (o.statuses) o = { ...o, ids: Object.keys(o.statuses), status: lineStatus(o.statuses, o.lost) };
     const cut = text.length > SENT_TEXT_MAX ? `${text.slice(0, SENT_TEXT_MAX)} [... ${text.length - SENT_TEXT_MAX} more characters not kept]` : text;
     const all = this.read();
-    all[key] = newest([...(all[key] ?? []), { at: at.toISOString(), kind: 'sent', text: cut, source, session }]);
+    all[key] = newest([...(all[key] ?? []), {
+      at: at.toISOString(), kind: 'sent', text: cut, source, session,
+      ...(o.ids?.length ? { ids: o.ids } : {}), ...(o.status ? { status: o.status } : {}),
+      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}),
+    }]);
     this.save();
+  }
+
+  /** The platform reported on message `id` in chat `key` (or in any chat, without one): its line's
+   *  part's status moves on (laterStatus), and the line's is the least of its parts'. True only when
+   *  a status changed (no id kept, or nothing new: false). */
+  setStatus(id: string, status: DeliveryStatus, key?: string): boolean {
+    const all = this.read();
+    for (const k of key ? [key] : Object.keys(all)) {
+      const n = (all[k] ?? []).find((x) => x.ids?.includes(id));
+      if (!n) continue;
+      let next: DeliveryStatus;
+      if (n.statuses) {
+        const part = laterStatus(n.statuses[id], status);
+        if (part === n.statuses[id]) return false;
+        n.statuses[id] = part;
+        next = lineStatus(n.statuses, n.lost);
+      } else {
+        next = laterStatus(n.status, status);
+        if (next === n.status) return false;
+      }
+      n.status = next;
+      this.save();
+      return true;
+    }
+    return false;
   }
 
   /** Take in another, older file's lines, by time, a line in both once. A line only the older file has
@@ -104,7 +169,13 @@ export class ChatNotes {
         if (!Array.isArray(list)) continue;
         this.data[key] = list
           .filter((n): n is Kept => !!n && n.kind === 'sent' && typeof n.at === 'string' && typeof n.text === 'string' && (typeof n.session === 'string' || n.session === null))
-          .map((n) => ({ at: n.at, kind: 'sent', text: n.text, session: n.session, source: typeof n.source === 'string' ? n.source : 'angelia', ...(n.seen === true ? { seen: true as const } : {}) }));
+          .map((n) => ({
+            at: n.at, kind: 'sent', text: n.text, session: n.session, source: typeof n.source === 'string' ? n.source : 'angelia',
+            ...(Array.isArray(n.ids) && n.ids.every((x) => typeof x === 'string') && n.ids.length ? { ids: n.ids } : {}),
+            ...(typeof n.status === 'string' && STATUSES.has(n.status) ? { status: n.status } : {}),
+            ...(okStatuses(n.statuses) ? { statuses: n.statuses } : {}), ...(n.lost === true ? { lost: true as const } : {}),
+            ...(n.seen === true ? { seen: true as const } : {}),
+          }));
       }
     } catch (e) {
       this.warn(`posted lines could not be read (${(e as Error).message}); starting with none`);
@@ -126,7 +197,10 @@ export class ChatNotes {
   }
 }
 
-const pub = (n: Kept): SentNote => ({ at: n.at, text: n.text, source: n.source, session: n.session });
+const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
+  !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'string' && STATUSES.has(v));
+
+const pub = (n: Kept): SentNote => ({ at: n.at, text: n.text, source: n.source, session: n.session, ...(n.ids ? { ids: [...n.ids] } : {}), ...(n.status ? { status: n.status } : {}) });
 
 /** The newest lines within both limits: the count, and the characters they hold together. */
 function newest(list: Kept[]): Kept[] {

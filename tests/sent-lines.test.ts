@@ -237,7 +237,7 @@ test('api: source is checked, the owner is "owner" without one, a peer is always
   }
   assert.equal((await call('/send', { token: a, key: 'telegram:1', text: 'job line', source: 'job nightly' })).status, 200, 'a job keeps its own label');
   assert.equal((await call('/send', { token, key: 'telegram:1', text: 'x', source: 'profiled' })).status, 200, 'the owner may say anything printable');
-  assert.deepEqual(r.notes()['telegram:1'].map((n) => [n.source, n.text]), [['owner', 'plain'], ['job nightly', 'named'], ['script backup', 'my script'], ['profile b', '[from b] peer'], ['job nightly', 'job line'], ['profiled', 'x']]);
+  assert.deepEqual(r.notes()['telegram:1'].map((n) => [n.source, n.text]), [['owner', 'plain'], ['job nightly', 'named'], ['agent send', 'mine'], ['script backup', 'my script'], ['profile b', '[from b] peer'], ['job nightly', 'job line'], ['profiled', 'x']]);
   assert.equal(sourceLabel('a]b'), null);
   assert.equal(sourceLabel(undefined), undefined);
   assert.equal(sourceLabel(''), undefined);

@@ -9,7 +9,8 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extractMediaTags, MediaError, type MediaRequest } from '../../core/deliver/media.js';
 import { HandoffError } from '../../core/handoff.js';
-import type { AttachFile, HandoffRequest, HandoffResult } from '../../core/orchestrator.js';
+import type { AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core/orchestrator.js';
+import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
 import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TURN_FILES_MAX } from './routes.js';
@@ -21,7 +22,7 @@ import type { ApiCaller, ApiRequestContext, TokenPrincipal, TokenVerifier } from
 export interface ApiDeps {
   /** Post a line into a chat. `fromKey`: another profile's agent posted it, and the line says so. */
   /** `byChat`: the chat's own token posted it (its agent, or a script the agent ran). */
-  send(key: string, text: string, fromKey?: string, source?: string | null, byChat?: boolean): Promise<void>;
+  send(key: string, text: string, fromKey?: string, source?: string | null, byChat?: boolean): Promise<Sent[] | void>;
   /** Type a prompt into a chat's session. `fromAgent`: an agent asked, with its own chat's token, so
    *  the prompt is plain text and never a CLI command; otherwise it runs as if an owner had sent it. */
   /** `source`: who the owner's token says it is (a job names itself, `job <name>`); none for a person. */
@@ -35,7 +36,7 @@ export interface ApiDeps {
    *  must be one its profile may read. Rejects with a MediaError whose message is safe to show. */
   /** `source` (send and sendMedia): who posted it, as the chat's agent is told at its next turn;
    *  `null`: the agent itself. */
-  sendMedia(key: string, req: MediaRequest, byOwner: boolean, source?: string | null, byChat?: boolean): Promise<void>;
+  sendMedia(key: string, req: MediaRequest, byOwner: boolean, source?: string | null, byChat?: boolean): Promise<Sent | void>;
   /** Is `key` a routed chat? */
   routed(key: string): boolean;
   /** A question for chat `key`, answered in a read-only copy of its session (`angelia ask`). `fromKey`:
@@ -311,13 +312,14 @@ export class ApiServer {
       const path = String(body.path ?? '');
       if (!key || !path) return json(res, { error: 'key and path required' }, 400);
       if (!this.d.routed(key)) return json(res, { error: 'not a routed chat' }, 404);
+      let sent: Sent | void;
       try {
-        await this.d.sendMedia(key, { path, caption: body.caption ? String(body.caption) : undefined, voice: body.voice === undefined ? undefined : body.voice !== false, fileName: body.file_name ? String(body.file_name) : undefined }, who === 'owner', source, who === 'chat');
+        sent = await this.d.sendMedia(key, { path, caption: body.caption ? String(body.caption) : undefined, voice: body.voice === undefined ? undefined : body.voice !== false, fileName: body.file_name ? String(body.file_name) : undefined }, who === 'owner', source, who === 'chat');
       } catch (e) {
         if (e instanceof MediaError) return json(res, { error: e.message }, 400);
         throw e;
       }
-      return json(res, { ok: true });
+      return json(res, { ok: true, ...delivery(sent ? [sent] : []) });
     }
     const text = String(body.text ?? '');
     const files = body.files === undefined ? undefined : attachFiles(body.files);
@@ -340,10 +342,11 @@ export class ApiServer {
       // `MEDIA:<absolute path>` lines are honoured here too, so a script that already writes them
       // can post text and files in one call.
       const { text: rest, media } = who === 'peer' ? { text, media: [] } : extractMediaTags(text);
-      if (rest) await this.d.send(key, rest, who === 'peer' ? from : undefined, source, who === 'chat');
-      try { for (const item of media) await this.d.sendMedia(key, item, who === 'owner', source, who === 'chat'); }
+      const made: Sent[] = [];
+      if (rest) made.push(...((await this.d.send(key, rest, who === 'peer' ? from : undefined, source, who === 'chat')) ?? []));
+      try { for (const item of media) { const s = await this.d.sendMedia(key, item, who === 'owner', source, who === 'chat'); if (s) made.push(s); } }
       catch (e) { if (e instanceof MediaError) return json(res, { error: e.message }, 400); throw e; }
-      return json(res, { ok: true, ...(media.length ? { media: media.length } : {}) });
+      return json(res, { ok: true, ...(media.length ? { media: media.length } : {}), ...delivery(made) });
     }
     // `reply: 'caller'`: the owner typing in a client; the answer comes back as events, not in the chat.
     const app = body.reply === 'caller';
@@ -669,4 +672,12 @@ function readJson(req: IncomingMessage): Promise<Record<string, any>> {
     });
     req.on('error', reject);
   });
+}
+
+/** What /send and /send-media say of the messages made, where the platform named them: their ids and
+ *  the least delivered status among them (`sent`: handed over, no ack yet; `acked`: the server took it). */
+function delivery(made: Sent[]): { ids?: string[]; status?: DeliveryStatus } {
+  const ids = made.flatMap((s) => (s.id ? [s.id] : []));
+  const st = made.map((s) => s.status).filter((x): x is DeliveryStatus => !!x);
+  return { ...(ids.length ? { ids } : {}), ...(st.length ? { status: worstStatus(st) } : {}) };
 }
