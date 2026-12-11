@@ -3483,7 +3483,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (!paneIdle(await this.capture(40))) return 'the session is still working';
     await sleep(this.opts.relaunchSettleMs ?? 1500);
     if (!paneIdle(await this.capture(40))) return 'the session is still working';
-    this.gen++;
+    // A message typed in as the turn ended, not yet counted by the orchestrator (recheck L1).
+    if (this.following || this.absorbed.length) return 'the session is still working';
+    const gen = ++this.gen;
     this.permissions.clear();
     this.forgetSelfAsks();
     this.forgetTeammates();
@@ -3503,6 +3505,12 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.up = false;
     const resume = this.session.started || fileSize(this.transcript) > 0;
     const why = await this.ensure(resume);
+    // /stop or a release during the launch: nobody holds the new pane (recheck L2).
+    if (gen !== this.gen) {
+      await this.tm(['kill-session', '-t', exact(this.name)]).catch(() => {});
+      this.up = false;
+      return 'the session was stopped during the relaunch';
+    }
     this.emit('log', `tmux: pane ${this.name} launched again for a dead connector${resume ? ' (resume)' : ''}${why === null ? '' : `; the launch failed: ${why}`}`);
     return why;
   }

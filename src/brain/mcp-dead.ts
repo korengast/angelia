@@ -101,7 +101,10 @@ export class DeadMcpTracker {
         this.calls.delete(b.tool_use_id);
         const text = resultText(b.content);
         if (b.is_error === true) {
-          if (isDeadMcpText(text) || (isNoToolText(text) && this.known.has(s))) { this.dead.add(s); this.worked.delete(s); }
+          // A connection error proves the server was configured, so "No such tool" for it later counts
+          // too, also after a daemon restart left `known` empty (recheck H-new-1).
+          if (isDeadMcpText(text)) { this.dead.add(s); this.worked.delete(s); if (this.known.size < 200) this.known.add(s); }
+          else if (isNoToolText(text) && this.known.has(s)) { this.dead.add(s); this.worked.delete(s); }
         } else {
           // A call of the same server that worked later in the turn: it is up again.
           this.dead.delete(s);
@@ -134,9 +137,21 @@ export function connectorDownLine(server: string): string {
 /** The line typed in front of the retried message. */
 export const MCP_RETRY_PREFACE = '[Angelia: this message is typed again, because a connector (MCP server) was down and the session was restarted. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
 
-/** Said to the owner when the session could not be launched again for a dead connector (review fix M1). */
-export function connectorRefusedLine(server: string, why: string): string {
-  return `The ${connectorLabel(server)} connector is down, and I could not restart the session: ${why}. Send /restart when that work can stop.`;
+/** Why a relaunch was refused, as one of three fixed reasons: the raw reason (tmux stderr, a launch
+ *  problem with paths) stays in the log and never reaches a chat (recheck M-new-3). */
+export type RefusedKind = 'tasks' | 'working' | 'failed';
+export function refusedKind(why: string | null | undefined): RefusedKind {
+  if (why && /background task/.test(why)) return 'tasks';
+  if (why && /still working/.test(why)) return 'working';
+  return 'failed';
+}
+
+/** Said to the owner when the session could not be launched again for a dead connector (review fix M1). Fixed text only. */
+export function connectorRefusedLine(server: string, kind: RefusedKind): string {
+  const c = `The ${connectorLabel(server)} connector is down, and I could not restart the session`;
+  if (kind === 'tasks') return `${c}: background tasks still run in it. Send /restart when that work can stop.`;
+  if (kind === 'working') return `${c}: it was still working. Send /restart when that work can stop.`;
+  return `${c}: the launch failed. Reconnect the connector in Claude settings (Settings > Connectors), then send /restart.`;
 }
 
 /** How long a connector a relaunch did not bring back gets no other relaunch (review fix H4). */

@@ -193,7 +193,7 @@ test('a refused or failed relaunch: the answer goes and the owner hears why, onc
   await o.handle(dm('post it again'));
   assert.equal(state.relaunches, 2, 'a refusal sets no cooldown: the next turn may try');
   assert.equal(state.turns.length, 2, 'no retry');
-  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', '1 background task(s) still run')).length, 1);
+  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'tasks')).length, 1);
   assert.equal(sent.filter((s) => s.text.startsWith('echo:')).length, 2, 'each answer goes');
 });
 
@@ -240,4 +240,57 @@ test('tmux mode: the pane\'s reader keeps the dead connector of the turn it reco
   b.capture = async () => '✻ Working… (12s · esc to interrupt)\n';
   assert.equal(await brain.relaunchForMcp(), 'the session is still working');
   assert.equal(kills, 0);
+  // A message typed in as the turn ended, not yet counted (recheck L1): no relaunch.
+  b.capture = async () => '> \n';
+  b.opts.relaunchSettleMs = 0;
+  b.absorbed = ['typed'];
+  assert.equal(await brain.relaunchForMcp(), 'the session is still working');
+  assert.equal(kills, 0);
+});
+
+test('a dead text with no earlier success makes "No such tool" for that server count (recheck H-new-1)', () => {
+  const t = new DeadMcpTracker();
+  t.note(use('a', 'mcp__claude_ai_Facebook__post'));
+  t.note(res('a', 'Connection closed'));
+  t.reset();
+  t.note({ message: { content: [{ type: 'tool_use', id: 'b', name: 'mcp__claude_ai_Facebook__post' }] } });
+  t.note({ message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: '<tool_use_error>Error: No such tool available: mcp__claude_ai_Facebook__post</tool_use_error>' }] } });
+  assert.deepEqual(t.servers(), ['claude_ai_Facebook']);
+  // An invented server that never failed with a connection error still does not count.
+  const u = new DeadMcpTracker();
+  u.note({ message: { content: [{ type: 'tool_use', id: 'c', name: 'mcp__made_up__x' }] } });
+  u.note({ message: { content: [{ type: 'tool_result', tool_use_id: 'c', is_error: true, content: 'No such tool available: mcp__made_up__x' }] } });
+  assert.deepEqual(u.servers(), []);
+});
+
+test('the block is set before the relaunch: a retry that never calls the tool buys no second relaunch (recheck M-new-1)', async (t) => {
+  const { o, state, restore } = setup(1); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('one'));
+  assert.equal(state.relaunches, 1);
+  state.dead = 99;
+  await o.handle(dm('two'));
+  assert.equal(state.relaunches, 1, 'still blocked: no call worked');
+});
+
+test('the retry fails: the first answer still goes, before the failure line (recheck M-new-2)', async (t) => {
+  const { o, sent, logs, restore } = setup(1, { over: [{ text: 'posted the update' }, { isError: true, reason: 'exit', text: '' }] }); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('post it'));
+  assert.equal(sent[0]?.text, 'posted the update');
+  assert.equal(sent.filter((s) => s.text === 'posted the update').length, 1);
+  assert.ok(sent.length >= 2, 'the failure line or the fresh retry\'s answer follows');
+  assert.ok(logs.some((l) => /turn failed key=telegram:1 reason=exit/.test(l)));
+});
+
+test('a failed launch: the chat gets a fixed line, never the raw reason (recheck M-new-3)', async (t) => {
+  const { o, sent, logs, restore } = setup(99, { relaunch: () => 'tmux: /Users/someone/.secret/x: no server running' }); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('post it'));
+  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'failed')).length, 1);
+  assert.ok(!sent.some((s) => s.text.includes('.secret')));
+  assert.ok(logs.some((l) => l.includes('no server running')), 'the detail stays in the log');
+});
+
+test('a held turn never relaunches (recheck L3)', async (t) => {
+  const { o, state, restore } = setup(99, { over: [{ reason: 'held', text: '' }] }); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('post it'));
+  assert.equal(state.relaunches, 0);
 });
