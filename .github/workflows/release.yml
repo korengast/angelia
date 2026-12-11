@@ -59,7 +59,7 @@ jobs:
             git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag "refs/tags/v$V" || { echo "::error::v$V exists and does not verify"; exit 1; }
             echo "::notice::v$V exists at $C and verifies: resuming"
           fi
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
           cache: npm
@@ -151,7 +151,7 @@ jobs:
       # Only the public repo publishes (the private dev line has this file too): npm trusts the public
       # repo that package.json names, and gives no provenance to a private one.
       - if: ${{ !github.event.repository.private }}
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
           registry-url: https://registry.npmjs.org
