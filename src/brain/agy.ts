@@ -9,6 +9,7 @@ import type { Profile } from '../instance/config/schema.js';
 import type { ToolRequest } from '../core/permission-rules.js';
 import { matches, parseRule } from '../core/permission-rules.js';
 import { agyArgv, agyModel, sandboxGitEnv } from './argv.js';
+import { isAgyOrchestrator } from './native-router.js';
 import type { BrainOptions, BrainSession } from './brain.js';
 import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js';
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
@@ -573,9 +574,13 @@ export class AgyBrain extends AcpBrain {
     // Every conversation here now is another session's or an earlier one: none is a subagent of this turn.
     for (const id of this.conversations()) if (id !== sessionId) this.notChildren.add(id);
     // Checked before agy is asked: an unknown id is the owner's typo, and the list says what exists.
-    const modelId = agyResolveModel(this.model, this.availableModels);
+    const desired = this.model;
+    if (this.profile.router && !isAgyOrchestrator(desired) && this.availableModels.length > 0) {
+      this.emit('log', `agy router "${String(this.profile.router)}" is unavailable on this account; using ${desired}`);
+    }
+    const modelId = agyResolveModel(desired, this.availableModels);
     if (!modelId) {
-      throw new Error(`agy has no model ${this.model}; set model in the routing table to one of: ${this.availableModels.join(', ')}`);
+      throw new Error(`agy has no model ${desired}; set model in the routing table to one of: ${this.availableModels.join(', ')}`);
     }
     try { await this.call('session/set_model', { sessionId, modelId }); this.currentModelId = modelId; }
     catch (e) { throw new Error(`agy refused model ${modelId}: ${(e as Error).message}`); }

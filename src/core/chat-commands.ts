@@ -200,8 +200,14 @@ export class ChatCommands {
             const keepAdvisor = resolveClaudeRouter(value, resolved.advisor).model === value
               ? resolved.advisor
               : `${value}+${resolved.advisor}`;
-            routerPatch = { router: keepAdvisor };
-            routerNote = ` (router advisor stays ${resolved.advisor})`;
+            const check = parseClaudeRouterSpec(keepAdvisor);
+            if ('error' in check) {
+              routerPatch = { router: tableRouter ? false : null };
+              routerNote = ` (router turned off: ${resolved.advisor} cannot be paired with ${value})`;
+            } else {
+              routerPatch = { router: keepAdvisor };
+              routerNote = ` (router advisor stays ${resolved.advisor})`;
+            }
           }
         }
       } else if (p.backend === 'agy') {
@@ -323,7 +329,7 @@ export class ChatCommands {
       const orchs = agyOrchestrators(c);
       const baseModel = this.current(key, profileName, 'model').value;
       const curRouter = this.currentRouter(key, profileName);
-      const effModel = resolveAgyRouterModel(baseModel, curRouter.value, orchs.map((o) => o.id));
+      const effModel = resolveAgyRouterModel(baseModel, curRouter.value, c.models.map((m) => m.id));
       const activeOrch = effModel && isAgyOrchestrator(effModel) ? effModel : undefined;
       const applyAgy = async (nextRouter: string | false | null, clearOrchestratorModel = false) => {
         this.h.map.ensureActive(key, '', p.backend);
@@ -342,7 +348,9 @@ export class ChatCommands {
         const fromLabel = curRouter.value ? curRouter.from : 'model';
         const now = activeOrch
           ? `on — Antigravity Orchestrator (${activeOrch}) (${fromLabel})`
-          : `off (${curRouter.value === false ? curRouter.from : 'default'})`;
+          : curRouter.value
+            ? `configured (${curRouter.value === true ? 'on' : curRouter.value}, ${curRouter.from}) — unavailable on this Antigravity account (using ${baseModel ?? AGY_DEFAULT_MODEL})`
+            : `off (${curRouter.value === false ? curRouter.from : 'default'})`;
         const list = orchs.length
           ? orchs.map((o) => `• ${o.alias} (${o.id})`).join('\n')
           : '(no Orchestrator models listed on this Antigravity account)';

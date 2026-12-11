@@ -10,7 +10,7 @@ const CLAUDE_ALIASES = new Set(['haiku', 'sonnet', 'opus', 'fable']);
 /** Relative capability rank for Claude Code model aliases and full model names. */
 export function claudeTier(model?: string): number | undefined {
   if (!model) return undefined;
-  const s = model.trim().toLowerCase();
+  const s = model.trim().toLowerCase().replace(/\[1m\]$/, '');
   if (s === 'haiku' || s.startsWith('claude-haiku')) return 1;
   if (s === 'sonnet' || s.startsWith('claude-sonnet')) return 2;
   if (s === 'opus' || s.startsWith('claude-opus')) return 3;
@@ -19,21 +19,24 @@ export function claudeTier(model?: string): number | undefined {
 }
 
 export function isValidClaudeModelName(s: string): boolean {
-  const t = s.trim();
-  return CLAUDE_ALIASES.has(t.toLowerCase()) || /^claude-[a-z0-9._-]+$/i.test(t);
+  const base = s.trim().replace(/\[1m\]$/i, '');
+  return CLAUDE_ALIASES.has(base.toLowerCase()) || /^claude-[a-z0-9._-]+$/i.test(base);
 }
 
 export function isValidClaudeAdvisorName(s: string): boolean {
   const t = s.trim();
-  if (!isValidClaudeModelName(t)) return false;
   const lower = t.toLowerCase();
-  return lower !== 'haiku' && !lower.startsWith('claude-haiku');
+  const valid = CLAUDE_ALIASES.has(lower) || /^claude-[a-z0-9._-]+$/i.test(t);
+  return valid && lower !== 'haiku' && !lower.startsWith('claude-haiku');
 }
 
 export function normalizeClaudeAlias(s: string): string {
   const t = s.trim();
-  const lower = t.toLowerCase();
-  return CLAUDE_ALIASES.has(lower) ? lower : t;
+  const base = t.replace(/\[1m\]$/i, '').toLowerCase();
+  if (CLAUDE_ALIASES.has(base)) {
+    return /\[1m\]$/i.test(t) ? `${base}[1m]` : base;
+  }
+  return t;
 }
 
 /** Parse a Claude Code router setting (`opus`, `fable`, `sonnet+opus`, etc.). */
@@ -189,12 +192,19 @@ export function resolveAgyRouterModel(
       || (mapped !== undefined && id.toLowerCase() === mapped.toLowerCase())
       || (isAgyOrchestrator(id) && agyOrchestratorAlias({ id }).toLowerCase() === v),
     );
-    if (hit) return hit;
+    return hit ?? baseModel;
   }
   return mapped ?? baseModel;
 }
 
 export const NATIVE_AUTO_MODEL = /^(?:auto|router|auto-(?:cost|balance|intelligence))$/i;
+
+/** Effective model name after native router resolution (for hooks/telemetry). */
+export function effectiveRouterModel(p: { backend: BackendName; model?: string; router?: boolean | string }): string | undefined {
+  if (p.backend === 'claude-code') return resolveClaudeRouter(p.model, p.router).model;
+  if (p.backend === 'agy') return resolveAgyRouterModel(p.model, p.router);
+  return (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
+}
 
 export function catalogAutoModels(c: Catalog): ModelInfo[] {
   return c.models.filter((m) => NATIVE_AUTO_MODEL.test(m.id));

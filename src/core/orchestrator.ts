@@ -33,6 +33,7 @@ import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
 import { remoteControlName } from '../brain/argv.js';
+import { effectiveRouterModel } from '../brain/native-router.js';
 import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
@@ -1950,6 +1951,10 @@ export class Orchestrator {
       const effAlive = alive?.alive ? alive : undefined;
       const currentBrain = effAlive ?? this.pool.parked.get(key);
       const humanSender = i.sender !== '' && i.sender !== 'local' && i.sender !== 'profile';
+      const effRouter = row.router !== undefined ? row.router : profile.router;
+      const routerActive = effRouter !== undefined && effRouter !== false;
+      const activeProf = currentBrain ? currentBrain.profile : withOverrides(profile, row);
+      const modelPinned = row.model !== undefined || row.effort !== undefined || routerActive;
       pluginTurn = await this.opts.plugins.runBeforeTurn(this.cfg, {
         key,
         profileName: name,
@@ -1963,10 +1968,10 @@ export class Orchestrator {
         sessionId: row.id,
         sessionStarted: row.started,
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
-        activeModel: currentBrain ? currentBrain.profile.model : (row.model ?? profile.model),
-        activeEffort: currentBrain ? currentBrain.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
+        activeModel: effectiveRouterModel(activeProf),
+        activeEffort: activeProf.effort,
         hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
-        pinned: row.model !== undefined || row.effort !== undefined || row.router !== undefined,
+        pinned: modelPinned,
         retried: retried || (o.apiRetries ?? 0) > 0 || o.mcpRelaunched === true,
         resending: o.resending === true,
       });
@@ -1974,7 +1979,7 @@ export class Orchestrator {
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
         return 'plugin cancelled';
       }
-      const sessionPinned = row.model !== undefined || row.effort !== undefined || row.router !== undefined;
+      const sessionPinned = modelPinned;
       const effPluginModel = sessionPinned ? undefined : pluginTurn.model;
       const effPluginEffort = sessionPinned ? undefined : pluginTurn.effort;
       const hasOverride = effPluginModel !== undefined || effPluginEffort !== undefined || pluginTurn.system !== undefined;
