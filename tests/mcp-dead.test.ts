@@ -282,7 +282,7 @@ test('the retry fails: the first answer still goes, before the failure line (rec
 });
 
 test('a failed launch: the chat gets a fixed line, never the raw reason (recheck M-new-3)', async (t) => {
-  const { o, sent, logs, restore } = setup(99, { relaunch: () => 'tmux: /Users/someone/.secret/x: no server running' }); t.after(() => { restore(); return o.shutdown(); });
+  const { o, sent, logs, restore } = setup(99, { relaunch: () => 'tmux: /Users/example/.secret/x: no server running' }); t.after(() => { restore(); return o.shutdown(); });
   await o.handle(dm('post it'));
   assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'failed')).length, 1);
   assert.ok(!sent.some((s) => s.text.includes('.secret')));
