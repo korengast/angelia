@@ -34,8 +34,12 @@ export interface Row {
   role: 'user' | 'assistant' | 'tool';
   text: string;
   tools?: string[];
-  /** A line posted into the chat past the agent, as its own: who posted it. */
+  /** A line posted into the chat past the agent, as its own: who posted it (`agent send`: the agent's
+   *  own `angelia send` / `send-media`). */
   source?: string;
+  /** An agent send: the platform's message ids, and how far delivery got (sent, acked, delivered, read, failed). */
+  ids?: string[];
+  status?: string;
 }
 
 /** `agy`: each agy session's rows, replayed beforehand (agyExportRows): agy's own store is protobuf in SQLite. */
@@ -240,7 +244,7 @@ function mergeSent(rows: Row[], notes: SentNote[], ids: string[], history: { id:
   for (const n of notes) {
     const known = n.session !== null && history.some((h) => h.id === n.session);
     if (!(n.session !== null && ids.includes(n.session)) && (one || known)) continue;
-    const row: Row = { ...base, backend: history.find((h) => h.id === n.session)?.backend ?? base.backend, session: n.session ?? '', ts: n.at, role: 'assistant', text: n.text, source: n.source };
+    const row: Row = { ...base, backend: history.find((h) => h.id === n.session)?.backend ?? base.backend, session: n.session ?? '', ts: n.at, role: 'assistant', text: n.text, source: n.source, ...(n.ids ? { ids: n.ids } : {}), ...(n.status ? { status: n.status } : {}) };
     let at = rows.length;
     for (let i = 0; i < rows.length; i++) if (rows[i].ts !== null && rows[i].ts! > n.at) { at = i; break; }
     rows.splice(at, 0, row);

@@ -427,18 +427,18 @@ export class TelegramAdapter implements Sender {
    * sendPhoto rejects anything it does not consider an image. Everything else goes as a document,
    * which always works and still shows a preview for known types.
    */
-  async sendMedia(chat: string, m: Media, thread?: string): Promise<void> {
+  async sendMedia(chat: string, m: Media, thread?: string): Promise<Sent> {
     const opts = { ...(m.caption ? { caption: m.caption } : {}), ...(thread ? { message_thread_id: Number(thread) } : {}) };
-    if (m.kind === 'image' && ext(m.path) !== 'webp') { await this.bot.api.sendPhoto(chat, new InputFile(m.path), opts); return; }
-    if (m.kind === 'video') { await this.bot.api.sendVideo(chat, new InputFile(m.path), opts); return; }
+    if (m.kind === 'image' && ext(m.path) !== 'webp') return stamp(await this.bot.api.sendPhoto(chat, new InputFile(m.path), opts));
+    if (m.kind === 'video') return stamp(await this.bot.api.sendVideo(chat, new InputFile(m.path), opts));
     if (m.kind === 'audio') {
       if (m.voice !== false) {
         const v = await asVoice(m.path);
-        try { if (isOpus(v.path)) { await this.bot.api.sendVoice(chat, new InputFile(v.path), opts); return; } } finally { v.cleanup(); }
+        try { if (isOpus(v.path)) return stamp(await this.bot.api.sendVoice(chat, new InputFile(v.path), opts)); } finally { v.cleanup(); }
       }
-      if (['mp3', 'm4a'].includes(ext(m.path))) { await this.bot.api.sendAudio(chat, new InputFile(m.path), opts); return; }
+      if (['mp3', 'm4a'].includes(ext(m.path))) return stamp(await this.bot.api.sendAudio(chat, new InputFile(m.path), opts));
     }
-    await this.bot.api.sendDocument(chat, new InputFile(m.path, m.fileName), opts);
+    return stamp(await this.bot.api.sendDocument(chat, new InputFile(m.path, m.fileName), opts));
   }
 
   async typing(chat: string, on: boolean): Promise<void> {

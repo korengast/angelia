@@ -76,8 +76,9 @@ export async function localCall(kind: 'send' | 'turn', argv: string[]): Promise<
   const what = kind === 'send' ? 'not sent' : 'not queued';
   let text: string;
   try { text = textArg(rest); } catch (e) { throw failed(what, e); }
-  try { await apiCall(kind, key, text, source); } catch (e) { throw failed(what, e); }
-  console.log(kind === 'send' ? 'sent' : 'queued');
+  let r: Record<string, unknown>;
+  try { r = await apiCall(kind, key, text, source); } catch (e) { throw failed(what, e); }
+  console.log(kind === 'send' ? sentLine(r) : 'queued');
 }
 
 /** `angelia ask <platform:chat> <text | - | @file>`: a question another chat's agent answers in a
@@ -95,9 +96,9 @@ export async function askCall(argv: string[]): Promise<string> {
 /** One send or turn through the running daemon's API. An agent says which chat it is (its session
  *  key), so its token also works toward another profile's chat when the daemon allows that.
  *  `source` (send only): who posted (`job <name>` from a job). */
-export async function apiCall(kind: 'send' | 'turn', key: string, text: string, source?: string): Promise<void> {
+export async function apiCall(kind: 'send' | 'turn', key: string, text: string, source?: string): Promise<Record<string, unknown>> {
   const from = process.env.ANGELIA_API_TOKEN ? process.env.ANGELIA_SESSION_KEY : undefined;
-  await post(`/${kind}`, { token: token(), key, text, ...(from && from !== key ? { from } : {}), ...(source ? { source } : {}) });
+  return post(`/${kind}`, { token: token(), key, text, ...(from && from !== key ? { from } : {}), ...(source ? { source } : {}) });
 }
 
 /** `angelia jobs add|edit|rm`: one change to a job, through the daemon (POST /job). An agent's token
@@ -123,8 +124,7 @@ export async function sendMediaCall(argv: string[]): Promise<void> {
   const [key, path, ...rest] = words;
   if (!key || !path) throw new Error('usage: angelia send-media <platform:chat> <absolute path> [caption] [--name FILE] [--no-voice] [--source LABEL]');
   if (rest.length && flags.caption === undefined) flags.caption = rest.join(' ');
-  await post('/send-media', { token: token(), key, path: resolve(path), ...flags });
-  console.log('sent');
+  console.log(sentLine(await post('/send-media', { token: token(), key, path: resolve(path), ...flags })));
 }
 
 /** `angelia worktree add <branch> [--from <ref>] [--repo <dir>] | list | remove <name>`, from a chat's
@@ -155,4 +155,14 @@ export async function worktreeCall(argv: string[], socket = apiSocket()): Promis
     return;
   }
   throw new Error(usage);
+}
+
+/** What `angelia send` and `send-media` print: `sent`, then the message ids and how far they got when
+ *  the daemon names them. `acked`: the platform's server took it. `sent` alone: handed over, no ack yet. */
+export function sentLine(r: Record<string, unknown>): string {
+  const ids = Array.isArray(r.ids) ? r.ids.map(String) : [];
+  const st = typeof r.status === 'string' ? r.status : undefined;
+  if (!ids.length && !st) return 'sent';
+  const head = `sent${ids.length ? ` id=${ids.join(',')}` : ''}${st ? ` status=${st}` : ''}`;
+  return st === 'sent' ? `${head} (no ack from the platform yet; \`angelia export\` shows if it comes)` : head;
 }

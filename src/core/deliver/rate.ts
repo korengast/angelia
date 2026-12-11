@@ -104,7 +104,9 @@ const CONNECTION_CODES = new Set([401, 408, 428, 429, 440]);
  *  blocked). Telegram (grammY) gives error_code, WhatsApp (Baileys, a Boom error) output.statusCode.
  *  Trying it again changes nothing. */
 export function finalSendError(e: unknown): boolean {
-  const err = e as { error_code?: number; output?: { statusCode?: number } } | undefined;
+  const err = e as { error_code?: number; output?: { statusCode?: number }; final?: boolean } | undefined;
+  // An adapter's own word that trying again cannot help (a WhatsApp server refusal, acks.ts).
+  if (err?.final === true) return true;
   const code = err?.error_code ?? err?.output?.statusCode;
   return typeof code === 'number' && code >= 400 && code < 500 && !CONNECTION_CODES.has(code);
 }

@@ -25,7 +25,7 @@ import { worktreeOp, WorktreeError } from '../../core/worktree.js';
 export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, stateDir?: string, jobs?: JobWiring): ApiDeps {
   return {
     // `angelia send` is an agent's or a script's text: it may tag WhatsApp group members.
-    send: (key, text, fromKey, source, byChat) => orch.notify(key, text, fromKey, { mentions: true, source, byChat }),
+    send: (key, text, fromKey, source, byChat) => orch.postLine(key, text, fromKey, { mentions: true, source, byChat }),
     turn: (key, text, fromAgent, fromKey, surface, turnId, media, source) => orch.injectTurn(key, text, fromAgent, fromKey, 'scheduled', surface, turnId, media, false, source === 'owner', source),
     turnOrigin: (key) => orch.turnOrigin(key),
     turnGrant: (key, secret) => orch.turnGrant(key, secret),

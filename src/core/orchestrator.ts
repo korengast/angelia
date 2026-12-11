@@ -15,7 +15,7 @@ import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
-import { Outbound } from './deliver/outbound.js';
+import { Outbound, type OwnSend } from './deliver/outbound.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
@@ -25,7 +25,7 @@ import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { connectorDownLine, connectorLabel, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
-import { ChatNotes, sentPreface } from './session/notes.js';
+import { ChatNotes, sentPreface, type DeliveryStatus } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
@@ -63,16 +63,18 @@ import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, res
  *  answer (one owed after a failed delivery) tags too: it is the agent's answer, sent once. */
 /** `ask`: the text is a permission request's line, and this is the request's id: an adapter with
  *  controls of its own (Telegram's inline buttons) puts Yes and No under the message. */
-export interface SendOptions { mentions?: boolean; ask?: string }
+/** `confirm`: wait a short while for the platform's server to accept the message, and say how far it
+ *  got in `Sent.status` (an agent's own `angelia send`; an adapter with no such answer ignores it). */
+export interface SendOptions { mentions?: boolean; ask?: string; confirm?: boolean }
 
 /** What a send says of the message it made, where the adapter can: its id in that chat, as a reply to
  *  it will name it, and the platform's own time for it in ms. */
-export interface Sent { id?: string; at?: number }
+export interface Sent { id?: string; at?: number; status?: DeliveryStatus }
 
 export interface Sender {
   send(chat: string, text: string, thread?: string, o?: SendOptions): Promise<Sent | void>;
   /** Attach a file that already passed `resolveMedia`. Absent on an adapter that cannot. */
-  sendMedia?(chat: string, m: Media, thread?: string): Promise<void>;
+  sendMedia?(chat: string, m: Media, thread?: string, o?: SendOptions): Promise<Sent | void>;
   typing?(chat: string, on: boolean): Promise<void>;
   /** The chat's own name (a group's subject), for naming a new profile. */
   chatName?(chat: string): Promise<string | undefined>;
@@ -548,7 +550,7 @@ export class Orchestrator {
       profileFor: (key) => this.profileFor(key),
       chatOf: (key) => this.chatOf(key),
       emit: (key, body) => this.emit(key, body),
-      keepSent: (key, text, fromKey, source) => this.keepSent(key, text, fromKey, source),
+      keepSent: (key, text, fromKey, source, own) => this.keepSent(key, text, fromKey, source, own),
       log: (line) => this.log(line),
     });
     this.pool = new BrainPool({
@@ -3259,16 +3261,27 @@ export class Orchestrator {
    *  profile's agent posted it; the line starts with that profile's name. `o.mentions`: the text is an
    *  agent's or a script's (`angelia send`), not one of Angelia's own lines, so it may tag (SendOptions). */
   async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<void> {
+    await this.postLine(key, text, fromKey, o);
+  }
+
+  /** notify, giving back the messages made: the chat's own agent's line (`angelia send`), with the
+   *  platform's ids and how far each got; nothing for any other line. */
+  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<Sent[]> {
     const k = parseSessionKey(key);
     // The agent's own post: its chat's token, no label of a job or script (`source` null).
-    if (o.byChat && !fromKey && o.source === null) this.agentPosted(key);
+    const own = !!o.byChat && !fromKey && o.source === null;
+    if (own) this.agentPosted(key);
     const said = fromKey ? `[from ${this.profileName(fromKey) ?? fromKey}] ${text}` : text;
     if (await this.opts.plugins?.onNotify(key, said, { fromKey, source: o.source, byChat: o.byChat, mentions: o.mentions }, this.cfg)) {
       this.keepSent(key, said, fromKey, o.source);
-      return;
+      return [];
     }
-    await this.reply({ ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] }, said, false, !!o.mentions);
+    const i: Inbound = { ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] };
+    // The agent's own line waits for the platform's ack and is kept, with its ids, for export (B051).
+    if (own) return this.outbound.postOwn(i, said);
+    await this.reply(i, said, false, !!o.mentions);
     this.keepSent(key, said, fromKey, o.source);
+    return [];
   }
 
   /** The chat's own agent posted to it (its token): a woken turn then needs no waiting line (wokenLine). */
@@ -3279,7 +3292,9 @@ export class Orchestrator {
   /** What the chat saw, kept for its agent's next turn and for `angelia export` (session/notes.ts).
    *  `source`: who posted it (a peer is always `profile <name>`, Angelia's own lines `angelia`);
    *  `null` when the chat's own agent posted it, which it already knows. */
-  private keepSent(key: string, text: string, fromKey?: string, source?: string | null): void {
+  private keepSent(key: string, text: string, fromKey?: string, source?: string | null, own?: OwnSend): void {
+    // The agent's own send: kept for export and delivery checks, already seen (it knows what it sent).
+    if (own) { this.notes.add(key, this.map.getActive(key)?.id ?? null, text, 'agent send', new Date(), { seen: true, ids: own.ids, status: own.status }); return; }
     if (source === null) return;
     const label = fromKey ? `profile ${this.profileName(fromKey) ?? fromKey}` : source ?? 'angelia';
     this.notes.add(key, this.map.getActive(key)?.id ?? null, text, label);
@@ -3354,9 +3369,16 @@ export class Orchestrator {
    * (`byOwner`), the request is the agent's, and is held to its profile's deny rules as well.
    * `source`: as notify's; `null`, the default, for the agent's own file, which it knows it sent.
    */
-  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, byChat = false): Promise<void> {
-    if (byChat && !byOwner && source === null) this.agentPosted(key);
-    return this.outbound.sendMediaTo(key, req, byOwner, source);
+  async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, byChat = false): Promise<Sent> {
+    const own = byChat && !byOwner && source === null;
+    if (own) this.agentPosted(key);
+    return this.outbound.sendMediaTo(key, req, byOwner, source, own);
+  }
+
+  /** A platform reported on a message this daemon sent (WhatsApp's acks and receipts): an agent's own
+   *  send moves on in the kept lines (export). Any chat: a receipt may name the chat by another id. */
+  deliveryStatus(id: string, status: DeliveryStatus): void {
+    if (this.notes.setStatus(id, status)) this.log(`agent send status id=${id} status=${status}`);
   }
 
   /** Profile behind a session key, if the chat or a virtual platform routes it. */

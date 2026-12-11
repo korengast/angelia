@@ -21,6 +21,8 @@ interface AddStub {
 }
 import { GroupCache } from './groups.js';
 import { SentMessages } from './sent.js';
+import { Acks, waStatus } from './acks.js';
+import type { DeliveryStatus } from '../../core/session/notes.js';
 import { isOpus, type Media } from '../../core/deliver/media.js';
 import { asVoice } from '../../voice/opus.js';
 
@@ -42,6 +44,11 @@ export interface WhatsAppAdapterOptions {
   /** A group's people changed (someone joined, left or was removed): what core keeps of them is
    *  stale. No chat: any group may have changed (a new socket, which heard nothing while none listened). */
   onMembersChanged?: (chat?: string) => void;
+  /** WhatsApp reported on a message this daemon sent: its server took or refused it, or a reader got
+   *  or read it (acks.ts). */
+  onStatus?: (chat: string, id: string, status: DeliveryStatus) => void;
+  /** How long a confirmed send waits for the server's ack (ACK_WAIT_MS). */
+  ackWaitMs?: number;
   log?: (line: string) => void;
   /** Pairing only: exit once the socket is open and credentials are saved. */
   pairOnly?: boolean;
@@ -147,6 +154,7 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   private lastBackoffNotice = 0;
   /** A field, not made in open(): what we sent must outlive a reconnect, when a retry needs it most. */
   private sent = new SentMessages();
+  private readonly acks = new Acks((chat, id, st) => this.opts.onStatus?.(chat, id, st));
   private now: () => number;
   private watch?: NodeJS.Timeout;
   /** When the connection last opened or closed, or the check last acted: it counts from here. */
@@ -260,6 +268,26 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     sock.ev.on('group-participants.update', (u) => { this.groups.drop(u.id); this.opts.onMembersChanged?.(u.id); });
     sock.ev.on('creds.update', () => { if (sock !== this.sock) return; void saveCreds(); this.lids.reload(); });
     sock.ev.on('connection.update', (u) => { if (sock === this.sock) void this.onConnection(u as Record<string, any>, sock); });
+    // How far our own messages got (acks.ts): the server's ack of each stanza, which Baileys handles
+    // only when it carries an error, and the receipts it turns into updates.
+    const ws = (sock as unknown as { ws?: { on?: (ev: string, f: (node: { attrs?: Record<string, string> }) => void) => void } }).ws;
+    ws?.on?.('CB:ack,class:message', (node) => {
+      const a = node?.attrs ?? {};
+      if (sock === this.sock && a.id) this.acks.report(a.from ?? '', a.id, a.error ? 'failed' : 'acked');
+    });
+    sock.ev.on('messages.update', (us) => {
+      for (const u of us) {
+        const st = u.key?.fromMe ? waStatus(u.update?.status) : undefined;
+        if (st && u.key.id) this.acks.report(u.key.remoteJid ?? '', u.key.id, st);
+      }
+    });
+    sock.ev.on('message-receipt.update', (us) => {
+      for (const u of us) {
+        if (!u.key?.fromMe || !u.key.id) continue;
+        const st: DeliveryStatus | undefined = u.receipt?.readTimestamp ? 'read' : u.receipt?.receiptTimestamp ? 'delivered' : undefined;
+        if (st) this.acks.report(u.key.remoteJid ?? '', u.key.id, st);
+      }
+    });
     sock.ev.on('messages.upsert', ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
       for (const m of messages) {
@@ -503,9 +531,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       }) : undefined;
       const m = withMentions(text, meta?.participants, { lidFor: this.lidRewrite(chat) });
       if (m.capped) this.log(`whatsapp: ${m.mentions.length + m.capped} members named in one message, ${m.capped} not tagged (at most ${MAX_MENTIONS}) chat=${chat.slice(0, 8)}…`);
-      return this.post(chat, m.mentions.length ? { text: m.text, mentions: m.mentions } : { text: m.text });
+      return this.post(chat, m.mentions.length ? { text: m.text, mentions: m.mentions } : { text: m.text }, o.confirm);
     }
-    return this.post(chat, { text });
+    return this.post(chat, { text }, o.confirm);
   }
 
   /** The rewrite of a text with no tags (a caption, the file of a long answer): in a group, a phone
@@ -533,10 +561,16 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   /** Every outgoing message goes through here, so a retry receipt can find it later. Gives back the
    *  message's id, which a reply to it names (contextInfo.stanzaId). No time: the one Baileys puts on a
    *  sent message is this machine's own. */
-  private async post(chat: string, content: AnyMessageContent): Promise<Sent> {
+  private async post(chat: string, content: AnyMessageContent, confirm = false): Promise<Sent> {
     const sent = await this.sock!.sendMessage(chat, content);
     this.sent.remember(sent);
-    return sent?.key?.id ? { id: sent.key.id } : {};
+    const id = sent?.key?.id;
+    if (!id) return {};
+    // `confirm`: the server's ack, not the socket's write, says it was taken (acks.ts).
+    if (!confirm) return { id };
+    const status = await this.acks.wait(id, this.opts.ackWaitMs);
+    if (status === 'failed') throw Object.assign(new Error(`whatsapp: the server refused message ${id}`), { final: true, sentId: id });
+    return { id, status };
   }
 
   /** A group's subject, for naming its profile. A DM has no name here. */
@@ -570,23 +604,22 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   }
 
   /** Attach a file. Baileys streams it from disk, so a large document never sits in this process's heap. */
-  async sendMedia(chat: string, m: Media): Promise<void> {
+  async sendMedia(chat: string, m: Media, _thread?: string, o: SendOptions = {}): Promise<Sent> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
     // A caption in a group gets the same rewrite as a text: a phone the group hides goes out as its
     // lid. No tags on a caption: it needs no member fetch, and a file is rarely where a tag belongs.
     const caption = (m.caption && this.hidePhones(chat, m.caption)) || undefined;
-    if (m.kind === 'image') { await this.post(chat, { image: { url: m.path }, caption, mimetype: m.mime }); return; }
-    if (m.kind === 'video') { await this.post(chat, { video: { url: m.path }, caption, mimetype: m.mime }); return; }
+    if (m.kind === 'image') return this.post(chat, { image: { url: m.path }, caption, mimetype: m.mime }, o.confirm);
+    if (m.kind === 'video') return this.post(chat, { video: { url: m.path }, caption, mimetype: m.mime }, o.confirm);
     if (m.kind === 'audio' && m.voice !== false) {
       // WhatsApp shows a voice bubble only for ogg/opus; anything else is converted first.
       const v = await asVoice(m.path);
       try {
         const ptt = isOpus(v.path);
-        await this.post(chat, { audio: { url: v.path }, mimetype: ptt ? 'audio/ogg; codecs=opus' : m.mime, ptt });
+        return await this.post(chat, { audio: { url: v.path }, mimetype: ptt ? 'audio/ogg; codecs=opus' : m.mime, ptt }, o.confirm);
       } finally { v.cleanup(); }
-      return;
     }
-    await this.post(chat, { document: { url: m.path }, fileName: m.fileName, caption, mimetype: m.mime });
+    return this.post(chat, { document: { url: m.path }, fileName: m.fileName, caption, mimetype: m.mime }, o.confirm);
   }
 
   async typing(chat: string, on: boolean): Promise<void> {
