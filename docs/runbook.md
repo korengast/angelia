@@ -164,7 +164,7 @@ before the chats use it, turn the background update off: set `DISABLE_AUTOUPDATE
 
 ## Known failures and their fixes
 
-**"The <name> connector is down; I restarted the session once and it is still down."** A claude.ai
+**"The (name) connector is down; I restarted the session once and it is still down."** A claude.ai
 connector or another MCP server dropped inside a tmux pane. Claude Code does not connect a dropped
 server again by itself, so every later call of its tools fails ("Connection closed", "ECONNRESET",
 "ECONNREFUSED", "session expired"). Angelia saw such a failure in a turn, launched the pane again with
