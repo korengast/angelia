@@ -54,6 +54,8 @@ class AckSocket {
   user = { id: '1@s.whatsapp.net' };
   posts: { chat: string; content: Record<string, unknown> }[] = [];
   relays: string[] = [];
+  /** Ids count across sockets, as WhatsApp's are unique. */
+  static made = 0;
   constructor(readonly config: Record<string, unknown>, private readonly ack: (id: string, resend: boolean) => 'ok' | 'error' | 'none') {}
   /** A resend under the same id (B051's one retry). */
   async relayMessage(chat: string, _m: unknown, o: { messageId: string }) {
@@ -66,7 +68,7 @@ class AckSocket {
   }
   async sendMessage(chat: string, content: Record<string, unknown>) {
     this.posts.push({ chat, content });
-    const id = `M${this.posts.length}`;
+    const id = `M${++AckSocket.made}`;
     this.answer(chat, id, this.ack(id, false));
     return { key: { id, remoteJid: chat, fromMe: true }, message: { conversation: 'x' } };
   }
@@ -75,21 +77,30 @@ class AckSocket {
   open() { this.ev.emit('connection.update', { connection: 'open' }); }
 }
 
-async function waRig(ack: (id: string, resend: boolean) => 'ok' | 'error' | 'none') {
+/** `reopen`: a socket made after the first says open by itself (false: it never opens). */
+async function waRig(ack: (id: string, resend: boolean) => 'ok' | 'error' | 'none', reopen = true) {
   const root = mkdtempSync(join(tmpdir(), 'angelia-b051-wa-'));
   const statuses: string[] = [];
+  const socks: AckSocket[] = [];
+  AckSocket.made = 0;
   let sock!: AckSocket;
   const a = new WhatsAppAdapter({
     authDir: join(root, 'auth'), pairing: 'qr', inboxFor: () => undefined, onInbound: async () => {}, log: () => {}, say: () => {},
-    makeSocket: ((config: Record<string, unknown>) => (sock = new AckSocket(config, ack))) as never,
-    fetchVersion: async () => undefined, ackWaitMs: 50,
+    makeSocket: ((config: Record<string, unknown>) => {
+      sock = new AckSocket(config, ack);
+      socks.push(sock);
+      const s = sock;
+      if (socks.length > 1 && reopen) setTimeout(() => s.open(), 5);
+      return s;
+    }) as never,
+    fetchVersion: async () => undefined, ackWaitMs: 50, reopenWaitMs: 200,
     onStatus: (_c, id, st) => statuses.push(`${id}=${st}`),
   });
   Object.assign(a as unknown as Record<string, unknown>, { version: Promise.resolve(undefined) });
   await a.start();
   sock.open();
   for (let n = 0; n < 50 && !a.connected; n++) await new Promise((r) => setImmediate(r));
-  return { a, sock: () => sock, statuses };
+  return { a, sock: () => sock, socks, statuses };
 }
 
 test('whatsapp: a confirmed bare-URL send waits for the server\'s ack and names its message', async () => {
@@ -107,25 +118,51 @@ test('whatsapp: a confirmed bare-URL send waits for the server\'s ack and names 
   await a.stop();
 });
 
-test('whatsapp: the stanza written but never acked (a quietly dead socket) is sent again once, then `sent`, not passed off as delivered', async () => {
-  const { a, sock } = await waRig(() => 'none');
+test('whatsapp: the stanza written but never acked (a quietly dead socket): the socket is reopened, the message relayed once on the new one, then `sent`, not passed off as delivered', async () => {
+  const { a, sock, socks } = await waRig(() => 'none');
   // Before B051 this resolved the same as a delivered one, and the API said ok with nothing else.
   assert.deepEqual(await a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), { id: 'M1', status: 'sent' });
-  assert.deepEqual(sock().relays, ['M1'], 'one resend, under the same id');
+  assert.equal(socks.length, 2, 'the silent socket was ended and a new one opened (M-new-1)');
+  assert.deepEqual(socks[0].relays, [], 'no resend on the dead socket');
+  assert.deepEqual(socks[1].relays, ['M1'], 'one resend, under the same id, on the new socket');
   assert.equal((a as unknown as { acks: Acks }).acks.pending, 0, 'a timed-out wait leaves nothing behind');
   // An owner's or a job's line, an answer, a file: no wait, no resend.
   assert.deepEqual(await a.send('1555@s.whatsapp.net', 'answer text'), { id: 'M2' }, 'an answer does not wait');
   const file = join(here, 'fake-claude.mjs');
   assert.deepEqual(await a.sendMedia('1555@s.whatsapp.net', { path: file, kind: 'document', mime: 'text/plain', bytes: 1, fileName: 'f' } as never), { id: 'M3' }, 'an owner\'s file does not wait');
   assert.deepEqual(sock().relays, ['M1']);
+  assert.equal(socks.length, 2);
   await a.stop();
 });
 
-test('whatsapp: no ack, then an ack on the resend: acked', async () => {
-  const { a, sock } = await waRig((_id, resend) => (resend ? 'ok' : 'none'));
+test('whatsapp: no ack, the socket reopened, the relay acked: acked, and later sends go on the new socket', async () => {
+  const { a, socks } = await waRig((_id, resend) => (resend ? 'ok' : 'none'));
   assert.deepEqual(await a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), { id: 'M1', status: 'acked' });
-  assert.deepEqual(sock().relays, ['M1']);
+  assert.deepEqual(socks[1].relays, ['M1']);
   assert.equal(a.statusOf('M1'), 'acked');
+  await a.send('1555@s.whatsapp.net', 'next');
+  assert.equal(socks[1].posts.length, 1, 'the next send is not lost on the dead socket');
+  await a.stop();
+});
+
+test('whatsapp: no ack and no socket opens again: `sent`, no relay, no throw', async () => {
+  const { a, socks } = await waRig(() => 'none', false);
+  assert.deepEqual(await a.send('1555@s.whatsapp.net', 'https://example.com', undefined, { confirm: true }), { id: 'M1', status: 'sent' });
+  assert.equal(socks.length, 2);
+  assert.deepEqual(socks.flatMap((x) => x.relays), []);
+  assert.equal(a.connected, false);
+  await a.stop();
+});
+
+test('whatsapp: two sends miss their acks together: the socket is reopened once', async () => {
+  const { a, socks } = await waRig((_id, resend) => (resend ? 'ok' : 'none'));
+  const r = await Promise.all([
+    a.send('1555@s.whatsapp.net', 'one', undefined, { confirm: true }),
+    a.send('1555@s.whatsapp.net', 'two', undefined, { confirm: true }),
+  ]);
+  assert.deepEqual(r.map((x) => x.status), ['acked', 'acked']);
+  assert.equal(socks.length, 2, 'one reopen, not two');
+  assert.deepEqual(socks[1].relays.sort(), ['M1', 'M2']);
   await a.stop();
 });
 
@@ -194,7 +231,7 @@ test('api: /send and /send-media with the chat\'s own token answer the ids and s
   const mine = sessionToken(token, key);
   const r = await call('/send', { token: mine, key, text: 'https://example.com' });
   assert.deepEqual(r, { ok: true, ids: ['W2'], status: 'sent' });
-  assert.match(sentLine(r), /^not confirmed id=W2 status=sent \(no ack from the platform, even after one resend/);
+  assert.match(sentLine(r), /^not confirmed id=W2 status=sent \(no ack from the platform; it may be lost\. Do not send it again before `angelia export`/);
   assert.equal(unconfirmed(r), true, 'the CLI exits non-zero');
   const file = join(here, 'fake-claude.mjs');
   const m = await call('/send-media', { token: mine, key, path: file, caption: 'chart' });
@@ -272,6 +309,40 @@ test('setStatus: an unknown id, or no change, is false (no log line)', () => {
   assert.equal(notes.setStatus('A', 'sent'), false, 'never back');
   assert.equal(notes.setStatus('A', 'delivered'), true);
   assert.deepEqual(new ChatNotes(join(dir, 'p.json')).sentOf('k').map((n) => n.status), ['delivered'], 'kept across a reload');
+});
+
+test('setStatus: an older record with ids and no per-part statuses is false when nothing changes (L-new-1)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-b051-o-'));
+  const notes = new ChatNotes(join(dir, 'p.json'));
+  notes.add('k', null, 'x', 'agent send', new Date(), { seen: true, ids: ['O1'], status: 'acked' });
+  assert.equal(notes.setStatus('O1', 'acked'), false);
+  assert.equal(notes.setStatus('O1', 'sent'), false);
+  assert.equal(notes.setStatus('O1', 'read'), true);
+});
+
+test('after a part with no ack, the rest of a long agent send goes without waiting (L-new-5)', async (t) => {
+  const asked: (boolean | undefined)[] = [];
+  let n = 0;
+  const { o, dir, key } = orch(async (_c, _t, opt) => { asked.push(opt?.confirm); n++; return { id: `U${n}`, status: n === 1 ? 'sent' : 'acked' }; });
+  t.after(() => o.shutdown());
+  await o.postLine(key, `${'a'.repeat(3400)}\n\n${'b'.repeat(3400)}`, undefined, { source: null, byChat: true });
+  assert.deepEqual(asked, [true, undefined]);
+  assert.deepEqual(kept(dir, key), [['agent send', ['U1', 'U2'], 'sent']]);
+});
+
+test('an agent send with no id at all is untracked alike for text and file; a part with no id beside named ones is lost (L-new-2)', async (t) => {
+  const { o, dir, key } = orch(async () => ({}), { sendMedia: async () => ({}) as Sent });
+  t.after(() => o.shutdown());
+  assert.deepEqual(await o.postLine(key, 'x', undefined, { source: null, byChat: true }), [{}]);
+  const f = await o.sendMediaTo(key, { path: join(here, 'fake-claude.mjs') }, false, null, true);
+  assert.equal((f as Sent).status, undefined);
+  assert.deepEqual(kept(dir, key).map((r) => r[2]), ['sent', 'sent']);
+  let n = 0;
+  const b = orch(async () => (++n === 1 ? { id: 'N1', status: 'acked' } : {}));
+  t.after(() => b.o.shutdown());
+  const made = await b.o.postLine(b.key, `${'a'.repeat(3400)}\n\n${'b'.repeat(3400)}`, undefined, { source: null, byChat: true });
+  assert.deepEqual(made.map((s) => s.status), ['acked', 'sent'], 'the API says not confirmed');
+  assert.deepEqual(kept(b.dir, b.key), [['agent send', ['N1'], 'failed']]);
 });
 
 test('an agent send a plugin platform takes is still kept for export', async (t) => {

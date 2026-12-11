@@ -113,8 +113,11 @@ export class ChatNotes {
         if (part === n.statuses[id]) return false;
         n.statuses[id] = part;
         next = lineStatus(n.statuses, n.lost);
-      } else next = laterStatus(n.status, status);
-      if (next !== n.status) n.status = next;
+      } else {
+        next = laterStatus(n.status, status);
+        if (next === n.status) return false;
+      }
+      n.status = next;
       this.save();
       return true;
     }

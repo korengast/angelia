@@ -167,8 +167,9 @@ export function sentLine(r: Record<string, unknown>): string {
   const st = typeof r.status === 'string' ? r.status : undefined;
   if (!ids.length && !st) return 'sent';
   const tail = `${ids.length ? ` id=${ids.join(',')}` : ''}${st ? ` status=${st}` : ''}`;
-  // No ack even after one resend: the platform may never have taken it. Not "sent" (B051).
-  return st === 'sent' ? `not confirmed${tail} (no ack from the platform, even after one resend; it may be lost: \`angelia export\` shows if an ack comes)` : `sent${tail}`;
+  // No ack: the platform may never have taken it. Not "sent" (B051). A late ack is possible, so a
+  // second send could show it twice: the line says to check first.
+  return st === 'sent' ? `not confirmed${tail} (no ack from the platform; it may be lost. Do not send it again before \`angelia export\` shows its status)` : `sent${tail}`;
 }
 
 /** The send got no ack from the platform: the CLI exits non-zero. */

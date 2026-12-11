@@ -106,11 +106,12 @@ export class Outbound {
       if (own) this.h.keepSent(key, line, undefined, null, { own: true, statuses: refused(e), lost: !sentIds(e).length });
       throw e;
     } finally { snap.cleanup(); }
-    const status = own ? sentStatus(sent) : undefined;
+    // No id: not tracked, the same as a text line from a platform that names no message (L-new-2).
+    const status = own && sent?.id ? sentStatus(sent) : undefined;
     this.h.log(`media key=${key} kind=${m.kind} bytes=${m.bytes}${own ? ` id=${sent?.id ?? '-'} status=${status}` : ''}`);
     this.h.keepSent(key, line, undefined, source, own ? { own: true, statuses: sent?.id ? { [sent.id]: status! } : {} } : undefined);
     // Ids and status are the chat's own agent's alone (routes.ts): an owner's or a job's file says only ok.
-    return own ? { ...sent, status } : {};
+    return own ? { ...sent, ...(status ? { status } : {}) } : {};
   }
 
   /** `held`: the caller already took the first chunk's slot (a progress batch). `mentions`: the agent's
@@ -133,7 +134,11 @@ export class Outbound {
       throw e;
     }
     const statuses = byId(made);
-    const lost = made.some((s) => !s.id);
+    // A platform that names no message at all is not tracked: no status in the record or the API, as
+    // for a file with no id (L-new-2). Some parts named and one not: that one can get no receipt, so
+    // the record says failed and the API not confirmed.
+    const lost = made.some((s) => !s.id) && made.some((s) => s.id);
+    if (lost) made = made.map((s) => (s.id ? s : { ...s, status: 'sent' as const }));
     this.h.log(`agent send key=${key} parts=${made.length} ids=${made.map((s) => s.id ?? '-').join(',')} status=${lineStatus(statuses, lost)}`);
     this.h.keepSent(key, text, undefined, null, { own: true, statuses, lost });
     return made;
@@ -168,9 +173,12 @@ export class Outbound {
       return e;
     };
     const send = <T>(f: () => Promise<T>) => (held ? f() : this.retrySend(f));
+    const unacked = () => made.some((s) => s.status === 'sent');
     for (let n = 0; n < parts.length; n++) {
       if (!(held && n === 0)) await this.rateFor(i.platform).acquire(n === 0);
-      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions }), ...(confirm ? { confirm } : {}) };
+      // After a part with no ack the rest go unconfirmed: each would wait the same 20 s or more, and a
+      // long answer would outlast the agent's shell call (L-new-5). The line is not confirmed anyway.
+      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}) };
       try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
       catch (e) { throw failed(e, n); }
     }
@@ -180,7 +188,7 @@ export class Outbound {
       try {
         writeFileSync(path, sender.hidePhones?.(i.chat, whole) ?? whole, { mode: 0o600 });
         await this.rateFor(i.platform).acquire(true);
-        const file = await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread, confirm ? { confirm } : {}));
+        const file = await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread, confirm && !unacked() ? { confirm } : {}));
         // A confirmed line counts its file too; for every other caller the parts stay the text's alone.
         if (confirm) made.push(file ?? {});
       } catch (e) { throw failed(e, parts.length); }

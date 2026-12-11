@@ -34,10 +34,10 @@ export class Acks {
   /** The server's error code for a refused `id`, if it gave one. */
   codeOf(id: string): string | undefined { return this.codes.get(id); }
 
-  /** The server's answer on `id`, or `sent` when none came within `ms`. */
   /** Waiters on ids, for tests: an id whose wait timed out is not kept. */
   get pending(): number { return this.waiting.size; }
 
+  /** The server's answer on `id`, or `sent` when none came within `ms`. */
   wait(id: string, ms = ACK_WAIT_MS): Promise<DeliveryStatus> {
     const was = this.known.get(id);
     if (was && was !== 'sent') return Promise.resolve(was);

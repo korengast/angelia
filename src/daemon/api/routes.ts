@@ -55,7 +55,7 @@ const ok = z.object({ ok: z.literal(true) });
 /** /send and /send-media, for the chat's own agent's line: what the platform said of it. */
 const delivered = {
   ids: z.array(z.string()).optional().describe('The platform\'s message ids, where it names them (the chat\'s own token, no `source`).'),
-  status: z.enum(['sent', 'acked', 'delivered', 'read', 'failed']).optional().describe('How far the least delivered part got: `acked` the platform\'s server took it; `sent` handed over with no ack within 10 s, even after one resend under the same id (the CLI prints `not confirmed` and exits 1; `angelia export` shows a later ack). In a group, `read` means one member read it, not the owner. A refusal is an error, not this.'),
+  status: z.enum(['sent', 'acked', 'delivered', 'read', 'failed']).optional().describe('How far the least delivered part got: `acked` the platform\'s server took it; `sent` handed over with no ack within 10 s, even after the socket was reopened and the message relayed once under the same id (the CLI prints `not confirmed` and exits 1; do not send again before `angelia export` shows its status). In a group, `read` means one member read it, not the owner. A refusal is an error, not this.'),
 };
 
 export const ErrorBody = z.object({ error: z.string().describe('Says what went wrong; safe to show.') });

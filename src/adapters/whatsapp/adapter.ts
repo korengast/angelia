@@ -49,6 +49,8 @@ export interface WhatsAppAdapterOptions {
   onStatus?: (chat: string, id: string, status: DeliveryStatus) => void;
   /** How long a confirmed send waits for the server's ack (ACK_WAIT_MS). */
   ackWaitMs?: number;
+  /** How long a send with no ack waits for the reopened socket before it reports `sent` (REOPEN_WAIT_MS). */
+  reopenWaitMs?: number;
   log?: (line: string) => void;
   /** Pairing only: exit once the socket is open and credentials are saved. */
   pairOnly?: boolean;
@@ -131,6 +133,8 @@ function before<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
  *  dead socket into a close within about a minute, and a reconnect takes seconds, so five minutes is never a
  *  working session. */
 const DEAD_MS = 5 * 60_000;
+/** A send with no ack waits this long for the reopened socket (cycle()); a reconnect takes seconds. */
+const REOPEN_WAIT_MS = 15_000;
 const WATCH_EVERY_MS = 30_000;
 const EXT: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'video/mp4': '.mp4', 'audio/ogg; codecs=opus': '.ogg', 'audio/ogg': '.ogg', 'audio/mpeg': '.mp3', 'application/pdf': '.pdf' };
 
@@ -568,16 +572,23 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     if (!id) return {};
     // `confirm`: the server's ack, not the socket's write, says it was taken (acks.ts).
     if (!confirm) return { id };
-    let status = await this.acks.wait(id, this.opts.ackWaitMs);
-    // No ack: the socket took the stanza and may have lost it (B051). Sent once more under the same
-    // id, on the socket open now (a reconnect may have replaced the dead one): WhatsApp keeps one
-    // message per id, so a stanza that did arrive is not shown twice.
-    if (status === 'sent' && sent?.message && this.sock && this.connected) {
-      this.log(`whatsapp: no ack for message ${id} in ${this.opts.ackWaitMs ?? ACK_WAIT_MS} ms; sent again with the same id`);
-      try {
-        await this.sock.relayMessage(chat, sent.message, { messageId: id });
-        status = await this.acks.wait(id, this.opts.ackWaitMs);
-      } catch (e) { this.log(`whatsapp: message ${id} not sent again: ${String((e as Error).message ?? e).slice(0, 120)}`); }
+    const first = this.sock;
+    let status = await this.acks.wait(id, this.ackMs);
+    // No ack: the socket took the stanza and may have lost it (B051). A server ack comes in well under
+    // a second on a live socket, so a missed one says this socket is likely half dead: a resend on it
+    // would be lost too, and so would every later send. It is ended and opened again (once: a send
+    // that finds it already replaced only waits for the new one), and the message is relayed once on
+    // the new socket under the same id, which WhatsApp keeps as one message (M-new-2: proven on the
+    // fake socket only; ANGELIA_WA_ACK_WAIT_MS forces a short wait for a live check).
+    if (status === 'sent' && sent?.message) {
+      if (this.sock === first && first) this.cycle(id);
+      const open = await this.waitOpen(this.opts.reopenWaitMs ?? REOPEN_WAIT_MS);
+      if (open && this.sock) {
+        try {
+          await this.sock.relayMessage(chat, sent.message, { messageId: id });
+          status = await this.acks.wait(id, this.ackMs);
+        } catch (e) { this.log(`whatsapp: message ${id} not sent again: ${String((e as Error).message ?? e).slice(0, 120)}`); }
+      } else this.log(`whatsapp: message ${id} not sent again: no open socket after the reopen`);
     }
     if (status === 'failed') {
       const code = this.acks.codeOf(id);
@@ -585,6 +596,32 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       throw Object.assign(new Error(`whatsapp: the server refused message ${id}${code ? ` (error ${code})` : ''}`), { final: true, sentId: id });
     }
     return { id, status };
+  }
+
+  /** The ack wait: the option, else ANGELIA_WA_ACK_WAIT_MS (a live check of the resend forces it short), else ACK_WAIT_MS. */
+  private get ackMs(): number { return this.opts.ackWaitMs ?? (Number(process.env.ANGELIA_WA_ACK_WAIT_MS) || ACK_WAIT_MS); }
+
+  /** A send got no ack (B051): end this socket and open a new one now, as check() does after DEAD_MS. */
+  private cycle(id: string): void {
+    this.log(`whatsapp: no ack for message ${id} in ${this.ackMs} ms; ending the socket and opening again`);
+    const sock = this.sock;
+    this.sock = undefined;
+    this.state = 'disconnected';
+    this.since = this.now();
+    this.emit('close');
+    this.retire(sock);
+    this.reopenIn(0);
+  }
+
+  /** True once a socket is open (now, or within `ms`). */
+  private waitOpen(ms: number): Promise<boolean> {
+    if (this.connected && this.sock) return Promise.resolve(true);
+    return new Promise((done) => {
+      const t = setTimeout(() => { this.off('open', f); done(false); }, ms);
+      t.unref?.();
+      const f = () => { clearTimeout(t); done(true); };
+      this.once('open', f);
+    });
   }
 
   /** The latest status WhatsApp reported of a message this daemon sent (acks.ts). */
