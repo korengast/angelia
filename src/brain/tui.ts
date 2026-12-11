@@ -3466,14 +3466,23 @@ export class TuiBrain extends EventEmitter implements Brain {
 
   deadConnectors(): string[] { return this.deadMcp.servers(); }
 
+  liveConnectors(): string[] { return this.deadMcp.liveServers(); }
+
   /** B062: Claude Code never connects a dropped MCP server again inside a running CLI; a new launch
    *  that resumes the conversation does (what a daemon /restart did by hand). Not while background
-   *  tasks or teammates run: a relaunch would end them. */
+   *  tasks or teammates run: a relaunch would end them. Not while the pane still works (a stalled read,
+   *  a turn that runs on): it would cut that work and run it twice (review fix H1). The pane must be
+   *  idle for a short settle first, so the last answer's rows are flushed before --resume reads the
+   *  transcript (review fix L3). */
   async relaunchForMcp(): Promise<string | null> {
     const read = existsSync(this.transcript) ? openTasksInTranscript(this.transcript) : 0;
     const live = [...this.openTasks.values()].filter((at) => Date.now() - at < TEAMMATE_MAX_MS).length;
     const open = Math.max(live, read ?? 0);
-    if (read === null || open > 0) return `${read === null ? 'the transcript cannot be read' : `${open} background task(s) still run`}`;
+    if (read === null) return 'the transcript cannot be read';
+    if (open > 0) return `${open} background task(s) still run`;
+    if (!paneIdle(await this.capture(40))) return 'the session is still working';
+    await sleep(this.opts.relaunchSettleMs ?? 1500);
+    if (!paneIdle(await this.capture(40))) return 'the session is still working';
     this.gen++;
     this.permissions.clear();
     this.forgetSelfAsks();
@@ -3482,6 +3491,12 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.peerIds.clear();
     this.calls.clear();
     this.deadMcp.reset();
+    // As stop() does: what was typed into the last turn, and the turn Claude Code would run next for
+    // it, die with the pane (review fix H2; the orchestrator does not relaunch when any was typed).
+    this.quietEnd = this.heldSince = undefined;
+    this.absorbed = [];
+    this.following = undefined;
+    this.unsure.clear();
     this.stopBeat();
     this.stopIdle();
     await this.tm(['kill-session', '-t', exact(this.name)]);

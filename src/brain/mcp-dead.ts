@@ -14,13 +14,43 @@
  * own error (a 404 from the Graph API, a bad argument) is no dead connection and does not match.
  */
 
-/** The error texts of a server Claude Code can no longer reach, or whose sign-in ran out. */
-export const DEAD_MCP = /\bconnection closed\b|\bnot connected\b|ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EHOSTUNREACH|socket connection was closed|unable to connect|session expired|needs? (?:re-?)?auth(?:entication|orization)|\bunauthori[sz]ed\b|\b401\b|invalid_token|no such tool available/i;
+/** The error texts of a server Claude Code can no longer reach, or whose sign-in ran out: only the
+ *  texts measured on Claude Code 2.1.345, each matched from the start of the result (after an optional
+ *  `<tool_use_error>` and `Error: `), so a tool's own error that only mentions a refused connection, a
+ *  401 or "not connected" (a database, a fetch of a dead URL, "Order 401 not found") does not match
+ *  (review fix H3). Others ("401", "needs authentication", "ENOTFOUND") are left out until measured. */
+const DEAD_TEXTS = [
+  /^Connection closed\s*$/,
+  /^ECONNRESET: The socket connection was closed unexpectedly/,
+  /^ECONNREFUSED: Unable to connect\. Is the computer able/,
+  /^MCP server "[^"\n]+" session expired/,
+];
+/** Claude Code's answer to a call of a tool the session no longer has (the server dropped out of the
+ *  list). The model can name a tool that never was, so it counts only for a server that worked in this
+ *  session before (DeadMcpTracker, review fix M4). */
+const NO_TOOL = /^No such tool available: mcp__/;
+
+function bare(text: string): string {
+  return text.trim().replace(/^<tool_use_error>/, '').replace(/<\/tool_use_error>$/, '').trim().replace(/^Error: /, '');
+}
+
+/** True for a dead-connection text (DEAD_TEXTS). */
+export function isDeadMcpText(text: string): boolean {
+  const t = bare(text);
+  return DEAD_TEXTS.some((r) => r.test(t));
+}
+
+/** True for "No such tool available: mcp__…". */
+export function isNoToolText(text: string): boolean {
+  return NO_TOOL.test(bare(text));
+}
 
 /** The server's name in a tool's name: mcp__<server>__<tool>; claude.ai connectors are
- *  "claude_ai_<Name>". Undefined for a tool that is not an MCP server's. */
+ *  "claude_ai_<Name>". Undefined for a tool that is not an MCP server's, or whose server name is not a
+ *  plain one (letters, digits, `_ . -`, at most 64): that name reaches the owner's notice and the log
+ *  (review fix M4). */
 export function mcpServerOf(tool: string): string | undefined {
-  const m = /^mcp__(.+?)__/.exec(tool);
+  const m = /^mcp__([A-Za-z0-9][A-Za-z0-9_.-]{0,63}?)__[A-Za-z0-9]/.exec(tool);
   return m ? m[1] : undefined;
 }
 
@@ -42,17 +72,23 @@ function resultText(c: unknown): string {
 export class DeadMcpTracker {
   private calls = new Map<string, string>();
   private dead = new Set<string>();
+  /** Servers with a call that worked in this turn (a cooldown ends: liveServers). */
+  private worked = new Set<string>();
+  /** Servers with a call that worked since this tracker began (the session): "No such tool" counts for these only. */
+  private known = new Set<string>();
 
   /** Forget the last turn's servers (a new turn starts). Open calls stay: their result may come. */
-  reset(): void { this.dead.clear(); }
+  reset(): void { this.dead.clear(); this.worked.clear(); }
 
-  /** One transcript row (a JSON line or a parsed row). */
+  /** One transcript row (a JSON line or a parsed row). Rows of a subagent (isSidechain) are not the
+   *  turn's own calls, as ranSince skips them (review fix L2). */
   note(line: unknown): void {
-    let row: { type?: string; message?: { content?: unknown } } | null;
+    let row: { type?: string; isSidechain?: unknown; message?: { content?: unknown } } | null;
     if (typeof line === 'string') {
       if (!line.includes('mcp__') && !line.includes('tool_result')) return;
       try { row = JSON.parse(line); } catch { return; }
     } else row = line as typeof row;
+    if (row?.isSidechain === true) return;
     const content = row?.message?.content;
     if (!Array.isArray(content)) return;
     for (const b of content as { type?: string; id?: unknown; name?: unknown; tool_use_id?: unknown; is_error?: unknown; content?: unknown }[]) {
@@ -63,15 +99,24 @@ export class DeadMcpTracker {
         const s = this.calls.get(b.tool_use_id);
         if (!s) continue;
         this.calls.delete(b.tool_use_id);
-        if (b.is_error === true && DEAD_MCP.test(resultText(b.content))) this.dead.add(s);
-        // A call of the same server that worked later in the turn: it is up again.
-        else if (b.is_error !== true) this.dead.delete(s);
+        const text = resultText(b.content);
+        if (b.is_error === true) {
+          if (isDeadMcpText(text) || (isNoToolText(text) && this.known.has(s))) { this.dead.add(s); this.worked.delete(s); }
+        } else {
+          // A call of the same server that worked later in the turn: it is up again.
+          this.dead.delete(s);
+          this.worked.add(s);
+          if (this.known.size < 200) this.known.add(s);
+        }
       }
     }
   }
 
   /** The servers seen dead in this turn, by their MCP name (mcp__<name>__). */
   servers(): string[] { return [...this.dead]; }
+
+  /** The servers with a call that worked in this turn. */
+  liveServers(): string[] { return [...this.worked]; }
 }
 
 /** The dead servers in a chunk of transcript (JSON lines). */
@@ -89,15 +134,44 @@ export function connectorDownLine(server: string): string {
 /** The line typed in front of the retried message. */
 export const MCP_RETRY_PREFACE = '[Angelia: this message is typed again, because a connector (MCP server) was down and the session was restarted. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
 
-/** Once per connector per day per owner: the last day each was told. */
-export class ConnectorNotices {
-  private told = new Map<string, string>();
-  constructor(private now: () => Date = () => new Date()) {}
-  /** True when this connector was not told today; marks it told. */
-  take(server: string): boolean {
-    const day = this.now().toISOString().slice(0, 10);
-    if (this.told.get(server) === day) return false;
-    this.told.set(server, day);
+/** Said to the owner when the session could not be launched again for a dead connector (review fix M1). */
+export function connectorRefusedLine(server: string, why: string): string {
+  return `The ${connectorLabel(server)} connector is down, and I could not restart the session: ${why}. Send /restart when that work can stop.`;
+}
+
+/** How long a connector a relaunch did not bring back gets no other relaunch (review fix H4). */
+export const MCP_COOLDOWN_MS = 6 * 3600_000;
+/** How long between two lines to the owner about one connector (review fix M3: a window, not a UTC day). */
+export const MCP_NOTICE_MS = 24 * 3600_000;
+
+/**
+ * Marks that last a window: the owner's notice per connector (once in 24 hours), and a connector a
+ * relaunch did not bring back (no other relaunch for 6 hours). With a file, they outlive a daemon
+ * restart (review fix M3); a damaged or missing file is an empty store.
+ */
+export class TimedMarks {
+  private at = new Map<string, number>();
+  constructor(private windowMs: number, private file?: { read: () => unknown; write: (data: unknown) => void }, private now: () => number = Date.now) {
+    const data = file?.read() as { at?: Record<string, unknown> } | undefined;
+    for (const [k, v] of Object.entries(data?.at ?? {})) if (typeof v === 'number' && Number.isFinite(v)) this.at.set(k, v);
+  }
+  private save(): void {
+    if (!this.file) return;
+    const t = this.now();
+    for (const [k, v] of this.at) if (t - v >= this.windowMs) this.at.delete(k);
+    try { this.file.write({ at: Object.fromEntries(this.at) }); } catch { /* kept in memory */ }
+  }
+  /** True while a mark set less than the window ago holds. */
+  has(k: string): boolean {
+    const v = this.at.get(k);
+    return v !== undefined && this.now() - v < this.windowMs;
+  }
+  set(k: string): void { this.at.set(k, this.now()); this.save(); }
+  clear(k: string): void { if (this.at.delete(k)) this.save(); }
+  /** True when no mark holds; sets it. */
+  take(k: string): boolean {
+    if (this.has(k)) return false;
+    this.set(k);
     return true;
   }
 }
