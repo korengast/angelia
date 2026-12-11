@@ -45,6 +45,9 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then resume=true; fi
           # A new release must sit on top of main; a resumed one is already in main (main may have moved on).
           if [ "$resume" = true ]; then
+            # Resume only a release newer than npm's latest, so an old release cannot be republished over it.
+            latest=$(npm view angelia-gateway dist-tags.latest) || { echo "::error::cannot read npm latest"; exit 1; }
+            [ "$(printf '%s\n%s\n' "$latest" "$V" | sort -V | tail -1)" = "$V" ] && [ "$latest" != "$V" ] || { echo "::error::v$V is not newer than npm latest $latest; not resuming"; exit 1; }
             git merge-base --is-ancestor "$C" origin/main || { echo "::error::v$V exists but main does not contain $C"; exit 1; }
           else
             git merge-base --is-ancestor origin/main "$C" || { echo "::error::$C is not on top of main"; exit 1; }
@@ -52,8 +55,8 @@ jobs:
           [ "$(node -p 'require("./package.json").version')" = "$V" ] || { echo "::error::package.json does not say $V"; exit 1; }
           if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
             git fetch -q --no-tags origin "+refs/tags/v${V}:refs/tags/v${V}"
-            [ "$(git rev-parse "v$V^{commit}")" = "$C" ] || { echo "::error::v$V exists and does not point at $C"; exit 1; }
-            git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag "v$V" || { echo "::error::v$V exists and does not verify"; exit 1; }
+            [ "$(git rev-parse "refs/tags/v$V^{commit}")" = "$C" ] || { echo "::error::v$V exists and does not point at $C"; exit 1; }
+            git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag "refs/tags/v$V" || { echo "::error::v$V exists and does not verify"; exit 1; }
             echo "::notice::v$V exists at $C and verifies: resuming"
           fi
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -96,8 +99,8 @@ jobs:
         run: |
           if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
             git fetch -q --no-tags origin "+refs/tags/v${V}:refs/tags/v${V}"
-            [ "$(git rev-parse "v$V^{commit}")" = "$C" ] || { echo "::error::v$V exists and does not point at $C"; exit 1; }
-            git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag "v$V" || { echo "::error::v$V exists and does not verify"; exit 1; }
+            [ "$(git rev-parse "refs/tags/v$V^{commit}")" = "$C" ] || { echo "::error::v$V exists and does not point at $C"; exit 1; }
+            git -c gpg.ssh.allowedSignersFile=allowed_signers verify-tag "refs/tags/v$V" || { echo "::error::v$V exists and does not verify"; exit 1; }
             git merge-base --is-ancestor "$C" origin/main || { echo "::error::v$V exists but main does not contain $C"; exit 1; }
             echo "v$V is out at $C and verifies: skipping the signing and the push"
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -133,11 +136,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git show "v$V:install.sh" > "$RUNNER_TEMP/install.sh"
-          git log -1 --format=%b "$C" | grep -v '^Co-Authored-By:' > "$RUNNER_TEMP/notes.md"
           if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "The GitHub release v$V exists already (resume)"
           else
+            git show "refs/tags/v$V:install.sh" > "$RUNNER_TEMP/install.sh"
+            git log -1 --format=%b "$C" | grep -v '^Co-Authored-By:' > "$RUNNER_TEMP/notes.md"
             gh release create "v$V" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Angelia $V" \
               --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/install.sh"
           fi
