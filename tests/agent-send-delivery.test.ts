@@ -183,7 +183,7 @@ function orch(send: (chat: string, text: string, o?: SendOptions) => Promise<Sen
       sendMedia: async (_c: string, m: { path: string }, _th?: string, opt?: SendOptions) => { media.push(m.path); return extra.sendMedia ? extra.sendMedia(m.path, opt) : { id: 'F1', status: 'acked' as const }; },
       ...(extra.statusOf ? { statusOf: extra.statusOf } : {}),
     },
-  }, { stateDir: dir, sendRetryMs: [], bins: { 'claude-code': join(here, 'fake-claude.mjs') }, ...(extra.plugins ? { plugins: extra.plugins as never } : {}) });
+  }, { stateDir: dir, sendRetryMs: [], chunkGapMs: [0, 0], bins: { 'claude-code': join(here, 'fake-claude.mjs') }, ...(extra.plugins ? { plugins: extra.plugins as never } : {}) });
   return { o, dir, cfg, media, key: 'whatsapp:120363000000000000@g.us' };
 }
 
