@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import type { Profile } from '../instance/config/schema.js';
 import { CODEX_PROFILE, codexFilesystem, codexUserMcpServers, tomlTable } from './codex-config.js';
 import { PI_PLAN_TOOLS } from './argv.js';
+import { NATIVE_AUTO_MODEL, resolveClaudeRouter } from './native-router.js';
 import { SANDBOX_EXEC, sandboxProfile } from './pi-gate.js';
 import { SECURITY_BIN } from './agy.js';
 
@@ -30,11 +31,13 @@ export const ASK_NOTE = 'This is a read-only copy of this chat\'s session, answe
 export function claudeAskArgv(p: Profile, session: string | undefined, bin = 'claude', system?: string): string[] {
   // Hooks off: they are the one way the copy could still run a command (measured: the deny rules
   // still hold with them off, 2026-10-04).
+  const { model, advisor } = resolveClaudeRouter(p.model, p.router);
+  const settings = { disableAllHooks: true, ...(advisor !== undefined ? { advisorModel: advisor } : {}) };
   const a = [bin, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', ASK_TOOLS,
     '--permission-mode', 'default', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--settings', '{"disableAllHooks":true}', '--append-system-prompt', system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE];
+    '--settings', JSON.stringify(settings), '--append-system-prompt', system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE];
   if (session) a.push('--resume', session, '--fork-session');
-  if (p.model) a.push('--model', p.model);
+  if (model) a.push('--model', model);
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   return a;
@@ -67,7 +70,8 @@ export function codexAskArgv(p: Profile, session: string | undefined, bin: strin
     if (!/^[A-Za-z0-9_-]+$/.test(n)) throw new AskError('this Codex profile cannot answer questions here', 409, `MCP server "${n}" cannot be switched off from Angelia`);
     a.push('-c', `mcp_servers.${n}.enabled=false`);
   }
-  if (p.model) a.push('-m', p.model);
+  const model = (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
+  if (model) a.push('-m', model);
   if (p.effort) a.push('-c', `model_reasoning_effort=${JSON.stringify(p.effort)}`);
   if (session) a.push('fork', session);
   a.push('-');
@@ -85,7 +89,8 @@ export function piAskArgv(p: Profile, fork: { file: string; into: string } | und
     '--append-system-prompt', system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE];
   // pi refuses --fork with --no-session: the fork is saved into a folder of its own, removed after.
   a.push(...(fork ? ['--fork', fork.file, '--session-dir', fork.into] : ['--no-session']));
-  if (p.model) a.push('--model', p.model);
+  const model = (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
+  if (model) a.push('--model', model);
   if (p.effort) a.push('--thinking', p.effort);
   return a;
 }
@@ -117,7 +122,8 @@ export function grokAskArgv(p: Profile, session: string | undefined, fork: strin
     '--deny', `Read(${grok}/**)`, '--deny', `Read(${grok})`];
   if (session) a.push('--resume', session, '--fork-session');
   a.push('--session-id', fork);
-  if (p.model) a.push('-m', p.model);
+  const model = (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;
+  if (model) a.push('-m', model);
   if (p.effort) a.push('--reasoning-effort', p.effort);
   return a;
 }

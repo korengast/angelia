@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,6 +51,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private blocked: string[] = [];
   private blockedTimer?: NodeJS.Timeout;
   private stopChecksFile?: string;
+  private printSettingsFile?: string;
   private readonly retracted = new WeakSet<Line>();
 
   constructor(
@@ -90,15 +92,27 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       writeFileSync(stopChecksFile, JSON.stringify(this.opts.stopChecks), { mode: 0o600 });
       this.stopChecksFile = stopChecksFile;
     }
-    const extra = this.opts.deny?.length || this.opts.extraArgs?.length || this.opts.extraSettings || stopChecksFile
+    const printSettingsFile = this.opts.mcpSettingsFile
+      ? `${this.opts.mcpSettingsFile.replace(/\.json$/, '')}.${session.id.slice(0, 8)}.${randomBytes(4).toString('hex')}.print.json`
+      : undefined;
+    this.printSettingsFile = printSettingsFile;
+    const extra = this.opts.deny?.length || this.opts.extraArgs?.length || this.opts.extraSettings || stopChecksFile || printSettingsFile
       ? {
           ...(this.opts.deny?.length ? { deny: this.opts.deny } : {}),
           ...(this.opts.extraArgs?.length ? { extraArgs: this.opts.extraArgs } : {}),
           ...(this.opts.extraSettings ? { extraSettings: this.opts.extraSettings } : {}),
           ...(stopChecksFile ? { stopChecksFile } : {}),
+          ...(printSettingsFile ? { printSettingsFile } : {}),
         }
       : undefined;
-    const [bin, ...args] = claudeArgv(this.profile, session, this.opts.bin ?? 'claude', this.opts.system, this.opts.mcp, this.opts.mcpSettingsFile, extra);
+    let bin: string;
+    let args: string[];
+    try {
+      [bin, ...args] = claudeArgv(this.profile, session, this.opts.bin ?? 'claude', this.opts.system, this.opts.mcp, this.opts.mcpSettingsFile, extra);
+    } catch (e) {
+      this.cleanupStopFiles();
+      throw e;
+    }
     this.deniedConnectors = deniedConnectorCount((this.opts.mcp ?? mcpLaunch(this.profile.cwd)).settings);
     const child = spawn(bin, args, { cwd: this.profile.cwd, env: { ...childEnv(this.opts.env), ...CLAUDE_ENV }, stdio: ['pipe', 'pipe', 'pipe'], ...CHILD_GROUP });
     this.child = child;
@@ -286,7 +300,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
 
   private cleanupStopFiles(): void {
     if (this.stopChecksFile) { rmSync(this.stopChecksFile, { force: true }); this.stopChecksFile = undefined; }
-    if (this.opts.mcpSettingsFile) rmSync(`${this.opts.mcpSettingsFile.replace(/\.json$/, '')}.${this.session.id.slice(0, 8)}.print.json`, { force: true });
+    if (this.printSettingsFile) { rmSync(this.printSettingsFile, { force: true }); this.printSettingsFile = undefined; }
   }
 
   /** Graceful stop: close stdin, then SIGTERM, then SIGKILL. */

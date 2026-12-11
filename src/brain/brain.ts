@@ -230,6 +230,8 @@ export interface Brain extends EventEmitter {
    *  in place (updating `profile.model` / `profile.effort`); `false` means the caller should
    *  drop and relaunch the brain with the new model/effort. */
   switchModel?(model: string | undefined, effort: Profile['effort'] | undefined, router?: Profile['router']): Promise<boolean>;
+  /** Full model ids reported by a live backend session (where applicable, e.g. agy ACP). */
+  readonly availableModels?: string[];
   // A backend that reads its session between turns (a tui pane) also emits `unasked` with an
   // UnaskedAnswer (core/types.ts): a late answer, or the answer of a turn the CLI started by itself.
   // Only from the end of its first turn until it is released, stopped or handed off.

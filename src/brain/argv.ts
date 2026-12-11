@@ -1,7 +1,8 @@
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainSession } from './brain.js';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { mcpLaunch, readRecord, type McpLaunch } from '../capabilities/compile.js';
 import { isAgyOrchestrator, NATIVE_AUTO_MODEL, resolveAgyRouterModel, resolveClaudeRouter } from './native-router.js';
@@ -32,6 +33,19 @@ export interface ClaudeExtraLaunch {
   extraArgs?: string[];
   extraSettings?: Record<string, unknown>;
   stopChecksFile?: string;
+  printSettingsFile?: string;
+}
+
+/** Write a private 0600 JSON file atomically without following an existing link. */
+function writePrivateJson(out: string, obj: Record<string, unknown>): void {
+  const tmp = `${out}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
+    renameSync(tmp, out);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
 }
 
 /** Print-mode settings with a Stop hook that runs plugin-registered checks (`--checks <file>`). */
@@ -99,9 +113,9 @@ export function claudeArgv(
     if (!extra?.stopChecksFile && !advisorSettings && !Object.keys(extra?.extraSettings ?? {}).length && settingsFile && sameKeys(settingsFile, mcp.settings)) {
       a.push('--settings', settingsFile);
     } else if (settingsFile && Object.keys(mcp.settings).length && sameKeys(settingsFile, mcp.settings)) {
-      const out = `${settingsFile.replace(/\.json$/, '')}.${s.id.slice(0, 8)}.print.json`;
-      try { writeFileSync(out, JSON.stringify(settingsObj), { mode: 0o600 }); a.push('--settings', out); }
-      catch { a.push('--settings', JSON.stringify(settingsObj)); }
+      const out = extra?.printSettingsFile ?? `${settingsFile.replace(/\.json$/, '')}.${s.id.slice(0, 8)}.print.json`;
+      writePrivateJson(out, settingsObj);
+      a.push('--settings', out);
     } else {
       a.push('--settings', JSON.stringify(settingsObj));
     }
@@ -187,8 +201,21 @@ export function claudeTerminalLine(p: Profile, id: string, home = homedir(), o: 
   a.push(...mcp.args.map(w));
   // The file only when it holds exactly these keys: one that is gone or another would start a session
   // with other MCP servers than the chat's.
+  const hasMcpFile = !!(o.settingsFile && Object.keys(mcp.settings).length && sameKeys(o.settingsFile, mcp.settings));
   const settingsObj = advisor !== undefined ? { ...mcp.settings, advisorModel: advisor } : mcp.settings;
-  if (Object.keys(settingsObj).length) a.push('--settings', w(advisor === undefined && o.settingsFile && sameKeys(o.settingsFile, mcp.settings) ? o.settingsFile : JSON.stringify(settingsObj)));
+  if (Object.keys(settingsObj).length) {
+    if (hasMcpFile) {
+      if (advisor === undefined) {
+        a.push('--settings', w(o.settingsFile!));
+      } else {
+        const out = `${o.settingsFile!.replace(/\.json$/, '')}.${id.slice(0, 8)}.terminal.json`;
+        try { writePrivateJson(out, settingsObj); a.push('--settings', w(out)); }
+        catch { a.push('--settings', w(o.settingsFile!)); }
+      }
+    } else {
+      a.push('--settings', w(JSON.stringify(settingsObj)));
+    }
+  }
   return a.join(' ');
 }
 

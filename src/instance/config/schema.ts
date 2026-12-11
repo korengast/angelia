@@ -66,7 +66,14 @@ export const ConnectorMode = z.enum(['granted', 'all']);
 export const BACKENDS = ['claude-code', 'grok', 'pi', 'codex', 'agy'] as const;
 // One word that cannot pass for a flag: it goes on the CLI's command line, and needs no confirm (accepted.ts).
 const Model = z.string().regex(/^[^\s-]\S*$/, 'a model name: one word, not starting with -');
-export const RouterSetting = z.union([z.boolean(), Model]);
+export const RouterSetting = z.preprocess((v) => {
+  if (typeof v === 'string') {
+    const lower = v.trim().toLowerCase();
+    if (lower === 'on') return true;
+    if (lower === 'off' || lower === 'none') return false;
+  }
+  return v;
+}, z.union([z.boolean(), Model]));
 
 /** Installed plugin identifier (`~/.angelia/plugins/<id>`). */
 export const PluginId = z.string().regex(

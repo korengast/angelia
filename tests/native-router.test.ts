@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,9 @@ import {
   agyOrchestratorAlias,
   agyOrchestrators,
   catalogAutoModels,
+  effectiveRouterModel,
   isAgyOrchestrator,
+  isNativeRouterActive,
   parseClaudeRouterSpec,
   resolveAgyOrchestratorChoice,
   resolveAgyRouterModel,
@@ -16,6 +18,8 @@ import {
   resolveClaudeRouter,
 } from '../src/brain/native-router.js';
 import { agyModel, claudeArgv, claudeTerminalLine, claudeTuiArgv, grokArgv, piArgv, tuiSettings } from '../src/brain/argv.js';
+import { claudeAskArgv, codexAskArgv, grokAskArgv, piAskArgv } from '../src/brain/ask.js';
+import { PluginRegistry } from '../src/plugin/registry.js';
 import { parseAgyModels, type Catalog } from '../src/brain/catalog.js';
 import { TuiBrain } from '../src/brain/tui.js';
 import { parseCommand, COMMANDS, HELP } from '../src/core/commands.js';
@@ -96,6 +100,20 @@ test('native-router pure logic: agy Orchestrator & dynamic catalog auto detectio
   assert.equal(resolveAgyRouterModel('gemini-4-hydrogen', true, ['gemini-pro-orchestrator']), 'gemini-pro-orchestrator');
   assert.equal(resolveAgyRouterModel('gemini-4-hydrogen', 'argon', ['gemini-pro-orchestrator-argon']), 'gemini-pro-orchestrator-argon');
   assert.equal(resolveAgyRouterModel('gemini-4-hydrogen', false, ['gemini-pro-orchestrator']), 'gemini-4-hydrogen');
+  assert.equal(resolveAgyRouterModel('gemini-4-hydrogen', 'neon', ['gemini-4-hydrogen']), 'gemini-4-hydrogen');
+
+  // isNativeRouterActive and effectiveRouterModel reflect resolved state, not raw router flags.
+  assert.equal(isNativeRouterActive({ backend: 'codex', model: 'gpt-6', router: true }), false);
+  assert.equal(isNativeRouterActive({ backend: 'grok', model: 'grok-4.6', router: 'auto' }), true);
+  assert.equal(effectiveRouterModel({ backend: 'grok', model: 'grok-4.6', router: 'auto' }), 'auto');
+  assert.equal(isNativeRouterActive({ backend: 'claude-code', model: 'opus', router: 'opus[1m]' }), false);
+  assert.equal(isNativeRouterActive({ backend: 'claude-code', model: 'opus', router: 'haiku' }), false);
+  assert.equal(isNativeRouterActive({ backend: 'claude-code', model: 'opus', router: true }), true);
+  assert.equal(effectiveRouterModel({ backend: 'claude-code', model: 'opus', router: true }), 'sonnet');
+  assert.equal(isNativeRouterActive({ backend: 'agy', model: 'gemini-4-hydrogen', router: true }, ['gemini-4-hydrogen']), false);
+  assert.equal(effectiveRouterModel({ backend: 'agy', model: 'gemini-4-hydrogen', router: 'neon' }, ['gemini-4-hydrogen']), 'gemini-4-hydrogen');
+  assert.equal(isNativeRouterActive({ backend: 'agy', model: 'gemini-4-hydrogen', router: true }, ['gemini-4-hydrogen', 'gemini-pro-orchestrator']), true);
+  assert.equal(effectiveRouterModel({ backend: 'agy', model: 'gemini-4-hydrogen', router: true }, ['gemini-4-hydrogen', 'gemini-pro-orchestrator']), 'gemini-pro-orchestrator');
 
   // Dynamic catalog auto/router detection for Codex, Grok, pi.
   const emptyCodex: Catalog = { models: [{ id: 'gpt-6-luna', isDefault: true }], efforts: ['low', 'high'], anyModel: false };
@@ -158,14 +176,59 @@ test('argv, settings, fingerprint, and agyModel respect native router without le
   assert.equal(offArgv[offArgv.indexOf('--model') + 1], 'opus');
   assert.deepEqual(JSON.parse(offArgv[offArgv.indexOf('--settings') + 1]), { advisorModel: '' });
 
-  // TUI settings + argv + terminal line.
+  // TUI settings + argv + terminal line (writes 0600 .terminal.json and never leaks connector URLs).
   const ts = tuiSettings({ ...base, router: 'sonnet+opus' }, { hooks: {} }, mcp);
   assert.equal(ts.advisorModel, 'opus');
   const tuiArgs = claudeTuiArgv({ ...base, router: 'sonnet+opus' }, sess, 'claude', '/tmp/s.json', 'rc-name', undefined, mcp);
   assert.equal(tuiArgs[tuiArgs.indexOf('--model') + 1], 'sonnet');
   const termLine = claudeTerminalLine({ ...base, router: 'sonnet+opus' }, sess.id, dir, { mcp, settingsFile: mcpSettingsFile });
   assert.match(termLine, /--model sonnet/);
-  assert.match(termLine, /advisorModel.*opus/);
+  assert.match(termLine, /\.12345678\.terminal\.json/);
+  assert.equal(termLine.includes('secret-connector.example'), false);
+  const termPathMatch = /--settings\s+(\S+)/.exec(termLine);
+  assert.ok(termPathMatch);
+  const termDiskPath = termPathMatch[1].replace(/^~\//, `${dir}/`);
+  assert.equal(statSync(termDiskPath).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(termDiskPath, 'utf8')), { deniedMcpServers: mcp.settings.deniedMcpServers, advisorModel: 'opus' });
+
+  const termOffLine = claudeTerminalLine({ ...base, router: false }, sess.id, dir, { mcp, settingsFile: mcpSettingsFile });
+  assert.equal(termOffLine.includes('secret-connector.example'), false);
+  const termOffPath = /--settings\s+(\S+)/.exec(termOffLine)?.[1]?.replace(/^~\//, `${dir}/`);
+  assert.ok(termOffPath);
+  assert.deepEqual(JSON.parse(readFileSync(termOffPath, 'utf8')), { deniedMcpServers: mcp.settings.deniedMcpServers, advisorModel: '' });
+
+  // Custom extra.printSettingsFile atomic path + fail-closed when dir is unwritable.
+  const customPrintPath = join(dir, 'launch.custom.print.json');
+  const customArgv = claudeArgv({ ...base, router: 'sonnet+opus' }, sess, 'claude', undefined, mcp, mcpSettingsFile, { printSettingsFile: customPrintPath });
+  assert.equal(customArgv[customArgv.indexOf('--settings') + 1], customPrintPath);
+  assert.equal(statSync(customPrintPath).mode & 0o777, 0o600);
+  if (process.getuid?.() !== 0) {
+    const lockedDir = join(dir, 'locked');
+    mkdirSync(lockedDir, { mode: 0o700 });
+    const lockedSettings = join(lockedDir, 'launch.json');
+    writeFileSync(lockedSettings, JSON.stringify(mcp.settings), { mode: 0o600 });
+    chmodSync(lockedDir, 0o500);
+    try {
+      assert.throws(() => claudeArgv({ ...base, router: 'sonnet+opus' }, sess, 'claude', undefined, mcp, lockedSettings));
+    } finally {
+      chmodSync(lockedDir, 0o700);
+    }
+  }
+
+  // angelia ask inherits native router settings across backends.
+  const askOn = claudeAskArgv({ ...base, router: 'sonnet+opus' }, undefined, 'claude');
+  assert.equal(askOn[askOn.indexOf('--model') + 1], 'sonnet');
+  assert.deepEqual(JSON.parse(askOn[askOn.indexOf('--settings') + 1]), { disableAllHooks: true, advisorModel: 'opus' });
+  const askOff = claudeAskArgv({ ...base, router: false }, undefined, 'claude');
+  assert.deepEqual(JSON.parse(askOff[askOff.indexOf('--settings') + 1]), { disableAllHooks: true, advisorModel: '' });
+  const askDefault = claudeAskArgv({ ...base, router: undefined }, undefined, 'claude');
+  assert.deepEqual(JSON.parse(askDefault[askDefault.indexOf('--settings') + 1]), { disableAllHooks: true });
+  const cAsk = codexAskArgv(Config.parse({ profiles: { c: { cwd: mcpDir, backend: 'codex', model: 'gpt-6', router: 'auto' } }, routes: [] }).profiles.c, undefined, 'codex', undefined, [], join(dir, 'ans.txt'));
+  assert.equal(cAsk[cAsk.indexOf('-m') + 1], 'auto');
+  const pAsk = piAskArgv(Config.parse({ profiles: { p: { cwd: mcpDir, backend: 'pi', model: 'p/m', router: 'auto' } }, routes: [] }).profiles.p, undefined, 'pi', undefined, join(dir, 'gate.js'));
+  assert.equal(pAsk[pAsk.indexOf('--model') + 1], 'auto');
+  const gAsk = grokAskArgv(Config.parse({ profiles: { g: { cwd: mcpDir, backend: 'grok', model: 'g-1', router: 'auto' } }, routes: [] }).profiles.g, undefined, 'f1', 'grok', join(dir, 'p.txt'), join(dir, 'ghome'));
+  assert.equal(gAsk[gAsk.indexOf('-m') + 1], 'auto');
 
   // TuiBrain fingerprint unchanged when router unset, changes when router set.
   const bPlain = new TuiBrain(base, sess, { stateDir: dir, bin: FAKE_TMUX_BIN });
@@ -276,6 +339,28 @@ test('Orchestrator /router on Claude Code: status, on, off, pairs, /model intera
   assert.match(sent.at(-1)!, /router back to the profile default\./);
   await o.handle(msg('after default'));
   assert.doesNotMatch(sent.at(-1)!, /advisorModel/);
+
+  // /model sonnet[1m] keeps opus advisor, while /model opusplan turns incompatible advisor off cleanly.
+  await o.handle(msg('/router on'));
+  await o.handle(msg('/model sonnet[1m]'));
+  assert.match(sent.at(-1)!, /router advisor stays opus/);
+  await o.handle(msg('after 1m'));
+  assert.match(sent.at(-1)!, /--model sonnet\[1m\]/);
+  assert.match(sent.at(-1)!, /"advisorModel":"opus"/);
+
+  await o.handle(msg('/model opusplan'));
+  assert.match(sent.at(-1)!, /router turned off: opus cannot be paired with opusplan/);
+  await o.handle(msg('/router'));
+  assert.match(sent.at(-1)!, /Router: off/);
+
+  // /new clears router and /resume restores previous session's router.
+  await o.handle(msg('/router sonnet+opus'));
+  await o.handle(msg('/new'));
+  await o.handle(msg('/router'));
+  assert.match(sent.at(-1)!, /Router: off/);
+  await o.handle(msg('/resume 2'));
+  await o.handle(msg('/router'));
+  assert.match(sent.at(-1)!, /main: sonnet, advisor: opus/);
 });
 
 test('Orchestrator /router on agy: live ACP switch without restart, /effort guard, /router off, and Free account refusal', async (t) => {
@@ -364,6 +449,25 @@ test('Orchestrator /router on agy: live ACP switch without restart, /effort guar
   t.after(() => oFree.shutdown());
   await oFree.handle(dm('/router on'));
   assert.match(sentFree.at(-1)!, /no Orchestrator models/);
+
+  // Account without Orchestrators + table router: true reports unavailable in /router status (not "on").
+  const dirFreeCfg = mkdtempSync(join(tmpdir(), 'angelia-native-agy-freecfg-'));
+  t.after(() => rmSync(dirFreeCfg, { recursive: true, force: true }));
+  const sentFreeCfg: string[] = [];
+  const cfgFreeOn = Config.parse({
+    profiles: { a: { cwd, backend: 'agy', sandbox: false, model: 'gemini-4-hydrogen', router: true } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'a' }],
+    defaults: { max_out_per_min: 1000 },
+  });
+  const oFreeCfg = new Orchestrator(
+    cfgFreeOn,
+    { telegram: { send: async (_c, text) => { sentFreeCfg.push(text); } } },
+    { stateDir: dirFreeCfg, bins: { agy: FAKE_AGY }, catalog: async () => AGY_FREE_CATALOG },
+  );
+  t.after(() => oFreeCfg.shutdown());
+  await oFreeCfg.handle(dm('/router'));
+  assert.match(sentFreeCfg.at(-1)!, /unavailable on this Antigravity account/);
+  assert.doesNotMatch(sentFreeCfg.at(-1)!, /Router: on/);
 });
 
 test('Orchestrator /router on codex, grok, pi: clear unsupported reply and dynamic auto activation', async (t) => {
@@ -490,4 +594,105 @@ test('routing.yaml router: schema, accepted free field, effectiveProfile, switch
 
   // Keep unused variable warnings away: verify file is readable.
   assert.match(readFileSync(table, 'utf8'), /fable/);
+
+  // YAML `on`, `off`, `none` normalize to booleans with zero warnings and zero diff against true/false.
+  const yamlWords = join(dir, 'words.yaml');
+  writeFileSync(
+    yamlWords,
+    [
+      'telegram: { token_env: TG }',
+      'profiles:',
+      `  a: { cwd: ${JSON.stringify(cwd)}, backend: claude-code, router: on }`,
+      `  b: { cwd: ${JSON.stringify(cwd)}, backend: claude-code, router: off }`,
+      `  c: { cwd: ${JSON.stringify(cwd)}, backend: claude-code, router: none }`,
+      'routes:',
+      '  - { platform: telegram, chat: 1, profile: a }',
+      '  - { platform: telegram, chat: 2, profile: b }',
+      '  - { platform: telegram, chat: 3, profile: c }',
+      '',
+    ].join('\n'),
+  );
+  const cfgWords = loadConfig(yamlWords);
+  assert.equal(cfgWords.profiles.a.router, true);
+  assert.equal(cfgWords.profiles.b.router, false);
+  assert.equal(cfgWords.profiles.c.router, false);
+  assert.deepEqual(configWarnings(cfgWords), []);
+  writeFileSync(yamlWords, readFileSync(yamlWords, 'utf8').replace('router: on', 'router: true').replace('router: off', 'router: false').replace('router: none', 'router: false'));
+  assert.deepEqual(tableChanges(cfgWords, loadConfig(yamlWords)), []);
+});
+
+test('Orchestrator native router pins TurnHooks when active and allows TurnHooks after /router off', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-native-plugin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, 'prof');
+  mkdirSync(cwd, { recursive: true });
+
+  const cfg = Config.parse({
+    profiles: { work: { cwd, backend: 'claude-code', model: 'opus', router: true } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'work' }],
+    plugins: { switcher: true },
+    defaults: { max_out_per_min: 1000 },
+  });
+
+  const seen: { activeModel?: string; pinned: boolean }[] = [];
+  const reg = new PluginRegistry(() => {});
+  reg.initPlugin({ id: 'switcher' });
+  reg.addTurnHook('switcher', {
+    beforeTurn(ctx) {
+      seen.push({ activeModel: ctx.activeModel, pinned: ctx.pinned });
+      return { model: 'fable' };
+    },
+  });
+
+  const sent: string[] = [];
+  const o = new Orchestrator(
+    cfg,
+    { telegram: { send: async (_c, text) => { sent.push(text); } } },
+    { stateDir: dir, bins: { 'claude-code': FAKE_CLAUDE }, env: { ...process.env, FAKE_CLAUDE_ECHO_ARGV: '1' }, plugins: reg },
+  );
+  t.after(() => o.shutdown());
+
+  const dm = (text: string): Inbound => ({
+    platform: 'telegram', chat: '1', sender: '1', text, isGroup: false, mentioned: false, media: [],
+  });
+
+  // Table router: true pins model/effort and passes resolved activeModel ('sonnet').
+  await o.handle(dm('turn 1'));
+  assert.deepEqual(seen.at(-1), { activeModel: 'sonnet', pinned: true });
+  assert.match(sent.at(-1)!, /--model sonnet/);
+
+  // /router off unpins so plugin TurnHook override applies.
+  await o.handle(dm('/router off'));
+  await o.handle(dm('turn 2'));
+  assert.equal(seen.at(-1)?.pinned, false);
+  assert.match(sent.at(-1)!, /--model fable/);
+
+  // Invalid/inert router: 'haiku' does not silently pin TurnHooks either.
+  const dirInert = mkdtempSync(join(tmpdir(), 'angelia-native-inert-'));
+  t.after(() => rmSync(dirInert, { recursive: true, force: true }));
+  const cfgInert = Config.parse({
+    profiles: { work: { cwd, backend: 'claude-code', model: 'opus', router: 'haiku' } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'work' }],
+    plugins: { switcher: true },
+    defaults: { max_out_per_min: 1000 },
+  });
+  const seenInert: { activeModel?: string; pinned: boolean }[] = [];
+  const regInert = new PluginRegistry(() => {});
+  regInert.initPlugin({ id: 'switcher' });
+  regInert.addTurnHook('switcher', {
+    beforeTurn(ctx) {
+      seenInert.push({ activeModel: ctx.activeModel, pinned: ctx.pinned });
+      return { model: 'sonnet' };
+    },
+  });
+  const sentInert: string[] = [];
+  const oInert = new Orchestrator(
+    cfgInert,
+    { telegram: { send: async (_c, text) => { sentInert.push(text); } } },
+    { stateDir: dirInert, bins: { 'claude-code': FAKE_CLAUDE }, env: { ...process.env, FAKE_CLAUDE_ECHO_ARGV: '1' }, plugins: regInert },
+  );
+  t.after(() => oInert.shutdown());
+  await oInert.handle(dm('turn 3'));
+  assert.deepEqual(seenInert.at(-1), { activeModel: 'opus', pinned: false });
+  assert.match(sentInert.at(-1)!, /--model sonnet/);
 });
