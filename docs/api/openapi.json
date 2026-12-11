@@ -196,6 +196,24 @@
                     "media": {
                       "description": "Files attached from MEDIA: lines.",
                       "type": "number"
+                    },
+                    "ids": {
+                      "description": "The platform's message ids, where it names them (the chat's own token, no `source`).",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "description": "How far the least delivered part got: `acked` the platform's server took it; `sent` handed over with no ack within 10 s (`angelia export` shows a later one). A refusal is an error, not this.",
+                      "type": "string",
+                      "enum": [
+                        "sent",
+                        "acked",
+                        "delivered",
+                        "read",
+                        "failed"
+                      ]
                     }
                   },
                   "required": [
@@ -289,6 +307,24 @@
                     "ok": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "ids": {
+                      "description": "The platform's message ids, where it names them (the chat's own token, no `source`).",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "description": "How far the least delivered part got: `acked` the platform's server took it; `sent` handed over with no ack within 10 s (`angelia export` shows a later one). A refusal is an error, not this.",
+                      "type": "string",
+                      "enum": [
+                        "sent",
+                        "acked",
+                        "delivered",
+                        "read",
+                        "failed"
+                      ]
                     }
                   },
                   "required": [
