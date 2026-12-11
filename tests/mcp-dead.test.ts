@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { ClaudeBrain } from '../src/brain/claude.js';
-import { DeadMcpTracker, MCP_RETRY_PREFACE, TimedMarks, connectorDownLine, connectorLabel, connectorRefusedLine, connectorStartLine, deadMcpServers, isDeadMcpText, mcpServerOf } from '../src/brain/mcp-dead.js';
+import { DeadMcpTracker, MCP_RETRY_PREFACE, TimedMarks, connectorDownLine, connectorLabel, connectorRefusedLine, connectorStartLine, deadMcpServers, isDeadMcpText, mcpNameOf, mcpServerOf } from '../src/brain/mcp-dead.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -99,7 +99,7 @@ test('marks hold for their window, not a calendar day, and outlive a restart thr
 
 // The orchestrator, with a brain that reports a dead connector as the tmux brain does.
 type Over = { text?: string; isError?: boolean; reason?: string };
-function setup(deadTurns: number, opt: { relaunch?: () => string | null; over?: Over[]; live?: () => string[]; startFailed?: () => string[]; stateDir?: string } = {}) {
+function setup(deadTurns: number, opt: { relaunch?: () => string | null; over?: Over[]; live?: () => string[]; startFailed?: () => string[]; deltaOnly?: () => string[]; stateDir?: string } = {}) {
   const state = { dead: deadTurns, relaunches: 0, turns: [] as string[], onRelaunch: undefined as undefined | (() => void) };
   const proto = ClaudeBrain.prototype as unknown as Record<string, unknown>;
   const turn = proto.turn as (this: ClaudeBrain, text: string) => AsyncGenerator<{ kind: string }>;
@@ -112,7 +112,8 @@ function setup(deadTurns: number, opt: { relaunch?: () => string | null; over?: 
   proto.liveConnectors = () => opt.live?.() ?? [];
   proto.relaunchForMcp = async () => { state.relaunches++; state.onRelaunch?.(); const why = opt.relaunch ? opt.relaunch() : null; if (why === null) state.dead--; return why; };
   proto.startFailedConnectors = () => opt.startFailed?.() ?? [];
-  const restore = () => { proto.turn = turn; delete proto.deadConnectors; delete proto.liveConnectors; delete proto.relaunchForMcp; delete proto.startFailedConnectors; };
+  proto.deltaOnlyConnectors = () => (state.dead > 0 ? opt.deltaOnly?.() ?? [] : []);
+  const restore = () => { proto.turn = turn; delete proto.deadConnectors; delete proto.liveConnectors; delete proto.relaunchForMcp; delete proto.startFailedConnectors; delete proto.deltaOnlyConnectors; };
   const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a', owners: ['1'] }], defaults: { max_out_per_min: 1000, api_retry_minutes: [] } });
   const sent: { chat: string; text: string }[] = [];
   const logs: string[] = [];
@@ -132,7 +133,7 @@ test('a dead connector: the session is launched again once and the turn typed ag
   assert.equal(sent.length, 1, 'the first answer is not posted');
   assert.ok(sent[0].text.includes(MCP_RETRY_PREFACE));
   assert.ok(logs.some((l) => /dead connector key=telegram:1 servers=claude_ai_Facebook: the session is launched again/.test(l)));
-  assert.ok(!sent.some((s) => s.text === connectorDownLine('claude_ai_Facebook')));
+  assert.ok(!sent.some((s) => s.text === connectorDownLine('claude_ai_Facebook', 'a')));
 });
 
 test('still dead after the relaunch: never a second relaunch, the owner is told once a day, and the answer still goes', async (t) => {
@@ -140,14 +141,14 @@ test('still dead after the relaunch: never a second relaunch, the owner is told 
   await o.handle(dm('post the weekly update'));
   assert.equal(state.relaunches, 1, 'never loops');
   assert.equal(state.turns.length, 2);
-  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook')).length, 1);
+  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook', 'a')).length, 1);
   assert.ok(sent.some((s) => s.text.startsWith('echo:')), 'the retry\'s answer goes');
   sent.length = 0;
   await o.handle(dm('zebra note'));
   assert.equal(state.relaunches, 1, 'no other relaunch for a connector a relaunch did not bring back (review H4)');
   assert.equal(state.turns.length, 3, 'the new message runs once');
-  assert.ok(logs.some((l) => /a relaunch did not bring it back in the last 6 hours/.test(l)));
-  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook')).length, 0, 'not told twice in 24 hours');
+  assert.ok(logs.some((l) => /a relaunch did not bring it back; the answer goes as it is/.test(l)));
+  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook', 'a')).length, 0, 'not told twice in 24 hours');
   // The log holds server names only: no message text, no tool result text (review M5).
   assert.ok(!logs.some((l) => l.startsWith('dead connector') && /weekly update|zebra|echo:|Connection closed/.test(l)), logs.join('\n'));
 });
@@ -162,7 +163,7 @@ test('the cooldown is kept through a daemon restart, and ends when a call of the
   const { o, state, restore, sent } = setup(99, { stateDir: first.stateDir, live: () => live }); t.after(() => { restore(); return o.shutdown(); });
   await o.handle(dm('two'));
   assert.equal(state.relaunches, 0, 'still cooling after a restart');
-  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook')).length, 0, 'the notice mark outlived the restart');
+  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook', 'a')).length, 0, 'the notice mark outlived the restart');
   live = ['claude_ai_Facebook'];
   state.dead = 0;
   await o.handle(dm('three'));
@@ -194,7 +195,7 @@ test('a refused or failed relaunch: the answer goes and the owner hears why, onc
   await o.handle(dm('post it again'));
   assert.equal(state.relaunches, 2, 'a refusal sets no cooldown: the next turn may try');
   assert.equal(state.turns.length, 2, 'no retry');
-  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'tasks')).length, 1);
+  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'tasks', 'a')).length, 1);
   assert.equal(sent.filter((s) => s.text.startsWith('echo:')).length, 2, 'each answer goes');
 });
 
@@ -285,7 +286,7 @@ test('the retry fails: the first answer still goes, before the failure line (rec
 test('a failed launch: the chat gets a fixed line, never the raw reason (recheck M-new-3)', async (t) => {
   const { o, sent, logs, restore } = setup(99, { relaunch: () => 'tmux: /Users/example/.secret/x: no server running' }); t.after(() => { restore(); return o.shutdown(); });
   await o.handle(dm('post it'));
-  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'failed')).length, 1);
+  assert.equal(sent.filter((s) => s.text === connectorRefusedLine('claude_ai_Facebook', 'failed', 'a')).length, 1);
   assert.ok(!sent.some((s) => s.text.includes('.secret')));
   assert.ok(logs.some((l) => l.includes('no server running')), 'the detail stays in the log');
 });
@@ -327,7 +328,7 @@ test('a failed server counts as dead when a call of it worked earlier, also with
   // A subagent's row and an odd name are skipped.
   const u = new DeadMcpTracker();
   u.note(JSON.stringify({ isSidechain: true, attachment: { type: 'deferred_tools_delta', failedMcpServers: [{ name: 'x' }] } }));
-  u.note(delta({ failedMcpServers: [{ name: 'bad name\n' }, { name: 5 }] }));
+  u.note(delta({ failedMcpServers: [{ name: '' }, { name: 5 }, { name: 'x'.repeat(65) }] }));
   assert.deepEqual([u.servers(), u.startFailures()], [[], []]);
 });
 
@@ -336,6 +337,93 @@ test('a server that failed at the start: the owner is told once in 24 hours, no 
   await o.handle(dm('hello'));
   await o.handle(dm('hello again'));
   assert.equal(state.relaunches, 0);
-  assert.equal(sent.filter((s) => s.text === connectorStartLine('never')).length, 1);
+  assert.equal(sent.filter((s) => s.text === connectorStartLine('never', 'a')).length, 1);
   assert.equal(state.turns.length, 2);
+});
+
+// Review of b062b.
+test('H1: a failed config name is compared in the tool-name form (claude.ai connector, a dotted name)', () => {
+  assert.equal(mcpNameOf('claude.ai Facebook'), 'claude_ai_Facebook');
+  assert.equal(mcpNameOf('my.server'), 'my_server');
+  assert.equal(mcpServerOf('mcp__my_server__go'), 'my_server');
+  const t = new DeadMcpTracker();
+  t.note(delta({ addedNames: ['mcp__claude_ai_Facebook__post', 'mcp__my_server__go'] }));
+  t.reset();
+  t.note(delta({ failedMcpServers: [{ name: 'claude.ai Facebook' }, { name: 'my.server' }] }));
+  assert.deepEqual(t.servers().sort(), ['claude_ai_Facebook', 'my_server'], 'dead, so relaunched');
+  assert.deepEqual(t.startFailures(), []);
+  assert.equal(connectorDownLine(t.servers().sort()[0]).startsWith('The Facebook connector is down'), true);
+});
+
+test('M1: after a restart the session\'s earlier listing is read, so a dead server is no start failure', () => {
+  let reads = 0;
+  const history = [FIRST, delta({ addedNames: ['mcp__claude_ai_Facebook__post'] }), JSON.stringify({ isSidechain: true, attachment: { type: 'deferred_tools_delta', addedNames: ['mcp__side__x'] } })].join('\n');
+  const t = new DeadMcpTracker(() => { reads++; return history; });
+  t.note(delta({ failedMcpServers: [NEVER, { name: 'ping' }, { name: 'claude.ai Facebook' }, { name: 'side' }] }));
+  assert.deepEqual(t.servers().sort(), ['claude_ai_Facebook', 'ping']);
+  assert.deepEqual(t.startFailures().sort(), ['never', 'side'], 'a subagent\'s listing does not count');
+  t.reset();
+  t.note(delta({ failedMcpServers: [NEVER] }));
+  assert.equal(reads, 1, 'read once');
+});
+
+test('M3: rows outside a typed turn teach the listing but mark nothing dead', () => {
+  const t = new DeadMcpTracker();
+  t.note(FIRST, false);
+  t.note(use('a1', 'mcp__hp__hping'), false); t.note(res('a1', 'Connection closed'), false);
+  assert.deepEqual([t.servers(), t.startFailures()], [[], []]);
+  t.note(KILLED);
+  assert.deepEqual(t.servers(), ['ping']);
+  assert.deepEqual(t.deltaOnlyServers(), ['ping']);
+});
+
+test('M2: a delta-only death is seen apart from a call death; tools listed again count as live', () => {
+  const t = new DeadMcpTracker();
+  t.note(FIRST);
+  t.note(use('c1', 'mcp__hp__hping')); t.note(res('c1', 'Connection closed'));
+  t.note(KILLED);
+  assert.deepEqual(t.servers().sort(), ['hp', 'ping']);
+  assert.deepEqual(t.deltaOnlyServers(), ['ping']);
+  t.reset();
+  t.note(delta({ readdedNames: ['mcp__ping__ping'] }));
+  assert.deepEqual(t.liveServers(), ['ping']);
+});
+
+test('M2: a server dead only in the delta gets one relaunch, then none past the 6 hours until it is back', async (t) => {
+  let live: string[] = [];
+  const { o, state, sent, restore } = setup(99, { deltaOnly: () => ['claude_ai_Facebook'], live: () => live }); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('one'));
+  assert.equal(state.relaunches, 1);
+  (o as unknown as { mcpCooldown: TimedMarks }).mcpCooldown.clear('telegram:1 claude_ai_Facebook'); // the 6 hours are over
+  await o.handle(dm('two'));
+  await o.handle(dm('three'));
+  assert.equal(state.relaunches, 1, 'no retyped turn on every later message');
+  assert.equal(state.turns.length, 4);
+  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook', 'a')).length, 1);
+  live = ['claude_ai_Facebook']; state.dead = 0;
+  await o.handle(dm('four'));
+  live = []; state.dead = 99;
+  await o.handle(dm('five'));
+  assert.equal(state.relaunches, 2, 'listed again: a new death may relaunch');
+});
+
+test('L1: dead again inside the block: the owner is told', async (t) => {
+  const { o, state, sent, restore } = setup(1); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('one')); // relaunch brings it back, the retry never calls it
+  assert.equal(state.relaunches, 1);
+  state.dead = 99;
+  await o.handle(dm('two'));
+  assert.equal(state.relaunches, 1);
+  assert.equal(sent.filter((s) => s.text === connectorDownLine('claude_ai_Facebook', 'a')).length, 1);
+});
+
+test('L2 and L3: the line names the agent; a notice held by its 24-hour mark writes no log line', async (t) => {
+  assert.match(connectorStartLine('never', 'sales'), /^The never connector of the sales agent failed/);
+  assert.match(connectorDownLine('x', 'bad\nname'), /^The x connector is down/);
+  const { o, logs, restore } = setup(0, { startFailed: () => ['never'] }); t.after(() => { restore(); return o.shutdown(); });
+  await o.handle(dm('hello'));
+  await o.handle(dm('hello again'));
+  await o.handle(dm('and again'));
+  assert.equal(logs.filter((l) => l.startsWith('dead connector')).length, 1, logs.join('\n'));
+  assert.ok((o as unknown as { connectorNotices: TimedMarks }).connectorNotices.has('telegram:1 a start never'));
 });

@@ -62,7 +62,18 @@ export function isNoToolText(text: string): boolean {
  *  (review fix M4). */
 export function mcpServerOf(tool: string): string | undefined {
   const m = /^mcp__([A-Za-z0-9][A-Za-z0-9_.-]{0,63}?)__[A-Za-z0-9]/.exec(tool);
-  return m ? m[1] : undefined;
+  return m ? mcpNameOf(m[1]) : undefined;
+}
+
+/** A server's config name as Claude Code puts it in a tool's name (mcp__<name>__): each character
+ *  other than a letter, a digit, `_` or `-` becomes `_` ("claude.ai Facebook" -> "claude_ai_Facebook",
+ *  "my.server" -> "my_server"). failedMcpServers[].name carries the config name; addedNames and the
+ *  calls carry this form, so both sides are compared in it (review fix H1). Claude Code 2.1.345 ships
+ *  compiled, so the rule could not be read from it: it is the rule its tool names follow. Undefined for
+ *  a name that is empty or longer than 64 after the change. */
+export function mcpNameOf(config: string): string | undefined {
+  const n = config.trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(n) ? n : undefined;
 }
 
 /** The name the owner knows: "claude_ai_Facebook" is the "Facebook" connector in Claude settings. */
@@ -92,33 +103,65 @@ export class DeadMcpTracker {
   private listed = new Set<string>();
   /** Servers in this turn's failedMcpServers that never had tools or a call that worked. */
   private startFailed = new Set<string>();
+  /** Servers dead in this turn through a failed call (the others only through failedMcpServers). */
+  private callDead = new Set<string>();
+  /** Servers whose tools were listed again in this turn: back, as a call that worked (review fix M2). */
+  private relisted = new Set<string>();
+  private primed = false;
+
+  /** `history` gives the session's transcript so far: read once, at the first failedMcpServers row
+   *  that names a server this tracker never saw, so a daemon restart or a new brain still knows which
+   *  servers had tools (review fix M1). */
+  constructor(private history?: () => string | undefined) {}
 
   /** Forget the last turn's servers (a new turn starts). Open calls stay: their result may come. */
-  reset(): void { this.dead.clear(); this.worked.clear(); this.startFailed.clear(); }
+  reset(): void { this.dead.clear(); this.worked.clear(); this.startFailed.clear(); this.callDead.clear(); this.relisted.clear(); }
 
-  private delta(a: { addedNames?: unknown; readdedNames?: unknown; failedMcpServers?: unknown }): void {
+  /** Learn the servers whose tools were listed from earlier rows (only addedNames and readdedNames). */
+  private prime(): void {
+    this.primed = true;
+    let text: string | undefined;
+    try { text = this.history?.(); } catch { return; }
+    if (!text) return;
+    for (const line of text.split('\n')) {
+      if (!line.includes('deferred_tools_delta')) continue;
+      let row: { isSidechain?: unknown; attachment?: { type?: unknown; addedNames?: unknown; readdedNames?: unknown } };
+      try { row = JSON.parse(line); } catch { continue; }
+      if (row?.isSidechain === true || row?.attachment?.type !== 'deferred_tools_delta') continue;
+      for (const list of [row.attachment.addedNames, row.attachment.readdedNames]) {
+        if (!Array.isArray(list)) continue;
+        for (const n of list) { const s = typeof n === 'string' ? mcpServerOf(n) : undefined; if (s && this.listed.size < 200) this.listed.add(s); }
+      }
+    }
+  }
+
+  private delta(a: { addedNames?: unknown; readdedNames?: unknown; failedMcpServers?: unknown }, own: boolean): void {
     for (const list of [a.addedNames, a.readdedNames]) {
       if (!Array.isArray(list)) continue;
       for (const n of list) {
         const s = typeof n === 'string' ? mcpServerOf(n) : undefined;
         if (!s) continue;
         // Tools listed again: the server is back.
-        this.dead.delete(s); this.startFailed.delete(s);
+        this.dead.delete(s); this.startFailed.delete(s); this.callDead.delete(s);
+        if (own) this.relisted.add(s);
         if (this.listed.size < 200) this.listed.add(s);
       }
     }
-    if (!Array.isArray(a.failedMcpServers)) return;
-    for (const f of a.failedMcpServers as { name?: unknown }[]) {
-      const s = typeof f?.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(f.name) ? f.name : undefined;
-      if (!s) continue;
-      if (this.listed.has(s) || this.known.has(s)) { this.dead.add(s); this.worked.delete(s); }
+    // Failures count only in a turn Angelia typed (review fix M3); the listing above is learned always.
+    if (!own || !Array.isArray(a.failedMcpServers)) return;
+    const names = (a.failedMcpServers as { name?: unknown }[]).map((f) => (typeof f?.name === 'string' ? mcpNameOf(f.name) : undefined)).filter((s): s is string => !!s);
+    if (!this.primed && names.some((s) => !this.listed.has(s) && !this.known.has(s))) this.prime();
+    for (const s of names) {
+      if (this.listed.has(s) || this.known.has(s)) { this.dead.add(s); this.worked.delete(s); this.relisted.delete(s); }
       else this.startFailed.add(s);
     }
   }
 
   /** One transcript row (a JSON line or a parsed row). Rows of a subagent (isSidechain) are not the
-   *  turn's own calls, as ranSince skips them (review fix L2). */
-  note(line: unknown): void {
+   *  turn's own calls, as ranSince skips them (review fix L2). `own` false: a row outside a turn
+   *  Angelia typed (a desk-app turn, a row read between turns): it only teaches which servers have
+   *  tools or worked, and marks none dead (review fix M3). */
+  note(line: unknown, own = true): void {
     let row: { type?: string; isSidechain?: unknown; message?: { content?: unknown } } | null;
     if (typeof line === 'string') {
       if (!line.includes('mcp__') && !line.includes('tool_result') && !line.includes('failedMcpServers')) return;
@@ -126,7 +169,7 @@ export class DeadMcpTracker {
     } else row = line as typeof row;
     if (row?.isSidechain === true) return;
     const att = (row as { attachment?: { type?: unknown } } | null)?.attachment;
-    if (att?.type === 'deferred_tools_delta') { this.delta(att as Parameters<DeadMcpTracker['delta']>[0]); return; }
+    if (att?.type === 'deferred_tools_delta') { this.delta(att as Parameters<DeadMcpTracker['delta']>[0], own); return; }
     const content = row?.message?.content;
     if (!Array.isArray(content)) return;
     for (const b of content as { type?: string; id?: unknown; name?: unknown; tool_use_id?: unknown; is_error?: unknown; content?: unknown }[]) {
@@ -138,14 +181,15 @@ export class DeadMcpTracker {
         if (!s) continue;
         this.calls.delete(b.tool_use_id);
         const text = resultText(b.content);
+        if (!own) { if (b.is_error !== true && this.known.size < 200) this.known.add(s); continue; }
         if (b.is_error === true) {
           // A connection error proves the server was configured, so "No such tool" for it later counts
           // too, also after a daemon restart left `known` empty (recheck H-new-1).
-          if (isDeadMcpText(text)) { this.dead.add(s); this.worked.delete(s); if (this.known.size < 200) this.known.add(s); }
-          else if (isNoToolText(text) && this.known.has(s)) { this.dead.add(s); this.worked.delete(s); }
+          if (isDeadMcpText(text)) { this.dead.add(s); this.callDead.add(s); this.worked.delete(s); if (this.known.size < 200) this.known.add(s); }
+          else if (isNoToolText(text) && this.known.has(s)) { this.dead.add(s); this.callDead.add(s); this.worked.delete(s); }
         } else {
           // A call of the same server that worked later in the turn: it is up again.
-          this.dead.delete(s);
+          this.dead.delete(s); this.callDead.delete(s);
           this.worked.add(s);
           if (this.known.size < 200) this.known.add(s);
         }
@@ -156,8 +200,12 @@ export class DeadMcpTracker {
   /** The servers seen dead in this turn, by their MCP name (mcp__<name>__). */
   servers(): string[] { return [...this.dead]; }
 
-  /** The servers with a call that worked in this turn. */
-  liveServers(): string[] { return [...this.worked]; }
+  /** The servers seen dead in this turn only through failedMcpServers, with no failed call: the
+   *  delta names them on every turn, used or not (review fix M2). */
+  deltaOnlyServers(): string[] { return [...this.dead].filter((s) => !this.callDead.has(s)); }
+
+  /** The servers with a call that worked in this turn, or whose tools were listed again in it. */
+  liveServers(): string[] { return [...new Set([...this.worked, ...this.relisted])].filter((s) => !this.dead.has(s)); }
 
   /** Servers this turn's rows named as failed that never worked in this session: failed at the start. */
   startFailures(): string[] { return [...this.startFailed]; }
@@ -171,14 +219,20 @@ export function deadMcpServers(chunk: string): string[] {
 }
 
 /** Said to the owner when a relaunch did not bring the connector back. */
-export function connectorDownLine(server: string): string {
-  return `The ${connectorLabel(server)} connector is down; I restarted the session once and it is still down. Reconnect it in Claude settings (Settings > Connectors), then send the message again.`;
+/** "The Facebook connector" or, with the profile, "The Facebook connector of the sales agent" (review fix L2). */
+function connector(server: string, profile?: string): string {
+  const p = profile && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/.test(profile) ? ` of the ${profile} agent` : '';
+  return `The ${connectorLabel(server)} connector${p}`;
+}
+
+export function connectorDownLine(server: string, profile?: string): string {
+  return `${connector(server, profile)} is down; I restarted the session once and it is still down. Reconnect it in Claude settings (Settings > Connectors), then send the message again.`;
 }
 
 /** Said to the owner when a connector failed to connect when the session started (no relaunch: a
  *  fresh launch is what failed). */
-export function connectorStartLine(server: string): string {
-  return `The ${connectorLabel(server)} connector failed to connect when the session started, so its tools are not there. Check it (Claude settings > Connectors, or the MCP server's setup), then send /restart.`;
+export function connectorStartLine(server: string, profile?: string): string {
+  return `${connector(server, profile)} failed to connect when the session started, so its tools are not there. Check it (Claude settings > Connectors, or the MCP server's setup), then send /restart.`;
 }
 
 /** The line typed in front of the retried message. */
@@ -194,8 +248,8 @@ export function refusedKind(why: string | null | undefined): RefusedKind {
 }
 
 /** Said to the owner when the session could not be launched again for a dead connector (review fix M1). Fixed text only. */
-export function connectorRefusedLine(server: string, kind: RefusedKind): string {
-  const c = `The ${connectorLabel(server)} connector is down, and I could not restart the session`;
+export function connectorRefusedLine(server: string, kind: RefusedKind, profile?: string): string {
+  const c = `${connector(server, profile)} is down, and I could not restart the session`;
   if (kind === 'tasks') return `${c}: background tasks still run in it. Send /restart when that work can stop.`;
   if (kind === 'working') return `${c}: it was still working. Send /restart when that work can stop.`;
   return `${c}: the launch failed. Reconnect the connector in Claude settings (Settings > Connectors), then send /restart.`;

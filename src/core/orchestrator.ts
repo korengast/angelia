@@ -346,6 +346,10 @@ export class Orchestrator {
   /** B062: per chat, the connectors a relaunch did not bring back: no other relaunch for 6 hours, or
    *  until a call of theirs works (review fix H4). */
   private mcpCooldown!: TimedMarks;
+  /** B062 review fix M2: a server seen dead only in failedMcpServers that a relaunch was spent on. No
+   *  other relaunch for it until its tools are listed again or a call of it works (liveConnectors); the
+   *  30 days only keep the file small. */
+  private mcpDeltaBlock!: TimedMarks;
   /** Clients watching the chats live (the API's event stream), and the message each chat's running
    *  turn answers, so a permission answered from a client can tell the chat it was. */
   private listeners = new Set<ChatListener>();
@@ -538,6 +542,7 @@ export class Orchestrator {
     });
     this.connectorNotices = new TimedMarks(MCP_NOTICE_MS, marks('mcp-notices.json'), () => this.now());
     this.mcpCooldown = new TimedMarks(MCP_COOLDOWN_MS, marks('mcp-cooldown.json'), () => this.now());
+    this.mcpDeltaBlock = new TimedMarks(30 * 24 * 3600_000, marks('mcp-delta-block.json'), () => this.now());
     this.heldUnmatched = new HeldUnmatched(dir, cfg.defaults.hold_unmatched_minutes ?? 0, (l) => this.log(l), this.now);
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
@@ -2254,36 +2259,46 @@ export class Orchestrator {
     // Only a turn that ended well: a stalled read or an API error may still run in the pane, or go up the
     // retry ladder (review fix H1).
     const mcpOwn = !bare && !follow && !o.midturnFollow && (this.era.get(key) ?? 0) === era && !!result && !result.isError && !result.reason?.startsWith('held');
-    if (mcpOwn) for (const s of b.liveConnectors?.() ?? []) this.mcpCooldown.clear(`${key} ${s}`);
+    if (mcpOwn) for (const s of b.liveConnectors?.() ?? []) { this.mcpCooldown.clear(`${key} ${s}`); this.mcpDeltaBlock.clear(`${key} ${s}`); }
     const dead = mcpOwn ? b.deadConnectors?.() ?? [] : [];
+    const deltaOnly = new Set(mcpOwn ? b.deltaOnlyConnectors?.() ?? [] : []);
     const startFailed = mcpOwn ? b.startFailedConnectors?.() ?? [] : [];
     const to = this.ownerChat(i.platform) ?? this.ownerChat(i.platform === 'whatsapp' ? 'telegram' : 'whatsapp') ?? key;
+    // The profile is in the mark and the line: two agents with the same failed server each tell the
+    // owner, and the owner knows which (review fix L2). Logged only when a line goes (review fix L3).
     const notice = async (mark: string, s: string, line: string, what: string) => {
-      if (!this.connectorNotices.take(`${to} ${mark}${s}`)) { this.log(`dead connector key=${key} server=${s}: ${what}; the owner was told in the last 24 hours`); return; }
+      const k = `${to} ${name} ${mark}${s}`;
+      if (!this.connectorNotices.take(k)) return;
       this.log(`dead connector key=${key} server=${s}: ${what}; the owner is told`);
       await this.notify(to, line).catch((e) => {
         // Not sent: the 24-hour mark must not hold for a line nobody got (recheck L4).
-        this.connectorNotices.clear(`${to} ${mark}${s}`);
+        this.connectorNotices.clear(k);
         this.log(`dead connector notice not sent key=${key} server=${connectorLabel(s)}: ${(e as Error).message}`);
       });
     };
     // A server Claude Code names as failed that never worked in this session failed at the start: a
     // relaunch is what failed already, so the owner is told once in 24 hours and nothing is retried.
-    for (const s of startFailed) await notice('start ', s, connectorStartLine(s), 'failed at the start of the session');
+    for (const s of startFailed) await notice('start ', s, connectorStartLine(s, name), 'failed at the start of the session');
     if (dead.length && b.relaunchForMcp) {
       if (!o.mcpRelaunched) {
-        const fresh = dead.filter((s) => !this.mcpCooldown.has(`${key} ${s}`));
+        // A server seen dead only in the delta (no failed call) gets one relaunch, then none until it is
+        // listed again or works: the delta names it on every turn, used or not (review fix M2).
+        const fresh = dead.filter((s) => !this.mcpCooldown.has(`${key} ${s}`) && !(deltaOnly.has(s) && this.mcpDeltaBlock.has(`${key} ${s}`)));
         // Messages typed into this turn: those it did not take wait in Claude Code's own queue, which a
         // relaunch would kill, and the retry could not tell which were taken (review fix H2).
         const typedIn = this.intoTurnTaken.get(key)?.length ?? 0;
-        if (!fresh.length) this.log(`dead connector key=${key} servers=${dead.join(',')}: a relaunch did not bring it back in the last 6 hours; the answer goes as it is`);
+        if (!fresh.length) {
+          this.log(`dead connector key=${key} servers=${dead.join(',')}: a relaunch did not bring it back; the answer goes as it is`);
+          // Down again inside the block: the owner hears it, once in 24 hours (review fix L1).
+          for (const s of dead) await notice('', s, connectorDownLine(s, name), 'still down, no other relaunch yet');
+        }
         else if (typedIn) this.log(`dead connector key=${key} servers=${fresh.join(',')}: not launched again, ${typedIn} message(s) were typed into the turn; the answer goes as it is`);
         else {
           this.log(`dead connector key=${key} servers=${fresh.join(',')}: the session is launched again and the turn typed again, once`);
           // Provisional 6-hour mark, set before the relaunch: only a call of the server that works
           // (liveConnectors) ends it, so a retry that never calls the tool cannot buy another relaunch
           // and a doubled turn on each later message (recheck M-new-1).
-          for (const s of fresh) this.mcpCooldown.set(`${key} ${s}`);
+          for (const s of fresh) { this.mcpCooldown.set(`${key} ${s}`); if (deltaOnly.has(s)) this.mcpDeltaBlock.set(`${key} ${s}`); }
           const why = await b.relaunchForMcp();
           if (why === null && (this.era.get(key) ?? 0) === era && !this.stopping) {
             if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
@@ -2295,13 +2310,14 @@ export class Orchestrator {
           if ((this.era.get(key) ?? 0) !== era || this.stopping) { this.log(`dead connector key=${key}: the relaunch was cut (${this.stopping ? 'the daemon stops' : 'stopped by the user'})`); return 'stopped'; }
           this.log(`dead connector key=${key}: not launched again (${why}); the answer goes as it is`);
           // A refused relaunch is no proof the connector stays down: the provisional mark goes.
-          for (const s of fresh) this.mcpCooldown.clear(`${key} ${s}`);
-          for (const s of fresh) await notice('refused ', s, connectorRefusedLine(s, refusedKind(why)), 'not launched again');
+          for (const s of fresh) { this.mcpCooldown.clear(`${key} ${s}`); this.mcpDeltaBlock.clear(`${key} ${s}`); }
+          for (const s of fresh) await notice('refused ', s, connectorRefusedLine(s, refusedKind(why), name), 'not launched again');
         }
       } else {
         for (const s of dead) {
           this.mcpCooldown.set(`${key} ${s}`);
-          await notice('', s, connectorDownLine(s), 'still down after the relaunch');
+          if (deltaOnly.has(s)) this.mcpDeltaBlock.set(`${key} ${s}`);
+          await notice('', s, connectorDownLine(s, name), 'still down after the relaunch');
         }
       }
     }

@@ -428,6 +428,9 @@ export function backgroundOfRows(rows: unknown[], calls: Map<string, 'bash' | 'a
 export const OPEN_TASKS_BYTES = 8 * 1024 * 1024;
 
 /** The last \`max\` bytes of a file, from the first whole line in them. */
+/** How much of a transcript is read for its earlier MCP listings (DeadMcpTracker history). */
+const MCP_HISTORY_BYTES = 32 * 1024 * 1024;
+
 function tailOf(path: string, size: number, max: number): string {
   if (size <= max) return readFileSync(path, 'utf8');
   const fd = openSync(path, 'r');
@@ -700,7 +703,11 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  start, and a released pane keeps it. */
   private recording = false;
   /** MCP servers seen dead in the turn read now (B062). */
-  private deadMcp = new DeadMcpTracker();
+  private deadMcp = new DeadMcpTracker(() => {
+    // The session's earlier listings, after a daemon restart or a new brain (review fix M1).
+    const st = statSync(this.transcript, { throwIfNoEntry: false });
+    return st ? tailOf(this.transcript, st.size, MCP_HISTORY_BYTES) : undefined;
+  });
   /** The last turn typed here that ended with no Stop marker (the quiet path), until its marker comes
    *  or another turn begins: when it was typed, when it was closed, and what the chat got as its answer. */
   private quietEnd?: { sentAt: number; endedAt: number; said: string; key: string; taken: string[]; peer: boolean; cmd?: string };
@@ -3396,7 +3403,8 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  it was started in proves to be (settleSpawns). A named teammate is open until its end is read; one
    *  the owner spawned from the app under a name of the chat's is theirs from then on. */
   private noteBackground(line: string): void {
-    if (this.recording) this.deadMcp.note(line);
+    // Every row teaches which servers have tools; only a turn Angelia typed marks one dead (review fix M3).
+    this.deadMcp.note(line, this.recording);
     if (!line.includes('tool_result') && !line.includes('tool_use') && !line.includes('task-notification')) return;
     const { starts, ends } = backgroundRows(line, this.calls);
     for (const s of starts) {
@@ -3467,6 +3475,7 @@ export class TuiBrain extends EventEmitter implements Brain {
   deadConnectors(): string[] { return this.deadMcp.servers(); }
 
   liveConnectors(): string[] { return this.deadMcp.liveServers(); }
+  deltaOnlyConnectors(): string[] { return this.deadMcp.deltaOnlyServers(); }
   startFailedConnectors(): string[] { return this.deadMcp.startFailures(); }
 
   /** B062: Claude Code never connects a dropped MCP server again inside a running CLI; a new launch
