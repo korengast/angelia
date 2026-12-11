@@ -41,7 +41,14 @@ jobs:
       - name: The commit is on top of main, names this version, and the tag is free or this release's own
         run: |
           git fetch -q origin main
-          git merge-base --is-ancestor origin/main "$C" || { echo "::error::$C is not on top of main"; exit 1; }
+          resume=false
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then resume=true; fi
+          # A new release must sit on top of main; a resumed one is already in main (main may have moved on).
+          if [ "$resume" = true ]; then
+            git merge-base --is-ancestor "$C" origin/main || { echo "::error::v$V exists but main does not contain $C"; exit 1; }
+          else
+            git merge-base --is-ancestor origin/main "$C" || { echo "::error::$C is not on top of main"; exit 1; }
+          fi
           [ "$(node -p 'require("./package.json").version')" = "$V" ] || { echo "::error::package.json does not say $V"; exit 1; }
           if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
             git fetch -q --no-tags origin "+refs/tags/v${V}:refs/tags/v${V}"
@@ -79,6 +86,8 @@ jobs:
       - name: Main has not moved past the commit during the wait
         run: |
           git fetch -q origin main
+          # A resumed release (its tag is out) is already in main; the tag step below checks that.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then exit 0; fi
           git merge-base --is-ancestor origin/main "$C" || { echo "::error::main moved; start again"; exit 1; }
       # Resume: an earlier run signed and pushed the tag. Accept it only at $C, verified, with $C on
       # main (the atomic push happened); then skip signing and the push.
