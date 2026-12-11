@@ -39,4 +39,4 @@ export function isOwner(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Pick<Rout
  *
  * `/help` and `/status` stay open: they tell you what you are in, which is the thing a member needs.
  */
-export const OWNER_COMMANDS = new Set(['new', 'stop', 'resume', 'model', 'effort', 'backend', 'sh', 'restart', 'resend', 'log', 'always']);
+export const OWNER_COMMANDS = new Set(['new', 'stop', 'resume', 'model', 'effort', 'router', 'backend', 'sh', 'restart', 'resend', 'log', 'always']);

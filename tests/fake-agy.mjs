@@ -87,7 +87,17 @@ const jetski = () => {
 };
 const children = new Set(), grand = new Set();
 let sid = null, model = 'gemini-4-hydrogen', mode = 'default', reqId = 1000; const waiting = new Map();
-const models = { availableModels: ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-9'].flatMap((b) => ['low', 'medium', 'high', 'xhigh'].map((l) => ({ modelId: `${b}-${l}`, name: `${b} (${l})` }))), currentModelId: 'gemini-4-neon-high' };
+const models = {
+  availableModels: [
+    ...['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-9'].flatMap((b) => ['low', 'medium', 'high', 'xhigh'].map((l) => ({ modelId: `${b}-${l}`, name: `${b} (${l})` }))),
+    ...(process.env.FAKE_AGY_ORCHESTRATORS ? [
+      { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      { modelId: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+      { modelId: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
+    ] : []),
+  ],
+  currentModelId: 'gemini-4-neon-high',
+};
 const noise = () => {
   update(sid, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'goal', description: 'Run until done.' }] });
   update(sid, { sessionUpdate: 'usage_update', used: 0, size: 1048576 });

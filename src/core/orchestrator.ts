@@ -839,6 +839,7 @@ export class Orchestrator {
       case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); return this.reply(i, await this.stop(key) || n || r ? 'Stopped.' + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
       case 'model': return this.modelCommand(i, key, profileName, cmd.value);
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
+      case 'router': return this.routerCommand(i, key, profileName, cmd.value);
       case 'backend': return this.backendCommand(i, key, profileName, cmd.value);
       case 'resend': return this.reply(i, this.resendCommand(key, cmd.value));
       case 'log': return this.reply(i, this.logCommand(key, profileName, cmd.value));
@@ -1475,6 +1476,7 @@ export class Orchestrator {
 
   private modelCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.modelCommand(i, key, profileName, value); }
   private effortCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.effortCommand(i, key, profileName, value); }
+  private routerCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.routerCommand(i, key, profileName, value); }
   private backendCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> { return this.chatCommands.backendCommand(i, key, profileName, value); }
 
   /** /sh: runs outside the brain queue so it works even while a turn is stuck. Opt-in per profile. */
@@ -1964,7 +1966,7 @@ export class Orchestrator {
         activeModel: currentBrain ? currentBrain.profile.model : (row.model ?? profile.model),
         activeEffort: currentBrain ? currentBrain.profile.effort : ((row.effort as Profile['effort'] | undefined) ?? profile.effort),
         hasOpenTasks: (effAlive?.openTaskCount?.() ?? 0) > 0,
-        pinned: row.model !== undefined || row.effort !== undefined,
+        pinned: row.model !== undefined || row.effort !== undefined || row.router !== undefined,
         retried: retried || (o.apiRetries ?? 0) > 0 || o.mcpRelaunched === true,
         resending: o.resending === true,
       });
@@ -1972,7 +1974,7 @@ export class Orchestrator {
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
         return 'plugin cancelled';
       }
-      const sessionPinned = row.model !== undefined || row.effort !== undefined;
+      const sessionPinned = row.model !== undefined || row.effort !== undefined || row.router !== undefined;
       const effPluginModel = sessionPinned ? undefined : pluginTurn.model;
       const effPluginEffort = sessionPinned ? undefined : pluginTurn.effort;
       const hasOverride = effPluginModel !== undefined || effPluginEffort !== undefined || pluginTurn.system !== undefined;

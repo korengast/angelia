@@ -353,8 +353,8 @@ test('review L7: plugin disable --profile warns when routes still override the p
 });
 
 test('bundled plugins install by short name (bundled-first over cwd decoy), reject --ref, and hint in list/not-found', async (t) => {
-  assert.ok(bundledPlugins().includes('model-router'));
   assert.ok(bundledPlugins().includes('language-guard'));
+  assert.ok(!bundledPlugins().includes('model-router'));
 
   const dir = tmp('angelia-plg-bundled-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -362,33 +362,33 @@ test('bundled plugins install by short name (bundled-first over cwd decoy), reje
 
   // Empty plugin list shows bundled names in text mode while --json remains [].
   const listEmpty = await pluginCommand(['list'], { stateDir: dir, configPath: table, env: {} });
-  assert.match(listEmpty, /Bundled plugins available:.*model-router/);
+  assert.match(listEmpty, /Bundled plugins available:.*language-guard/);
   assert.equal(await pluginCommand(['list', '--json'], { stateDir: dir, configPath: table, env: {} }), '[]');
 
   // Unknown plugin name error mentions bundled plugins; --ref on bundled plugin is refused.
   await assert.rejects(
     () => pluginCommand(['install', 'no-such-plugin'], { stateDir: dir, configPath: table, env: {} }),
-    /bundled plugins:.*model-router/,
+    /bundled plugins:.*language-guard/,
   );
   await assert.rejects(
-    () => pluginCommand(['install', 'model-router', '--ref', 'main'], { stateDir: dir, configPath: table, env: {} }),
+    () => pluginCommand(['install', 'language-guard', '--ref', 'main'], { stateDir: dir, configPath: table, env: {} }),
     /--ref is only valid for git URL/,
   );
 
   // Bundled-first lookup ignores a decoy directory with the same name in cwd; explicit ./ installs the local dir.
   const decoyParent = join(dir, 'cwd');
-  const decoyDir = join(decoyParent, 'model-router');
-  makeSamplePlugin(decoyDir, { name: 'model-router', version: '9.9.9', body: 'export const DECOY = true; export default { apiVersion: 1, register() {} };\n' });
+  const decoyDir = join(decoyParent, 'language-guard');
+  makeSamplePlugin(decoyDir, { name: 'language-guard', version: '9.9.9', body: 'export const DECOY = true; export default { apiVersion: 1, register() {} };\n' });
   const prevCwd = process.cwd();
   process.chdir(decoyParent);
   try {
-    const bundledOut = await pluginCommand(['install', 'model-router'], { stateDir: dir, configPath: table, env: {} });
-    const routerPkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'model-router', 'package.json'), 'utf8')) as { version: string };
-    assert.match(bundledOut, new RegExp(`Installed plugin model-router@${routerPkg.version.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}`));
-    assert.equal(existsSync(join(dir, 'plugins', 'model-router', 'engine.mjs')), true);
+    const bundledOut = await pluginCommand(['install', 'language-guard'], { stateDir: dir, configPath: table, env: {} });
+    const guardPkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'language-guard', 'package.json'), 'utf8')) as { version: string };
+    assert.match(bundledOut, new RegExp(`Installed plugin language-guard@${guardPkg.version.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}`));
+    assert.equal(existsSync(join(dir, 'plugins', 'language-guard', 'guard.mjs')), true);
 
-    const localOut = await pluginCommand(['install', './model-router', '--force'], { stateDir: dir, configPath: table, env: {} });
-    assert.match(localOut, /Installed plugin model-router@9\.9\.9/);
+    const localOut = await pluginCommand(['install', './language-guard', '--force'], { stateDir: dir, configPath: table, env: {} });
+    assert.match(localOut, /Installed plugin language-guard@9\.9\.9/);
   } finally {
     process.chdir(prevCwd);
   }

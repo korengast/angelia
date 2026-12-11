@@ -35,7 +35,7 @@ Angelia runs no model of its own. It carries messages, files and approvals betwe
 <tr><td><b>Scheduled check-ins</b></td><td>A morning summary, a weekly report. Your operating system runs the timer; the answer lands in the chat.</td></tr>
 <tr><td><b>Safe by default</b></td><td>Every profile is compiled with deny rules for your credentials and the other profiles' folders, and one whose rules were loosened is not started. Releases are signed, and the installer checks them.</td></tr>
 <tr><td><b>Nothing lost when a platform is down</b></td><td>An answer that cannot go out while WhatsApp or Telegram is down is kept, also through a restart, and sent when the platform is back. With <code>hold_unmatched_minutes</code> on, a message from a chat with no route yet is held and replayed once you route it.</td></tr>
-<tr><td><b>Plugins, if you want them</b></td><td>Experimental. Small in-process extensions that run only after you accept them, such as a reply-language guard and a model router. Off unless you turn one on.</td></tr>
+<tr><td><b>Plugins, if you want them</b></td><td>Experimental. Small in-process extensions that run only after you accept them, such as a reply-language guard. Off unless you turn one on.</td></tr>
 <tr><td><b>No new bill</b></td><td>No second model, no Angelia server, no telemetry. API keys are kept out of the agent's environment, so no chat can move you to per-token billing.</td></tr>
 </table>
 
@@ -95,7 +95,7 @@ angelia accept [--check]             # take your edits to routing.yaml (or list 
 angelia pair                         # link WhatsApp by QR
 angelia jobs install                 # turn each profile's angelia-jobs.yaml into timers
 angelia jobs add <job> --every 8h --turn <text> --profile <p>   # one job, checked and installed (a profile's agent too, with jobs.agent_edit: true)
-angelia plugin install <name>        # a first-party plugin by short name (language-guard, model-router)
+angelia plugin install <name>        # a first-party plugin by short name (language-guard)
 angelia worktree add <branch>        # a git worktree for a sandboxed agent, made by the daemon outside the sandbox
 angelia send <chat> <text>           # post into a chat from any script
 angelia turn <chat> <text>           # ask that chat's agent; the answer lands in the chat
@@ -145,6 +145,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/stop` | End the current turn and drop the messages waiting behind it (the answer says how many) |
 | `/status` | The active session, its turns and last use. In a Claude Code chat, an owner also gets the line that opens the same session in a terminal |
 | `/model`, `/effort` (also `/thinking`, `/reasoning`) | Alone: the one in use and the choices the CLI offers. With a value: set it for this session only |
+| `/router` | Alone: native router status and options for this CLI (Claude Code Advisor, Antigravity Orchestrator). With `on`, `off`, `<choice>`, or `default`: set for this session only |
 | `/backend` | Alone: the CLI in use and the ones installed. `/backend codex`: move this profile to another CLI, with a fresh session |
 | `/sh <command>` | Run a shell command in the profile folder, no agent (opt-in per profile) |
 | `/log [N]` | The last permission decisions in this chat (15, at most 50): approved or refused by the profile's rules, allowed or denied by you, timed out, asked past the daily cap |
@@ -153,7 +154,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/restart` | Check the routing table, then restart Angelia; it says "back up" when it is |
 | `/help` | The list |
 
-Owners only, except `/help` and `/status`. A plugin can add owner-only commands of its own, such as `/router` from the [model-router plugin](plugins/model-router/README.md). Any other slash command goes to your CLI, so its own commands (`/compact`, a custom one) work from the chat too.
+Owners only, except `/help` and `/status`. A plugin can add owner-only commands of its own. Any other slash command goes to your CLI, so its own commands (`/compact`, a custom one) work from the chat too.
 
 ### From the terminal to the chat
 
@@ -217,7 +218,7 @@ Each chat keeps one warm process, so a message never waits for a CLI to start. P
 | [Setting things up by hand](docs/reference.md#setting-things-up-by-hand) | Profiles, Telegram, the table, WhatsApp, Chrome, `/sh`, the service, updates |
 | [The instance](docs/reference.md#the-instance) | `~/.angelia`: the workspace in git, and the state that never is |
 | [Files](docs/reference.md#files) | Every file Angelia keeps, and what is in it |
-| [Plugins](docs/reference.md#features-in-detail) | Installing, accepting and configuring plugins per instance, profile or chat; [language-guard](plugins/language-guard/README.md) and [model-router](plugins/model-router/README.md) |
+| [Plugins](docs/reference.md#features-in-detail) | Installing, accepting and configuring plugins per instance, profile or chat; [language-guard](plugins/language-guard/README.md) |
 | [Local API](docs/api.md) | Scripts and agents talk to the daemon: tokens, routes, events, the OpenAPI document, tested example clients |
 | [Security model](docs/security.md) | Who can reach and command the agent, secrets, the sandbox, logs, what leaves your machine |
 | [Runbook](docs/runbook.md) | Day-to-day commands, known failures and their fixes, cutting a release, uninstalling |

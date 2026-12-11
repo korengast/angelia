@@ -113,12 +113,13 @@ export class SessionMap {
     return newId;
   }
 
-  /** Session-only model / effort override. Undefined clears. */
-  setOverride(key: string, o: { model?: string | null; effort?: string | null }): SessionRow | undefined {
+  /** Session-only model / effort / router override. null clears. */
+  setOverride(key: string, o: { model?: string | null; effort?: string | null; router?: string | false | null }): SessionRow | undefined {
     const row = this.getActive(key);
     if (!row) return undefined;
     if (o.model !== undefined) { if (o.model) row.model = o.model; else delete row.model; }
     if (o.effort !== undefined) { if (o.effort) row.effort = o.effort; else delete row.effort; }
+    if (o.router !== undefined) { if (o.router === null) delete row.router; else row.router = o.router; }
     this.write();
     return row;
   }
@@ -185,7 +186,12 @@ function cleanLabel(s: string): string {
   return s.split(/\s+/).join(' ').trim().slice(0, LABEL_MAX);
 }
 
-/** The profile as one session runs it: its /model and /effort overrides on top. */
+/** The profile as one session runs it: its /model, /effort and /router overrides on top. */
 export function withOverrides(p: Profile, row: SessionRow): Profile {
-  return { ...p, ...(row.model ? { model: row.model } : {}), ...(row.effort ? { effort: row.effort as Profile['effort'] } : {}) };
+  return {
+    ...p,
+    ...(row.model ? { model: row.model } : {}),
+    ...(row.effort ? { effort: row.effort as Profile['effort'] } : {}),
+    ...(row.router !== undefined ? { router: row.router } : {}),
+  };
 }

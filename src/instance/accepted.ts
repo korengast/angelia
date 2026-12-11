@@ -22,8 +22,8 @@ export const ACCEPTED_FILE = join('compiled', 'table', 'accepted.json');
 /** Fields a change to which grants no one anything: taken without asking, when nothing else waits.
  *  The timeouts stay under Node's timer limit in the schema (a longer one would fire at once). The
  *  outgoing rate is not here: without it a chat could flood the platform into banning the number. */
-const FREE_PROFILE = new Set(['model', 'effort', 'shell_timeout_seconds']);
-const FREE_ROUTE = new Set(['mention', 'model', 'effort']);
+const FREE_PROFILE = new Set(['model', 'effort', 'router', 'shell_timeout_seconds']);
+const FREE_ROUTE = new Set(['mention', 'model', 'effort', 'router']);
 const FREE_DEFAULTS = new Set(['idle_exit_minutes', 'pane_idle_hours', 'permission_timeout_minutes', 'turn_stall_minutes', 'platform_down_alert_minutes']);
 
 const routeName = (r: Config['routes'][number]) => `${r.platform}:${r.chat}${r.thread !== undefined ? `#${r.thread}` : ''}`;

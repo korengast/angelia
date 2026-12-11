@@ -89,10 +89,10 @@ test('the packed package installs from nothing and runs what the chats call', { 
 
     // The starter skills and bundled first-party plugins ship, so init and `plugin install <name>` work cleanly.
     for (const name of ['checkout', 'mfa']) assert.ok(existsSync(join(pkg, 'capabilities', 'skills', name, 'SKILL.md')), name);
-    for (const name of ['language-guard', 'model-router']) assert.ok(existsSync(join(pkg, 'plugins', name, 'package.json')), name);
-    const plgInst = run(bin, ['plugin', 'install', 'model-router'], env);
+    for (const name of ['language-guard']) assert.ok(existsSync(join(pkg, 'plugins', name, 'package.json')), name);
+    const plgInst = run(bin, ['plugin', 'install', 'language-guard'], env);
     assert.equal(plgInst.status, 0, plgInst.stdout + plgInst.stderr);
-    assert.ok(existsSync(join(state, 'plugins', 'model-router', 'index.mjs')), 'bundled model-router installed cleanly');
+    assert.ok(existsSync(join(state, 'plugins', 'language-guard', 'index.mjs')), 'bundled language-guard installed cleanly');
     // What the groups' instruction files call, present in the installed copy and reachable.
     for (const cmd of ['transcribe', 'speak']) {
       const r = run(bin, [cmd], env);

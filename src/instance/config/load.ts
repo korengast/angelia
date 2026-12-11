@@ -10,6 +10,7 @@ import { expandHome, isInside } from '../../core/paths.js';
 import { isGroupChat } from '../../core/types.js';
 import { EVERYONE } from '../../core/router/gate.js';
 import { handoffDefault } from '../../core/handoff.js';
+import { routerConfigWarning } from '../../brain/native-router.js';
 
 export class ConfigError extends Error {}
 
@@ -26,9 +27,13 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     const everyone = r.allow_from.includes(EVERYONE);
     if (groupish && everyone) out.push(`${where}: allow_from: "*", so every member of this group can talk to the agent and steer it within ${p.permission_mode}: reading your files, and anything its approvals let through${p.isolated ? '' : `. It can also message your other profiles; set isolated: true on ${r.profile} unless it needs them`}. A list of numbers is safer than "*"`);
     if (groupish && !everyone && !r.allow_from.length && !r.owners.length) out.push(`${where}: no owners and no allow_from: nobody in this group can talk to the agent`);
-    if (r.backend !== undefined || r.tui !== undefined || r.model !== undefined || r.effort !== undefined || r.bin !== undefined) {
+    if (r.backend !== undefined || r.tui !== undefined || r.model !== undefined || r.effort !== undefined || r.router !== undefined || r.bin !== undefined) {
       const eff = effectiveProfile(p, r);
       if (r.tui && eff.backend !== 'claude-code') out.push(`${where}: tui: true is Claude Code only and is ignored by ${eff.backend}`);
+      if (r.router !== undefined) {
+        const rw = routerConfigWarning(eff.backend, r.router);
+        if (rw) out.push(`${where}: ${rw}`);
+      }
       if (r.backend === 'pi' && !eff.model) out.push(`${where}: backend pi with no model uses pi's own default provider, which may be one with no login here; set model: provider/model`);
       if (r.backend && r.backend !== 'claude-code' && p.chrome) out.push(`${where}: chrome: true on profile ${r.profile} is Claude Code only and is ignored by ${r.backend}`);
       const pol = permissionPolicy(p);
@@ -46,6 +51,10 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     if (p.tui && p.backend !== 'claude-code') out.push(`profiles.${name}: tui: true is Claude Code only and is ignored by ${p.backend}`);
     if (p.backend === 'pi' && !p.model) out.push(`profiles.${name}: backend pi with no model uses pi's own default provider, which may be one with no login here; set model: provider/model`);
     if (p.chrome && p.backend !== 'claude-code') out.push(`profiles.${name}: chrome: true is Claude Code only and is ignored by ${p.backend}`);
+    if (p.router !== undefined) {
+      const rw = routerConfigWarning(p.backend, p.router);
+      if (rw) out.push(`profiles.${name}: ${rw}`);
+    }
     // It reads like protection, and protects nothing: the mode never asks, so there is nothing to refuse.
     const pol = permissionPolicy(p);
     const rules = [...pol.refuse, ...pol.ask, ...pol.approve];

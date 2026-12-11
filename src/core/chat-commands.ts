@@ -3,9 +3,23 @@ import type { Inbound } from './types.js';
 import { parseSessionKey } from './types.js';
 import { matchRoute } from './router/match.js';
 import type { SessionMap } from './session/map.js';
+import { withOverrides } from './session/map.js';
 import type { RecentLog } from './session/recent.js';
 import { locateBin, profileBin, type BackendName } from '../brain/index.js';
+import { AGY_DEFAULT_MODEL } from '../brain/argv.js';
 import { agyCatalogFromIds, catalog as askCatalog, effortsFor, LABELS, type Catalog } from '../brain/catalog.js';
+import {
+  agyOrchestrators,
+  catalogAutoModels,
+  claudeTier,
+  isAgyOrchestrator,
+  NATIVE_AUTO_MODEL,
+  parseClaudeRouterSpec,
+  resolveAgyOrchestratorChoice,
+  resolveAgyRouterModel,
+  resolveCatalogAutoModel,
+  resolveClaudeRouter,
+} from '../brain/native-router.js';
 import type { ChildEnv } from './env.js';
 import type { BrainPool } from './brain-pool.js';
 import type { ResolvedRoute } from '../plugin/types.js';
@@ -106,14 +120,45 @@ export class ChatCommands {
     return v ? { value: v, from: `profile ${profileName}` } : { from: 'default' };
   }
 
+  private currentRouter(key: string, profileName: string): { value?: boolean | string; from: string } {
+    const row = this.h.map.getActive(key);
+    if (row?.router !== undefined) return { value: row.router, from: 'this session' };
+    const route = this.h.routeOf(key);
+    if (route?.router !== undefined) return { value: route.router, from: 'this chat' };
+    const eff = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
+    const v = eff?.router;
+    return v !== undefined ? { value: v, from: `profile ${profileName}` } : { from: 'default' };
+  }
+
+  private hasTableRouter(key: string, profileName: string): boolean {
+    const route = this.h.routeOf(key);
+    if (route?.router !== undefined) return true;
+    const eff = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
+    return eff?.router !== undefined;
+  }
+
   async modelCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
     const p = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
     const c = await this.catalogFor(profileName, key);
     const cli = LABELS[p.backend];
     if (!value) {
       const cur = this.current(key, profileName, 'model');
+      const curRouter = this.currentRouter(key, profileName);
       const def = c.models.find((m) => m.isDefault)?.id;
-      const now = cur.value ? `${cur.value} (${cur.from})` : `${cli}'s default${def ? `, ${def}` : ''}`;
+      let now = cur.value ? `${cur.value} (${cur.from})` : `${cli}'s default${def ? `, ${def}` : ''}`;
+      if (p.backend === 'claude-code') {
+        const resolved = resolveClaudeRouter(cur.value, curRouter.value);
+        if (resolved.active && (resolved.model !== cur.value || resolved.advisor)) {
+          now = `${resolved.model ?? `${cli}'s default`} (advisor: ${resolved.advisor}, via /router)`;
+        }
+      } else if (p.backend === 'agy') {
+        const effModel = resolveAgyRouterModel(cur.value, curRouter.value, c.models.map((m) => m.id));
+        if (curRouter.value && effModel && isAgyOrchestrator(effModel)) {
+          now = `${effModel} (via /router)`;
+        }
+      } else if (typeof curRouter.value === 'string' && NATIVE_AUTO_MODEL.test(curRouter.value)) {
+        now = `${curRouter.value} (via /router)`;
+      }
       const list = c.models.length ? c.models.map((m) => `• ${m.id}${m.isDefault ? ' (default)' : ''}`).join('\n') : `(${cli} did not list its models)`;
       return this.h.reply(i, [`Model: ${now}`, '', `${cli} models:`, list, ...(c.note ? [c.note] : []), '', 'Set for this session: /model <name>. Back to the profile\'s: /model default'].join('\n'));
     }
@@ -126,20 +171,64 @@ export class ChatCommands {
     if (!clear && !c.anyModel && !c.models.some((m) => m.id === value)) {
       return this.h.reply(i, `${cli} has no model ${value}. Choose one of: ${c.models.map((m) => m.id).join(', ')}.`);
     }
+    if (effort && p.backend === 'agy' && isAgyOrchestrator(value)) {
+      return this.h.reply(i, `Effort does not apply to Antigravity Orchestrator (${value}); its planner and executor manage effort internally.`);
+    }
     if (effort) {
       const { levels } = effortsFor(c, value);
       if (!levels.includes(effort)) return this.h.reply(i, `${cli} has no ${value} at effort ${effort}. Its efforts: ${levels.join(', ')}.`);
     }
+    let routerNote = '';
+    let routerPatch: { router?: string | false | null } = {};
+    if (!clear) {
+      const curRouter = this.currentRouter(key, profileName);
+      const tableRouter = this.hasTableRouter(key, profileName);
+      if (p.backend === 'claude-code') {
+        const baseModel = this.current(key, profileName, 'model').value;
+        const resolved = resolveClaudeRouter(baseModel, curRouter.value);
+        if (resolved.active && resolved.advisor) {
+          const newTier = claudeTier(value);
+          const advTier = claudeTier(resolved.advisor);
+          if (newTier !== undefined && advTier !== undefined && newTier > advTier) {
+            routerPatch = { router: tableRouter ? false : null };
+            routerNote = ` (router turned off: ${resolved.advisor} cannot advise ${value})`;
+          } else if (
+            curRouter.value === true
+            || (typeof curRouter.value === 'string' && curRouter.value.includes('+'))
+            || resolveClaudeRouter(value, curRouter.value).model !== value
+          ) {
+            const keepAdvisor = resolveClaudeRouter(value, resolved.advisor).model === value
+              ? resolved.advisor
+              : `${value}+${resolved.advisor}`;
+            routerPatch = { router: keepAdvisor };
+            routerNote = ` (router advisor stays ${resolved.advisor})`;
+          }
+        }
+      } else if (p.backend === 'agy') {
+        if (curRouter.value) {
+          routerPatch = { router: isAgyOrchestrator(value) ? value : (tableRouter ? false : null) };
+        }
+      } else if (curRouter.value) {
+        routerPatch = { router: NATIVE_AUTO_MODEL.test(value) ? value : (tableRouter ? false : null) };
+      }
+    }
     this.h.map.ensureActive(key, '', p.backend);
-    this.h.map.setOverride(key, { model: clear ? null : value, ...(effort ? { effort } : {}) });
+    this.h.map.setOverride(key, { model: clear ? null : value, ...(effort ? { effort } : {}), ...routerPatch });
     await this.h.pool.dropBrain(key);
-    return this.h.reply(i, clear ? 'model back to the profile default.' : `model set to ${value}${effort ? ` at effort ${effort}` : ''} for this session.`);
+    return this.h.reply(i, clear ? 'model back to the profile default.' : `model set to ${value}${effort ? ` at effort ${effort}` : ''} for this session.${routerNote}`);
   }
 
   async effortCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
     const p = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
     const c = await this.catalogFor(profileName, key);
     const model = this.current(key, profileName, 'model').value;
+    if (p.backend === 'agy') {
+      const curRouter = this.currentRouter(key, profileName);
+      const effModel = resolveAgyRouterModel(model, curRouter.value, c.models.map((m) => m.id));
+      if (effModel && isAgyOrchestrator(effModel)) {
+        return this.h.reply(i, `Effort does not apply to Antigravity Orchestrator (${effModel}); its planner and executor manage effort internally.`);
+      }
+    }
     const { levels, defaultLevel } = effortsFor(c, model);
     const forWhat = model ?? c.models.find((m) => m.isDefault)?.id ?? `${LABELS[p.backend]}'s default model`;
     if (!value) {
@@ -154,6 +243,189 @@ export class ChatCommands {
     this.h.map.setOverride(key, { effort: clear ? null : level });
     await this.h.pool.dropBrain(key);
     return this.h.reply(i, clear ? 'effort back to the profile default.' : `effort set to ${level} for this session.`);
+  }
+
+  async routerCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
+    const p = this.h.profileFor(key) ?? this.h.cfg.profiles[profileName];
+    const trimmed = value?.trim() ?? '';
+    const lower = trimmed.toLowerCase();
+    const isStatus = !trimmed || lower === 'help';
+    const isDefault = /^(default|reset)$/i.test(trimmed);
+    const isOff = /^(off|none)$/i.test(trimmed);
+    const isOn = /^on$/i.test(trimmed);
+
+    if (p.backend === 'claude-code') {
+      const baseModel = this.current(key, profileName, 'model').value;
+      const curRouter = this.currentRouter(key, profileName);
+      const resolved = resolveClaudeRouter(baseModel, curRouter.value);
+      if (isStatus) {
+        const now = resolved.active
+          ? `on — Claude Code Advisor (main: ${resolved.model ?? "Claude Code's default"}, advisor: ${resolved.advisor}) (${curRouter.from})`
+          : `off (${curRouter.value === false ? curRouter.from : 'default'})`;
+        return this.h.reply(i, [
+          `Router: ${now}`,
+          '',
+          'Claude Code native router uses the Advisor tool (the main model calls the advisor when stuck):',
+          '• /router on — sonnet + opus advisor (keeps haiku/sonnet if already set)',
+          '• /router <advisor> — opus, fable, or sonnet (or a claude-* model)',
+          '• /router <main>+<advisor> — e.g. sonnet+opus, haiku+opus, opus+fable',
+          '• /router off — turn off for this session',
+          '• /router default — back to the profile default',
+        ].join('\n'));
+      }
+      if (isDefault) {
+        this.h.map.ensureActive(key, '', p.backend);
+        this.h.map.setOverride(key, { router: null });
+        await this.h.pool.dropBrain(key);
+        return this.h.reply(i, 'router back to the profile default.');
+      }
+      if (isOff) {
+        this.h.map.ensureActive(key, '', p.backend);
+        this.h.map.setOverride(key, { router: false });
+        await this.h.pool.dropBrain(key);
+        if (resolved.active && resolved.model !== baseModel) {
+          return this.h.reply(i, `router off for this session (model back to ${baseModel ?? "Claude Code's default"}).`);
+        }
+        return this.h.reply(i, 'router off for this session.');
+      }
+      if (isOn) {
+        const next = resolveClaudeRouter(baseModel, true);
+        const stored = next.model && next.model !== baseModel ? `${next.model}+${next.advisor}` : next.advisor!;
+        this.h.map.ensureActive(key, '', p.backend);
+        this.h.map.setOverride(key, { router: stored });
+        await this.h.pool.dropBrain(key);
+        return this.h.reply(
+          i,
+          next.model !== baseModel
+            ? `router on: Claude Code Advisor set to ${next.model} + ${next.advisor} advisor for this session.`
+            : `router on: Claude Code Advisor set to ${next.advisor} (keeping ${baseModel}) for this session.`,
+        );
+      }
+      const tokens = trimmed.split(/\s+/);
+      if (tokens.length > 2) {
+        return this.h.reply(i, 'Usage: /router [on | off | <advisor> | <main>+<advisor> | default]');
+      }
+      const spec = tokens.length === 2 ? `${tokens[0]}+${tokens[1]}` : tokens[0];
+      const parsed = parseClaudeRouterSpec(spec);
+      if ('error' in parsed) return this.h.reply(i, parsed.error);
+      const next = resolveClaudeRouter(baseModel, spec);
+      const stored = parsed.main
+        ? `${parsed.main}+${parsed.advisor}`
+        : (next.model && next.model !== baseModel ? `${next.model}+${next.advisor}` : parsed.advisor);
+      this.h.map.ensureActive(key, '', p.backend);
+      this.h.map.setOverride(key, { router: stored });
+      await this.h.pool.dropBrain(key);
+      return this.h.reply(i, `router set to Claude Code Advisor (${next.model ?? "Claude Code's default"} + ${next.advisor} advisor) for this session.`);
+    }
+
+    if (p.backend === 'agy') {
+      const c = await this.catalogFor(profileName, key);
+      const orchs = agyOrchestrators(c);
+      const baseModel = this.current(key, profileName, 'model').value;
+      const curRouter = this.currentRouter(key, profileName);
+      const effModel = resolveAgyRouterModel(baseModel, curRouter.value, orchs.map((o) => o.id));
+      const activeOrch = effModel && isAgyOrchestrator(effModel) ? effModel : undefined;
+      const applyAgy = async (nextRouter: string | false | null, clearOrchestratorModel = false) => {
+        this.h.map.ensureActive(key, '', p.backend);
+        this.h.map.setOverride(key, { router: nextRouter, ...(clearOrchestratorModel ? { model: null } : {}) });
+        const b = this.h.pool.brains.get(key);
+        if (b?.alive && b.switchModel) {
+          const row = this.h.map.getActive(key)!;
+          const eff = withOverrides(p, row);
+          const ok = await b.switchModel(eff.model, eff.effort, eff.router);
+          if (!ok) await this.h.pool.dropBrain(key);
+        } else {
+          await this.h.pool.dropBrain(key);
+        }
+      };
+      if (isStatus) {
+        const fromLabel = curRouter.value ? curRouter.from : 'model';
+        const now = activeOrch
+          ? `on — Antigravity Orchestrator (${activeOrch}) (${fromLabel})`
+          : `off (${curRouter.value === false ? curRouter.from : 'default'})`;
+        const list = orchs.length
+          ? orchs.map((o) => `• ${o.alias} (${o.id})`).join('\n')
+          : '(no Orchestrator models listed on this Antigravity account)';
+        return this.h.reply(i, [
+          `Router: ${now}`,
+          '',
+          'Antigravity Orchestrators (native planner + executor):',
+          list,
+          '',
+          'Set for this session: /router on | /router <variant> | /router off | /router default',
+        ].join('\n'));
+      }
+      if (isDefault) {
+        await applyAgy(null);
+        return this.h.reply(i, 'router back to the profile default.');
+      }
+      if (isOff) {
+        const row = this.h.map.getActive(key);
+        const clearOrch = !!(row?.model && isAgyOrchestrator(row.model));
+        await applyAgy(false, clearOrch);
+        const restored = this.current(key, profileName, 'model').value;
+        return this.h.reply(i, `router off for this session (model back to ${restored ?? AGY_DEFAULT_MODEL}).`);
+      }
+      if (!isOn && /\s/.test(trimmed)) {
+        return this.h.reply(i, 'Usage: /router [on | off | <variant> | default]');
+      }
+      const res = resolveAgyOrchestratorChoice(isOn ? true : trimmed, c);
+      if ('error' in res) return this.h.reply(i, res.error);
+      await applyAgy(res.id);
+      return this.h.reply(i, `router set to Antigravity Orchestrator (${res.alias}: ${res.id}) for this session.`);
+    }
+
+    const c = await this.catalogFor(profileName, key);
+    const autos = catalogAutoModels(c);
+    const curRouter = this.currentRouter(key, profileName);
+    if (isDefault) {
+      if (this.h.map.getActive(key)?.router !== undefined) {
+        this.h.map.setOverride(key, { router: null });
+        await this.h.pool.dropBrain(key);
+        return this.h.reply(i, 'router back to the profile default.');
+      }
+      if (!autos.length) {
+        return this.h.reply(i, `${LABELS[p.backend]} has no native model router or advisor${p.backend === 'pi' ? '' : ' yet'}. Use /model and /effort instead.`);
+      }
+      this.h.map.ensureActive(key, '', p.backend);
+      this.h.map.setOverride(key, { router: null });
+      await this.h.pool.dropBrain(key);
+      return this.h.reply(i, 'router back to the profile default.');
+    }
+    if (isOff) {
+      if (autos.length || (curRouter.value !== undefined && curRouter.value !== false)) {
+        this.h.map.ensureActive(key, '', p.backend);
+        this.h.map.setOverride(key, { router: false });
+        await this.h.pool.dropBrain(key);
+        return this.h.reply(i, 'router off for this session.');
+      }
+      return this.h.reply(i, `router is already off (${LABELS[p.backend]} has no native model router).`);
+    }
+    if (!autos.length) {
+      return this.h.reply(i, `${LABELS[p.backend]} has no native model router or advisor${p.backend === 'pi' ? '' : ' yet'}. Use /model and /effort instead.`);
+    }
+    if (isStatus) {
+      const now = typeof curRouter.value === 'string' && NATIVE_AUTO_MODEL.test(curRouter.value)
+        ? `on — ${curRouter.value} (${curRouter.from})`
+        : `off (${curRouter.value === false ? curRouter.from : 'default'})`;
+      return this.h.reply(i, [
+        `Router: ${now}`,
+        '',
+        `${LABELS[p.backend]} native router models:`,
+        ...autos.map((m) => `• ${m.id}`),
+        '',
+        'Set for this session: /router on | /router <name> | /router off | /router default',
+      ].join('\n'));
+    }
+    if (!isOn && /\s/.test(trimmed)) {
+      return this.h.reply(i, 'Usage: /router [on | off | <name> | default]');
+    }
+    const res = resolveCatalogAutoModel(isOn ? true : trimmed, c, p.backend);
+    if ('error' in res) return this.h.reply(i, res.error);
+    this.h.map.ensureActive(key, '', p.backend);
+    this.h.map.setOverride(key, { router: res.id });
+    await this.h.pool.dropBrain(key);
+    return this.h.reply(i, `router set to ${LABELS[p.backend]} native ${res.id} for this session.`);
   }
 
   async backendCommand(i: Inbound, key: string, profileName: string, value?: string): Promise<void> {
@@ -202,7 +474,7 @@ export class ChatCommands {
       if (affected(k)) await this.h.pool.dropBrain(k);
     }
     for (const k of this.h.map.keys()) {
-      if (affected(k) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null });
+      if (affected(k) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null, router: null });
     }
     const resetKeys = [...new Set([key, ...[...this.h.map.keys()].filter(affected)])];
     const row = this.h.map.startNew(key, '', b);

@@ -347,7 +347,7 @@ export class AgyBrain extends AcpBrain {
   }
 
   /** The model this session is set to. */
-  get model(): string { return agyModel(this.profile); }
+  get model(): string { return agyModel(this.profile, this.availableModels); }
 
   protected argv(): string[] {
     const line = agyArgv(this.profile, this.geminiDir, this.opts.bin ?? 'agy');
@@ -586,7 +586,7 @@ export class AgyBrain extends AcpBrain {
   }
 
   /** Live ACP `session/set_model` switch without restarting the `agy` process; updates `profile` on success. */
-  async switchModel(model: string | undefined, effort: Profile['effort'] | undefined): Promise<boolean> {
+  async switchModel(model: string | undefined, effort: Profile['effort'] | undefined, router?: Profile['router']): Promise<boolean> {
     if (!this.alive || !this.ready) return false;
     let sessionId: string;
     try { sessionId = await this.ready; } catch { return false; }
@@ -594,7 +594,10 @@ export class AgyBrain extends AcpBrain {
     const nextProfile: Profile = { ...this.profile };
     if (model !== undefined) nextProfile.model = model; else delete nextProfile.model;
     if (effort !== undefined) nextProfile.effort = effort; else delete nextProfile.effort;
-    const desired = agyModel(nextProfile);
+    if (arguments.length >= 3) {
+      if (router !== undefined) nextProfile.router = router; else delete nextProfile.router;
+    }
+    const desired = agyModel(nextProfile, this.availableModels);
     const modelId = agyResolveModel(desired, this.availableModels);
     if (!modelId) {
       this.emit('log', `agy live switchModel skipped: unknown model ${desired}`);

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainEvent } from '../core/types.js';
 import { childEnv, versionAtLeast } from './argv.js';
+import { NATIVE_AUTO_MODEL } from './native-router.js';
 import { BrainExited, PermissionBook, exitReason, jsonLine, onJsonLines, permissionPreview, stopChild, type Brain, type BrainOptions, type BrainSession, type PermissionAnswer, CHILD_GROUP, signalGroup, trackGroup } from './brain.js';
 import { cacheEnv, profileCacheDir } from './cache.js';
 import { CODEX_PROFILE, codexApproval, codexConfigConflict, codexOverrides, codexSandboxNote, codexSandboxed } from './codex-config.js';
@@ -209,7 +210,8 @@ export class CodexBrain extends EventEmitter implements Brain {
     // Without a model of the profile's own, the one Codex marks as default for this account: the
     // model in ~/.codex/config.toml may be one the account refuses (measured: a ChatGPT login refused
     // an older default with 400).
-    const model = this.profile.model ?? (await this.call('model/list', {}).then((r) => (r.data ?? []).find((x: Msg) => x.isDefault)?.id as string | undefined, () => undefined));
+    const routerModel = typeof this.profile.router === 'string' && NATIVE_AUTO_MODEL.test(this.profile.router) ? this.profile.router : undefined;
+    const model = routerModel ?? this.profile.model ?? (await this.call('model/list', {}).then((r) => (r.data ?? []).find((x: Msg) => x.isDefault)?.id as string | undefined, () => undefined));
     const params = {
       cwd: this.profile.cwd,
       ...(model ? { model } : {}),

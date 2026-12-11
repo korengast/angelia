@@ -55,7 +55,7 @@ function callHttp(socket: string, method: string, path: string, token?: string, 
   });
 }
 
-test('virtual platform, TurnHook model-router override/cancel/afterTurn, and BrainHook seams', async (t) => {
+test('virtual platform, TurnHook model override/cancel/afterTurn, and BrainHook seams', async (t) => {
   const dir = tmp('angelia-seams-turn-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const prof = join(dir, 'workspace', 'profiles', 'work');
@@ -160,7 +160,7 @@ test('virtual platform, TurnHook model-router override/cancel/afterTurn, and Bra
   await orch.injectTurn('telegram:1', 'CANCELME');
   assert.equal(tgOut.at(-1), 'denied by hook');
 
-  // Dynamic model switching per turn (P1 model-router seam).
+  // Dynamic model switching per turn (TurnHook model override seam).
   await orch.injectTurn('telegram:1', 'USE_HAIKU first');
   const first = JSON.parse(tgOut.at(-1)!) as { model: string; argv: string[]; text: string };
   assert.equal(first.model, 'haiku');

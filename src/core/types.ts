@@ -68,9 +68,10 @@ export interface SessionRow {
   label: string;
   /** CLI that owns this session id; a session cannot move between CLIs. */
   backend?: string;
-  /** /model and /effort overrides for this session only; /new starts clean. */
+  /** /model, /effort and /router overrides for this session only; /new starts clean. */
   model?: string;
   effort?: string;
+  router?: string | false;
   /** A handoff moved the chat on while this session's turn was running (ISO time the turn was typed in).
    *  Its pane keeps working with nobody reading it; cleared when the turn is over or /resume takes it back. */
   background_since?: string;

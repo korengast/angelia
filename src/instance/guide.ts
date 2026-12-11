@@ -39,14 +39,14 @@ By hand:
 1. Create workspace/profiles/<name>/ with its instruction file, CLAUDE.md (every backend reads it).
 2. Add it under \`profiles:\` in routing.yaml. Fields: cwd, backend (claude-code | grok | pi | codex | agy),
    permission_mode (default | acceptEdits | bypassPermissions | plan: which actions the CLI asks
-   about at all), permissions (what Angelia does with each of those requests; see below), model, effort, add_dirs,
+   about at all), permissions (what Angelia does with each of those requests; see below), model, effort, router, add_dirs,
    shell, shell_timeout_seconds, chrome, tui (claude-code only), media_tags, self_per_hour (agy), woken_line (tmux), bin (the CLI's full
    path when it is not found), unsafe_ok, agent_commands (CLI slash commands every group member
    may send, e.g. [compact]), sandbox (claude-code: the CLI's own sandbox on, no escape; shell
    network only to sandbox.network.allowedDomains in settings.local.json; codex, pi and agy: on unless false),
    isolated (cut off from the other profiles and from _common/: for a profile other people talk
    to), connectors (claude-code: granted, the default, or all: every Claude app connector of the
-   account; also under defaults; \`angelia guide capabilities\`), backends (written by /backend; keeps model, effort, bin, tui per CLI for a switch back),
+   account; also under defaults; \`angelia guide capabilities\`), backends (written by /backend; keeps model, effort, router, bin, tui per CLI for a switch back),
    and capabilities, except, deny (\`angelia guide capabilities\`).
    grok reads CLAUDE.md only in a folder it trusts: run \`grok --trust\` there once (init,
    onboarding and /backend grok do it); \`grok inspect\` then says "Project trusted: yes".
@@ -108,7 +108,7 @@ By hand:
    default or a rule) in a group where others talk to the agent, unless the profile sets
    unsafe_ok (a sandbox does not count). A turn another profile started is never auto-approved.
    The older permission_prompts: chat | deny is ask | refuse.
-   A route may also override \`backend\`, \`model\`, \`effort\`, \`tui\` and \`bin\` for its own chat
+   A route may also override \`backend\`, \`model\`, \`effort\`, \`router\`, \`tui\` and \`bin\` for its own chat
    (\`angelia guide routing\`).
 3. Route a chat to it (\`angelia guide routing\`).
 4. The owner accepts the table: \`angelia accept\` on the host, or /restart, then /restart confirm.
@@ -201,7 +201,7 @@ table first and refuses a broken one) or runs \`angelia restart\` from a termina
 restart the daemon it runs under: \`angelia restart\` refuses, and /sh cannot do it either.
 The daemon runs on the table the owner last accepted. After an edit, /restart lists the changes and
 the owner sends /restart confirm, or runs \`angelia accept\` on the host (\`--check\` lists them).
-\`angelia compile --write\` refuses until the table is accepted. Only model, effort and a few timeouts
+\`angelia compile --write\` refuses until the table is accepted. Only model, effort, router and a few timeouts
 change without that. Accepting is the owner's step: show the owner the list, and never accept a
 change you did not make.`,
   },
@@ -456,8 +456,8 @@ CLI commands:
   angelia plugin disable <id> [--profile <name> | --route <platform:chat[#thread]>] [--accept] [--config <routing.yaml>]
   angelia plugin rm <id> [--force] [--config <routing.yaml>]
 
-Bundled first-party plugins (install by name, e.g. angelia plugin install model-router):
-  language-guard, model-router
+Bundled first-party plugins (install by name, e.g. angelia plugin install language-guard):
+  language-guard
   Pass ./<name> to install a local folder whose name matches a bundled plugin.
 
 Three-level configuration in routing.yaml (all gated by the accepted table guard):
