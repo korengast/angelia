@@ -484,6 +484,25 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   const everywhere = Config.parse({ defaults: { private_paths: ['~/data.db'] }, profiles: { c: { cwd, add_dirs: ['/'] } }, routes });
   assert.ok(privatePathLayoutProblems(everywhere, 'c', home, stateDir).some((m) => m.includes('inside writable folder / ')));
 
+  // Write grants in Claude Code's settings files are writable folders too: the sandbox's allowWrite,
+  // an Edit allow rule, and the user's own additionalDirectories.
+  mkdirSync(join(cwd, '.claude'), { recursive: true });
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  const localSettings = join(cwd, '.claude', 'settings.local.json');
+  const userSettings = join(home, '.claude', 'settings.json');
+  writeFileSync(localSettings, JSON.stringify({ sandbox: { filesystem: { allowWrite: ['~/projects'] } }, permissions: { allow: ['Edit(~/work/**)'] } }));
+  writeFileSync(userSettings, JSON.stringify({ permissions: { additionalDirectories: [join(dir, 'shared')] } }));
+  const grantProblems = privatePathLayoutProblems(Config.parse({
+    defaults: { private_paths: ['~/projects/infra/data/**', '~/work/a/b', `${join(dir, 'shared', 'x', 'y')}/**`] },
+    profiles: { c: { cwd } },
+    routes,
+  }), 'c', home, stateDir);
+  for (const root of [join(home, 'projects'), join(home, 'work'), join(dir, 'shared')]) {
+    assert.ok(grantProblems.some((m) => m.includes('levels inside writable folder') && m.includes(`${root} `)), `${root}: ${grantProblems.join('\n')}`);
+  }
+  rmSync(localSettings);
+  rmSync(userSettings);
+
   // A tree of dangling links that each point at two others: resolving a private entry through it is
   // bounded (it would be exponential), and the entry stays denied.
   const tree = join(home, 'tree');

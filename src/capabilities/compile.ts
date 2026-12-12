@@ -792,16 +792,66 @@ export function inspectPrivatePaths(privatePaths: string[], home = homedir()): {
   return { paths, problems };
 }
 
-/** The folders a profile's agent may write, as compile grants them: its cwd, add_dirs, the
- *  additionalDirectories of its settings files, its directory capabilities and, unless isolated, the
- *  co-working folder once the workspace exists. Temp folders are left out: a private path there is not
- *  a supported layout (docs/plans/secrets-core-seams.md). */
+/** Settings files Claude Code reads beside the project's own, the managed ones included. */
+const CLAUDE_MANAGED_SETTINGS = ['/Library/Application Support/ClaudeCode/managed-settings.json', '/etc/claude-code/managed-settings.json'];
+const WRITE_RULE = /^(?:Edit|Write|MultiEdit|NotebookEdit)\(([\s\S]+)\)$/;
+
+/** Where a granted path points. A glob grants its fixed prefix and everything below it. `dir` is a
+ *  folder as additionalDirectories names it (absolute, `~/` or relative to the project); `rule` is
+ *  Claude Code's rule form (`//` absolute, `~/` the home's, `/x` and `x` the settings source's);
+ *  `either` takes both readings, so an unclear grant counts as wider, not narrower. */
+function grantPlaces(raw: string, kind: 'dir' | 'rule' | 'either', base: string, home: string): string[] {
+  let t = raw.trim();
+  const absolute = t.startsWith('//');
+  if (absolute) t = t.slice(1);
+  const parts: string[] = [];
+  for (const seg of t.split('/')) { if (/[*?[\]{}]/.test(seg)) break; parts.push(seg); }
+  let p = parts.join('/');
+  if (!p && t.startsWith('/')) p = '/';
+  if (!p) return [base];
+  if (absolute) return [p];
+  if (p === '~' || p.startsWith('~/')) return [expandHome(p, home)];
+  if (p.startsWith('/')) {
+    const inBase = join(base, p.slice(1));
+    return kind === 'dir' ? [p] : kind === 'rule' ? [inBase] : [p, inBase];
+  }
+  return [join(base, p)];
+}
+
+/** Every folder a Claude Code settings file lets the agent write: additionalDirectories, the
+ *  sandbox's allowWrite and Edit or Write allow rules, from the project's, the user's and the managed
+ *  settings. An unreadable file counts as empty. */
+function claudeWriteGrants(cwd: string, home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const files: Array<[string, string]> = [
+    [join(cwd, '.claude', 'settings.json'), cwd],
+    [join(cwd, '.claude', 'settings.local.json'), cwd],
+    [join(home, '.claude', 'settings.json'), home],
+    ...(env.CLAUDE_CONFIG_DIR ? [[join(resolve(env.CLAUDE_CONFIG_DIR), 'settings.json'), home] as [string, string]] : []),
+    ...CLAUDE_MANAGED_SETTINGS.map((f) => [f, home] as [string, string]),
+  ];
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const out: string[] = [];
+  for (const [f, base] of files) {
+    let x: { permissions?: { additionalDirectories?: unknown; allow?: unknown }; sandbox?: { filesystem?: { allowWrite?: unknown } } };
+    try { x = JSON.parse(readPlainText(f)) ?? {}; } catch { continue; }
+    if (!x || typeof x !== 'object') continue;
+    for (const d of strings(x.permissions?.additionalDirectories)) out.push(...grantPlaces(d, 'dir', cwd, home));
+    for (const d of strings(x.sandbox?.filesystem?.allowWrite)) out.push(...grantPlaces(d, 'either', base, home));
+    for (const r of strings(x.permissions?.allow)) { const m = WRITE_RULE.exec(r.trim()); if (m) out.push(...grantPlaces(m[1], 'rule', base, home)); }
+  }
+  return out;
+}
+
+/** The folders a profile's agent may write, as compile grants them and as its settings files widen
+ *  them: its cwd, add_dirs, every write grant of the Claude Code settings it runs under, its directory
+ *  capabilities and, unless isolated, the co-working folder once the workspace exists. Temp folders
+ *  are left out: a private path there is not a supported layout (docs/plans/secrets-core-seams.md). */
 function privatePathWritableRoots(cfg: Config, name: string, home: string, stateDir: string): string[] {
   const p = cfg.profiles[name];
   const raw = [
     p.cwd,
     ...p.add_dirs,
-    ...profilePermissions(p.cwd).dirs.map((d) => d.replace(/^\/\//, '/')),
+    ...claudeWriteGrants(p.cwd, home),
     ...[...resolveProfile(cfg, name).allowed.values()].flatMap((c) => (c.kind === 'directory' ? [c.path] : [])),
     ...(!p.isolated && existsSync(workspaceDir(stateDir)) ? [commonDir(stateDir)] : []),
   ];
@@ -815,7 +865,7 @@ export function privatePathLayoutProblems(cfg: Config, name: string, home = home
   const p = cfg.profiles[name];
   if (!p || !paths.length) return out;
   const rawRoots = privatePathWritableRoots(cfg, name, home, stateDir);
-  // `/` stays a root: a profile that may write everywhere encloses every private path (red-team).
+  // `/` stays a root, so a private path two or more levels below a folder that may write everywhere is refused (red-team).
   const roots = [...new Set(rawRoots.flatMap((r) => [r, onDisk(r)]).filter(Boolean))];
   for (const priv of paths) {
     for (const root of roots) {
