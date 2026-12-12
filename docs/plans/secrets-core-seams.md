@@ -26,7 +26,7 @@ Only these three additions. Explicitly NOT in this PR:
 - Schema: `src/instance/config/schema.ts`. Validation: `src/core/paths.ts` (`normalizePrivatePath`).
 - Merged into `profileFloor()` and `refreshFloors()` in `src/capabilities/compile.ts`, so every backend and the Linux `sandbox.filesystem.denyRead` list get it.
 - Enforced in `deniedChecker()` in `src/core/deliver/media.ts`, so `send-media`, outbound delivery and the origin check refuse these paths.
-- Compile refuses an entry that is invalid, expands to a glob-unsafe path, resolves to `/`, encloses a writable folder of a profile, or sits two or more levels inside one. A profile's writable folders are its `cwd`, `add_dirs`, the `additionalDirectories` of its settings, its directory capabilities and, unless it is isolated, the co-working folder `_common`.
+- Compile refuses an entry that is invalid, expands to a glob-unsafe path, resolves to `/`, encloses a writable folder of a profile, or sits two or more levels inside one. A profile's writable folders are its `cwd`, `add_dirs`, every write grant in the Claude Code settings it runs under (`additionalDirectories`, `sandbox.filesystem.allowWrite` and Edit or Write allow rules, in the project's, the user's and the managed settings), its directory capabilities and, unless it is isolated, the co-working folder `_common`.
 - Temp folders are not checked: a private path inside `/tmp` or `$TMPDIR` is not a supported layout.
 - Fails closed: if an entry cannot be read, the path stays denied, and the checks for every other path still run.
 - `/restart` shows changes to this list.
