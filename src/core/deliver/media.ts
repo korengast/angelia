@@ -155,33 +155,51 @@ export function assertOrigin(from: string, where: MediaWhere = {}): void {
 }
 
 /**
- * A private copy of a checked file, taken at once, which is what the adapter sends. The send may wait
- * for the rate limit, and an agent that controls the folder could swap the file under the checked
- * name in that time. The file is opened without following a link, must still be the file that was
- * checked, and is copied from that open descriptor. `cleanup` removes the copy.
+ * A checked file opened for reading, for a copy taken from it later: without following a link
+ * anywhere in its path, and only while it is still the file that was checked (the same file by
+ * identity, one name, the same size, the same real path). An agent that controls the folder could
+ * swap the file under the checked name between the check and the read. The caller closes the
+ * descriptor.
  */
-export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
+export function openChecked(m: Media): number {
   let fd: number;
   // No link anywhere in the path, not only the last name: a folder swapped for a link to a private
   // place between the check and the open is refused (red-team).
   try { fd = openNoFollow(m.path, constants.O_RDONLY); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
-  const dir = mkdtempSync(join(tmpdir(), 'angelia-send-'));
-  const cleanup = () => rmSync(dir, { recursive: true, force: true });
   try {
     const st = fstatSync(fd);
     const id = checkedIds.get(m);
     const same = !id || (st.dev === id.dev && st.ino === id.ino);
     if (!st.isFile() || !same || st.nlink > 1 || st.size !== m.bytes || realpathSync.native(m.path) !== m.path) throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`);
-    const copy = join(dir, basename(m.path));
-    const out = openSync(copy, 'wx', 0o600);
-    try {
-      const buf = Buffer.allocUnsafe(1 << 20);
-      for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) writeSync(out, buf, 0, n);
-    } finally { closeSync(out); }
-    return { media: { ...m, path: copy }, cleanup };
+    return fd;
   } catch (e) {
-    cleanup();
+    closeSync(fd);
     throw e;
+  }
+}
+
+/**
+ * A private copy of a checked file, taken at once, which is what the adapter sends. The send may wait
+ * for the rate limit, and the file could change under the checked name in that time, so the copy is
+ * taken from the descriptor `openChecked` holds. `cleanup` removes the copy.
+ */
+export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
+  const fd = openChecked(m);
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'angelia-send-'));
+    const cleanup = () => rmSync(dir, { recursive: true, force: true });
+    try {
+      const copy = join(dir, basename(m.path));
+      const out = openSync(copy, 'wx', 0o600);
+      try {
+        const buf = Buffer.allocUnsafe(1 << 20);
+        for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) writeSync(out, buf, 0, n);
+      } finally { closeSync(out); }
+      return { media: { ...m, path: copy }, cleanup };
+    } catch (e) {
+      cleanup();
+      throw e;
+    }
   } finally { closeSync(fd); }
 }
 
@@ -211,7 +229,10 @@ const real = (p: string): string => {
     try { st = lstatSync(next); }
     catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
+      // A folder this process may not search (EACCES; EPERM under macOS's privacy rules, as for a
+      // file the desk app copied from Downloads) is checked as far as it can be seen, as before:
+      // what lies past it is taken as written (review).
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') {
         let tail = cur;
         for (const rem of [part, ...queue]) {
           if (!rem || rem === '.') continue;

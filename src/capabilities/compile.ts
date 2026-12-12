@@ -818,10 +818,11 @@ function grantPlaces(raw: string, kind: 'dir' | 'rule' | 'either', base: string,
   return [join(base, p)];
 }
 
-/** Every folder a Claude Code settings file lets the agent write: additionalDirectories, the
- *  sandbox's allowWrite and Edit or Write allow rules, from the project's, the user's and the managed
- *  settings. An unreadable file counts as empty. */
-function claudeWriteGrants(cwd: string, home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+type ClaudeSettings = { permissions?: { additionalDirectories?: unknown; allow?: unknown }; sandbox?: { filesystem?: { allowWrite?: unknown; allowRead?: unknown } } };
+
+/** The Claude Code settings files a profile runs under, each with the folder its relative paths name:
+ *  the project's, the user's and the managed ones. An unreadable file counts as empty. */
+function claudeSettingsFiles(cwd: string, home: string, env: NodeJS.ProcessEnv = process.env): Array<{ x: ClaudeSettings; base: string }> {
   const files: Array<[string, string]> = [
     [join(cwd, '.claude', 'settings.json'), cwd],
     [join(cwd, '.claude', 'settings.local.json'), cwd],
@@ -829,17 +830,35 @@ function claudeWriteGrants(cwd: string, home: string, env: NodeJS.ProcessEnv = p
     ...(env.CLAUDE_CONFIG_DIR ? [[join(resolve(env.CLAUDE_CONFIG_DIR), 'settings.json'), home] as [string, string]] : []),
     ...CLAUDE_MANAGED_SETTINGS.map((f) => [f, home] as [string, string]),
   ];
-  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-  const out: string[] = [];
+  const out: Array<{ x: ClaudeSettings; base: string }> = [];
   for (const [f, base] of files) {
-    let x: { permissions?: { additionalDirectories?: unknown; allow?: unknown }; sandbox?: { filesystem?: { allowWrite?: unknown } } };
+    let x: ClaudeSettings;
     try { x = JSON.parse(readPlainText(f)) ?? {}; } catch { continue; }
-    if (!x || typeof x !== 'object') continue;
-    for (const d of strings(x.permissions?.additionalDirectories)) out.push(...grantPlaces(d, 'dir', cwd, home));
-    for (const d of strings(x.sandbox?.filesystem?.allowWrite)) out.push(...grantPlaces(d, 'either', base, home));
-    for (const r of strings(x.permissions?.allow)) { const m = WRITE_RULE.exec(r.trim()); if (m) out.push(...grantPlaces(m[1], 'rule', base, home)); }
+    if (x && typeof x === 'object') out.push({ x, base });
   }
   return out;
+}
+
+const settingStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+/** Every folder a Claude Code settings file lets the agent write: additionalDirectories, the
+ *  sandbox's allowWrite and Edit or Write allow rules, from the project's, the user's and the managed
+ *  settings. */
+function claudeWriteGrants(cwd: string, home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const out: string[] = [];
+  for (const { x, base } of claudeSettingsFiles(cwd, home, env)) {
+    for (const d of settingStrings(x.permissions?.additionalDirectories)) out.push(...grantPlaces(d, 'dir', cwd, home));
+    for (const d of settingStrings(x.sandbox?.filesystem?.allowWrite)) out.push(...grantPlaces(d, 'either', base, home));
+    for (const r of settingStrings(x.permissions?.allow)) { const m = WRITE_RULE.exec(r.trim()); if (m) out.push(...grantPlaces(m[1], 'rule', base, home)); }
+  }
+  return out;
+}
+
+/** Every place a Claude Code settings file opens to the sandbox's reads (`sandbox.filesystem.allowRead`),
+ *  from the project's, the user's and the managed settings. Such an entry can open a denyRead path
+ *  again, so one that meets a private path is refused (review). */
+function claudeReadGrants(cwd: string, home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  return claudeSettingsFiles(cwd, home, env).flatMap(({ x, base }) => settingStrings(x.sandbox?.filesystem?.allowRead).flatMap((d) => grantPlaces(d, 'either', base, home)));
 }
 
 /** The folders a profile's agent may write, as compile grants them and as its settings files widen
@@ -867,7 +886,11 @@ export function privatePathLayoutProblems(cfg: Config, name: string, home = home
   const rawRoots = privatePathWritableRoots(cfg, name, home, stateDir);
   // `/` stays a root, so a private path two or more levels below a folder that may write everywhere is refused (red-team).
   const roots = [...new Set(rawRoots.flatMap((r) => [r, onDisk(r)]).filter(Boolean))];
+  const reads = [...new Set(claudeReadGrants(p.cwd, home).map((d) => resolve(p.cwd, expandHome(d, home))).flatMap((r) => [r, onDisk(r)]).filter(Boolean))];
   for (const priv of paths) {
+    for (const r of reads) {
+      if (isInside(r, priv, home) || isInside(priv, r, home)) out.push(`sandbox.filesystem.allowRead (${r}) in the Claude Code settings of profile ${name} meets defaults.private_paths (${priv}) and may open it to commands; remove it`);
+    }
     for (const root of roots) {
       if (isInside(root, priv, home)) {
         out.push(`defaults.private_paths (${priv}) encloses or equals writable folder ${root} of profile ${name}; remove the overlap`);

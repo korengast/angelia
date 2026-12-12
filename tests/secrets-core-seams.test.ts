@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,7 @@ import { codexFilesystem } from '../src/brain/codex-config.js';
 import { decide, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
 import { jobSandbox } from '../src/jobs/jobs.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
-import { assertOrigin, deniedChecker, resolveMedia, snapshotMedia } from '../src/core/deliver/media.js';
+import { assertOrigin, deniedChecker, openChecked, resolveMedia, snapshotMedia } from '../src/core/deliver/media.js';
 import { API_SOCKET, ApiServer, BODY_MAX, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { apiRequest, callApi } from '../src/daemon/api/client.js';
@@ -531,6 +531,65 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   const fresh = snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }));
   assert.equal(readFileSync(fresh.media.path, 'utf8'), 'other-12345!');
   fresh.cleanup();
+});
+
+test('defaults.private_paths: an allowRead that meets a private path is refused, an unsearchable origin folder is checked as written, and a checked file is held open', (t) => {
+  const dir = tmp('angelia-priv-third-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, 'home');
+  const stateDir = join(home, '.angelia');
+  const cwd = join(stateDir, 'workspace', 'profiles', 'c');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  const routes = [{ platform: 'telegram', chat: '1', profile: 'c' }];
+  const cfg = Config.parse({ defaults: { private_paths: ['~/pdir/**'] }, profiles: { c: { cwd } }, routes });
+
+  // The sandbox's allowRead, in the user's settings as much as the project's, can open a denyRead
+  // path again: one that encloses or sits inside a private path is refused; one elsewhere is not.
+  const userSettings = join(home, '.claude', 'settings.json');
+  const localSettings = join(cwd, '.claude', 'settings.local.json');
+  writeFileSync(userSettings, JSON.stringify({ sandbox: { filesystem: { allowRead: ['~'] } } }));
+  assert.ok(privatePathLayoutProblems(cfg, 'c', home, stateDir).some((m) => m.includes('allowRead') && m.includes(join(home, 'pdir'))));
+  writeFileSync(userSettings, JSON.stringify({ sandbox: { filesystem: { allowRead: ['~/other'] } } }));
+  assert.ok(!privatePathLayoutProblems(cfg, 'c', home, stateDir).some((m) => m.includes('allowRead')));
+  rmSync(userSettings);
+  mkdirSync(join(cwd, '.claude'), { recursive: true });
+  writeFileSync(localSettings, JSON.stringify({ sandbox: { filesystem: { allowRead: [join(home, 'pdir', 'inner')] } } }));
+  assert.ok(privatePathLayoutProblems(cfg, 'c', home, stateDir).some((m) => m.includes('allowRead')));
+  rmSync(localSettings);
+
+  // A folder this process may not search, such as one the desk app copied a file from: the origin is
+  // checked as written past it, not refused. A private path there is still refused. Root searches
+  // every folder, so this part needs another user.
+  const locked = join(home, 'locked');
+  mkdirSync(join(locked, 'sub'), { recursive: true });
+  writeFileSync(join(locked, 'sub', 'report.pdf'), 'pdf');
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    chmodSync(locked, 0o000);
+    try {
+      assertOrigin(join(locked, 'sub', 'report.pdf'), { home, privatePaths: ['~/pdir/**'] });
+      assert.throws(() => assertOrigin(join(locked, 'sub', 'report.pdf'), { home, privatePaths: ['~/locked/sub/**'] }), /refusing to send from that location/);
+    } finally { chmodSync(locked, 0o700); }
+  }
+
+  // A checked file, once open, is read as the file that was checked, whatever is put under its name
+  // later: a copy from several files opens them all first.
+  const pub = join(home, 'public');
+  mkdirSync(pub);
+  const file = join(pub, 'item.png');
+  writeFileSync(file, 'checked-1234');
+  const fd = openChecked(resolveMedia({ path: file }, 'whatsapp', { home, privatePaths: ['~/pdir/**'] }));
+  try {
+    writeFileSync(join(pub, 'other.tmp'), 'swapped-1234');
+    renameSync(join(pub, 'other.tmp'), file);
+    const buf = Buffer.alloc(32);
+    assert.equal(buf.toString('utf8', 0, readSync(fd, buf, 0, 32, 0)), 'checked-1234');
+  } finally { closeSync(fd); }
+  const link = join(pub, 'two.png');
+  writeFileSync(link, 'two-names');
+  const twoNames = resolveMedia({ path: link }, 'whatsapp', { home });
+  linkSync(link, join(pub, 'two-again.png'));
+  assert.throws(() => openChecked(twoNames), /changed before it could be sent/);
 });
 
 test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security refusals, and PluginApi version/features', async (t) => {
