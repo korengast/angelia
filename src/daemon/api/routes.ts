@@ -7,6 +7,7 @@ import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
 import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 import { ORIGIN_KINDS, type Grant, type OriginItem, type TurnOrigin } from '../../core/turn-origin.js';
+import { TASK_ID } from '../../schedule/store.js';
 
 /**
  * Every route the local API answers, with what it takes and what it gives. The server serves a path
@@ -49,6 +50,7 @@ export interface Route {
 
 const key = z.string().min(1).describe('A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them.');
 const from = z.string().optional().describe('An agent writing into another profile\'s chat names its own chat here; its own token then counts. Not for the owner.');
+const taskId = z.string().regex(TASK_ID).describe('A task id: 8 hex digits, as `angelia schedule add` gave it.');
 const legacyToken = z.string().optional().meta({ deprecated: true }).describe('The token, for clients that predate the Authorization header. Prefer the header.');
 const profile = z.string().describe('A profile name from the routing table.');
 const ok = z.object({ ok: z.literal(true) });
@@ -293,6 +295,37 @@ export const ROUTES: Route[] = [
       + 'The daemon writes the job file, installs that job\'s timer, tells the owner\'s chat and the profile\'s chat, and commits the file. 403: the agent may not change its jobs; 409: the job exists (add), the file does not load, or no owner\'s chat is set; 429: 12 changes in the profile in the last hour; 502: the owner\'s chat could not be told within 20 seconds, so nothing changed.',
     body: JobEditBody, response: JobEditSchema, errors: [400, 403, 404, 409, 429, 500, 502],
     answer: { ok: true, action: 'add', profile: 'mail', job: 'digest', when: 'every 8h', chat: 'telegram:123456', what: 'turn "Summarise the new mail." (by its agent)', timer: 'installed', told: ['whatsapp:15551234567@s.whatsapp.net', 'telegram:123456'], commit: 'committed 3f2a1bc and pushed', warnings: [] },
+  },
+  {
+    method: 'POST', path: '/schedule/add', summary: 'Schedule a task for this chat (`angelia schedule add`)', token: 'any', stability: 'stable',
+    description: 'A chat\'s own token only, with its own chat as key; not the owner\'s, not a peer\'s. The chat\'s running turn must hold a message from an owner or a scheduler of the profile. '
+      + 'Exactly one of `at` (a date and time in the profile\'s timezone) and `cron`. A tool the profile asks for makes the task wait for an owner\'s `/task yes <id>`.',
+    body: z.object({
+      key, at: z.string().optional().describe('`YYYY-MM-DD HH:MM`, once.'), cron: z.string().optional().describe('Five fields, repeating.'),
+      tools: z.array(z.string()).describe('Permission rules the task may use; empty for none.'), prompt: z.string().min(1), token: legacyToken,
+    }),
+    response: z.object({ id: z.string(), state: z.enum(['active', 'waiting-owner']), when: z.string() }), errors: [400, 403, 404, 409, 500],
+    answer: { id: '3f9a1c2e', state: 'active', when: '2026-12-01 09:00 (Europe/Berlin)' },
+  },
+  {
+    method: 'POST', path: '/schedule/list', summary: 'The pending tasks, or the last finished ones (`angelia schedule list`)', token: 'any', stability: 'stable',
+    description: 'A chat\'s token lists its own chat. The owner\'s token lists every chat unless it names one.',
+    body: z.object({ key: key.optional(), done: z.boolean().optional().describe('The last finished tasks instead of the pending ones.'), token: legacyToken }),
+    response: z.object({ tasks: z.array(z.record(z.string(), z.unknown())) }), errors: [400, 403, 404, 500],
+    answer: { tasks: [{ id: '3f9a1c2e', profile: 'a', key: 'telegram:1', creator: 'telegram:1', group: false, cron: '0 9 * * 1', tz: 'Europe/Berlin', prompt: 'Summarise the week.', tools: [], state: 'active', created: '2026-11-28T10:00:00.000Z', approval: 'creator' }] },
+  },
+  {
+    method: 'POST', path: '/schedule/cancel', summary: 'Cancel a pending task (`angelia schedule cancel`)', token: 'any', stability: 'stable',
+    description: 'A chat\'s token: a task of its own chat, when every sender of the running turn is the task\'s creator or an owner. The owner\'s token: any task.',
+    body: z.object({ key: key.optional(), id: taskId, token: legacyToken }),
+    response: ok, errors: [400, 403, 404, 500], answer: { ok: true },
+  },
+  {
+    method: 'POST', path: '/schedule/run', summary: 'Run a task now, in the daemon (its timer calls this)', token: 'owner', stability: 'stable',
+    description: 'The owner\'s token only. Waits for the run to end; the answer goes to the task\'s chat. 503: the daemon is stopping; try again when the next one is up.',
+    body: z.object({ id: taskId, token: legacyToken }),
+    response: z.object({ line: z.string().describe('What happened, for the timer\'s log.') }), errors: [400, 403, 404, 500, 503],
+    answer: { line: 'task 3f9a1c2e done' },
   },
   {
     method: 'POST', path: '/restart-after-turn', summary: 'Restart once this chat\'s running turn is over (`angelia restart` from an agent)', token: 'chat', stability: 'internal',

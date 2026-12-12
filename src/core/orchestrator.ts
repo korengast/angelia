@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createReadStream, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
-import { decide } from './permission-rules.js';
+import { decide, SCHEDULE_RULE, type Decision, type ToolRequest } from './permission-rules.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
 import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
@@ -16,7 +17,7 @@ import { Questions } from './questions.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, type OwnSend } from './deliver/outbound.js';
-import { ChatCommands } from './chat-commands.js';
+import { backendBin, ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
 import { KeyedQueue } from './session/queue.js';
@@ -39,7 +40,7 @@ import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
-import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
+import { parseCommand, HELP, statusText, resumeListText, TASK_USAGE, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
@@ -57,6 +58,8 @@ import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, wr
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import { GrantBook, grantRefusal, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
+import type { Task } from '../schedule/store.js';
+import { ScheduleError } from '../schedule/service.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
 /** `mentions`: the text is the agent's own (an answer, `angelia send`): WhatsApp turns `@<number>` of a
@@ -218,6 +221,14 @@ const JOIN_CLOCK_SLACK_MS = 60_000;
 export const ONBOARD_FAILED_LINE = 'Could not set up an agent for this chat. The daemon log says why.';
 /** Messages that may wait behind a chat's running turn. Past it, the chat is told once, and the rest dropped. */
 const QUEUE_MAX = 10;
+/** The wait before a task's one API retry when no retry waits are set (apiRetryWaits). */
+const API_RETRY_MS = 60_000;
+/** How long a scheduled task may run before it is stopped (runTask). */
+const TASK_TIMEOUT_MS = 30 * 60_000;
+/** The rule gateDecision names for an `ask` a task's grants do not cover. */
+const NOT_GRANTED = 'not granted';
+/** A message typed in the chat itself: not the desk app's, a peer profile's, or `angelia turn`'s. */
+const ownChatMessage = (i: Inbound): boolean => i.surface !== 'app' && i.sender !== 'profile' && i.sender !== 'local';
 /** The line in front of a turn typed again after an API error: the first try may have done part of
  *  the work (a message sent, a file written, a commit) before the call failed. */
 export const RETRY_PREFACE = '[Angelia: this message is typed again, because an API call failed on the try before. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
@@ -366,12 +377,17 @@ export class Orchestrator {
   private readonly turnSecrets = new WeakMap<Brain, string>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
+  /** `/task yes|no <id>`: the schedule service's ownerAnswer, set by apiDeps (the service is built on this orchestrator). */
+  taskAnswer?: (key: string, sender: Inbound, id: string, yes: boolean) => Promise<string>;
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
    *  they go in, or into the queue, in the order they came; and how many wait in it. */
   private intoTurnChain = new Map<string, Promise<void>>();
   /** Per chat, the messages typed into its running turn, in order, with the id of the `turn` event
    *  each got: answered by that turn (or the next one Claude Code runs for those it did not take). */
   private intoTurnTaken = new Map<string, { i: Inbound; turn: string }[]>();
+  /** Per chat, while Claude Code runs messages a turn did not take as one turn (turn()): that turn's
+   *  running Inbound (the last of them) and the others, which it answers too (turnSenders). */
+  private following = new Map<string, { last: Inbound; others: Inbound[] }>();
   /** The messages that came through handle() as a chat's own turn: only such a running turn takes
    *  more messages (not a job's, a watch's, `angelia turn`'s, a peer's or the app's). */
   private chatTurns = new WeakSet<Inbound>();
@@ -497,7 +513,7 @@ export class Orchestrator {
   private capTold = new Map<string, string>();
   /** Per profile, the day the cap was last logged as reached (overDailyCap). */
   private capLogged = new Map<string, string>();
-  private log: (line: string) => void;
+  readonly log: (line: string) => void;
   /** The state folder (~/.angelia, or a test's). */
   private readonly stateDir: string;
   /** defaults.hold_unmatched_minutes: messages no route knew yet, kept until one does. */
@@ -798,6 +814,17 @@ export class Orchestrator {
 
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
     switch (cmd.name) {
+      case 'task': {
+        if (!cmd.id || cmd.yes === undefined) return this.reply(i, TASK_USAGE);
+        if (!this.taskAnswer) return this.reply(i, 'This daemon has no scheduled tasks.');
+        // The service checks the owner; a ScheduleError (a timer not set) is a line for the chat.
+        let line: string;
+        try { line = await this.taskAnswer(key, i, cmd.id, cmd.yes); } catch (e) {
+          if (!(e instanceof ScheduleError)) this.log(`task answer failed key=${key} id=${cmd.id}: ${(e as Error).message}`);
+          line = e instanceof ScheduleError ? e.message : 'The task answer failed; the daemon log says why.';
+        }
+        return this.reply(i, line);
+      }
       case 'help': {
         const extra = (this.opts.plugins?.chatCommands(this.cfg, profileName, this.resolveRoute(key)) ?? [])
           .map((c) => `/${c.name}${c.args ? ` ${c.args}` : ''} — ${c.description}`);
@@ -1081,7 +1108,7 @@ export class Orchestrator {
     const r = this.running.get(key);
     // Only a turn of the chat's own: one typed in the desk app, a job's, a watch's, `angelia turn`'s or
     // another profile's is not this chat's conversation (and may answer [SILENT] to all of it).
-    if (!r || !this.chatTurns.has(r) || r.surface === 'app' || r.sender === 'profile' || r.sender === 'local') return false;
+    if (!r || !this.chatTurns.has(r) || !ownChatMessage(r)) return false;
     const b = this.brains.get(key);
     // The running turn only: nothing queued behind it, held messages aside (they are this chain).
     return this.queue.queued(key) - this.queue.holding(key) === 1 && !!b?.alive && !b.midturnOff && typeof b.absorb === 'function';
@@ -1491,14 +1518,14 @@ export class Orchestrator {
 
   /** Environment for a profile's agent and `/sh`: no bot token, no billing variable, and of the
    *  secrets only the ones this profile's capabilities name. With no profile: the tmux server's. */
-  private childEnv(profileName?: string): ChildEnv {
+  childEnv(profileName?: string): ChildEnv {
     return profileEnv(this.opts.env ?? process.env, this.opts.secrets ?? {}, tableSecrets(this.cfg), profileName ? capabilityEnv(this.cfg, profileName) : []);
   }
 
-  /** The absolute executable for a profile, looked up now rather than trusted to the daemon's PATH.
-   *  A test's `bins` override is taken as given. */
-  private binFor(profile: Profile): string | undefined {
-    return this.opts.bins?.[profile.backend] ?? locateBin(profileBin(profile), this.opts.env ?? process.env);
+  /** The absolute executable for a profile (or its CLI for backend `b`), looked up now rather than
+   *  trusted to the daemon's PATH. A test's `bins` override is taken as given. */
+  binFor(profile: Profile, b: BackendName = profile.backend): string | undefined {
+    return this.opts.bins?.[b] ?? locateBin(backendBin(profile, b), this.opts.env ?? process.env);
   }
 
   private brainFor(key: string, name: string): Promise<Brain> {
@@ -1596,6 +1623,29 @@ export class Orchestrator {
     const customPatches = await plugins.customizeBrain({ key, profileName: name, profile, session }, this.cfg);
     const launchPatches = await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, route, session });
     return { customPatches, launchPatches };
+  }
+
+  /** What a scheduled task's brain starts with (runTask), as the session `key` (`task:<id>`): the
+   *  profile's own launch, without a chat's turn overrides, turn secret or platform patches. */
+  // ponytail: plugin brain patches (customizeBrain, runBeforeLaunch) are not applied to tasks; route them here if a plugin denies tools.
+  private brainOptions(key: string, name: string, cwd: string): BrainOptions {
+    const profile = this.cfg.profiles[name];
+    const env = this.childEnv(name);
+    const api = this.opts.sessionToken?.(key);
+    const state = this.opts.stateDir ?? join(homedir(), '.angelia');
+    const mcp = profile.backend === 'claude-code' ? guardMcpLaunch(state, name, cwd) : undefined;
+    return {
+      bin: this.binFor(profile), env: { ...env.env, ANGELIA_SESSION_KEY: key, ...(api ? { ANGELIA_API_TOKEN: api } : {}) },
+      hostEnv: this.childEnv().env, granted: api ? [...env.granted, 'ANGELIA_API_TOKEN'].sort() : env.granted, withheld: env.withheld,
+      permissionTimeoutMs: this.cfg.defaults.permission_timeout_minutes * 60_000,
+      system: this.opts.selfPrompt?.(name),
+      projectsDir: this.opts.transcripts === true ? projectsDir() : this.opts.transcripts,
+      apiSocket: join(state, API_SOCKET),
+      profileName: name,
+      stateOpen: stateOpenPaths(this.cfg, name, state),
+      ...(profile.backend === 'claude-code' ? { mcp, mcpSettingsFile: mcp ? launchSettingsFile(state, name, mcp.settings) : undefined } : {}),
+      ...(this.opts.blockedCheckMs !== undefined ? { blockedCheckMs: this.opts.blockedCheckMs } : {}),
+    };
   }
 
   /** A brain for one session of a chat, with its listeners, not started. */
@@ -1732,7 +1782,7 @@ export class Orchestrator {
     const profile = this.profileFor(key);
     if (!profile) { b.answerPermission(e.id, false); this.log(`permission between turns denied key=${key} tool=${e.tool} reason=not-routed`); return; }
     const name = this.profileName(key) ?? '';
-    const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
+    const d = this.gateDecision(profile, e.request);
     const turn = e.work === 'chat' ? 'a turn the agent started by itself' : e.work === 'peer' ? 'a turn tied to a peer\'s work' : 'a turn nothing ties to the chat\'s work';
     const by = `${d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`} (between turns, ${turn})`;
     let n = this.selfCounts.get(key);
@@ -1828,7 +1878,10 @@ export class Orchestrator {
       // Claude Code runs them as one turn; its answer replies to the last of them.
       const last = untaken[untaken.length - 1].i;
       this.chatTurns.add(last);
-      const f = await this.turnOnce(last, key, name, { follow: b.followAbsorbed(), midturnFollow: true, items: untaken.map((t) => t.i) });
+      this.following.set(key, { last, others: untaken.slice(0, -1).map((x) => x.i) });
+      let f: string | undefined;
+      try { f = await this.turnOnce(last, key, name, { follow: b.followAbsorbed(), midturnFollow: true, items: untaken.map((t) => t.i) }); }
+      finally { this.following.delete(key); }
       end(untaken.slice(0, -1), f);
       if (f && f !== 'stopped' && f !== TMUX_STALLED) this.intoTurnAgain(key, name, untaken, f);
       failed = f;
@@ -1925,6 +1978,99 @@ export class Orchestrator {
     const minutes = this.cfg.defaults.api_retry_minutes;
     if (Array.isArray(t)) return t;
     return t !== undefined ? minutes.map(() => t) : minutes.map((m) => Math.round(m * 60_000));
+  }
+
+  /** The one retry after an API error a wait may answer (retryableApiError): waits API_RETRY_MS, or
+   *  until `cut` aborts. False when it is not run after all: a shutdown, or `gone` names why (the chat
+   *  moved on, the task timed out or was stopped). */
+  private async apiRetryWait(key: string, gone: () => string | undefined, cut?: AbortSignal): Promise<boolean> {
+    const wait = this.apiRetryWaits()[0] ?? API_RETRY_MS;
+    this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s`);
+    await sleep(wait, undefined, { signal: cut }).catch(() => {});
+    const why = this.stopping ? 'the daemon stops' : gone();
+    if (why) { this.log(`api retry dropped key=${key}: ${why}`); return false; }
+    return true;
+  }
+
+  /** The gate's answer to one permission request: the profile's levels, with `angelia schedule` approved
+   *  (SCHEDULE_RULE; a refuse rule still wins). With `grants` (a task, which has nobody to ask), an `ask`
+   *  becomes `approve` when a grant matches, else `refuse`. */
+  gateDecision(p: Profile, req: ToolRequest | undefined, grants?: string[]): Decision {
+    const pol = permissionPolicy(p);
+    const d = decide({ ...pol, approve: [...pol.approve, SCHEDULE_RULE] }, req, { cwd: p.cwd });
+    if (!grants || d.level !== 'ask') return d;
+    const g = decide({ default: 'refuse', refuse: [], ask: [], approve: grants }, req, { cwd: p.cwd });
+    return g.level === 'approve' ? g : { level: 'refuse', rule: NOT_GRANTED };
+  }
+
+  /** The chat's own messages in the turn running now: the one that started it and each one typed into it.
+   *  undefined when no turn runs, or when the turn is not the chat's own (a job, `angelia turn`, a peer, the app). */
+  turnSenders(key: string): Inbound[] | undefined {
+    const r = this.running.get(key);
+    // The same test as intoTurnAllowed's. Those typed into the turn are copies (intoTurn), never in
+    // chatTurns: only a chat's own message reaches the running turn that way.
+    if (!r || !this.chatTurns.has(r) || !ownChatMessage(r)) return undefined;
+    // A turn Claude Code runs for untaken messages answers them all, not only the last (the running one).
+    const f = this.following.get(key);
+    const all = [...(f?.last === r ? f.others : []), r, ...(this.intoTurnTaken.get(key) ?? []).map((x) => x.i)];
+    return all.every(ownChatMessage) ? all : undefined;
+  }
+
+  /** Run a task in a new session of its profile (print mode, even on a tui profile), beside the chat's
+   *  own. Its permission requests go by gateDecision with its grants. Returns the final answer text.
+   *  Throws Error(reason): a launch refused, an error answer, the deadline, the signal. */
+  async runTask(t: Task, o: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string> {
+    const p = this.cfg.profiles[t.profile];
+    if (!p) throw new Error(`no profile ${t.profile}`);
+    if (!this.binFor(p)) throw new Error(`${profileBin(p)} not installed`);
+    // A new session starts only with the protections its last compile wrote (runTurn).
+    const refused = this.opts.launchGuard?.(t.profile, true) ?? [];
+    // The detail (a home path, a lock holder's pid) stays in the log, as in runTurn: the reason may reach a chat.
+    if (refused.length) { this.log(`task launch refused id=${t.id} profile=${t.profile}: ${refused.join('; ')}`); throw new Error('launch refused: the profile\'s protections need angelia compile --write'); }
+    const key = `task:${t.id}`, ms = o.timeoutMs ?? TASK_TIMEOUT_MS;
+    let live: Brain | undefined, why: string | undefined;
+    // `halt` also cuts the wait before an API retry short.
+    const halt = new AbortController();
+    const end = (w: string) => { why ??= w; halt.abort(); void live?.stop(); };
+    // One line per tool and task run: a loop of refusals does not fill the chat.
+    const told = new Set<string>();
+    const timer = setTimeout(() => end(`timed out after ${Math.round(ms / 1000)} s`), ms);
+    // A string reason says why (the daemon's stop: `stopped (Angelia restarted)`).
+    const onAbort = () => end(typeof o.signal?.reason === 'string' ? o.signal.reason : 'stopped');
+    if (o.signal?.aborted) onAbort();
+    o.signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      for (let retried = false; ; retried = true) {
+        if (why) throw new Error(why);
+        const b = createBrain({ ...p, tui: false }, { id: randomUUID(), started: false }, this.brainOptions(key, t.profile, p.cwd));
+        b.on('log', (line: string) => this.log(`${line} key=${key}`));
+        live = b;
+        this.log(`task started id=${t.id} profile=${t.profile}`);
+        let result: Extract<BrainEvent, { kind: 'result' }> | undefined, denied = 0;
+        try {
+          b.start();
+          for await (const e of b.turn(t.prompt)) {
+            if (e.kind === 'result') { result = e; continue; }
+            if (e.kind !== 'permission') continue;
+            const d = this.gateDecision(p, e.request, t.tools), allow = d.level === 'approve';
+            b.answerPermission(e.id, allow, allow ? undefined : { message: AUTO_DENY_MESSAGE });
+            this.log(`task permission ${allow ? 'approved' : 'refused'} id=${t.id} tool=${e.tool} by=${d.rule ?? `default ${d.level}`}`);
+            if (d.rule === NOT_GRANTED && !told.has(e.tool)) {
+              told.add(e.tool);
+              await this.notify(t.key, `Task ${t.id}: ${e.tool} was refused (not granted)`, undefined, { source: `task ${t.id}` }).catch((err) => this.log(`task note failed id=${t.id} ${(err as Error).message}`));
+            }
+            if (!allow && ++denied > AUTO_DENY_MAX) end(`refused ${AUTO_DENY_MAX} times`);
+          }
+        } finally { live = undefined; await b.stop(); }
+        if (why) throw new Error(why);
+        if (result && !result.isError) return result.text ?? '';
+        if (!retried && retryableApiError(result?.reason) && await this.apiRetryWait(key, () => why, halt.signal)) continue;
+        throw new Error(why ?? result?.reason ?? 'no answer');
+      }
+    } finally {
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   private msgId(i: Inbound): string {
@@ -2154,7 +2300,7 @@ export class Orchestrator {
         }
         else if (e.kind === 'permission') {
           // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
-          const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
+          const d = this.gateDecision(profile, e.request);
           const by = d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
           let capped = false;
           if (d.level === 'refuse') {

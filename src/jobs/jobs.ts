@@ -18,7 +18,7 @@ import { tmuxSocketPath } from '../brain/tmux.js';
 import { domain, escXml, launchctl } from '../daemon/launchd.js';
 import { agentJobProblem, atDate, jobLimits, atParts, cronCalendar, everySeconds, profileJobSandboxed, type Cal } from './job-rules.js';
 
-export { atDate, cronCalendar, everySeconds, jobSandboxed, profileJobSandboxed } from './job-rules.js';
+export { atDate, cronCalendar, cronFields, everySeconds, jobSandboxed, profileJobSandboxed } from './job-rules.js';
 import { pidAlive } from '../daemon/pid.js';
 
 /**
@@ -227,7 +227,8 @@ export function jobLabel(profile: string, job: string): string {
 }
 export const jobPlistPath = (label: string, home = homedir()): string => join(home, 'Library', 'LaunchAgents', `${label}.plist`);
 
-export interface JobPlistInput { label: string; node: string; entry: string; profile: string; job: string; hash: string; config: string; stateDir: string; path: string; home: string; cwd: string; j: Job }
+/** `args` is what follows node and entry; without it, `jobs run <profile> <job> --hash …`. */
+export interface JobPlistInput { label: string; node: string; entry: string; args?: string[]; note?: string; profile?: string; job?: string; hash?: string; config: string; stateDir: string; path: string; home: string; cwd: string; j: Job }
 
 export function buildJobPlist(i: JobPlistInput): string {
   const env: Record<string, string> = { PATH: i.path, HOME: i.home, ANGELIA_STATE_DIR: i.stateDir, ANGELIA_CONFIG: i.config };
@@ -241,13 +242,13 @@ export function buildJobPlist(i: JobPlistInput): string {
   const out = join(i.stateDir, 'jobs.out');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by angelia jobs install from ${escXml(join(i.cwd, JOBS_FILE))}. Change the file and install again, not this. -->
+<!-- ${escXml(i.note ?? `Written by angelia jobs install from ${join(i.cwd, JOBS_FILE)}. Change the file and install again, not this.`)} -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${escXml(i.label)}</string>
   <key>ProgramArguments</key>
   <array>
-${[i.node, i.entry, 'jobs', 'run', i.profile, i.job, '--hash', i.hash, ...(i.j.at ? ['--once', i.j.at] : [])].map((a) => `    <string>${escXml(a)}</string>`).join('\n')}
+${[i.node, i.entry, ...(i.args ?? ['jobs', 'run', i.profile!, i.job!, '--hash', i.hash!, ...(i.j.at ? ['--once', i.j.at] : [])])].map((a) => `    <string>${escXml(a)}</string>`).join('\n')}
   </array>
   <key>WorkingDirectory</key><string>${escXml(i.cwd)}</string>
   <key>EnvironmentVariables</key>

@@ -15,6 +15,11 @@ interface Spec {
   text?: boolean;
 }
 
+export const SCHEDULE_USAGE = `usage: angelia schedule add (--at "<YYYY-MM-DD HH:MM>" | --cron "<expr>") --tools <rule,rule|""> <prompt | - | @file>
+       angelia schedule list [--done]
+       angelia schedule cancel <id>
+       angelia schedule run <id>      (a task's timer runs this, with the owner's token)`;
+
 const L = {
   init: '  init                                   set up an instance: token, CLI, first profile, first chat',
   daemon: '  daemon | status | restart [--force]    run, inspect, restart the daemon',
@@ -24,6 +29,7 @@ const L = {
   compile: '  compile [profile...] [--write|--check] [--config <routing.yaml>]   capabilities into the profile folder',
   accept: '  accept [--check] [--config <routing.yaml>]   take the routing table as the accepted one (or list its changes)',
   jobs: '  jobs [install|remove|run] [profile] [job] [--config <routing.yaml>]   scheduled jobs (angelia guide jobs)\n  jobs add|edit|rm <job> [--every|--schedule|--at] [--turn|--send|--run] [--chat] [--profile]   change one job (an agent: only when its profile allows it)',
+  schedule: '  schedule add|list|cancel|run           one-time and repeating tasks an agent sets for its chat (angelia schedule --help)',
   workspace: '  workspace sync [--quiet]               commit and push what the profiles changed (run it from a job)\n  workspace commit -m <message> [path...] [--no-push]   one change, after the gates (angelia guide commit)',
   send: '  send <platform:chat> [--source <label>] <text>   post into a routed chat; its agent reads it at its next turn',
   media: '  send-media <platform:chat> <path> [caption]   attach a file (--name FILE, --caption TEXT, --no-voice, --source LABEL)',
@@ -70,6 +76,7 @@ export const COMMANDS: Record<string, Spec> = {
     '       angelia jobs rm <job> [--profile <p>]',
     '         add, edit and rm: the owner names --profile; a chat\'s agent changes its own profile\'s jobs only where jobs.agent_edit is on.',
   ].join('\n'), flags: { '--config': true, '--hash': true, '--once': true, '--profile': true, '--every': true, '--schedule': true, '--at': true, '--turn': true, '--send': true, '--run': true, '--chat': true, '--timeout': true, '--enable': false, '--disable': false } },
+  schedule: { line: L.schedule, usage: SCHEDULE_USAGE, text: true },
   workspace: { line: L.workspace, usage: 'usage: angelia workspace sync [--quiet]\n       angelia workspace commit -m <message> [path...] [--no-push]', flags: { '--quiet': false, '-m': true, '--message': true, '--no-push': false } },
   send: { line: L.send, text: true },
   'send-media': { line: L.media, flags: { '--name': true, '--caption': true, '--no-voice': false, '--source': true } },

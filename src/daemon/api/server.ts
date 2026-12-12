@@ -18,6 +18,7 @@ import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult }
 import { openApiDocument } from './openapi.js';
 import type { ApiRouteEntry, PluginRegistry } from '../../plugin/registry.js';
 import type { ApiCaller, ApiRequestContext, TokenPrincipal, TokenVerifier } from '../../plugin/types.js';
+import { ScheduleError, type scheduleService } from '../../schedule/service.js';
 
 export interface ApiDeps {
   /** Post a line into a chat. `fromKey`: another profile's agent posted it, and the line says so. */
@@ -84,6 +85,10 @@ export interface ApiDeps {
   skills?(profile: string): unknown;
   skill?(profile: string, name: string): unknown;
   capabilities?(profile: string): unknown;
+  /** Scheduled tasks (schedule/service.ts); absent: the /schedule routes answer 404. */
+  schedule?: ReturnType<typeof scheduleService>;
+  /** The daemon's log, for the detail of a failure the client gets a fixed line for. */
+  log?(line: string): void;
 }
 
 export { DESK_API_VERSION, DESK_FEATURES, TURN_FILES_MAX };
@@ -290,6 +295,7 @@ export class ApiServer {
     const from = String(body.from ?? '');
     const who = this.who(given, key, from);
     if (!who) return json(res, { error: 'bad token (an agent\'s token works for its own chat, and for another profile\'s only with its own chat as from)' }, 403);
+    if (route.startsWith('/schedule/')) return this.schedule(res, route, body, key, who);
     if (who === 'peer') {
       if (route === '/send-media') return json(res, { error: 'files go only into your own chat; send the other profile a path in a message instead' }, 403);
       if (!this.d.routed(key)) return json(res, { error: 'not a routed chat' }, 404);
@@ -442,6 +448,39 @@ export class ApiServer {
     }
   }
 
+  /** The /schedule routes. add: the chat's own token; run: the owner's; list and cancel: either, a
+   *  chat's token for its own chat. A peer's token: none. */
+  private async schedule(res: ServerResponse, route: string, body: Record<string, any>, key: string, who: 'owner' | 'chat' | 'peer'): Promise<void> {
+    const s = this.d.schedule;
+    if (!s) return json(res, { error: 'not found' }, 404);
+    const p = routeFor('POST', route)?.body?.safeParse(body);
+    if (!p?.success) return json(res, { error: `bad body: ${p?.error.issues.map((i) => `${i.path.join('.') || 'body'} ${i.message}`).join('; ')}` }, 400);
+    const b = p.data as { at?: string; cron?: string; tools?: string[]; prompt?: string; id?: string; done?: boolean };
+    const deny = (why: string) => json(res, { error: why }, 403);
+    try {
+      switch (route) {
+        case '/schedule/add':
+          if (who !== 'chat') return deny('only a chat\'s own agent schedules a task, with its own chat as key');
+          return json(res, await s.add(key, { ...(b.at !== undefined ? { at: b.at } : {}), ...(b.cron !== undefined ? { cron: b.cron } : {}), tools: b.tools!, prompt: b.prompt! }));
+        case '/schedule/list':
+          if (who === 'peer') return deny('tasks are listed only for your own chat');
+          return json(res, { tasks: s.list(who === 'chat' ? key : key || undefined, b.done === true) });
+        case '/schedule/cancel':
+          if (who === 'peer') return deny('tasks are cancelled only in your own chat');
+          s.cancel(who === 'chat' ? key : key || undefined, b.id!, who);
+          return json(res, { ok: true });
+        case '/schedule/run':
+          if (who !== 'owner') return deny('only the owner\'s token runs a task');
+          return json(res, { line: await s.run(b.id!) });
+      }
+    } catch (e) {
+      if (e instanceof ScheduleError) return json(res, { error: e.message }, e.status);
+      (this.d.log ?? console.error)(`api ${route} failed: ${(e as Error).stack ?? String(e)}`);
+      return json(res, { error: 'the task request failed; the daemon log says why' }, 500);
+    }
+    return json(res, { error: 'not found' }, 404);
+  }
+
   /** GET with the owner's token in `Authorization: Bearer` (or a plugin token verifier on `/events`). */
   private async read(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const given = bearer(req) ?? '';
@@ -553,7 +592,7 @@ export function publicMessage(e: unknown): string {
 export const SOURCE_MAX = 60;
 /** Labels only the daemon gives: the owner's token says `owner`, a peer is its profile, and Angelia's
  *  own lines are `angelia`. A chat's own token may not claim them. */
-export const SOURCE_RESERVED = /^(owner|angelia|profile)\b/i;
+export const SOURCE_RESERVED = /^(owner|angelia|profile|task)\b/i;
 /** The label as given, trimmed; undefined when none was given; null when it is not a label. */
 export function sourceLabel(v: unknown): string | undefined | null {
   if (v === undefined || v === null || v === '') return undefined;

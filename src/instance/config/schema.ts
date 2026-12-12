@@ -60,6 +60,15 @@ export function permissionPolicy(p: { permissions?: z.infer<typeof Permissions>;
   return { default: p.permission_prompts === 'deny' ? 'refuse' : 'ask', refuse: [], ask: [], approve: [] };
 }
 
+export { SCHEDULE_RULE } from '../../core/permission-rules.js';
+
+const Zone = z.string().refine((tz) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } }, 'unknown time zone');
+
+/** The zone a profile's scheduled tasks use: its own, else defaults, else the machine's. */
+export function taskZone(cfg: { profiles: Record<string, { timezone?: string }>; defaults: { timezone?: string } }, profile: string): string {
+  return cfg.profiles[profile]?.timezone ?? cfg.defaults.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
 /** Which Claude app connectors a Claude Code profile loads (Profile.connectors, defaults.connectors). */
 export const ConnectorMode = z.enum(['granted', 'all']);
 
@@ -192,6 +201,10 @@ export const Profile = z.object({
    *  limited. A line (`angelia send`) needs no listing to reach the chat, labelled; its agent reads it at
    *  the next turn only when the sender is listed here. */
   accept_from: z.array(z.string()).default([]),
+  /** Chats (platform:id) whose owner-or-listed senders may schedule tasks for this profile. */
+  schedulers: z.array(z.string().regex(/^[a-z]+:.+$/)).default([]),
+  /** The zone of this profile's scheduled tasks; default defaults.timezone, then the machine's. */
+  timezone: Zone.optional(),
   /** May edit the workspace's _shared/ (doctrine every profile imports, the self prompt) and
    *  _capabilities/ (the skills and tools every profile runs). Default no: an agent that could edit
    *  them would reach every other profile. Give it to the one profile that keeps the instance. */
@@ -379,6 +392,10 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
+      /** The zone of scheduled tasks, unless the profile sets its own. Default: the machine's. */
+      timezone: Zone.optional(),
+      /** The model that judges a scheduled task's condition. */
+      schedule_judge: z.object({ model: z.string().default('haiku') }).strict().prefault({}),
     })
     .strict()
     .prefault({}),

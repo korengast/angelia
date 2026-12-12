@@ -490,6 +490,66 @@ the boundary: angelia accept --check and /restart list changed plugin code as a 
 A plugin enabled for the whole instance (angelia plugin enable <id>) runs its hooks and its
 Stop check on every profile that does not set it false.`,
   },
+  schedule: {
+    title: 'scheduled tasks, set from a chat',
+    body: `A task is a prompt that runs once, or on a cron schedule, in a new session of the chat's profile. Use
+it for "tomorrow at 9, check the build". Do not use the CLI's own scheduling or reminders: Angelia
+disallows CronCreate, CronDelete, CronList, ScheduleWakeup and RemoteTrigger. The task runs without
+this chat, so write the full prompt. Show the person the time, the prompt and the tools; add it only
+after a yes.
+
+angelia schedule add (--at "2026-12-01 09:00" | --cron "30 9 * * mon-fri") --tools "<rule,rule>" <prompt | - | @file>
+angelia schedule list [--done]    pending tasks of this chat; --done: the last 20 finished
+angelia schedule cancel <id>
+angelia schedule run <id>         what a task's timer calls (owner token); it waits up to 2 minutes for a daemon that is down
+
+--tools is required; "" means none. A tool is a permission rule: Bash(git status:*), WebFetch(domain:example.com).
+--tools splits on commas, so a rule with a comma inside its parentheses cannot be declared.
+Who may add: an owner, or a sender listed in the profile's schedulers; every message of the turn must be from one of them. In a DM every sender is an owner.
+
+# routing.yaml
+defaults:
+  timezone: Asia/Jerusalem          # else the machine's zone
+  schedule_judge: { model: haiku }  # the check at add time
+profiles:
+  ops:
+    timezone: Europe/Berlin         # wins over defaults
+    schedulers: [telegram:123456]   # platform:sender ids, besides the owners
+
+Limits: 20 pending tasks for each chat; at most 90 days ahead; cron at most once an hour (one number
+in the minute field), and a day of the month or a day of the week, not both; the time zone is the profile's timezone, else defaults.timezone, else the
+machine's. On macOS a cron task needs the task zone to equal the Mac's zone. A one-time task whose
+timer fires more than 12 hours late is not run; the chat gets a "missed" line. A daemon start removes
+the same way each one-time task more than 12 hours past its time, a waiting one too.
+
+At add time a judge (claude -p, no tools, 60 s, fails closed) reads the creator's own messages of the
+turn, and refuses a task they did not ask for; the chat gets its reason. A tool the profile refuses fails the add. A tool at
+level ask (or a broad rule that covers a profile ask or refuse rule) makes the task wait: the chat
+gets a line with the ask tools and all tools, and an owner answers in the chat:
+
+/task yes <id>     set the task, and its tools are granted at fire time
+/task no <id>      drop it
+After a one-time task's time has passed, /task yes answers "not set: its time passed".
+/task is a router command for every profile (a profile's own /task command is shadowed).
+
+A task's tools are grants at fire time only when an owner approved them: the creator was an owner for
+the whole turn (kept only while the creator is still an owner), or an owner sent /task yes. Without
+a grant the task runs with no grants: a request that hits a profile ask rule is refused, and the chat
+gets one "not granted" line for each tool.
+
+A fire-time check repeats the rules: the chat still routes to the profile, the creator may still
+schedule, the profile still allows each tool. If it fails, the task is removed (a cron task too),
+the chat gets the reason, and the history line is "stopped: <reason>". There is no paused state.
+
+A task runs in a print-mode session with the profile's sandbox and rules, 30 minutes at most, one API
+retry, and no auto-approve cap; after more than 10 refusals it ends as "failed: refused 10 times". It posts its answer to the chat; [SILENT] or nothing posts nothing. A
+failure posts one line. A daemon restart while a task runs ends it as "failed: stopped (Angelia
+restarted)" and tells the chat. History (one-time fires, cron failures and stops, cancels, "refused by owner", "missed: its time passed before an owner's yes", and "failed: the timer could not be set") is in
+tasks.jsonl in the state folder; angelia schedule list --done shows the last 20.
+
+Timers: a systemd user timer on Linux, a LaunchAgent on macOS. The daemon writes the task file; the
+timer only calls angelia schedule run.`,
+  },
   api: {
     title: 'the local API, for scripts and agents',
     body: `The daemon answers HTTP on a Unix socket, ~/.angelia/api.sock (mode 600), never a network port.
@@ -517,6 +577,11 @@ The stable routes (version 1; they only grow):
   POST /turn-origin/grant {key, secret}           one-use grant: owner-only turn and session (turn_origin.owners), else 409
                           secret = $ANGELIA_TURN_SECRET; the profile must be owner DMs only, isolated, sandboxed
   POST /turn-origin/check {key, grant, secret}    valid once, while that turn runs (chat's own token)
+  POST /schedule/add      {key, at|cron, tools, prompt}   a task for later (the chat's own token only)
+  POST /schedule/list     {key?, done?}           pending or finished tasks (a chat: its own)
+  POST /schedule/cancel   {key?, id}              cancel a task (a chat: its own)
+  POST /schedule/run      {id}                    run a task now; its timer calls it (owner)
+  angelia schedule add|list|cancel|run does each of these from a shell.
 key is platform:chat, as angelia profiles --json lists it. Errors are {error} with a status; the
 text says what to change. Ignore fields and event types you do not know.
 

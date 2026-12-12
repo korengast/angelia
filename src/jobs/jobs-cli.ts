@@ -8,7 +8,7 @@ import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
 import { pathWithBins } from '../brain/locate.js';
 import { entry, servicePath, stableNode } from '../daemon/service.js';
-import { apiCall, jobCall, ownerToken, post, textArg } from '../daemon/api/client.js';
+import { apiCall, daemonDown, DOWN_WAIT_MS, jobCall, ownerToken, post, textArg, waitForDaemon } from '../daemon/api/client.js';
 import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
 import {
@@ -156,8 +156,8 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
 /** An ISO time as the owner reads it: local, to the minute. */
 const localTime = (iso: string): string => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('sv-SE').slice(0, 16); };
 
-/** How long a one-time timer waits for a daemon that is down, and how often it tries. */
-const DOWN_WAIT_MS = 2 * 60_000, DOWN_TRY_MS = 5000;
+/** How often a one-time timer tries a daemon that is down. */
+const DOWN_TRY_MS = 5000;
 
 /** `angelia jobs run`: one run, logged, and from a timer said in the chat when it did not run. A
  *  one-time job's timer (`hash` and `once`, its date, given) is removed after it fires, whatever
@@ -181,13 +181,14 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   // A one-time timer has no next time: a daemon that is down for a moment (a restart, an update) is
   // waited for, per message, so the run itself is never repeated.
   const deliver: Deliver = !once ? d.deliver : async (...args) => {
-    const until = Date.now() + (d.downWaitMs ?? DOWN_WAIT_MS);
-    for (;;) {
-      try { return await d.deliver(...args); } catch (e) {
-        if (!/the daemon is not running/.test((e as Error).message) || Date.now() >= until) throw e;
-        await new Promise((r) => setTimeout(r, Math.min(DOWN_TRY_MS, Math.max(1, until - Date.now()))));
+    let down: unknown;
+    const sent = await waitForDaemon(d.downWaitMs ?? DOWN_WAIT_MS, DOWN_TRY_MS, async () => {
+      try { await d.deliver(...args); return true; } catch (e) {
+        if (!daemonDown(e)) throw e;
+        down = e; return false;
       }
-    }
+    });
+    if (!sent) throw down;
   };
   let late = 0;
   try { if (once) late = (d.now ?? new Date()).getTime() - atDate(once).getTime(); } catch { /* not a date: the run below says what is wrong */ }

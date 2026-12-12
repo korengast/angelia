@@ -24,7 +24,7 @@ export const MIN_CLAUDE_VERSION = '2.1.270';
  *  stdio, gone with this flag); the first onboarded profile called it and waited forever. Without it
  *  the agent asks in its reply, which reaches the chat. The `=` form keeps the variadic flag from
  *  eating the next argument. */
-export const NO_SCREEN_TOOLS = '--disallowed-tools=AskUserQuestion';
+export const NO_SCREEN_TOOLS = '--disallowed-tools=AskUserQuestion,CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger';
 
 export const STOP_HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));
 

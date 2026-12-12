@@ -37,14 +37,20 @@ function field(text: string, f: typeof FIELDS[number]): number[] | null {
   return [...out].sort((a, b) => a - b);
 }
 
+/** A five-field cron expression's values per field (minute, hour, day, month, weekday 0-6), null for
+ *  every. Names (`mon-fri`), lists, ranges and steps; the one reader for launchd and systemd. */
+export function cronFields(expr: string): (number[] | null)[] {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length !== 5) throw new Error(`schedule: five fields (minute hour day month weekday), got "${expr}"`);
+  return FIELDS.map((f, i) => field(parts[i], f));
+}
+
 /** A five-field cron expression as launchd calendar entries: one dict per combination of the
  *  restricted fields, a missing key meaning "every". */
 export function cronCalendar(expr: string): Cal[] {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) throw new Error(`schedule: five fields (minute hour day month weekday), got "${expr}"`);
   let out: Cal[] = [{}];
-  FIELDS.forEach((f, i) => {
-    const vals = field(parts[i], f);
+  cronFields(expr).forEach((vals, i) => {
+    const f = FIELDS[i];
     if (!vals) return;
     out = out.flatMap((c) => vals.map((v) => ({ ...c, [f.key]: v })));
     if (out.length > MAX_ENTRIES) throw new Error(`schedule: "${expr}" makes more than ${MAX_ENTRIES} timer entries; use every: instead`);

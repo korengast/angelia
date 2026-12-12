@@ -1,4 +1,8 @@
 import type { Orchestrator } from '../../core/orchestrator.js';
+import { askRoot } from '../../core/questions.js';
+import { judgeTask } from '../../schedule/judge.js';
+import { DAEMON_STOPPING, ScheduleError, scheduleService, type ScheduleDeps } from '../../schedule/service.js';
+import { taskTimers } from '../../schedule/timers.js';
 import { profileBackends, type Config } from '../../instance/config/schema.js';
 import { profilesDetail } from '../../instance/profiles.js';
 import { jobsView } from '../../jobs/jobs-view.js';
@@ -21,9 +25,41 @@ import { worktreeOp, WorktreeError } from '../../core/worktree.js';
 
 /** What the API does, in the orchestrator's terms. One place, used by the daemon and its tests, so a
  *  test cannot pass on wiring of its own that the daemon does not have. */
-/** `jobs`: `angelia jobs add|edit|rm` through the API (with a state folder only). */
-export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, stateDir?: string, jobs?: JobWiring): ApiDeps {
+/** Also sets the orchestrator's `/task yes|no` to the schedule service built here. `stopTasks`: for
+ *  the daemon's stop, before the chat adapters stop. */
+/** `jobs`: `angelia jobs add|edit|rm` through the API (with a state folder only).
+ *  `over`: a test's judge and timers, in place of the model and the real launchd/systemd timers. */
+export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, stateDir?: string, jobs?: JobWiring, over: Partial<Pick<ScheduleDeps, 'judge' | 'timers'>> = {}): ApiDeps & { stopTasks(ms?: number): Promise<void> } {
+  const stop = new AbortController();
+  const running = new Set<Promise<unknown>>();
+  const built = stateDir === undefined ? undefined : scheduleService({
+    cfg: () => cfg, stateDir, now: () => new Date(),
+    turnSenders: (k) => orch.turnSenders(k),
+    notify: (k, t, s) => orch.notify(k, t, undefined, { source: s }),
+    runTask: (t) => orch.runTask(t, { signal: stop.signal }),
+    // The judge is a Claude Code run: its CLI is found as the brains find theirs (the profile's own bin, PATH, the usual places).
+    judge: over.judge ?? ((i, profile) => judgeTask(i, { model: cfg.defaults.schedule_judge.model, cwd: askRoot(stateDir), env: orch.childEnv().env, bin: orch.binFor(cfg.profiles[profile], 'claude-code'), log: orch.log })),
+    timers: over.timers ?? taskTimers(),
+    log: orch.log,
+  });
+  // Each run is tracked, so a stop waits for its failure note and its history line.
+  // Once the stop began, a timer's run is refused as "down": its CLI waits and the next daemon runs it.
+  const schedule = built && { ...built, run: (id: string) => {
+    if (stop.signal.aborted) return Promise.reject(new ScheduleError(DAEMON_STOPPING, 503));
+    const p = built.run(id); running.add(p); void p.finally(() => running.delete(p)).catch(() => {}); return p;
+  } };
+  /** Stop the running tasks and wait, at most `ms`, until each has told its chat and ended. */
+  const stopTasks = async (ms = 15_000): Promise<void> => {
+    stop.abort('stopped (Angelia restarted)');
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled(running), new Promise<void>((r) => { timer = setTimeout(r, ms); })]);
+    clearTimeout(timer);
+  };
+  if (schedule) orch.taskAnswer = (k, i, id, yes) => schedule.ownerAnswer(k, i, id, yes);
   return {
+    stopTasks,
+    schedule,
+    log: orch.log,
     // `angelia send` is an agent's or a script's text: it may tag WhatsApp group members.
     send: (key, text, fromKey, source, byChat) => orch.postLine(key, text, fromKey, { mentions: true, source, byChat }),
     turn: (key, text, fromAgent, fromKey, surface, turnId, media, source) => orch.injectTurn(key, text, fromAgent, fromKey, 'scheduled', surface, turnId, media, false, source === 'owner', source),

@@ -919,10 +919,15 @@ export function projectFolderClash(cfg: Config, name: string): string[] {
 }
 
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
-export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
+export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir(), sys: { platform?: string; uid?: number } = {}): string[] {
   const p = cfg.profiles[name], clash = projectFolderClash(cfg, name).length > 0;
+  const platform = sys.platform ?? process.platform;
+  const uid = sys.uid ?? process.getuid?.();
+  // Measured on Linux: with allowAllUnixSockets a sandboxed command reached the systemd user manager over
+  // this socket and started commands outside the sandbox (StartTransientUnit). A Read deny hides it.
+  const bus = (b: Profile['backend']) => platform === 'linux' && uid !== undefined ? [pathRule('Read', `/run/user/${uid}/bus`, b, home), pathRule('Read', glob(`/run/user/${uid}/systemd`), b, home)] : [];
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
-    ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
+    ...bus(b), ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
     ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
     ...stateClosedRules(cfg, name, stateDir, home, b),

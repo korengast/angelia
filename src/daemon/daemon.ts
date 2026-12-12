@@ -322,7 +322,9 @@ export async function runDaemon(configPath: string): Promise<void> {
   // An agent's own jobs (angelia jobs add|edit|rm): the daemon writes the file and the timer, never the
   // agent's process (jobs/jobs-edit.ts).
   const jobWiring = { timers: launchdTimers(STATE_DIR), plist: (profile: string, name: string, j: Job) => jobPlistFor(cfg, table, STATE_DIR, profile, name, j), log: logLine };
-  const api = new ApiServer({ ...apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring), restartAfterTurn: (key) => deferred.request(key) }, apiToken, plugins);
+  const deps = apiDeps(orch, cfg, statusNow, STATE_DIR, jobWiring);
+  try { deps.schedule?.sweep(whenUp); } catch (e) { logLine(`task sweep failed: ${(e as Error).message}`); }
+  const api = new ApiServer({ ...deps, restartAfterTurn: (key) => deferred.request(key) }, apiToken, plugins);
   await claimSocket(socket);
   await api.listen(socket);
   // The turn-origin socket for a helper that runs as another user (docs/security.md, "Turn origin").
@@ -469,8 +471,10 @@ export async function runDaemon(configPath: string): Promise<void> {
     orch.flushHeld();
     clearInterval(statusTimer); clearInterval(watchTimer); clearInterval(reapTimer); clearInterval(deferTimer); clearInterval(dialogTimer);
     try {
-      // The chats with a turn running, for the next daemon to tell: before anything that can hang.
-      await orch.beforeStop(owedCut(), counted(sig));
+      // The chats with a turn running, for the next daemon to tell: before anything that can hang. Beside
+      // it, a scheduled task running now is stopped and tells its chat while the chats are still up.
+      // Both bounded (10 s, 12 s) in parallel, under the 20 s exit above.
+      await Promise.all([orch.beforeStop(owedCut(), counted(sig)), deps.stopTasks(12_000)]);
       await Promise.allSettled(adapters.map((a) => a.stop()));
       await orch.shutdown();
       try { unlinkSync(pidFile); } catch {}
