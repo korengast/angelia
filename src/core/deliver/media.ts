@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
 import { expandHome, normalizePrivatePath } from '../paths.js';
 import { HOME_PRIVATE, STATE_LOGS, STATE_PRIVATE } from '../../instance/instance.js';
-import { fold, parseRules, under } from '../../brain/pi-gate.js';
+import { fold, onDisk, parseRules, under } from '../../brain/pi-gate.js';
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'document';
 
@@ -225,6 +225,15 @@ const real = (p: string): string => {
   return cur;
 };
 
+/** A denied place as written and as the file system names it. One that cannot be inspected (a
+ *  symlink loop, a folder the daemon may not search, a stale mount) stays denied as written and by
+ *  its nearest resolvable spelling, and never stops the checks for every other path. */
+const roots = (p: string): string[] => {
+  const abs = resolve(p);
+  try { return [...new Set([abs, real(abs)])]; }
+  catch { return [...new Set([abs, onDisk(abs)])]; }
+};
+
 /** A credential location (the state folder's private files, the CLIs' own folders, keys, env files).
  *  By file identity (`under`), so a hard link to the env file counts as the env file, and by folded
  *  text, so another case or normalisation of a name does not get past. Also used by the profile views
@@ -236,16 +245,16 @@ export function denied(path: string, home: string, stateDir?: string, privatePat
 /** `denied` with its places worked out once, for a caller that checks many paths (a folder listing). */
 export function deniedChecker(home: string, stateDir?: string, privatePaths: string[] = []): (path: string) => boolean {
   // The state folder at its default place and wherever ANGELIA_STATE_DIR moved it.
-  const states = [...new Set([join(home, '.angelia'), ...(stateDir ? [stateDir] : []), ...(process.env.ANGELIA_STATE_DIR ? [process.env.ANGELIA_STATE_DIR] : [])].map(real))];
+  const states = [...new Set([join(home, '.angelia'), ...(stateDir ? [stateDir] : []), ...(process.env.ANGELIA_STATE_DIR ? [process.env.ANGELIA_STATE_DIR] : [])].flatMap(roots))];
   const privateState = states.flatMap((s) => [...STATE_PRIVATE.files, ...STATE_PRIVATE.dirs, ...STATE_LOGS].map((f) => join(s, f)));
   const expandedPriv: string[] = [];
   for (const raw of privatePaths) {
-    const norm = normalizePrivatePath(raw);
-    if (!norm) continue;
+    // An entry the schema would refuse is still denied as written (fails closed), never skipped.
+    const norm = normalizePrivatePath(raw) ?? raw.replace(/\/\*\*$/, '');
     const abs = resolve(expandHome(norm, home));
-    if (abs !== '/') expandedPriv.push(abs, real(abs));
+    if (abs !== '/') expandedPriv.push(...roots(abs));
   }
-  const all = [...new Set([...DENY_DIRS, ...DENY_HOME_DIRS.map((d) => real(join(home, d))), ...privateState, ...expandedPriv])];
+  const all = [...new Set([...DENY_DIRS, ...DENY_HOME_DIRS.flatMap((d) => roots(join(home, d))), ...privateState, ...expandedPriv])];
   return (path) => {
     if (all.some((d) => under(path, d))) return true;
     const parts = path.split(sep);

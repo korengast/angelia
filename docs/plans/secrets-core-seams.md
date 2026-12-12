@@ -1,6 +1,6 @@
 # Stage 1: core seams for a secrets plugin
 
-Status: implementation written on branch `secrets-core-seams` (PR #105, draft). Review and tests pending.
+Status: implementation written on branch `secrets-core-seams` (PR #105, draft). Stage 1 review gate in progress.
 Scope: this repository only. The plugin itself lives in its own repository and is out of scope here.
 
 ## Why
@@ -26,8 +26,9 @@ Only these three additions. Explicitly NOT in this PR:
 - Schema: `src/instance/config/schema.ts`. Validation: `src/core/paths.ts` (`normalizePrivatePath`).
 - Merged into `profileFloor()` and `refreshFloors()` in `src/capabilities/compile.ts`, so every backend and the Linux `sandbox.filesystem.denyRead` list get it.
 - Enforced in `deniedChecker()` in `src/core/deliver/media.ts`, so `send-media`, outbound delivery and the origin check refuse these paths.
-- Compile refuses an entry that is invalid, expands to a glob-unsafe path, or encloses a writable folder of a profile.
-- Fails closed: if an entry cannot be read, the path stays denied.
+- Compile refuses an entry that is invalid, expands to a glob-unsafe path, resolves to `/`, encloses a writable folder of a profile, or sits two or more levels inside one. A profile's writable folders are its `cwd`, `add_dirs`, the `additionalDirectories` of its settings, its directory capabilities and, unless it is isolated, the co-working folder `_common`.
+- Temp folders are not checked: a private path inside `/tmp` or `$TMPDIR` is not a supported layout.
+- Fails closed: if an entry cannot be read, the path stays denied, and the checks for every other path still run.
 - `/restart` shows changes to this list.
 
 ## Part A2: `angelia call`
