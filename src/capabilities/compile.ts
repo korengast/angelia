@@ -815,7 +815,8 @@ export function privatePathLayoutProblems(cfg: Config, name: string, home = home
   const p = cfg.profiles[name];
   if (!p || !paths.length) return out;
   const rawRoots = privatePathWritableRoots(cfg, name, home, stateDir);
-  const roots = [...new Set(rawRoots.flatMap((r) => [r, onDisk(r)]).filter((r) => r && r !== '/'))];
+  // `/` stays a root: a profile that may write everywhere encloses every private path (red-team).
+  const roots = [...new Set(rawRoots.flatMap((r) => [r, onDisk(r)]).filter(Boolean))];
   for (const priv of paths) {
     for (const root of roots) {
       if (isInside(root, priv, home)) {
@@ -1213,7 +1214,7 @@ function floorDenyWarnings(cfg: Config, stateDir: string, home: string): string[
     const p = cfg.profiles[name];
     const deny = settingsDeny(p.cwd);
     const missing = profileFloor(cfg, name, stateDir, home).filter((r) => !deny.includes(r));
-    const wantDr = hasBackend(cfg, name, 'claude-code') ? privateSandboxDenyRead(home, process.platform, cfg.defaults.private_paths) : [];
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? privateSandboxDenyRead(home, process.platform, cfg.defaults.private_paths ?? []) : [];
     let haveDr: unknown;
     if (wantDr.length) {
       try { haveDr = (JSON.parse(readPlainText(join(p.cwd, '.claude', 'settings.json'))) as { sandbox?: { filesystem?: { denyRead?: unknown } } }).sandbox?.filesystem?.denyRead; } catch { /* uncompiled */ }

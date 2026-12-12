@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
-import { expandHome, normalizePrivatePath } from '../paths.js';
+import { expandHome, normalizePrivatePath, openNoFollow } from '../paths.js';
 import { HOME_PRIVATE, STATE_LOGS, STATE_PRIVATE } from '../../instance/instance.js';
 import { fold, onDisk, parseRules, under } from '../../brain/pi-gate.js';
 
@@ -129,7 +129,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
   if (st.size === 0) throw new MediaError(`empty file: ${short(raw)}`);
   const cap = (MAX_MEDIA_BYTES as Record<string, number>)[platform] ?? MAX_MEDIA_BYTES.telegram;
   if (st.size > cap) throw new MediaError(`too big for ${platform}: ${Math.round(st.size / 1e6)} MB, limit ${Math.round(cap / 1e6)} MB`);
-  return {
+  const media: Media = {
     ...req,
     path,
     kind: kindOf(path),
@@ -137,7 +137,12 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
     bytes: st.size,
     fileName: req.fileName?.replace(/[/\\]/g, '') || basename(path),
   };
+  checkedIds.set(media, { dev: st.dev, ino: st.ino });
+  return media;
 }
+
+/** The file each checked `Media` was, by identity, so the snapshot copies that file and no other. */
+const checkedIds = new WeakMap<Media, { dev: number; ino: number }>();
 
 /**
  * Where a file came from, when what is read is a copy of it (the desk app copies a dropped file, since
@@ -157,12 +162,16 @@ export function assertOrigin(from: string, where: MediaWhere = {}): void {
  */
 export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
   let fd: number;
-  try { fd = openSync(m.path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
+  // No link anywhere in the path, not only the last name: a folder swapped for a link to a private
+  // place between the check and the open is refused (red-team).
+  try { fd = openNoFollow(m.path, constants.O_RDONLY); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
   const dir = mkdtempSync(join(tmpdir(), 'angelia-send-'));
   const cleanup = () => rmSync(dir, { recursive: true, force: true });
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.size !== m.bytes || realpathSync.native(m.path) !== m.path) throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`);
+    const id = checkedIds.get(m);
+    const same = !id || (st.dev === id.dev && st.ino === id.ino);
+    if (!st.isFile() || !same || st.nlink > 1 || st.size !== m.bytes || realpathSync.native(m.path) !== m.path) throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`);
     const copy = join(dir, basename(m.path));
     const out = openSync(copy, 'wx', 0o600);
     try {

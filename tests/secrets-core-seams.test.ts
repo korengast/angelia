@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,7 @@ import { codexFilesystem } from '../src/brain/codex-config.js';
 import { decide, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
 import { jobSandbox } from '../src/jobs/jobs.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
-import { assertOrigin, deniedChecker, resolveMedia } from '../src/core/deliver/media.js';
+import { assertOrigin, deniedChecker, resolveMedia, snapshotMedia } from '../src/core/deliver/media.js';
 import { API_SOCKET, ApiServer, BODY_MAX, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { apiRequest, callApi } from '../src/daemon/api/client.js';
@@ -479,6 +479,39 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   symlinkSync('/', join(home, 'root-link'));
   const rootCfg = Config.parse({ defaults: { private_paths: ['~/root-link/**'] }, profiles: { c: { cwd } }, routes });
   assert.ok(privatePathLayoutProblems(rootCfg, 'c', home, stateDir).some((m) => m.includes('resolves to /')));
+
+  // A profile that may write everywhere encloses every private path: `/` is a writable folder too.
+  const everywhere = Config.parse({ defaults: { private_paths: ['~/data.db'] }, profiles: { c: { cwd, add_dirs: ['/'] } }, routes });
+  assert.ok(privatePathLayoutProblems(everywhere, 'c', home, stateDir).some((m) => m.includes('inside writable folder / ')));
+
+  // A tree of dangling links that each point at two others: resolving a private entry through it is
+  // bounded (it would be exponential), and the entry stays denied.
+  const tree = join(home, 'tree');
+  mkdirSync(tree);
+  symlinkSync('gone-0', join(tree, 't0'));
+  symlinkSync('gone-1', join(tree, 't1'));
+  for (let k = 2; k <= 60; k++) symlinkSync(`t${k - 2}/t${k - 1}`, join(tree, `t${k}`));
+  const treePaths = ['~/tree/t60/**'];
+  const started = Date.now();
+  const treeChecker = deniedChecker(home, undefined, treePaths);
+  assert.equal(treeChecker(join(tree, 't60', 'x.png')), true);
+  assert.equal(treeChecker(pubFile), false);
+  const treeCfg = Config.parse({ defaults: { private_paths: treePaths }, profiles: { c: { cwd } }, routes });
+  assert.ok(profileFloor(treeCfg, 'c', stateDir, home).includes(pathRule('Read', join(tree, 't60'), 'claude-code', home)));
+  privatePathLayoutProblems(treeCfg, 'c', home, stateDir);
+  assert.ok(Date.now() - started < 5000, 'resolving a private entry through a tree of links took too long');
+
+  // The snapshot copies the file that was checked: another file put under the same name, of the same
+  // size, is refused.
+  const swapped = join(pubDir, 'swap.png');
+  writeFileSync(swapped, 'content-1234');
+  const checked = resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths });
+  writeFileSync(join(pubDir, 'other.tmp'), 'other-12345!');
+  renameSync(join(pubDir, 'other.tmp'), swapped);
+  assert.throws(() => snapshotMedia(checked), /changed before it could be sent/);
+  const fresh = snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }));
+  assert.equal(readFileSync(fresh.media.path, 'utf8'), 'other-12345!');
+  fresh.cleanup();
 });
 
 test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security refusals, and PluginApi version/features', async (t) => {
