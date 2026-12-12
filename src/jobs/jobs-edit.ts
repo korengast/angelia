@@ -447,7 +447,7 @@ function checkAgentJob(w: JobEditWiring, profile: string, name: string, j: Job, 
     const { text, media } = extractMediaTags(j.send);
     const platform = parseSessionKey(jobChat(w.cfg, profile, name, j)).platform;
     for (const m of media) {
-      try { resolveMedia(m, platform, { stateDir: w.stateDir, deny: agentDenyRules(w.cfg, profile, w.stateDir) }); }
+      try { resolveMedia(m, platform, { stateDir: w.stateDir, deny: agentDenyRules(w.cfg, profile, w.stateDir), privatePaths: w.cfg.defaults.private_paths }); }
       catch (e) { throw new JobEditError(`send: ${(e as Error).message}`); }
     }
     if (!text && !media.length) throw new JobEditError('send: the text is empty');

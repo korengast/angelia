@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizePrivatePath } from '../../core/paths.js';
 import { parseRule, type PermissionPolicy } from '../../core/permission-rules.js';
 
 export const PermissionMode = z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan']);
@@ -100,6 +101,7 @@ const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional
 
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
   .refine((s) => !/^angelia-canary(-|$)/i.test(s), 'session_prefix: angelia-canary is the self-test\'s own');
+
 export const Profile = z.object({
   cwd: z.string(),
   /** Capabilities this profile gets on top of defaults.capabilities; they also lift a default deny. */
@@ -379,6 +381,14 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
+      /** Extra private files or folders (absolute or ~/... literal path or trailing dir/**) denied to
+       *  every profile's Read/Edit floor, Codex sandbox, Linux denyRead, and media sends. Covered by accepted.ts. */
+      private_paths: z.array(
+        z.string()
+          .trim()
+          .min(1, 'defaults.private_paths: path cannot be empty')
+          .refine((s) => normalizePrivatePath(s) !== undefined, 'defaults.private_paths: must be an absolute or ~/ literal path or folder/** below / or ~/ (no .., //, \\, controls, or wildcards)'),
+      ).max(64, 'defaults.private_paths: at most 64 paths allowed').default([]),
     })
     .strict()
     .prefault({}),

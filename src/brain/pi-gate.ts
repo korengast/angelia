@@ -106,13 +106,21 @@ export function readVariants(p: string): string[] {
 /** The path the OS would reach: resolved one component at a time, so a relative link is read against
  *  the real folder it sits in, and a link whose target does not exist yet is followed too. */
 export function real(abs: string, depth = 0): string {
-  if (depth > 100) return abs;
+  return realWalk(abs, depth, { left: REAL_BUDGET });
+}
+
+/** `real`'s walk, with a total budget as well as a depth cap: a tree of links that each point at two
+ *  others would otherwise make the two recursive calls exponential, and stall the daemon. Past the
+ *  budget a path is returned as written, as past the depth cap. */
+const REAL_BUDGET = 4096;
+function realWalk(abs: string, depth: number, budget: { left: number }): string {
+  if (depth > 100 || --budget.left < 0) return abs;
   try { return realpathSync(abs); } catch { /* some part does not exist, or is a dangling link */ }
   const parent = dirname(abs);
   if (parent === abs) return abs;
-  const base = real(parent, depth + 1);
+  const base = realWalk(parent, depth + 1, budget);
   const here = join(base, basename(abs));
-  try { if (lstatSync(here).isSymbolicLink()) return real(resolve(base, readlinkSync(here)), depth + 1); } catch { /* not there */ }
+  try { if (lstatSync(here).isSymbolicLink()) return realWalk(resolve(base, readlinkSync(here)), depth + 1, budget); } catch { /* not there */ }
   return here;
 }
 

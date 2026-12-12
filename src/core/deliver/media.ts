@@ -1,10 +1,11 @@
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve, sep, basename } from 'node:path';
+import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
+import { expandHome, normalizePrivatePath, openNoFollow } from '../paths.js';
 import { HOME_PRIVATE, STATE_LOGS, STATE_PRIVATE } from '../../instance/instance.js';
-import { fold, parseRules, under } from '../../brain/pi-gate.js';
+import { fold, onDisk, parseRules, under } from '../../brain/pi-gate.js';
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'document';
 
@@ -97,6 +98,8 @@ export interface MediaWhere {
   /** The asking agent's deny rules (compile.ts, agentDenyRules); its `Read(...)` rules bind the send too.
    *  Absent when the owner asked. */
   deny?: string[];
+  /** Extra private paths from `defaults.private_paths`, refused for every send and origin check. */
+  privatePaths?: string[];
 }
 
 /**
@@ -115,7 +118,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
   // The name as the disk holds it. The JavaScript realpath keeps the caller's spelling, and on a
   // case-insensitive disk `~/.ANGELIA/ENV` is the env file.
   try { path = realpathSync.native(resolve(expanded)); } catch { throw new MediaError(`no such file: ${short(raw)}`); }
-  if (denied(path, home, where.stateDir)) throw new MediaError(`refusing to send from that location: ${short(raw)}`);
+  if (denied(path, home, where.stateDir, where.privatePaths)) throw new MediaError(`refusing to send from that location: ${short(raw)}`);
   if (where.deny && parseRules(where.deny, home).some((r) => r.tool === 'Read' && r.test(path))) throw new MediaError(`this profile may not read that file: ${short(raw)}`);
   let st;
   try { st = statSync(path); } catch { throw new MediaError(`no such file: ${short(raw)}`); }
@@ -126,7 +129,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
   if (st.size === 0) throw new MediaError(`empty file: ${short(raw)}`);
   const cap = (MAX_MEDIA_BYTES as Record<string, number>)[platform] ?? MAX_MEDIA_BYTES.telegram;
   if (st.size > cap) throw new MediaError(`too big for ${platform}: ${Math.round(st.size / 1e6)} MB, limit ${Math.round(cap / 1e6)} MB`);
-  return {
+  const media: Media = {
     ...req,
     path,
     kind: kindOf(path),
@@ -134,7 +137,12 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
     bytes: st.size,
     fileName: req.fileName?.replace(/[/\\]/g, '') || basename(path),
   };
+  checkedIds.set(media, { dev: st.dev, ino: st.ino });
+  return media;
 }
+
+/** The file each checked `Media` was, by identity, so the snapshot copies that file and no other. */
+const checkedIds = new WeakMap<Media, { dev: number; ino: number }>();
 
 /**
  * Where a file came from, when what is read is a copy of it (the desk app copies a dropped file, since
@@ -143,7 +151,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
  */
 export function assertOrigin(from: string, where: MediaWhere = {}): void {
   if (!isAbsolute(from)) throw new MediaError(`not an absolute path: ${short(from)}`);
-  if (denied(real(from), where.home ?? homedir(), where.stateDir)) throw new MediaError(`refusing to send from that location: ${short(from)}`);
+  if (denied(real(from), where.home ?? homedir(), where.stateDir, where.privatePaths)) throw new MediaError(`refusing to send from that location: ${short(from)}`);
 }
 
 /**
@@ -154,12 +162,16 @@ export function assertOrigin(from: string, where: MediaWhere = {}): void {
  */
 export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
   let fd: number;
-  try { fd = openSync(m.path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
+  // No link anywhere in the path, not only the last name: a folder swapped for a link to a private
+  // place between the check and the open is refused (red-team).
+  try { fd = openNoFollow(m.path, constants.O_RDONLY); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
   const dir = mkdtempSync(join(tmpdir(), 'angelia-send-'));
   const cleanup = () => rmSync(dir, { recursive: true, force: true });
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.size !== m.bytes || realpathSync.native(m.path) !== m.path) throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`);
+    const id = checkedIds.get(m);
+    const same = !id || (st.dev === id.dev && st.ino === id.ino);
+    if (!st.isFile() || !same || st.nlink > 1 || st.size !== m.bytes || realpathSync.native(m.path) !== m.path) throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`);
     const copy = join(dir, basename(m.path));
     const out = openSync(copy, 'wx', 0o600);
     try {
@@ -173,24 +185,85 @@ export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
   } finally { closeSync(fd); }
 }
 
+const MAX_SYMLINK_HOPS = 64;
+const MAX_RESOLVE_STEPS = 4096;
+
 /** A folder as the file system names it, so a check against a realpath'd file cannot be sidestepped
- *  by a symlink in the folder's own path (/tmp is /private/tmp on macOS). */
-const real = (p: string): string => { try { return realpathSync.native(p); } catch { return resolve(p); } };
+ *  by a symlink in the folder's own path (/tmp is /private/tmp on macOS), resolving existing
+ *  ancestors and dangling symlinks iteratively with a global hop cap (never exponential). */
+const real = (p: string): string => {
+  const abs = resolve(p);
+  try { return realpathSync.native(abs); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ELOOP') throw new MediaError('refusing to send from that location: symlink loop');
+  }
+  let cur: string = sep;
+  const queue = abs.split(sep).filter(Boolean);
+  let hops = 0;
+  let steps = 0;
+  while (queue.length) {
+    if (++steps > MAX_RESOLVE_STEPS) throw new MediaError('refusing to send from that location: path resolution exceeded limit');
+    const part = queue.shift()!;
+    if (!part || part === '.') continue;
+    if (part === '..') { cur = dirname(cur); continue; }
+    const next = join(cur, part);
+    let st;
+    try { st = lstatSync(next); }
+    catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        let tail = cur;
+        for (const rem of [part, ...queue]) {
+          if (!rem || rem === '.') continue;
+          tail = rem === '..' ? dirname(tail) : join(tail, rem);
+        }
+        return tail;
+      }
+      throw new MediaError('refusing to send from that location: cannot inspect path');
+    }
+    if (st.isSymbolicLink()) {
+      if (++hops > MAX_SYMLINK_HOPS) throw new MediaError('refusing to send from that location: too many symbolic links');
+      let target: string;
+      try { target = readlinkSync(next); } catch { throw new MediaError('refusing to send from that location: unreadable link'); }
+      if (isAbsolute(target)) cur = sep;
+      queue.unshift(...target.split(sep).filter(Boolean));
+      continue;
+    }
+    try { cur = realpathSync.native(next); } catch { cur = next; }
+  }
+  return cur;
+};
+
+/** A denied place as written and as the file system names it. One that cannot be inspected (a
+ *  symlink loop, a folder the daemon may not search, a stale mount) stays denied as written and by
+ *  its nearest resolvable spelling, and never stops the checks for every other path. */
+const roots = (p: string): string[] => {
+  const abs = resolve(p);
+  try { return [...new Set([abs, real(abs)])]; }
+  catch { return [...new Set([abs, onDisk(abs)])]; }
+};
 
 /** A credential location (the state folder's private files, the CLIs' own folders, keys, env files).
  *  By file identity (`under`), so a hard link to the env file counts as the env file, and by folded
  *  text, so another case or normalisation of a name does not get past. Also used by the profile views
  *  (instance/profile-files.ts). */
-export function denied(path: string, home: string, stateDir?: string): boolean {
-  return deniedChecker(home, stateDir)(path);
+export function denied(path: string, home: string, stateDir?: string, privatePaths: string[] = []): boolean {
+  return deniedChecker(home, stateDir, privatePaths)(path);
 }
 
 /** `denied` with its places worked out once, for a caller that checks many paths (a folder listing). */
-export function deniedChecker(home: string, stateDir?: string): (path: string) => boolean {
+export function deniedChecker(home: string, stateDir?: string, privatePaths: string[] = []): (path: string) => boolean {
   // The state folder at its default place and wherever ANGELIA_STATE_DIR moved it.
-  const states = [...new Set([join(home, '.angelia'), ...(stateDir ? [stateDir] : []), ...(process.env.ANGELIA_STATE_DIR ? [process.env.ANGELIA_STATE_DIR] : [])].map(real))];
+  const states = [...new Set([join(home, '.angelia'), ...(stateDir ? [stateDir] : []), ...(process.env.ANGELIA_STATE_DIR ? [process.env.ANGELIA_STATE_DIR] : [])].flatMap(roots))];
   const privateState = states.flatMap((s) => [...STATE_PRIVATE.files, ...STATE_PRIVATE.dirs, ...STATE_LOGS].map((f) => join(s, f)));
-  const all = [...DENY_DIRS, ...DENY_HOME_DIRS.map((d) => real(join(home, d))), ...privateState];
+  const expandedPriv: string[] = [];
+  for (const raw of privatePaths) {
+    // An entry the schema would refuse is still denied as written (fails closed), never skipped.
+    const norm = normalizePrivatePath(raw) ?? raw.replace(/\/\*\*$/, '');
+    const abs = resolve(expandHome(norm, home));
+    if (abs !== '/') expandedPriv.push(...roots(abs));
+  }
+  const all = [...new Set([...DENY_DIRS, ...DENY_HOME_DIRS.flatMap((d) => roots(join(home, d))), ...privateState, ...expandedPriv])];
   return (path) => {
     if (all.some((d) => under(path, d))) return true;
     const parts = path.split(sep);

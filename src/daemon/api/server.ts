@@ -378,10 +378,19 @@ export class ApiServer {
     } else if (route.token === 'owner') {
       if (same(this.token, given)) who = { kind: 'owner' };
     } else if (route.token === 'chat') {
-      const rk = String(body.key ?? url.searchParams.get('key') ?? '');
+      if (url.searchParams.getAll('key').length > 1) return json(res, { error: 'duplicate key query parameter' }, 400);
+      if (body.key !== undefined && typeof body.key !== 'string') return json(res, { error: 'key must be a string' }, 400);
+      const qKey = url.searchParams.get('key');
+      if (typeof body.key === 'string' && qKey !== null && body.key !== qKey) return json(res, { error: 'key in body and query must match' }, 400);
+      const rk = String(body.key ?? qKey ?? '');
       if (rk && same(sessionToken(this.token, rk), given)) who = { kind: 'chat', key: rk };
     } else if (route.token === 'any') {
-      const rk = String(body.key ?? url.searchParams.get('key') ?? '');
+      if (url.searchParams.getAll('key').length > 1) return json(res, { error: 'duplicate key query parameter' }, 400);
+      if (body.key !== undefined && typeof body.key !== 'string') return json(res, { error: 'key must be a string' }, 400);
+      if (body.from !== undefined && typeof body.from !== 'string') return json(res, { error: 'from must be a string' }, 400);
+      const qKey = url.searchParams.get('key');
+      if (typeof body.key === 'string' && qKey !== null && body.key !== qKey) return json(res, { error: 'key in body and query must match' }, 400);
+      const rk = String(body.key ?? qKey ?? '');
       const from = String(body.from ?? '');
       const matched = this.who(given, rk, from);
       if (matched === 'owner') who = { kind: 'owner' };

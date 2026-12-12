@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Config } from '../instance/config/schema.js';
 import { PluginId } from '../instance/config/schema.js';
@@ -10,12 +10,33 @@ import { effectivePluginConfig, enabledPluginIds, instancePluginConfig, profileP
 import { PluginRegistry, withTimeout, type PluginTimeouts } from './registry.js';
 import { pluginHash, readPins } from './pins.js';
 import {
+  CORE_FEATURES,
   PLUGIN_API_VERSION,
   type AngeliaPlugin,
   type PluginApi,
   type PluginManifest,
   type PluginMode,
 } from './types.js';
+
+let cachedAngeliaVersion: string | undefined;
+
+function angeliaPackageVersion(): string {
+  if (cachedAngeliaVersion !== undefined) return cachedAngeliaVersion;
+  let dir = dirname(realpathSync(fileURLToPath(import.meta.url)));
+  for (let i = 0; i < 6; i++, dir = dirname(dir)) {
+    const pkgPath = join(dir, 'package.json');
+    if (!existsSync(pkgPath)) continue;
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: unknown; version?: unknown };
+      if (pkg.name === 'angelia-gateway' && typeof pkg.version === 'string' && pkg.version.trim()) {
+        cachedAngeliaVersion = pkg.version.trim();
+        return cachedAngeliaVersion;
+      }
+    } catch { /* keep walking */ }
+  }
+  cachedAngeliaVersion = '0.0.0';
+  return cachedAngeliaVersion;
+}
 
 let contractHookInstalled = false;
 /** Real paths of the plugin roots this process loaded from (tests use several). */
@@ -205,6 +226,8 @@ function buildPluginApi(
   return {
     id,
     apiVersion: PLUGIN_API_VERSION,
+    angeliaVersion: angeliaPackageVersion(),
+    features: CORE_FEATURES,
     mode: opts.mode,
     pluginDir,
     stateDir: opts.stateDir,

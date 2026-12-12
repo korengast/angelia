@@ -6,7 +6,7 @@ import { effectiveProfile, hasBackend, profileBackends, type Capability, type Co
 import { capabilityEnv, connectorMode, droppedConnectorNote, droppedConnectors, resolveProfile } from './resolve.js';
 import { SELF_END, SELF_START, openAgentFile, rewriteAgentFile, upsertSelfBlock } from '../daemon/self.js';
 import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, commonDir, workspaceDir } from '../instance/instance.js';
-import { expandHome, isInside, openNoFollow, readPlainText } from '../core/paths.js';
+import { PRIVATE_PATH_GLOB_RE, expandHome, hasUnsafePrivatePathChars, isInside, normalizePrivatePath, openNoFollow, readPlainText } from '../core/paths.js';
 import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
 import { agyPlainSubdir, createIn } from '../brain/agy.js';
@@ -14,6 +14,7 @@ import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblem
 import { fileURLToPath } from 'node:url';
 import { projectFolder } from '../brain/transcripts.js';
 import { jobSandboxed, profileJobSandboxed } from '../jobs/jobs.js';
+import { onDisk } from '../brain/pi-gate.js';
 
 /**
  * `angelia compile`: turn a profile's capabilities into the profile's own files, the ones its CLI
@@ -413,6 +414,7 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
     out.push(`sandbox off: the table turned ${off.join(' and ')} off since the last compile; compile again to accept it`);
   }
   if (has('agy')) out.push(...agyLaunchProblems(p.cwd, p.add_dirs, agyGeminiPath(stateDir, name), g.agy?.skills ?? []));
+  out.push(...privatePathLayoutProblems(cfg, name, home, stateDir));
   if (has('claude-code')) {
     let key: Buffer | undefined;
     try { key = recordKey(stateDir); } catch (e) { out.push(`the key of the compiled records cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}); compile again`); }
@@ -761,12 +763,143 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
   ];
 }
 
+export function inspectPrivatePaths(privatePaths: string[], home = homedir()): { paths: string[]; problems: string[] } {
+  const paths: string[] = [];
+  const problems: string[] = [];
+  for (const raw of privatePaths) {
+    const norm = normalizePrivatePath(raw);
+    if (!norm) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} is not valid`);
+      continue;
+    }
+    const abs = resolve(expandHome(norm, home));
+    if (abs === '/' || PRIVATE_PATH_GLOB_RE.test(abs) || hasUnsafePrivatePathChars(abs)) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} expands to ${abs}, which cannot be compiled as a path rule`);
+      continue;
+    }
+    const disk = onDisk(abs);
+    if (disk === '/') {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} resolves to /, which would deny everything`);
+      continue;
+    }
+    if (PRIVATE_PATH_GLOB_RE.test(disk) || hasUnsafePrivatePathChars(disk)) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} resolves to ${disk}, which contains unsafe or glob characters and cannot be compiled`);
+      continue;
+    }
+    if (!paths.includes(abs)) paths.push(abs);
+    if (disk && disk !== '/' && disk !== abs && !paths.includes(disk)) paths.push(disk);
+  }
+  return { paths, problems };
+}
+
+/** Settings files Claude Code reads beside the project's own, the managed ones included. */
+const CLAUDE_MANAGED_SETTINGS = ['/Library/Application Support/ClaudeCode/managed-settings.json', '/etc/claude-code/managed-settings.json'];
+const WRITE_RULE = /^(?:Edit|Write|MultiEdit|NotebookEdit)\(([\s\S]+)\)$/;
+
+/** Where a granted path points. A glob grants its fixed prefix and everything below it. `dir` is a
+ *  folder as additionalDirectories names it (absolute, `~/` or relative to the project); `rule` is
+ *  Claude Code's rule form (`//` absolute, `~/` the home's, `/x` and `x` the settings source's);
+ *  `either` takes both readings, so an unclear grant counts as wider, not narrower. */
+function grantPlaces(raw: string, kind: 'dir' | 'rule' | 'either', base: string, home: string): string[] {
+  let t = raw.trim();
+  const absolute = t.startsWith('//');
+  if (absolute) t = t.slice(1);
+  const parts: string[] = [];
+  for (const seg of t.split('/')) { if (/[*?[\]{}]/.test(seg)) break; parts.push(seg); }
+  let p = parts.join('/');
+  if (!p && t.startsWith('/')) p = '/';
+  if (!p) return [base];
+  if (absolute) return [p];
+  if (p === '~' || p.startsWith('~/')) return [expandHome(p, home)];
+  if (p.startsWith('/')) {
+    const inBase = join(base, p.slice(1));
+    return kind === 'dir' ? [p] : kind === 'rule' ? [inBase] : [p, inBase];
+  }
+  return [join(base, p)];
+}
+
+/** Every folder a Claude Code settings file lets the agent write: additionalDirectories, the
+ *  sandbox's allowWrite and Edit or Write allow rules, from the project's, the user's and the managed
+ *  settings. An unreadable file counts as empty. */
+function claudeWriteGrants(cwd: string, home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const files: Array<[string, string]> = [
+    [join(cwd, '.claude', 'settings.json'), cwd],
+    [join(cwd, '.claude', 'settings.local.json'), cwd],
+    [join(home, '.claude', 'settings.json'), home],
+    ...(env.CLAUDE_CONFIG_DIR ? [[join(resolve(env.CLAUDE_CONFIG_DIR), 'settings.json'), home] as [string, string]] : []),
+    ...CLAUDE_MANAGED_SETTINGS.map((f) => [f, home] as [string, string]),
+  ];
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const out: string[] = [];
+  for (const [f, base] of files) {
+    let x: { permissions?: { additionalDirectories?: unknown; allow?: unknown }; sandbox?: { filesystem?: { allowWrite?: unknown } } };
+    try { x = JSON.parse(readPlainText(f)) ?? {}; } catch { continue; }
+    if (!x || typeof x !== 'object') continue;
+    for (const d of strings(x.permissions?.additionalDirectories)) out.push(...grantPlaces(d, 'dir', cwd, home));
+    for (const d of strings(x.sandbox?.filesystem?.allowWrite)) out.push(...grantPlaces(d, 'either', base, home));
+    for (const r of strings(x.permissions?.allow)) { const m = WRITE_RULE.exec(r.trim()); if (m) out.push(...grantPlaces(m[1], 'rule', base, home)); }
+  }
+  return out;
+}
+
+/** The folders a profile's agent may write, as compile grants them and as its settings files widen
+ *  them: its cwd, add_dirs, every write grant of the Claude Code settings it runs under, its directory
+ *  capabilities and, unless isolated, the co-working folder once the workspace exists. Temp folders
+ *  are left out: a private path there is not a supported layout (docs/plans/secrets-core-seams.md). */
+function privatePathWritableRoots(cfg: Config, name: string, home: string, stateDir: string): string[] {
+  const p = cfg.profiles[name];
+  const raw = [
+    p.cwd,
+    ...p.add_dirs,
+    ...claudeWriteGrants(p.cwd, home),
+    ...[...resolveProfile(cfg, name).allowed.values()].flatMap((c) => (c.kind === 'directory' ? [c.path] : [])),
+    ...(!p.isolated && existsSync(workspaceDir(stateDir)) ? [commonDir(stateDir)] : []),
+  ];
+  return raw.map((d) => resolve(p.cwd, expandHome(d, home)));
+}
+
+/** Detect uncompilable `defaults.private_paths`, writable-folder overlaps, or >=2-level nesting inside writable dirs. */
+export function privatePathLayoutProblems(cfg: Config, name: string, home = homedir(), stateDir = INSTANCE_DIR): string[] {
+  const { paths, problems } = inspectPrivatePaths(cfg.defaults.private_paths ?? [], home);
+  const out = [...problems];
+  const p = cfg.profiles[name];
+  if (!p || !paths.length) return out;
+  const rawRoots = privatePathWritableRoots(cfg, name, home, stateDir);
+  // `/` stays a root, so a private path two or more levels below a folder that may write everywhere is refused (red-team).
+  const roots = [...new Set(rawRoots.flatMap((r) => [r, onDisk(r)]).filter(Boolean))];
+  for (const priv of paths) {
+    for (const root of roots) {
+      if (isInside(root, priv, home)) {
+        out.push(`defaults.private_paths (${priv}) encloses or equals writable folder ${root} of profile ${name}; remove the overlap`);
+      } else if (isInside(priv, root, home)) {
+        const depth = relative(root, priv).split(sep).filter(Boolean).length;
+        if (depth >= 2) {
+          out.push(`defaults.private_paths (${priv}) sits ${depth} levels inside writable folder ${root} of profile ${name} (moving an intermediate parent directory could bypass path rules)`);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function privateSandboxDenyRead(home: string, platform: NodeJS.Platform, privatePaths: string[]): string[] {
+  return platform === 'linux' ? inspectPrivatePaths(privatePaths, home).paths : [];
+}
+
 /** What compile puts in a Claude Code profile's sandbox.filesystem.denyRead: on Linux the projects
- *  folders, literal, since bwrap skips glob rules; elsewhere nothing (macOS's sandbox takes the globs,
- *  measured on 2.1.339). */
-export function sandboxDenyRead(home = homedir(), env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, addDirs: string[] = []): string[] {
+ *  folders (literal, since bwrap skips glob rules) plus literal and resolved real paths from
+ *  `defaults.private_paths`; elsewhere nothing (macOS's sandbox takes the globs, measured on 2.1.339). */
+export function sandboxDenyRead(
+  home = homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  addDirs: string[] = [],
+  privatePaths: string[] = [],
+): string[] {
+  if (platform !== 'linux') return [];
   // A folder add_dirs lifts (credentialRules' lift) is not denied here either (review L9).
-  return platform === 'linux' ? claudeProjectsDirs(home, env).filter((x) => !addDirs.some((d) => isInside(d, x, home))) : [];
+  const proj = claudeProjectsDirs(home, env).filter((x) => !addDirs.some((d) => isInside(d, x, home)));
+  return [...new Set([...proj, ...privateSandboxDenyRead(home, platform, privatePaths)])];
 }
 
 /** Claude Code's `projects` folders, as cliStores names them. */
@@ -918,6 +1051,20 @@ export function projectFolderClash(cfg: Config, name: string): string[] {
   return Object.entries(cfg.profiles).filter(([n, q]) => n !== name && projectFolder(q.cwd).toLowerCase() === own.toLowerCase() && real(q.cwd) !== me).map(([n]) => n);
 }
 
+/** Pure Read/Edit rules for `defaults.private_paths` (identical across compile, launch guard, jobs, media). */
+export function privatePathRules(cfg: Config, backend: Profile['backend'], home = homedir()): string[] {
+  const out: string[] = [];
+  for (const abs of inspectPrivatePaths(cfg.defaults.private_paths ?? [], home).paths) {
+    out.push(
+      pathRule('Read', abs, backend, home),
+      pathRule('Edit', abs, backend, home),
+      pathRule('Read', glob(abs), backend, home),
+      pathRule('Edit', glob(abs), backend, home),
+    );
+  }
+  return out;
+}
+
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
 export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
   const p = cfg.profiles[name], clash = projectFolderClash(cfg, name).length > 0;
@@ -925,7 +1072,7 @@ export function profileFloor(cfg: Config, name: string, stateDir: string, home =
     ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
     ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
-    ...stateClosedRules(cfg, name, stateDir, home, b),
+    ...stateClosedRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
   ]))];
 }
 
@@ -1114,9 +1261,19 @@ export function floorWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homed
 
 function floorDenyWarnings(cfg: Config, stateDir: string, home: string): string[] {
   return Object.keys(cfg.profiles).flatMap((name) => {
-    const deny = settingsDeny(cfg.profiles[name].cwd);
+    const p = cfg.profiles[name];
+    const deny = settingsDeny(p.cwd);
     const missing = profileFloor(cfg, name, stateDir, home).filter((r) => !deny.includes(r));
-    return missing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${missing.length} deny rules missing, such as ${missing[0]}); run angelia compile ${name} --write`] : [];
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? privateSandboxDenyRead(home, process.platform, cfg.defaults.private_paths ?? []) : [];
+    let haveDr: unknown;
+    if (wantDr.length) {
+      try { haveDr = (JSON.parse(readPlainText(join(p.cwd, '.claude', 'settings.json'))) as { sandbox?: { filesystem?: { denyRead?: unknown } } }).sandbox?.filesystem?.denyRead; } catch { /* uncompiled */ }
+    }
+    const missingDr = wantDr.filter((x) => !Array.isArray(haveDr) || !haveDr.includes(x)).map((x) => `sandbox denyRead ${x}`);
+    const allMissing = [...missing, ...missingDr];
+    const layout = privatePathLayoutProblems(cfg, name, home, stateDir).map((prob) => `profiles.${name}: ${prob}`);
+    const denyWarn = allMissing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${allMissing.length} deny rules missing, such as ${allMissing[0]}); run angelia compile ${name} --write`] : [];
+    return [...denyWarn, ...layout];
   });
 }
 
@@ -1802,6 +1959,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     const left = agyTrashNote(gdir!);
     if (left) notes.push(`agy: ${left}`);
   }
+  conflicts.push(...privatePathLayoutProblems(cfg, name, home, stateDir));
   if (p.sandbox && has('grok')) notes.push('sandbox: true is for Claude Code, Codex and pi; grok has no such setting here, so it is ignored');
   if (has('pi')) notes.push(p.sandbox === false ? 'pi: sandbox: false, so shell commands run outside the sandbox: the deny rules hold only pi\'s file tools' : 'pi: the deny rules hold pi\'s file tools (Angelia\'s gate) and every shell command (each runs in a macOS sandbox made from them)');
   if (has('codex')) notes.push(p.sandbox === false ? 'codex: sandbox: false, so the agent runs with full access: the deny rules bind nothing, and in every mode it runs commands without asking' : 'codex: the deny rules and the writable folders are held by Codex\'s own sandbox (the OS), shell commands included');
@@ -1823,7 +1981,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   // which the Read tool opens by globs (claudeProjectsRules), are denied to commands whole, by path.
   // Set for every Claude Code profile, sandbox: true or not, so a sandbox the owner turns on by hand
   // keeps it too (review M2); with no sandbox it binds nothing and costs nothing.
-  const wantDenyRead = has('claude-code') ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform, p.add_dirs) : [];
+  const wantDenyRead = has('claude-code') ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform, p.add_dirs, cfg.defaults.private_paths) : [];
   {
     const fsb: Record<string, any> = { ...sb.filesystem };
     const dr: string[] = [...(fsb.denyRead ?? [])];
@@ -1974,7 +2132,7 @@ function tableFloor(cfg: Config, name: string, stateDir: string, home: string): 
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
     ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...sharedRules(p, stateDir, home, b),
-    ...agyStateRules(cfg, name, stateDir, home, b),
+    ...agyStateRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
     ...[...resolveProfile(cfg, name).denied].flatMap(([n, c]) => denyEntries(n, c, b, home)),
   ]))];
 }
@@ -2128,7 +2286,7 @@ export function planHandoffSkill(home = homedir(), source = HANDOFF_SKILL): { ch
 }
 /** What a floor refresh wrote, and how to put it back. `floor`: the floor it worked from, when it read
  *  one (the launch guard checks against that same list, review fix L1). */
-export interface FloorRefresh { added: string[]; dropped: string[]; floor?: string[]; undo(): void }
+export interface FloorRefresh { added: string[]; dropped: string[]; floor?: string[]; denyReadAdded?: string[]; undo(): void }
 
 /**
  * Adds to a compiled profile's deny rules what its floor (profileFloor) holds now and its settings
@@ -2159,6 +2317,11 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const ours = g.deny ?? [];
     const floor = profileFloor(cfg, name, stateDir, home);
     const added = floor.filter((r) => !have.includes(r) && !ours.includes(r));
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? sandboxDenyRead(home, process.env, process.platform, p.add_dirs, cfg.defaults.private_paths) : [];
+    const haveDr = Array.isArray(settings.sandbox?.filesystem?.denyRead)
+      ? settings.sandbox.filesystem.denyRead.filter((r: unknown): r is string => typeof r === 'string') : [];
+    const oursDr = g.denyRead ?? [];
+    const addedDr = wantDr.filter((x) => !haveDr.includes(x) && !oursDr.includes(x));
     const recordPath = join(p.cwd, RECORD);
     let recordText: string | undefined, rec: CompiledRecord | undefined;
     try { recordText = readPlainText(recordPath); rec = JSON.parse(recordText) as CompiledRecord; } catch { recordText = undefined; }
@@ -2175,7 +2338,7 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const seed = !g.stateReach && !ours.some((r) => { const at = r.startsWith('Read(') && rulePath(r, home); return !!at && reachNow.some((x) => isInside(x, at, home) || isInside(at, x, home)); });
     const stateOnly = stateOnlyTest(cfg, name, stateDir, home, lastReach ?? (seed ? reachNow : undefined));
     const dropped = ours.filter((r) => !floor.includes(r) && stateOnly(r) && !existsOrLink(rulePath(r, home)!));
-    if (!added.length && !dropped.length && !seed) return { ...none, floor };
+    if (!added.length && !dropped.length && !addedDr.length && !seed) return { ...none, floor };
     const guardPath = guardFile(stateDir, name), guardText = readPlainText(guardPath);
     const next = (list: string[] | undefined) => [...new Set([...(list ?? []).filter((r) => !dropped.includes(r)), ...added])];
     // With the same wait: in the daemon a failure path must not block every chat either (review fix C2).
@@ -2187,14 +2350,34 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     try {
       // The settings first: a guard rule the settings lack is a refusal (launchCheck), never a gap.
       const rules = added.length || dropped.length;
-      if (rules) replacePlain(p.cwd, settingsPath, JSON.stringify({ ...settings, permissions: { ...settings.permissions, deny: next(have) } }, null, 2) + '\n');
-      if (rec && rules) replacePlain(p.cwd, recordPath, JSON.stringify({ ...rec, deny: next(recDeny) }, null, 2) + '\n');
-      replacePlain(dirname(guardPath), guardPath, JSON.stringify({ ...g, deny: next(g.deny), ...(seed ? { stateReach: reachNow } : {}) }, null, 2) + '\n', 0o600);
+      const nextDr = [...new Set([...haveDr, ...addedDr])];
+      const nextRecDr = [...new Set([...(Array.isArray(rec?.denyRead) ? rec.denyRead.filter((r): r is string => typeof r === 'string') : []), ...addedDr])];
+      const nextGuardDr = [...new Set([...oursDr, ...addedDr])];
+      const nextSandbox = (addedDr.length && typeof settings.sandbox === 'object' && settings.sandbox !== null && !Array.isArray(settings.sandbox))
+        ? settings.sandbox as Record<string, unknown> : {};
+      const nextFs = (addedDr.length && typeof nextSandbox.filesystem === 'object' && nextSandbox.filesystem !== null && !Array.isArray(nextSandbox.filesystem))
+        ? nextSandbox.filesystem as Record<string, unknown> : {};
+      if (rules || addedDr.length) replacePlain(p.cwd, settingsPath, JSON.stringify({
+        ...settings,
+        ...(rules ? { permissions: { ...settings.permissions, deny: next(have) } } : {}),
+        ...(addedDr.length ? { sandbox: { ...nextSandbox, filesystem: { ...nextFs, denyRead: nextDr } } } : {}),
+      }, null, 2) + '\n');
+      if (rec && (rules || addedDr.length)) replacePlain(p.cwd, recordPath, JSON.stringify({
+        ...rec,
+        ...(rules ? { deny: next(recDeny) } : {}),
+        ...(addedDr.length ? { denyRead: nextRecDr } : {}),
+      }, null, 2) + '\n');
+      replacePlain(dirname(guardPath), guardPath, JSON.stringify({
+        ...g,
+        deny: next(g.deny),
+        ...(addedDr.length ? { denyRead: nextGuardDr } : {}),
+        ...(seed ? { stateReach: reachNow } : {}),
+      }, null, 2) + '\n', 0o600);
     } catch (e) {
       try { undo(); } catch { /* the first error says what failed; a half-written refresh only adds denies */ }
       throw e;
     }
-    return { added, dropped, floor, undo };
+    return { added, dropped, floor, ...(addedDr.length ? { denyReadAdded: addedDr } : {}), undo };
   }, o.waitMs);
 }
 
@@ -2220,7 +2403,7 @@ export function refreshFloors(cfg: Config, skip: string[], stateDir = INSTANCE_D
       for (const name of Object.keys(cfg.profiles)) {
         if (skip.includes(name)) continue;
         const r = refreshFloor(cfg, name, stateDir, home, o);
-        if (r.added.length || r.dropped.length) done.push({ name, r });
+        if (r.added.length || r.dropped.length || r.denyReadAdded?.length) done.push({ name, r });
       }
     } catch (e) {
       try { undo(); } catch { /* the first error is the one to report */ }
