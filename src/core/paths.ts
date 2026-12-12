@@ -3,13 +3,20 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const PRIVATE_PATH_GLOB_RE = /[*?[\]{}]/;
+const UNSAFE_PRIVATE_UNICODE_RE = /[\u00A0\u2000-\u200F\u2028-\u202F\u205F\u2066-\u2069\u3000\uFEFF]/;
+
+/** True if `s` contains characters unsafe in a private path rule (controls, bidi/zero-width/exotic spaces, //, \, parens). */
+export function hasUnsafePrivatePathChars(s: string): boolean {
+  if (s.includes('//') || s.includes('\\') || s.includes('(') || s.includes(')')) return true;
+  if (UNSAFE_PRIVATE_UNICODE_RE.test(s)) return true;
+  for (let i = 0; i < s.length; i++) { const n = s.charCodeAt(i); if (n < 0x20 || n === 0x7f) return true; }
+  return false;
+}
 
 /** Normalize a `defaults.private_paths` entry (literal path or trailing `dir/**`) or return `undefined` if invalid. */
 export function normalizePrivatePath(raw: string): string | undefined {
   const s = raw.trim();
-  if (!s || s.includes('//') || s.includes('\\') || s.includes('(') || s.includes(')')) return undefined;
-  if (/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(s)) return undefined;
-  for (let i = 0; i < s.length; i++) { const n = s.charCodeAt(i); if (n < 0x20 || n === 0x7f) return undefined; }
+  if (!s || hasUnsafePrivatePathChars(s)) return undefined;
   if (!s.startsWith('/') && !s.startsWith('~/')) return undefined;
   const prefix = (s.endsWith('/**') ? s.slice(0, -3) : s).replace(/\/+$/, '');
   const body = prefix.startsWith('~/') ? prefix.slice(2) : prefix.slice(1);

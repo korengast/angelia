@@ -176,22 +176,53 @@ export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
   } finally { closeSync(fd); }
 }
 
+const MAX_SYMLINK_HOPS = 64;
+const MAX_RESOLVE_STEPS = 4096;
+
 /** A folder as the file system names it, so a check against a realpath'd file cannot be sidestepped
- *  by a symlink in the folder's own path (/tmp is /private/tmp on macOS), resolving parents even when the leaf is absent. */
-const real = (p: string, depth = 0): string => {
+ *  by a symlink in the folder's own path (/tmp is /private/tmp on macOS), resolving existing
+ *  ancestors and dangling symlinks iteratively with a global hop cap (never exponential). */
+const real = (p: string): string => {
   const abs = resolve(p);
-  if (depth > 40) return abs;
   try { return realpathSync.native(abs); }
-  catch {
-    const parent = dirname(abs);
-    if (parent === abs) return abs;
-    const base = real(parent, depth + 1);
-    const here = join(base, basename(abs));
-    try {
-      if (lstatSync(here).isSymbolicLink()) return real(resolve(base, readlinkSync(here)), depth + 1);
-    } catch { /* absent leaf */ }
-    return here;
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ELOOP') throw new MediaError('refusing to send from that location: symlink loop');
   }
+  let cur: string = sep;
+  const queue = abs.split(sep).filter(Boolean);
+  let hops = 0;
+  let steps = 0;
+  while (queue.length) {
+    if (++steps > MAX_RESOLVE_STEPS) throw new MediaError('refusing to send from that location: path resolution exceeded limit');
+    const part = queue.shift()!;
+    if (!part || part === '.') continue;
+    if (part === '..') { cur = dirname(cur); continue; }
+    const next = join(cur, part);
+    let st;
+    try { st = lstatSync(next); }
+    catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        let tail = cur;
+        for (const rem of [part, ...queue]) {
+          if (!rem || rem === '.') continue;
+          tail = rem === '..' ? dirname(tail) : join(tail, rem);
+        }
+        return tail;
+      }
+      throw new MediaError('refusing to send from that location: cannot inspect path');
+    }
+    if (st.isSymbolicLink()) {
+      if (++hops > MAX_SYMLINK_HOPS) throw new MediaError('refusing to send from that location: too many symbolic links');
+      let target: string;
+      try { target = readlinkSync(next); } catch { throw new MediaError('refusing to send from that location: unreadable link'); }
+      if (isAbsolute(target)) cur = sep;
+      queue.unshift(...target.split(sep).filter(Boolean));
+      continue;
+    }
+    try { cur = realpathSync.native(next); } catch { cur = next; }
+  }
+  return cur;
 };
 
 /** A credential location (the state folder's private files, the CLIs' own folders, keys, env files).

@@ -6,7 +6,7 @@ import { effectiveProfile, hasBackend, profileBackends, type Capability, type Co
 import { capabilityEnv, connectorMode, droppedConnectorNote, droppedConnectors, resolveProfile } from './resolve.js';
 import { SELF_END, SELF_START, openAgentFile, rewriteAgentFile, upsertSelfBlock } from '../daemon/self.js';
 import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, commonDir, workspaceDir } from '../instance/instance.js';
-import { PRIVATE_PATH_GLOB_RE, expandHome, isInside, normalizePrivatePath, openNoFollow, readPlainText } from '../core/paths.js';
+import { PRIVATE_PATH_GLOB_RE, expandHome, hasUnsafePrivatePathChars, isInside, normalizePrivatePath, openNoFollow, readPlainText } from '../core/paths.js';
 import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
 import { agyPlainSubdir, createIn } from '../brain/agy.js';
@@ -773,13 +773,13 @@ export function inspectPrivatePaths(privatePaths: string[], home = homedir()): {
       continue;
     }
     const abs = resolve(expandHome(norm, home));
-    if (abs === '/' || PRIVATE_PATH_GLOB_RE.test(abs)) {
+    if (abs === '/' || PRIVATE_PATH_GLOB_RE.test(abs) || hasUnsafePrivatePathChars(abs)) {
       problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} expands to ${abs}, which cannot be compiled as a path rule`);
       continue;
     }
     const disk = onDisk(abs);
-    if (PRIVATE_PATH_GLOB_RE.test(disk)) {
-      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} resolves to ${disk}, which contains glob characters and cannot be compiled`);
+    if (PRIVATE_PATH_GLOB_RE.test(disk) || hasUnsafePrivatePathChars(disk)) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} resolves to ${disk}, which contains unsafe or glob characters and cannot be compiled`);
       continue;
     }
     if (!paths.includes(abs)) paths.push(abs);

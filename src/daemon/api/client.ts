@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path';
 import { request } from 'node:http';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, readSync, statSync } from 'node:fs';
 import { STATE_DIR } from '../daemon.js';
 import { API_SOCKET, BODY_MAX, readApiToken } from './server.js';
 
@@ -331,6 +331,22 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
   });
 }
 
+function readBoundedStdin(maxBytes: number): string {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(16 * 1024);
+  for (;;) {
+    let n = 0;
+    try { n = readSync(0, buf, 0, buf.length, null); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'EAGAIN') continue; throw e; }
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) throw new Error(`--data exceeds ${maxBytes} byte limit`);
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 /** CLI helper for `angelia call <METHOD> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]`. */
 export async function callApi(
   argv: string[],
@@ -374,9 +390,7 @@ export async function callApi(
     if (methodRaw === 'GET') throw new Error('--data is not allowed with GET');
     let text: string;
     if (dataArg === '-') {
-      const buf = readFileSync(0);
-      if (buf.length > BODY_MAX) throw new Error(`--data exceeds ${BODY_MAX} byte limit`);
-      text = buf.toString('utf8');
+      text = readBoundedStdin(BODY_MAX);
     } else if (dataArg.startsWith('@')) {
       const file = dataArg.slice(1);
       if (!file) throw new Error('--data @file requires a file path');

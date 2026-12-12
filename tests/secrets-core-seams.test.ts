@@ -98,6 +98,8 @@ test('defaults.private_paths: schema restricts to literal + trailing /**, max 64
     '~/vault/(evil)',
     '~/vault\u00a0x',
     '~/vault\u202fx',
+    '~/vault\u202ex',
+    '~/vault\u200bx',
     '~/vault/\x00db',
     '~/vault/\ndb',
     '~/vault/\x1bdb',
@@ -282,12 +284,15 @@ test('defaults.private_paths: symlink realpath + enforcement across Claude, Code
     assert.deepEqual(guard('c', true), [`sandbox denyRead ${realVault}`]);
   }
 
-  // Removing private_paths in table drops Linux sandbox denyRead via planProfile.
+  // Removing private_paths in table drops Linux sandbox denyRead via planProfile (compile first on Linux platform so works identically on macOS).
+  planProfile(cfg, 'c', { home, stateDir, env: {}, platform: 'linux' }).apply();
   const dropPlan = planProfile(cfg0, 'c', { home, stateDir, env: {}, platform: 'linux' });
   assert.ok(dropPlan.changes.some((ch) => ch.includes(`- sandbox denyRead ${linkVault}`)), dropPlan.changes.join('\n'));
+  assert.ok(dropPlan.changes.some((ch) => ch.includes(`- sandbox denyRead ${realVault}`)), dropPlan.changes.join('\n'));
   dropPlan.apply();
   const afterDropSettings = JSON.parse(readFileSync(settingsPath, 'utf8')) as { sandbox?: { filesystem?: { denyRead?: string[] } } };
   assert.ok(!afterDropSettings.sandbox?.filesystem?.denyRead?.includes(linkVault));
+  assert.ok(!afterDropSettings.sandbox?.filesystem?.denyRead?.includes(realVault));
 
   // Fails closed on bracketed $HOME, symlink target with brackets, nested >=2 levels in cwd, and add_dirs overlap.
   const bracketHome = join(dir, 'home [1]');
@@ -318,6 +323,18 @@ test('defaults.private_paths: symlink realpath + enforcement across Claude, Code
   assert.ok(planProfile(bracketTargetCfg, 'c', { home, stateDir }).conflicts.some((m) => m.includes('glob characters')));
   assert.ok(floorWarnings(bracketTargetCfg, stateDir, home).some((m) => m.includes('vol-link')));
   assert.ok(launchCheck(bracketTargetCfg, 'c', stateDir, home, {}).some((m) => m.includes('glob characters')));
+
+  const parenVol = join(dir, 'Backup (1)', 'vault');
+  const parenLink = join(home, 'paren-link');
+  mkdirSync(parenVol, { recursive: true });
+  symlinkSync(parenVol, parenLink);
+  const parenTargetCfg = Config.parse({
+    defaults: { private_paths: ['~/paren-link/**'] },
+    profiles: { c: { cwd: cwds['claude-code'] } },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+  assert.ok(planProfile(parenTargetCfg, 'c', { home, stateDir }).conflicts.some((m) => m.includes('cannot be compiled')));
+  assert.ok(launchCheck(parenTargetCfg, 'c', stateDir, home, {}).some((m) => m.includes('cannot be compiled')));
 
   const nestedCfg = Config.parse({
     defaults: { private_paths: [`${join(cwds['claude-code'], 'data', 'nested-vault')}/**`] },
@@ -400,7 +417,19 @@ test('defaults.private_paths: media.ts deniedChecker, resolveMedia, assertOrigin
     assert.throws(() => resolveMedia({ path: p }, 'whatsapp', { home, privatePaths }), /refusing to send/);
     assert.throws(() => assertOrigin(p, { home, privatePaths }), /refusing to send/);
   }
+  // Dangling symlink through symlinked vault dir still resolves to realVault target.
   assert.throws(() => assertOrigin(danglingInVault, { home, privatePaths }), /refusing to send/);
+
+  // Fibonacci symlink DAG bomb must fail closed in linear time (< 1s) without stalling the event loop.
+  const dagDir = join(dir, 'dag');
+  mkdirSync(dagDir, { recursive: true });
+  symlinkSync('.', join(dagDir, 't0'));
+  symlinkSync('.', join(dagDir, 't1'));
+  for (let k = 2; k <= 44; k++) symlinkSync(`t${k - 2}/t${k - 1}`, join(dagDir, `t${k}`));
+  const t0Ms = Date.now();
+  assert.throws(() => assertOrigin(join(dagDir, 't44', 'missing'), { home, privatePaths }), /refusing to send|symlink/);
+  assert.ok(Date.now() - t0Ms < 1000, 'symlink DAG resolution took too long');
+
   assertOrigin(pubFile, { home, privatePaths });
 });
 
