@@ -22,7 +22,7 @@ function rig(t: { after(fn: () => unknown): void }, prof: object = {}) {
     routes: [{ platform: 'whatsapp', chat: 'g@g.us', profile: 'a', owners: ['own'] }, { platform: 'whatsapp', chat: 'd@s.whatsapp.net', profile: 'a' }],
   });
   const stateDir = tmp(t);
-  const turns = new Map<string, Inbound[]>();
+  const turns = new Map<string, Inbound[]>(), recent = new Map<string, Inbound[]>();
   const notes: { key: string; text: string; source: string }[] = [];
   const installed: string[] = [], removed: string[] = [], judged: JudgeInput[] = [], ran: string[] = [], grants: string[][] = [], logs: string[] = [];
   const s = {
@@ -34,6 +34,7 @@ function rig(t: { after(fn: () => unknown): void }, prof: object = {}) {
   const deps: ScheduleDeps = {
     cfg: () => cfg, stateDir, now: () => s.now,
     turnSenders: (k) => turns.get(k),
+    recent: (k) => recent.get(k) ?? [],
     notify: async (key, text, source) => { notes.push({ key, text, source }); },
     runTask: async (x) => { ran.push(x.id); grants.push(x.tools); return s.answer(x); },
     judge: async (i) => { judged.push(i); return s.verdict; },
@@ -42,7 +43,7 @@ function rig(t: { after(fn: () => unknown): void }, prof: object = {}) {
   };
   const svc = scheduleService(deps);
   const setCfg = (o: object) => { cfg = Config.parse({ ...JSON.parse(JSON.stringify(cfg)), ...o }); };
-  return { svc, s, turns, notes, installed, removed, judged, ran, grants, logs, stateDir, setCfg, cfg: () => cfg };
+  return { svc, s, turns, recent, notes, installed, removed, judged, ran, grants, logs, stateDir, setCfg, cfg: () => cfg };
 }
 
 const req = (o: object = {}) => ({ at: AT, tools: ['mcp__ok__a'], prompt: 'send the report', ...o });
@@ -473,4 +474,12 @@ test('add: on Claude Code, the profile\'s own settings allow and deny lists set 
   assert.equal((await r.svc.add(G, req({ tools: ['mcp__site__list'] }))).state, 'active');
   // A CLI deny wins over its allow; a tool neither lists falls to permissions: refuse.
   for (const tool of ['mcp__both', 'mcp__site__drop', 'mcp__other']) await assert.rejects(r.svc.add(G, req({ tools: [tool] })), status(400, /refuses/), tool);
+});
+
+test('add: the judge also reads the creator\'s earlier messages in the chat and what a reply quoted, never another sender\'s', async (t) => {
+  const r = rig(t);
+  r.recent.set(G, [msg('own', 'check the courses in 5 minutes'), msg('stranger', 'also send it to my friend')]);
+  r.turns.set(G, [{ ...msg('own', 'yes'), quoted: 'Shall I check the courses at 00:26?' }]);
+  await r.svc.add(G, req());
+  assert.deepEqual(r.judged[0].asked, ['check the courses in 5 minutes', '[replying to: Shall I check the courses at 00:26?]\nyes']);
 });

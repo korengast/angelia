@@ -221,6 +221,8 @@ const JOIN_CLOCK_SLACK_MS = 60_000;
 export const ONBOARD_FAILED_LINE = 'Could not set up an agent for this chat. The daemon log says why.';
 /** Messages that may wait behind a chat's running turn. Past it, the chat is told once, and the rest dropped. */
 const QUEUE_MAX = 10;
+/** How far back, and how many, of a chat's own messages a scheduled task's judge reads (recent). */
+const RECENT_MS = 30 * 60_000, RECENT_MAX = 10;
 /** The wait before a task's one API retry when no retry waits are set (apiRetryWaits). */
 const API_RETRY_MS = 60_000;
 /** How long a scheduled task may run before it is stopped (runTask). */
@@ -445,6 +447,8 @@ export class Orchestrator {
     while (told.size > JOINED_TOLD_MAX) told.delete(told.values().next().value!);
     try { writeKept(join(this.stateDir, KEPT_DIR, JOINED_TOLD_FILE), { ids: [...told] }); } catch (e) { this.log(`joined-told.json not written: ${(e as Error).message}`); }
   }
+  /** Each chat's own messages of its recent turns (RECENT_MS, at most RECENT_MAX): the judge of a scheduled task reads them. */
+  private recentOwn = new Map<string, { i: Inbound; at: number }[]>();
   /** The message each chat's last turn answered: where a late answer of that turn goes (unasked). */
   private lastTurn = new Map<string, Inbound>();
   /** When each chat got an answer to a turn its agent started by itself, in the last hour, and when it
@@ -1161,6 +1165,7 @@ export class Orchestrator {
           let taken = this.intoTurnTaken.get(key);
           if (!taken) this.intoTurnTaken.set(key, taken = []);
           taken.push({ i: { ...i, turnId: turn }, turn });
+          this.noteOwn(key, i);
           // The clients show it as a message of the turn it went into; its answer is that turn's.
           this.emit(key, { type: 'turn', turn, text: i.text, sender: i.senderName ?? i.sender, surface: 'chat', queued: this.queue.queued(key), ...(into ? { into } : {}) });
           return {};
@@ -1906,6 +1911,7 @@ export class Orchestrator {
     if (this.stopping) { this.log(`shutdown: turn not started key=${key}`); return; }
     this.running.set(key, i);
     this.denied.delete(key);
+    if (this.chatTurns.has(i)) this.noteOwn(key, i);
     const turn = i.turnId ?? randomUUID();
     this.turnIds.set(key, turn);
     {
@@ -2001,6 +2007,19 @@ export class Orchestrator {
     if (!grants || d.level !== 'ask') return d;
     const g = decide({ default: 'refuse', refuse: [], ask: [], approve: grants }, req, { cwd: p.cwd });
     return g.level === 'approve' ? g : { level: 'refuse', rule: NOT_GRANTED };
+  }
+
+  private noteOwn(key: string, i: Inbound): void {
+    if (!ownChatMessage(i)) return;
+    const now = Date.now(), list = (this.recentOwn.get(key) ?? []).filter((x) => now - x.at < RECENT_MS);
+    list.push({ i, at: now });
+    this.recentOwn.set(key, list.slice(-RECENT_MAX));
+  }
+
+  /** The chat's own messages of its recent turns, oldest first, the running one's included. */
+  recentOwnMessages(key: string): Inbound[] {
+    const now = Date.now();
+    return (this.recentOwn.get(key) ?? []).filter((x) => now - x.at < RECENT_MS).map((x) => x.i);
   }
 
   /** The chat's own messages in the turn running now: the one that started it and each one typed into it.

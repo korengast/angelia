@@ -15,6 +15,8 @@ import { checkWhen, zonedDate } from './when.js';
 export type ScheduleDeps = {
   cfg: () => Config; stateDir: string; now: () => Date;
   turnSenders(key: string): Inbound[] | undefined;
+  /** The chat's own messages of its recent turns, oldest first (the judge reads the creator's). */
+  recent?(key: string): Inbound[];
   notify(key: string, text: string, source: string): Promise<void>;
   runTask(t: Task): Promise<string>;
   judge(i: JudgeInput, profile: string): Promise<Verdict>;
@@ -140,7 +142,12 @@ export function scheduleService(d: ScheduleDeps) {
       const when = whenOf({ ...r, tz });
       const id = newId();
       // The creator's own messages only (the spec): another approved sender's text is not the creator's ask.
-      const v = await d.judge({ asked: turn.filter((i) => i.platform === turn[0].platform && i.sender === turn[0].sender).map((i) => i.text), prompt: r.prompt, when, tools: r.tools }, route.profile);
+      // Earlier turns of the creator too: a yes in its own turn answers a request the turn before made.
+      // A reply's quoted text is what the creator chose to answer. Never another sender's words.
+      const mine = (i: Inbound) => i.platform === turn[0].platform && i.sender === turn[0].sender;
+      const said = (i: Inbound) => (i.quoted ? `[replying to: ${i.quoted}]\n${i.text}` : i.text);
+      const asked = [...(d.recent?.(key) ?? []).filter((i) => mine(i) && !turn.includes(i)), ...turn.filter(mine)].map(said);
+      const v = await d.judge({ asked, prompt: r.prompt, when, tools: r.tools }, route.profile);
       if (!v.ok) {
         const why = `the task check refused it: ${v.reason}`;
         await say(key, `Task not set: ${why}`, id);

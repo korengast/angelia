@@ -35,6 +35,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
   const built = stateDir === undefined ? undefined : scheduleService({
     cfg: () => cfg, stateDir, now: () => new Date(),
     turnSenders: (k) => orch.turnSenders(k),
+    recent: (k) => orch.recentOwnMessages(k),
     notify: (k, t, s) => orch.notify(k, t, undefined, { source: s }),
     runTask: (t) => orch.runTask(t, { signal: stop.signal }),
     // The judge is a Claude Code run: its CLI is found as the brains find theirs (the profile's own bin, PATH, the usual places).
