@@ -6,7 +6,7 @@ import { effectiveProfile, hasBackend, profileBackends, type Capability, type Co
 import { capabilityEnv, connectorMode, droppedConnectorNote, droppedConnectors, resolveProfile } from './resolve.js';
 import { SELF_END, SELF_START, openAgentFile, rewriteAgentFile, upsertSelfBlock } from '../daemon/self.js';
 import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, commonDir, workspaceDir } from '../instance/instance.js';
-import { expandHome, isInside, openNoFollow, readPlainText } from '../core/paths.js';
+import { PRIVATE_PATH_GLOB_RE, expandHome, isInside, normalizePrivatePath, openNoFollow, readPlainText } from '../core/paths.js';
 import { codexUserMcpServers } from '../brain/codex-config.js';
 import { agyGeminiDir, agyGeminiPath } from '../brain/cache.js';
 import { agyPlainSubdir, createIn } from '../brain/agy.js';
@@ -414,6 +414,7 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
     out.push(`sandbox off: the table turned ${off.join(' and ')} off since the last compile; compile again to accept it`);
   }
   if (has('agy')) out.push(...agyLaunchProblems(p.cwd, p.add_dirs, agyGeminiPath(stateDir, name), g.agy?.skills ?? []));
+  out.push(...privatePathLayoutProblems(cfg, name, home));
   if (has('claude-code')) {
     let key: Buffer | undefined;
     try { key = recordKey(stateDir); } catch (e) { out.push(`the key of the compiled records cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}); compile again`); }
@@ -762,24 +763,56 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
   ];
 }
 
-function privateBasePaths(privatePaths: string[], home: string): string[] {
-  const out: string[] = [];
+export function inspectPrivatePaths(privatePaths: string[], home = homedir()): { paths: string[]; problems: string[] } {
+  const paths: string[] = [];
+  const problems: string[] = [];
   for (const raw of privatePaths) {
-    let clean = expandHome(raw.trim(), home);
-    if (clean.endsWith('/**')) clean = clean.slice(0, -3);
-    clean = clean.replace(/\/+$/, '');
-    if (!clean || /[*?[\]{}]/.test(clean)) continue;
-    const abs = resolve(clean);
-    if (abs === '/') continue;
-    if (!out.includes(abs)) out.push(abs);
+    const norm = normalizePrivatePath(raw);
+    if (!norm) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} is not valid`);
+      continue;
+    }
+    const abs = resolve(expandHome(norm, home));
+    if (abs === '/' || PRIVATE_PATH_GLOB_RE.test(abs)) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} expands to ${abs}, which cannot be compiled as a path rule`);
+      continue;
+    }
     const disk = onDisk(abs);
-    if (disk && disk !== '/' && disk !== abs && !out.includes(disk)) out.push(disk);
+    if (PRIVATE_PATH_GLOB_RE.test(disk)) {
+      problems.push(`defaults.private_paths entry ${JSON.stringify(raw)} resolves to ${disk}, which contains glob characters and cannot be compiled`);
+      continue;
+    }
+    if (!paths.includes(abs)) paths.push(abs);
+    if (disk && disk !== '/' && disk !== abs && !paths.includes(disk)) paths.push(disk);
+  }
+  return { paths, problems };
+}
+
+/** Detect uncompilable `defaults.private_paths`, writable-folder overlaps, or >=2-level nesting inside writable dirs. */
+export function privatePathLayoutProblems(cfg: Config, name: string, home = homedir()): string[] {
+  const { paths, problems } = inspectPrivatePaths(cfg.defaults.private_paths ?? [], home);
+  const out = [...problems];
+  const p = cfg.profiles[name];
+  if (!p || !paths.length) return out;
+  const rawRoots = [p.cwd, ...p.add_dirs].map((d) => resolve(p.cwd, expandHome(d, home)));
+  const roots = [...new Set(rawRoots.flatMap((r) => [r, onDisk(r)]).filter((r) => r && r !== '/'))];
+  for (const priv of paths) {
+    for (const root of roots) {
+      if (isInside(root, priv, home)) {
+        out.push(`defaults.private_paths (${priv}) encloses or equals writable folder ${root} of profile ${name}; remove the overlap`);
+      } else if (isInside(priv, root, home)) {
+        const depth = relative(root, priv).split(sep).filter(Boolean).length;
+        if (depth >= 2) {
+          out.push(`defaults.private_paths (${priv}) sits ${depth} levels inside writable folder ${root} of profile ${name} (moving an intermediate parent directory could bypass path rules)`);
+        }
+      }
+    }
   }
   return out;
 }
 
 function privateSandboxDenyRead(home: string, platform: NodeJS.Platform, privatePaths: string[]): string[] {
-  return platform === 'linux' ? privateBasePaths(privatePaths, home) : [];
+  return platform === 'linux' ? inspectPrivatePaths(privatePaths, home).paths : [];
 }
 
 /** What compile puts in a Claude Code profile's sandbox.filesystem.denyRead: on Linux the projects
@@ -950,7 +983,7 @@ export function projectFolderClash(cfg: Config, name: string): string[] {
 /** Pure Read/Edit rules for `defaults.private_paths` (identical across compile, launch guard, jobs, media). */
 export function privatePathRules(cfg: Config, backend: Profile['backend'], home = homedir()): string[] {
   const out: string[] = [];
-  for (const abs of privateBasePaths(cfg.defaults.private_paths ?? [], home)) {
+  for (const abs of inspectPrivatePaths(cfg.defaults.private_paths ?? [], home).paths) {
     out.push(
       pathRule('Read', abs, backend, home),
       pathRule('Edit', abs, backend, home),
@@ -1167,7 +1200,9 @@ function floorDenyWarnings(cfg: Config, stateDir: string, home: string): string[
     }
     const missingDr = wantDr.filter((x) => !Array.isArray(haveDr) || !haveDr.includes(x)).map((x) => `sandbox denyRead ${x}`);
     const allMissing = [...missing, ...missingDr];
-    return allMissing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${allMissing.length} deny rules missing, such as ${allMissing[0]}); run angelia compile ${name} --write`] : [];
+    const layout = privatePathLayoutProblems(cfg, name, home).map((prob) => `profiles.${name}: ${prob}`);
+    const denyWarn = allMissing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${allMissing.length} deny rules missing, such as ${allMissing[0]}); run angelia compile ${name} --write`] : [];
+    return [...denyWarn, ...layout];
   });
 }
 
@@ -1853,6 +1888,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     const left = agyTrashNote(gdir!);
     if (left) notes.push(`agy: ${left}`);
   }
+  conflicts.push(...privatePathLayoutProblems(cfg, name, home));
   if (p.sandbox && has('grok')) notes.push('sandbox: true is for Claude Code, Codex and pi; grok has no such setting here, so it is ignored');
   if (has('pi')) notes.push(p.sandbox === false ? 'pi: sandbox: false, so shell commands run outside the sandbox: the deny rules hold only pi\'s file tools' : 'pi: the deny rules hold pi\'s file tools (Angelia\'s gate) and every shell command (each runs in a macOS sandbox made from them)');
   if (has('codex')) notes.push(p.sandbox === false ? 'codex: sandbox: false, so the agent runs with full access: the deny rules bind nothing, and in every mode it runs commands without asking' : 'codex: the deny rules and the writable folders are held by Codex\'s own sandbox (the OS), shell commands included');

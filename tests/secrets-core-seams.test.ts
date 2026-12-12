@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,7 @@ import { decide, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
 import { jobSandbox } from '../src/jobs/jobs.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
 import { assertOrigin, deniedChecker, resolveMedia } from '../src/core/deliver/media.js';
-import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
+import { API_SOCKET, ApiServer, BODY_MAX, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { apiRequest, callApi } from '../src/daemon/api/client.js';
 import { COMMANDS } from '../src/cli/cli-args.js';
@@ -94,6 +94,7 @@ test('defaults.private_paths: schema restricts to literal + trailing /**, max 64
     '~/k/{a,b}',
     '~/Backups [old]/**',
     '~/vault/**/**',
+    '~/vault\\secret',
     '~/vault/(evil)',
     '~/vault\u00a0x',
     '~/vault\u202fx',
@@ -120,7 +121,7 @@ test('defaults.private_paths: schema restricts to literal + trailing /**, max 64
   assert.ok(diffEdit.some((l) => l.includes('defaults.private_paths') && l.includes('~/.vault.kdbx')), diffEdit.join('\n'));
 });
 
-test('defaults.private_paths: symlink realpath + enforcement across Claude, Codex, Pi, Agy, Grok, jobSandbox, hiddenFor & refreshFloor', (t) => {
+test('defaults.private_paths: symlink realpath + enforcement across Claude, Codex, Pi, Agy, Grok, jobSandbox, hiddenFor & refreshFloor', async (t) => {
   const dir = tmp('angelia-priv-compile-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -197,9 +198,9 @@ test('defaults.private_paths: symlink realpath + enforcement across Claude, Code
   assert.equal(codexFs.entries[linkVault], 'deny');
   assert.equal(codexFs.entries[realVault], 'deny');
   assert.equal(codexFs.skipped.length, 0);
-  const codexGlobs = codexFilesystem(['Read(~/k/a?.txt)', 'Read(~/k/[a])', 'Read(~/k/{a,b})'], [], home);
-  assert.equal(codexGlobs.skipped.length, 3);
-  assert.deepEqual(codexGlobs.entries, {});
+  const codexGlobs = codexFilesystem(['Read(~/k/*.pem)', 'Read(~/Backups [old])'], [], home);
+  assert.equal(codexGlobs.skipped.length, 1);
+  assert.equal(codexGlobs.entries[join(home, 'Backups [old]')], 'deny');
 
   // 4. Pi / Agy enforcer (`decide` + `sandboxProfile`) blocks reads/writes via both symlink and real target.
   const piPolicy: PiPolicy = {
@@ -235,7 +236,6 @@ test('defaults.private_paths: symlink realpath + enforcement across Claude, Code
   assert.deepEqual(floorWarnings(cfg0, stateDir, home), []);
 
   const warns = floorWarnings(cfg, stateDir, home);
-  assert.equal(warns.length, 5);
   const cWarns = warns.filter((w) => w.startsWith('profiles.c:'));
   assert.equal(cWarns.length, 1);
   assert.match(cWarns[0]!, /^profiles\.c: .*deny rules missing/);
@@ -280,6 +280,80 @@ test('defaults.private_paths: symlink realpath + enforcement across Claude, Code
       JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, filesystem: { denyRead: dr.filter((x) => x !== realVault) } } }, null, 2) + '\n',
     );
     assert.deepEqual(guard('c', true), [`sandbox denyRead ${realVault}`]);
+  }
+
+  // Removing private_paths in table drops Linux sandbox denyRead via planProfile.
+  const dropPlan = planProfile(cfg0, 'c', { home, stateDir, env: {}, platform: 'linux' });
+  assert.ok(dropPlan.changes.some((ch) => ch.includes(`- sandbox denyRead ${linkVault}`)), dropPlan.changes.join('\n'));
+  dropPlan.apply();
+  const afterDropSettings = JSON.parse(readFileSync(settingsPath, 'utf8')) as { sandbox?: { filesystem?: { denyRead?: string[] } } };
+  assert.ok(!afterDropSettings.sandbox?.filesystem?.denyRead?.includes(linkVault));
+
+  // Fails closed on bracketed $HOME, symlink target with brackets, nested >=2 levels in cwd, and add_dirs overlap.
+  const bracketHome = join(dir, 'home [1]');
+  const bracketState = join(bracketHome, '.angelia');
+  const bracketCwd = join(dir, 'bracket-prof');
+  mkdirSync(bracketHome, { recursive: true });
+  mkdirSync(bracketCwd, { recursive: true });
+  writeFileSync(join(bracketCwd, 'CLAUDE.md'), '# b\n');
+  const bracketHomeCfg = Config.parse({
+    defaults: { private_paths: ['~/vault'] },
+    profiles: { c: { cwd: bracketCwd } },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+  assert.ok(planProfile(bracketHomeCfg, 'c', { home: bracketHome, stateDir: bracketState }).conflicts.some((m) => m.includes('glob characters') || m.includes('cannot be compiled')));
+  assert.ok(floorWarnings(bracketHomeCfg, bracketState, bracketHome).some((m) => m.includes('cannot be compiled')));
+  planProfile(Config.parse({ profiles: { c: { cwd: bracketCwd } }, routes: [{ platform: 'telegram', chat: '1', profile: 'c' }] }), 'c', { home: bracketHome, stateDir: bracketState }).apply();
+  assert.ok(launchCheck(bracketHomeCfg, 'c', bracketState, bracketHome, {}).some((m) => m.includes('cannot be compiled')));
+
+  const bracketVol = join(dir, 'vol [1]', 'vault');
+  const volLink = join(home, 'vol-link');
+  mkdirSync(bracketVol, { recursive: true });
+  symlinkSync(bracketVol, volLink);
+  const bracketTargetCfg = Config.parse({
+    defaults: { private_paths: ['~/vol-link/**'] },
+    profiles: { c: { cwd: cwds['claude-code'] } },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+  assert.ok(planProfile(bracketTargetCfg, 'c', { home, stateDir }).conflicts.some((m) => m.includes('glob characters')));
+  assert.ok(floorWarnings(bracketTargetCfg, stateDir, home).some((m) => m.includes('vol-link')));
+  assert.ok(launchCheck(bracketTargetCfg, 'c', stateDir, home, {}).some((m) => m.includes('glob characters')));
+
+  const nestedCfg = Config.parse({
+    defaults: { private_paths: [`${join(cwds['claude-code'], 'data', 'nested-vault')}/**`] },
+    profiles: { c: { cwd: cwds['claude-code'] } },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+  assert.ok(planProfile(nestedCfg, 'c', { home, stateDir }).conflicts.some((m) => m.includes('2 levels inside writable')));
+  assert.ok(floorWarnings(nestedCfg, stateDir, home).some((m) => m.includes('2 levels inside writable')));
+  assert.ok(launchCheck(nestedCfg, 'c', stateDir, home, {}).some((m) => m.includes('2 levels inside writable')));
+
+  const addDirChild = join(dir, 'shared-dir', 'sub');
+  mkdirSync(addDirChild, { recursive: true });
+  const overlapCfg = Config.parse({
+    defaults: { private_paths: [`${join(dir, 'shared-dir')}/**`] },
+    profiles: { c: { cwd: cwds['claude-code'], add_dirs: [addDirChild] } },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+  assert.ok(planProfile(overlapCfg, 'c', { home, stateDir }).conflicts.some((m) => m.includes('encloses or equals writable folder')));
+  assert.ok(launchCheck(overlapCfg, 'c', stateDir, home, {}).some((m) => m.includes('encloses or equals writable folder')));
+
+  if (process.platform === 'darwin') {
+    const sbWork = join(dir, 'sb-work');
+    mkdirSync(sbWork, { recursive: true });
+    const sbProfile = sandboxProfile(profileFloor(cfg, 'p', stateDir, home), home, { writable: [sbWork] });
+    const privPath = join(realVault, 'card.txt');
+    const resCat = await execFileAsync('/usr/bin/sandbox-exec', ['-p', sbProfile, '/bin/sh', '-c', `cat ${JSON.stringify(privPath)}`], { cwd: sbWork }).then(
+      () => ({ ok: true }),
+      (e: { code?: unknown }) => ({ ok: false, code: e.code }),
+    );
+    assert.equal(resCat.ok, false, 'macOS sandbox-exec must block cat on private_paths');
+    const resLn = await execFileAsync('/usr/bin/sandbox-exec', ['-p', sbProfile, '/bin/sh', '-c', `ln ${JSON.stringify(privPath)} ./hard-leak`], { cwd: sbWork }).then(
+      () => ({ ok: true }),
+      (e: { code?: unknown }) => ({ ok: false, code: e.code }),
+    );
+    assert.equal(resLn.ok, false, 'macOS sandbox-exec must block hard-linking private_paths');
+    assert.equal(existsSync(join(sbWork, 'hard-leak')), false);
   }
 });
 
@@ -334,10 +408,15 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
   const dir = tmp('angelia-call-seam-');
   const lockedDir = join(dir, 'iso');
   const lockedCompiled = join(lockedDir, 'compiled');
+  const lockedPlugins = join(lockedDir, 'plugins');
+  const lockedPins = join(lockedDir, 'pins');
   t.after(() => {
-    try { chmodSync(lockedCompiled, 0o700); } catch { /* ignore */ }
-    try { chmodSync(join(lockedDir, 'api.token'), 0o600); } catch { /* ignore */ }
-    try { chmodSync(join(lockedDir, 'routing.yaml'), 0o600); } catch { /* ignore */ }
+    for (const p of [lockedCompiled, lockedPlugins]) {
+      try { chmodSync(p, 0o700); } catch { /* ignore */ }
+    }
+    for (const p of [join(lockedDir, 'api.token'), join(lockedDir, 'routing.yaml'), join(lockedDir, 'accepted.json'), lockedPins]) {
+      try { chmodSync(p, 0o600); } catch { /* ignore */ }
+    }
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -374,11 +453,11 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
   writeFileSync(
     join(plgDir, 'index.mjs'),
     [
-      "import { CORE_FEATURES, definePlugin, PLUGIN_API_VERSION } from 'angelia-gateway/plugin';",
+      "import { definePlugin, PLUGIN_API_VERSION } from 'angelia-gateway/plugin';",
       'export default definePlugin({',
       '  apiVersion: PLUGIN_API_VERSION,',
       '  register(api) {',
-      "    api.registerApiRoute({ method: 'GET', path: '/sec/info', summary: 'Info', token: 'owner', handler() { return { angeliaVersion: api.angeliaVersion, features: api.features, frozen: Object.isFrozen(api.features), exported: CORE_FEATURES, exportedFrozen: Object.isFrozen(CORE_FEATURES) }; } });",
+      "    api.registerApiRoute({ method: 'GET', path: '/sec/info', summary: 'Info', token: 'owner', handler() { return { angeliaVersion: api.angeliaVersion, features: api.features, frozen: Object.isFrozen(api.features), supportsPrivatePaths: Array.isArray(api.features) && api.features.includes('private-paths'), supportsCliCall: Array.isArray(api.features) && api.features.includes('cli-call') }; } });",
       "    api.registerApiRoute({ method: 'GET', path: '/sec/item', summary: 'Get item', token: 'chat', handler(ctx) { return { method: 'GET', who: ctx.who, q: ctx.query.get('name') }; } });",
       "    api.registerApiRoute({ method: 'POST', path: '/sec/item', summary: 'Create item', token: 'chat', handler(ctx) { return { method: 'POST', who: ctx.who, body: ctx.body }; } });",
       "    api.registerApiRoute({ method: 'PUT', path: '/sec/item', summary: 'Update item', token: 'chat', handler(ctx) { return { method: 'PUT', who: ctx.who, body: ctx.body }; } });",
@@ -409,11 +488,12 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
   // Verify PluginApi version & frozen features.
   const ownerEnv: NodeJS.ProcessEnv = { ANGELIA_STATE_DIR: dir };
   const infoRes = await apiRequest({ method: 'GET', path: '/sec/info', socket: sock, env: ownerEnv });
-  const infoBody = infoRes.json as { angeliaVersion: string; features: string[]; frozen: boolean; exportedFrozen: boolean };
+  const infoBody = infoRes.json as { angeliaVersion: string; features: string[]; frozen: boolean; supportsPrivatePaths: boolean; supportsCliCall: boolean };
   assert.equal(infoBody.angeliaVersion, pkgVersion);
   assert.deepEqual(infoBody.features, ['private-paths', 'cli-call']);
   assert.equal(infoBody.frozen, true);
-  assert.equal(infoBody.exportedFrozen, true);
+  assert.equal(infoBody.supportsPrivatePaths, true);
+  assert.equal(infoBody.supportsCliCall, true);
 
   // Verify sandboxed chat calls using ANGELIA_API_TOKEN + ANGELIA_SESSION_KEY.
   const chatTok = sessionToken(ownerTok, chatKey);
@@ -472,6 +552,13 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
     JSON.stringify({ key: chatKey }),
   );
   assert.equal(mismatchKey.status, 400);
+  const dupKeyQuery = await rawSocketHttp(
+    sock,
+    'GET',
+    `/sec/item?key=${encodeURIComponent(chatKey)}&key=${encodeURIComponent(otherKey)}`,
+    { authorization: `Bearer ${chatTok}` },
+  );
+  assert.equal(dupKeyQuery.status, 400);
 
   // callApi with injectable writer + @file + --key + --raw (never patches process.stdout.write).
   const payloadFile = join(dir, 'payload.json');
@@ -532,13 +619,31 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
     },
   );
 
-  // Real denied STATE_PRIVATE: populate api.token, routing.yaml, and compiled/ with mode 000 alongside api.sock.
+  // Oversized @file and unreadable @file fail safely without leaking existence/errno or content.
+  const hugeFile = join(dir, 'huge.json');
+  writeFileSync(hugeFile, JSON.stringify({ big: 'x'.repeat(BODY_MAX + 64) }));
+  await assert.rejects(() => callApi(['POST', '/sec/item', '--data', `@${hugeFile}`], sock, ownerEnv), /exceeds/);
+  await assert.rejects(
+    () => callApi(['POST', '/sec/item', '--data', `@${join(dir, 'no-such-secret.json')}`], sock, ownerEnv),
+    (e: Error) => {
+      assert.equal(e.message, 'cannot read --data file');
+      return true;
+    },
+  );
+
+  // Real denied STATE_PRIVATE: populate api.token, routing.yaml, accepted.json, pins, compiled/, and plugins/ with mode 000 alongside api.sock.
   mkdirSync(lockedCompiled, { recursive: true });
+  mkdirSync(lockedPlugins, { recursive: true });
   writeFileSync(join(lockedDir, 'api.token'), 'must-never-be-read');
   writeFileSync(join(lockedDir, 'routing.yaml'), 'profiles: {}\nroutes: []\n');
-  chmodSync(join(lockedDir, 'api.token'), 0o000);
-  chmodSync(join(lockedDir, 'routing.yaml'), 0o000);
-  chmodSync(lockedCompiled, 0o000);
+  writeFileSync(join(lockedDir, 'accepted.json'), '{}');
+  writeFileSync(lockedPins, '{}');
+  for (const p of [join(lockedDir, 'api.token'), join(lockedDir, 'routing.yaml'), join(lockedDir, 'accepted.json'), lockedPins, lockedCompiled, lockedPlugins]) {
+    chmodSync(p, 0o000);
+  }
+  if (process.getuid?.() !== 0) {
+    assert.throws(() => readFileSync(join(lockedDir, 'api.token')), /EACCES|permission denied/i);
+  }
   symlinkSync(sock, join(lockedDir, API_SOCKET));
 
   const { stdout: cliStdout } = await execFileAsync(

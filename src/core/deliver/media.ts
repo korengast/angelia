@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
-import { expandHome } from '../../core/paths.js';
+import { expandHome, normalizePrivatePath } from '../paths.js';
 import { HOME_PRIVATE, STATE_LOGS, STATE_PRIVATE } from '../../instance/instance.js';
 import { fold, parseRules, under } from '../../brain/pi-gate.js';
 
@@ -209,11 +209,9 @@ export function deniedChecker(home: string, stateDir?: string, privatePaths: str
   const privateState = states.flatMap((s) => [...STATE_PRIVATE.files, ...STATE_PRIVATE.dirs, ...STATE_LOGS].map((f) => join(s, f)));
   const expandedPriv: string[] = [];
   for (const raw of privatePaths) {
-    let clean = expandHome(raw.trim(), home);
-    if (clean.endsWith('/**')) clean = clean.slice(0, -3);
-    clean = clean.replace(/\/+$/, '');
-    if (!clean || /[*?[\]{}]/.test(clean)) continue;
-    const abs = resolve(clean);
+    const norm = normalizePrivatePath(raw);
+    if (!norm) continue;
+    const abs = resolve(expandHome(norm, home));
     if (abs !== '/') expandedPriv.push(abs, real(abs));
   }
   const all = [...new Set([...DENY_DIRS, ...DENY_HOME_DIRS.map((d) => real(join(home, d))), ...privateState, ...expandedPriv])];

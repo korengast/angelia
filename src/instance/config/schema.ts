@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizePrivatePath } from '../../core/paths.js';
 import { parseRule, type PermissionPolicy } from '../../core/permission-rules.js';
 
 export const PermissionMode = z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan']);
@@ -101,20 +102,6 @@ const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
   .refine((s) => !/^angelia-canary(-|$)/i.test(s), 'session_prefix: angelia-canary is the self-test\'s own');
 
-function validPrivatePath(raw: string): boolean {
-  if (!raw || raw.includes('//') || raw.includes('(') || raw.includes(')')) return false;
-  if (/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(raw)) return false;
-  for (let i = 0; i < raw.length; i++) { const n = raw.charCodeAt(i); if (n < 0x20 || n === 0x7f) return false; }
-  if (!raw.startsWith('/') && !raw.startsWith('~/')) return false;
-  const prefix = (raw.endsWith('/**') ? raw.slice(0, -3) : raw).replace(/\/+$/, '');
-  const body = prefix.startsWith('~/') ? prefix.slice(2) : prefix.slice(1);
-  if (!prefix || prefix === '~' || !body) return false;
-  if (/[*?[\]{}]/.test(body)) return false;
-  const segs = body.split('/').filter(Boolean);
-  if (!segs.length) return false;
-  if (segs.some((seg) => seg === '.' || seg === '..')) return false;
-  return true;
-}
 export const Profile = z.object({
   cwd: z.string(),
   /** Capabilities this profile gets on top of defaults.capabilities; they also lift a default deny. */
@@ -400,7 +387,7 @@ export const Config = z.object({
         z.string()
           .trim()
           .min(1, 'defaults.private_paths: path cannot be empty')
-          .refine(validPrivatePath, 'defaults.private_paths: must be an absolute or ~/ literal path or folder/** below / or ~/ (no .., //, controls, or wildcards)'),
+          .refine((s) => normalizePrivatePath(s) !== undefined, 'defaults.private_paths: must be an absolute or ~/ literal path or folder/** below / or ~/ (no .., //, \\, controls, or wildcards)'),
       ).max(64, 'defaults.private_paths: at most 64 paths allowed').default([]),
     })
     .strict()

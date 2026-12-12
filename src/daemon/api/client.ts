@@ -2,7 +2,7 @@ import { join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { readFileSync, statSync } from 'node:fs';
 import { STATE_DIR } from '../daemon.js';
-import { API_SOCKET, readApiToken } from './server.js';
+import { API_SOCKET, BODY_MAX, readApiToken } from './server.js';
 
 /** The daemon's API socket, in the instance folder. */
 export function apiSocket(stateDir = STATE_DIR): string {
@@ -275,14 +275,19 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
 
   return new Promise((resolveReq, reject) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => { if (timer) { clearTimeout(timer); timer = undefined; } };
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
+      clear();
       reject(err);
     };
     const req = request({ socketPath: sock, path: url.pathname + url.search, method: opts.method, headers }, (res) => {
       const chunks: Buffer[] = [];
       let bytes = 0;
+      res.on('error', fail);
+      res.on('aborted', () => fail(new Error('connection aborted before response completed')));
       res.on('data', (c: Buffer) => {
         bytes += c.length;
         if (bytes > MAX_API_RESPONSE_BYTES) {
@@ -307,14 +312,16 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
           return;
         }
         settled = true;
+        clear();
         resolveReq({ status, raw, json: parsed });
       });
     });
-    req.setTimeout(timeoutMs, () => {
+    timer = setTimeout(() => {
       const err = new Error(`request timed out after ${timeoutMs}ms`);
       req.destroy(err);
       fail(err);
-    });
+    }, timeoutMs);
+    timer.unref?.();
     req.on('error', (e: NodeJS.ErrnoException) =>
       fail(e.code === 'ENOENT' || e.code === 'ECONNREFUSED'
         ? new Error(`the daemon is not running (no answer on ${sock})`)
@@ -366,15 +373,29 @@ export async function callApi(
   if (dataArg !== undefined) {
     if (methodRaw === 'GET') throw new Error('--data is not allowed with GET');
     let text: string;
-    if (dataArg === '-') text = readFileSync(0, 'utf8');
-    else if (dataArg.startsWith('@')) {
+    if (dataArg === '-') {
+      const buf = readFileSync(0);
+      if (buf.length > BODY_MAX) throw new Error(`--data exceeds ${BODY_MAX} byte limit`);
+      text = buf.toString('utf8');
+    } else if (dataArg.startsWith('@')) {
       const file = dataArg.slice(1);
       if (!file) throw new Error('--data @file requires a file path');
-      let st;
-      try { st = statSync(file); } catch (e) { throw new Error(`cannot read --data file ${file}: ${(e as Error).message}`); }
-      if (!st.isFile()) throw new Error(`--data file is not a regular file: ${file}`);
-      text = readFileSync(file, 'utf8');
-    } else text = dataArg;
+      let rawBuf: Buffer;
+      try {
+        const st = statSync(file);
+        if (!st.isFile()) throw new Error('not a file');
+        if (st.size > BODY_MAX) throw new Error('oversized');
+        rawBuf = readFileSync(file);
+      } catch (e) {
+        if ((e as Error).message === 'oversized') throw new Error(`--data file exceeds ${BODY_MAX} byte limit`);
+        throw new Error('cannot read --data file');
+      }
+      if (rawBuf.length > BODY_MAX) throw new Error(`--data file exceeds ${BODY_MAX} byte limit`);
+      text = rawBuf.toString('utf8');
+    } else {
+      if (Buffer.byteLength(dataArg) > BODY_MAX) throw new Error(`--data exceeds ${BODY_MAX} byte limit`);
+      text = dataArg;
+    }
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { throw new Error('invalid JSON for --data'); }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {

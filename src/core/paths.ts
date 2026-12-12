@@ -2,6 +2,23 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readS
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+export const PRIVATE_PATH_GLOB_RE = /[*?[\]{}]/;
+
+/** Normalize a `defaults.private_paths` entry (literal path or trailing `dir/**`) or return `undefined` if invalid. */
+export function normalizePrivatePath(raw: string): string | undefined {
+  const s = raw.trim();
+  if (!s || s.includes('//') || s.includes('\\') || s.includes('(') || s.includes(')')) return undefined;
+  if (/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(s)) return undefined;
+  for (let i = 0; i < s.length; i++) { const n = s.charCodeAt(i); if (n < 0x20 || n === 0x7f) return undefined; }
+  if (!s.startsWith('/') && !s.startsWith('~/')) return undefined;
+  const prefix = (s.endsWith('/**') ? s.slice(0, -3) : s).replace(/\/+$/, '');
+  const body = prefix.startsWith('~/') ? prefix.slice(2) : prefix.slice(1);
+  if (!prefix || prefix === '~' || !body || PRIVATE_PATH_GLOB_RE.test(body)) return undefined;
+  const segs = body.split('/').filter(Boolean);
+  if (!segs.length || segs.some((seg) => seg === '.' || seg === '..')) return undefined;
+  return prefix;
+}
+
 /** `~` and `~/x` under the home folder; anything else unchanged. */
 export function expandHome(p: string, home = homedir()): string {
   return p === '~' || p.startsWith('~/') ? join(home, p.slice(1)) : p;
