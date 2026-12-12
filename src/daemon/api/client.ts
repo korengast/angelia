@@ -169,6 +169,7 @@ export interface ApiRequestOptions {
   key?: string;
   socket?: string;
   env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
 }
 
 export interface ApiResponse {
@@ -176,6 +177,10 @@ export interface ApiResponse {
   raw: string;
   json: unknown;
 }
+
+const DEFAULT_API_TIMEOUT_MS = 30_000;
+const MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024;
+const FORBIDDEN_BODY_KEYS = new Set(['token', '__proto__', 'constructor', 'prototype']);
 
 const CALL_FLAGS: Record<string, 'data' | 'key' | 'raw'> = {
   '--data': 'data',
@@ -218,8 +223,10 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
     if (typeof opts.data !== 'object' || opts.data === null || Array.isArray(opts.data)) {
       return Promise.reject(new Error('--data must be a JSON object'));
     }
-    if (Object.hasOwn(opts.data, 'token')) {
-      return Promise.reject(new Error('token cannot be set in --data'));
+    for (const k of Object.getOwnPropertyNames(opts.data)) {
+      if (FORBIDDEN_BODY_KEYS.has(k)) {
+        return Promise.reject(new Error(`${k === 'token' ? 'token' : `reserved key ${k}`} cannot be set in --data`));
+      }
     }
   }
   if (opts.key !== undefined && !opts.key.trim()) {
@@ -229,15 +236,28 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
   try { url = parseApiUrl(opts.path); } catch (e) { return Promise.reject(e); }
 
   const env = opts.env ?? process.env;
-  const envToken = env.ANGELIA_API_TOKEN?.trim();
-  const envKey = env.ANGELIA_SESSION_KEY?.trim();
+  const hasEnvToken = env.ANGELIA_API_TOKEN !== undefined;
+  const envToken = env.ANGELIA_API_TOKEN?.trim() ?? '';
+  const hasEnvKey = env.ANGELIA_SESSION_KEY !== undefined;
+  const envKey = env.ANGELIA_SESSION_KEY?.trim() ?? '';
+  if (hasEnvToken && !envToken) {
+    return Promise.reject(new Error('ANGELIA_API_TOKEN is empty'));
+  }
   if (envToken && !envKey) {
     return Promise.reject(new Error('ANGELIA_API_TOKEN is set without ANGELIA_SESSION_KEY'));
   }
+  if (hasEnvKey && !envToken) {
+    return Promise.reject(new Error('ANGELIA_SESSION_KEY is set without ANGELIA_API_TOKEN'));
+  }
+  if (envKey && opts.data && Object.hasOwn(opts.data, 'key') && opts.data.key !== envKey) {
+    return Promise.reject(new Error('--data must not override "key" when ANGELIA_SESSION_KEY is set'));
+  }
+
   const stateDir = env.ANGELIA_STATE_DIR || STATE_DIR;
   const tok = envToken || readApiToken(join(stateDir, 'api.token'));
   if (!tok) return Promise.reject(new Error('no api token: is the daemon running?'));
   const sock = opts.socket ?? apiSocket(stateDir);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
 
   let payload: string | undefined;
   const headers: Record<string, string> = { authorization: `Bearer ${tok}` };
@@ -254,10 +274,27 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
   }
 
   return new Promise((resolveReq, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     const req = request({ socketPath: sock, path: url.pathname + url.search, method: opts.method, headers }, (res) => {
       const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
+      let bytes = 0;
+      res.on('data', (c: Buffer) => {
+        bytes += c.length;
+        if (bytes > MAX_API_RESPONSE_BYTES) {
+          const err = new Error(`response exceeded ${MAX_API_RESPONSE_BYTES} bytes`);
+          req.destroy(err);
+          fail(err);
+          return;
+        }
+        chunks.push(c);
+      });
       res.on('end', () => {
+        if (settled) return;
         const status = res.statusCode ?? 500;
         const raw = Buffer.concat(chunks).toString('utf8');
         let parsed: unknown;
@@ -265,15 +302,21 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
         if (status >= 400) {
           const msg = parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
             ? (parsed as { error: string }).error
-            : `http ${status}`;
-          reject(new Error(msg));
+            : (raw.trim() ? `http ${status}: ${raw.trim().slice(0, 200)}` : `http ${status}`);
+          fail(new Error(msg));
           return;
         }
+        settled = true;
         resolveReq({ status, raw, json: parsed });
       });
     });
+    req.setTimeout(timeoutMs, () => {
+      const err = new Error(`request timed out after ${timeoutMs}ms`);
+      req.destroy(err);
+      fail(err);
+    });
     req.on('error', (e: NodeJS.ErrnoException) =>
-      reject(e.code === 'ENOENT' || e.code === 'ECONNREFUSED'
+      fail(e.code === 'ENOENT' || e.code === 'ECONNREFUSED'
         ? new Error(`the daemon is not running (no answer on ${sock})`)
         : e));
     if (payload !== undefined) req.end(payload);
@@ -282,17 +325,20 @@ export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
 }
 
 /** CLI helper for `angelia call <METHOD> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]`. */
-export async function callApi(argv: string[], socket?: string, env = process.env): Promise<void> {
+export async function callApi(
+  argv: string[],
+  socket?: string,
+  env = process.env,
+  write: (chunk: string) => void = (s) => { process.stdout.write(s); },
+): Promise<void> {
   const usage = 'usage: angelia call <GET|POST|PUT|DELETE> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]';
   let dataArg: string | undefined;
   let keyFlag: string | undefined;
   let raw = false;
-  let endFlags = false;
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (!endFlags && a === '--') { endFlags = true; continue; }
-    if (!endFlags && a.startsWith('-')) {
+    if (a.startsWith('-')) {
       if (!Object.hasOwn(CALL_FLAGS, a)) throw new Error(`unknown option: ${a}`);
       const flag = CALL_FLAGS[a]!;
       if (flag === 'raw') { raw = true; continue; }
@@ -330,7 +376,7 @@ export async function callApi(argv: string[], socket?: string, env = process.env
       text = readFileSync(file, 'utf8');
     } else text = dataArg;
     let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch (e) { throw new Error(`invalid JSON for --data: ${(e as Error).message}`); }
+    try { parsed = JSON.parse(text); } catch { throw new Error('invalid JSON for --data'); }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('--data must be a JSON object');
     }
@@ -338,11 +384,11 @@ export async function callApi(argv: string[], socket?: string, env = process.env
   }
   const res = await apiRequest({ method: methodRaw, path: pathArg, data, key: keyFlag, socket, env });
   if (raw) {
-    process.stdout.write(res.raw);
+    write(res.raw);
   } else if (res.json !== undefined) {
-    console.log(JSON.stringify(res.json, null, 2));
+    write(JSON.stringify(res.json, null, 2) + '\n');
   } else if (res.raw) {
-    console.log(res.raw);
+    write(res.raw.endsWith('\n') ? res.raw : res.raw + '\n');
   }
 }
 

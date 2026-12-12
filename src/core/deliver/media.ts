@@ -207,24 +207,18 @@ export function deniedChecker(home: string, stateDir?: string, privatePaths: str
   // The state folder at its default place and wherever ANGELIA_STATE_DIR moved it.
   const states = [...new Set([join(home, '.angelia'), ...(stateDir ? [stateDir] : []), ...(process.env.ANGELIA_STATE_DIR ? [process.env.ANGELIA_STATE_DIR] : [])].map(real))];
   const privateState = states.flatMap((s) => [...STATE_PRIVATE.files, ...STATE_PRIVATE.dirs, ...STATE_LOGS].map((f) => join(s, f)));
-  const all = [...DENY_DIRS, ...DENY_HOME_DIRS.map((d) => real(join(home, d))), ...privateState];
-  const privateRules = privatePaths.length
-    ? parseRules(
-        privatePaths.flatMap((raw) => {
-          const clean = expandHome(raw.trim(), home).replace(/\/+$/, '');
-          if (!clean) return [];
-          const hasGlob = /[*?[{]/.test(clean);
-          const abs = resolve(clean);
-          const rule = (p: string) => `Read(${p.startsWith('/') ? `/${p}` : p})`;
-          if (!hasGlob) return [rule(abs), rule(`${abs}/**`)];
-          return abs.endsWith('/**') ? [rule(abs), rule(abs.slice(0, -3))] : [rule(abs)];
-        }),
-        home,
-      )
-    : [];
+  const expandedPriv: string[] = [];
+  for (const raw of privatePaths) {
+    let clean = expandHome(raw.trim(), home);
+    if (clean.endsWith('/**')) clean = clean.slice(0, -3);
+    clean = clean.replace(/\/+$/, '');
+    if (!clean || /[*?[\]{}]/.test(clean)) continue;
+    const abs = resolve(clean);
+    if (abs !== '/') expandedPriv.push(abs, real(abs));
+  }
+  const all = [...new Set([...DENY_DIRS, ...DENY_HOME_DIRS.map((d) => real(join(home, d))), ...privateState, ...expandedPriv])];
   return (path) => {
     if (all.some((d) => under(path, d))) return true;
-    if (privateRules.some((r) => r.test(path))) return true;
     const parts = path.split(sep);
     if (parts.slice(0, -1).some((p) => DENY_SEGMENTS.includes(fold(p).toLowerCase()))) return true;
     return DENY_NAMES.test(fold(parts[parts.length - 1]));

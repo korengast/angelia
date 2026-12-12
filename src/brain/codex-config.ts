@@ -31,7 +31,7 @@ export function tomlTable(entries: Record<string, string>): string {
  * (Claude's rule shapes): a path with a Read rule is denied (Codex cannot deny reading and allow
  * writing), one with only an Edit rule (the launch files) is read-only, and the profile's extra
  * folders are writable. A rule with a glob inside the path is left out and returned as skipped;
- * compile writes none, only an owner's own rule can.
+ * only literal paths and trailing `dir/**` compile into Codex sandbox entries.
  */
 export function codexFilesystem(deny: string[], writable: string[], home = homedir()): { entries: Record<string, string>; skipped: string[] } {
   const kinds = new Map<string, Set<string>>();
@@ -45,7 +45,7 @@ export function codexFilesystem(deny: string[], writable: string[], home = homed
     const m = /^(Read|Edit)\((.+)\)$/.exec(r);
     if (!m) continue;
     const path = abs(m[2].replace(/\/\*\*$/, ''));
-    if (!path || path.includes('*')) { skipped.push(r); continue; }
+    if (!path || /[*?[\]{}]/.test(path)) { skipped.push(r); continue; }
     if (!kinds.has(path)) kinds.set(path, new Set());
     kinds.get(path)!.add(m[1]);
   }

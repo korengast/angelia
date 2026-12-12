@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Config } from '../instance/config/schema.js';
 import { PluginId } from '../instance/config/schema.js';
@@ -9,7 +9,6 @@ import { configPath as resolveConfigPath, pluginsDir, workspaceDir } from '../in
 import { effectivePluginConfig, enabledPluginIds, instancePluginConfig, profilePluginConfig } from './config.js';
 import { PluginRegistry, withTimeout, type PluginTimeouts } from './registry.js';
 import { pluginHash, readPins } from './pins.js';
-import { packageOf } from '../daemon/update.js';
 import {
   CORE_FEATURES,
   PLUGIN_API_VERSION,
@@ -19,17 +18,21 @@ import {
   type PluginMode,
 } from './types.js';
 
-const CORE_FEATURE_LIST = Object.freeze([...CORE_FEATURES]);
 let cachedAngeliaVersion: string | undefined;
 
 function angeliaPackageVersion(): string {
   if (cachedAngeliaVersion !== undefined) return cachedAngeliaVersion;
-  const root = packageOf(fileURLToPath(import.meta.url));
-  if (root) {
+  let dir = dirname(realpathSync(fileURLToPath(import.meta.url)));
+  for (let i = 0; i < 6; i++, dir = dirname(dir)) {
+    const pkgPath = join(dir, 'package.json');
+    if (!existsSync(pkgPath)) continue;
     try {
-      const v = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown }).version;
-      if (typeof v === 'string' && v.trim()) { cachedAngeliaVersion = v.trim(); return cachedAngeliaVersion; }
-    } catch { /* fallback below */ }
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: unknown; version?: unknown };
+      if (pkg.name === 'angelia-gateway' && typeof pkg.version === 'string' && pkg.version.trim()) {
+        cachedAngeliaVersion = pkg.version.trim();
+        return cachedAngeliaVersion;
+      }
+    } catch { /* keep walking */ }
   }
   cachedAngeliaVersion = '0.0.0';
   return cachedAngeliaVersion;
@@ -224,7 +227,7 @@ function buildPluginApi(
     id,
     apiVersion: PLUGIN_API_VERSION,
     angeliaVersion: angeliaPackageVersion(),
-    features: CORE_FEATURE_LIST,
+    features: CORE_FEATURES,
     mode: opts.mode,
     pluginDir,
     stateDir: opts.stateDir,

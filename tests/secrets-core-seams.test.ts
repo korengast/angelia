@@ -1,17 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import { Config } from '../src/instance/config/schema.js';
-import { tableChanges } from '../src/instance/accepted.js';
+import { tableChanges, writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
-import { writeAccepted } from '../src/instance/accepted.js';
 import {
+  agentDenyRules,
   floorWarnings,
   launchCheck,
   pathRule,
@@ -23,6 +24,9 @@ import {
   refreshFloor,
   sandboxDenyRead,
 } from '../src/capabilities/compile.js';
+import { codexFilesystem } from '../src/brain/codex-config.js';
+import { decide, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
+import { jobSandbox } from '../src/jobs/jobs.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
 import { assertOrigin, deniedChecker, resolveMedia } from '../src/core/deliver/media.js';
 import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
@@ -46,11 +50,26 @@ const baseConfig = (extra: Record<string, unknown> = {}) =>
     ...extra,
   });
 
-test('defaults.private_paths: schema validation, defaults, and accepted.ts diffing', () => {
+function rawSocketHttp(socketPath: string, method: string, path: string, headers: Record<string, string>, body?: string) {
+  return new Promise<{ status: number; body: Record<string, unknown> }>((resolveRes, reject) => {
+    const req = request({ socketPath, method, path, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        resolveRes({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> });
+      });
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.end(body);
+    else req.end();
+  });
+}
+
+test('defaults.private_paths: schema restricts to literal + trailing /**, max 64, and accepted.ts diffs', () => {
   const empty = baseConfig();
   assert.deepEqual(empty.defaults.private_paths, []);
 
-  const valid = ['~/vault', '~/vault/**', '~/vault/*.kdbx', '/srv/secrets', '~/.vault.kdbx'];
+  const valid = ['~/vault', '~/vault/**', '/srv/secrets', '/srv/vault/**', '~/.vault.kdbx'];
   const parsed = baseConfig({ defaults: { private_paths: valid } });
   assert.deepEqual(parsed.defaults.private_paths, valid);
 
@@ -69,9 +88,15 @@ test('defaults.private_paths: schema validation, defaults, and accepted.ts diffi
     '/**',
     '~/*',
     '~/**',
-    '~/*.kdbx',
-    '/foo*',
+    '~/vault/*.kdbx',
+    '~/v/db?.kdbx',
+    '~/k/[a]',
+    '~/k/{a,b}',
+    '~/Backups [old]/**',
+    '~/vault/**/**',
     '~/vault/(evil)',
+    '~/vault\u00a0x',
+    '~/vault\u202fx',
     '~/vault/\x00db',
     '~/vault/\ndb',
     '~/vault/\x1bdb',
@@ -83,189 +108,238 @@ test('defaults.private_paths: schema validation, defaults, and accepted.ts diffi
     );
   }
 
-  // Must NOT be a free default: adding/changing/removing private_paths always requires accept.
+  const tooMany = Array.from({ length: 65 }, (_, i) => `/srv/sec/${i}`);
+  assert.throws(() => baseConfig({ defaults: { private_paths: tooMany } }), /at most 64/);
+
   const added = baseConfig({ defaults: { private_paths: ['~/vault/**'] } });
   const diffAdd = tableChanges(empty, added);
   assert.ok(diffAdd.some((l) => l.includes('defaults.private_paths') && l.includes('~/vault/**')), diffAdd.join('\n'));
 
-  const changed = baseConfig({ defaults: { private_paths: ['~/vault/**', '~/keys/*.pem'] } });
+  const changed = baseConfig({ defaults: { private_paths: ['~/vault/**', '~/.vault.kdbx'] } });
   const diffEdit = tableChanges(added, changed);
-  assert.ok(diffEdit.some((l) => l.includes('defaults.private_paths') && l.includes('~/keys/*.pem')), diffEdit.join('\n'));
+  assert.ok(diffEdit.some((l) => l.includes('defaults.private_paths') && l.includes('~/.vault.kdbx')), diffEdit.join('\n'));
 });
 
-test('defaults.private_paths: profileFloor across all 5 backends, sandboxDenyRead, compile, warnings, refreshFloor & launch guard', () => {
+test('defaults.private_paths: symlink realpath + enforcement across Claude, Codex, Pi, Agy, Grok, jobSandbox, hiddenFor & refreshFloor', (t) => {
   const dir = tmp('angelia-priv-compile-');
-  try {
-    const home = join(dir, 'home');
-    const stateDir = join(home, '.angelia');
-    const cwds = {
-      'claude-code': join(stateDir, 'workspace', 'profiles', 'c'),
-      codex: join(stateDir, 'workspace', 'profiles', 'x'),
-      pi: join(stateDir, 'workspace', 'profiles', 'p'),
-      agy: join(stateDir, 'workspace', 'profiles', 'a'),
-      grok: join(stateDir, 'workspace', 'profiles', 'g'),
-    } as const;
-    for (const d of Object.values(cwds)) {
-      mkdirSync(d, { recursive: true });
-      writeFileSync(join(d, 'CLAUDE.md'), '# test\n');
-    }
-
-    const privatePaths = ['~/vault.kdbx', '~/secrets/**', '~/keys/*.pem'];
-    const cfg = Config.parse({
-      defaults: { private_paths: privatePaths },
-      profiles: {
-        c: { cwd: cwds['claude-code'], backend: 'claude-code' },
-        x: { cwd: cwds.codex, backend: 'codex' },
-        p: { cwd: cwds.pi, backend: 'pi' },
-        a: { cwd: cwds.agy, backend: 'agy' },
-        g: { cwd: cwds.grok, backend: 'grok' },
-      },
-      routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
-    });
-
-    // All 5 backends get private_paths in their profileFloor in backend-appropriate form.
-    for (const [name, b] of [
-      ['c', 'claude-code'],
-      ['x', 'codex'],
-      ['p', 'pi'],
-      ['a', 'agy'],
-      ['g', 'grok'],
-    ] as const) {
-      const floor = profileFloor(cfg, name, stateDir, home);
-      const priv = privatePathRules(cfg, b, home);
-      assert.ok(priv.every((r) => floor.includes(r)), `${b} missing privatePathRules in profileFloor`);
-      assert.ok(floor.includes(pathRule('Read', join(home, 'vault.kdbx'), b, home)), `${b} missing vault.kdbx Read`);
-      assert.ok(floor.includes(pathRule('Edit', join(home, 'vault.kdbx'), b, home)), `${b} missing vault.kdbx Edit`);
-      assert.ok(floor.includes(pathRule('Read', join(home, 'secrets/**'), b, home)), `${b} missing secrets/** Read`);
-      assert.ok(floor.includes(pathRule('Read', join(home, 'secrets'), b, home)), `${b} missing secrets dir Read`);
-      assert.ok(floor.includes(pathRule('Read', join(home, 'keys/*.pem'), b, home)), `${b} missing keys/*.pem Read`);
-      assert.ok(!floor.includes(pathRule('Read', join(home, 'keys'), b, home)), `${b} must NOT over-block ~/keys dir for *.pem`);
-    }
-
-    // Linux sandboxDenyRead includes literal and non-glob /** dirs, excludes partial globs; darwin returns [].
-    const linuxDr = sandboxDenyRead(home, {}, 'linux', [], privatePaths);
-    assert.ok(linuxDr.includes(join(home, 'vault.kdbx')));
-    assert.ok(linuxDr.includes(join(home, 'secrets')));
-    assert.ok(!linuxDr.includes(join(home, 'keys')), 'partial glob ~/keys/*.pem must not enter Linux sandboxDenyRead');
-    assert.deepEqual(sandboxDenyRead(home, {}, 'darwin', [], privatePaths), []);
-
-    // Compile Claude Code profile cleanly with Linux platform.
-    const cfg0 = Config.parse({
-      profiles: { c: { cwd: cwds['claude-code'], backend: 'claude-code' } },
-      routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
-    });
-    planProfile(cfg0, 'c', { home, stateDir, env: {}, platform: 'linux' }).apply();
-    assert.deepEqual(launchCheck(cfg0, 'c', stateDir, home, {}), []);
-    assert.deepEqual(floorWarnings(cfg0, stateDir, home), []);
-
-    // Adding defaults.private_paths in table causes floorWarnings before refreshFloor.
-    const cfgNext = Config.parse({
-      defaults: { private_paths: ['~/vault.kdbx', '~/secrets/**'] },
-      profiles: { c: { cwd: cwds['claude-code'], backend: 'claude-code' } },
-      routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
-    });
-    const warns = floorWarnings(cfgNext, stateDir, home);
-    assert.equal(warns.length, 1);
-    assert.match(warns[0]!, /^profiles\.c: .*deny rules missing/);
-
-    // refreshFloor / launch guard adds missing Read/Edit deny rules and Linux sandbox.filesystem.denyRead.
-    const logs: string[] = [];
-    const guard = makeLaunchGuard(cfgNext, stateDir, (l) => logs.push(l), home);
-    const r = refreshFloor(cfgNext, 'c', stateDir, home);
-    assert.ok(r.added.includes(pathRule('Read', join(home, 'vault.kdbx'), 'claude-code', home)));
-    assert.ok(r.added.includes(pathRule('Edit', join(home, 'secrets/**'), 'claude-code', home)));
-
-    const settingsPath = join(cwds['claude-code'], '.claude', 'settings.json');
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
-      permissions?: { deny?: string[] };
-      sandbox?: { filesystem?: { denyRead?: string[] } };
-    };
-    const rec = readRecord(cwds['claude-code']);
-    const guardFile = readGuard(stateDir, 'c');
-
-    if (process.platform === 'linux') {
-      assert.ok(r.denyReadAdded?.includes(join(home, 'vault.kdbx')));
-      assert.ok(r.denyReadAdded?.includes(join(home, 'secrets')));
-      assert.ok(settings.sandbox?.filesystem?.denyRead?.includes(join(home, 'vault.kdbx')));
-      assert.ok(settings.sandbox?.filesystem?.denyRead?.includes(join(home, 'secrets')));
-      assert.ok(rec?.denyRead?.includes(join(home, 'secrets')));
-      assert.ok(guardFile?.denyRead?.includes(join(home, 'secrets')));
-    }
-    assert.deepEqual(floorWarnings(cfgNext, stateDir, home), []);
-    assert.deepEqual(guard('c', true), []);
-
-    // If someone tampers with settings.json by removing a private_paths Read rule or Linux denyRead, guard refuses!
-    if (process.platform === 'linux') {
-      const dr = settings.sandbox?.filesystem?.denyRead ?? [];
-      writeFileSync(
-        settingsPath,
-        JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, filesystem: { denyRead: dr.filter((x) => x !== join(home, 'secrets')) } } }, null, 2) + '\n',
-      );
-      const refusedDr = guard('c', true);
-      assert.deepEqual(refusedDr, [`sandbox denyRead ${join(home, 'secrets')}`]);
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('defaults.private_paths: media.ts deniedChecker, resolveMedia, assertOrigin, symlinks, dangling symlinks, and hard links', () => {
-  const dir = tmp('angelia-priv-media-');
-  try {
-    const home = join(dir, 'home');
-    const pubDir = join(home, 'public');
-    const keysDir = join(home, 'keys');
-    const secretsDir = join(home, 'vault');
-    mkdirSync(pubDir, { recursive: true });
-    mkdirSync(keysDir, { recursive: true });
-    mkdirSync(secretsDir, { recursive: true });
-
-    const vaultFile = join(home, 'db.kdbx');
-    const secretCard = join(secretsDir, 'card.png');
-    const pemFile = join(keysDir, 'cert.pem');
-    const noteInKeys = join(keysDir, 'readme.txt');
-    const pubFile = join(pubDir, 'ok.png');
-    for (const f of [vaultFile, secretCard, pemFile, noteInKeys, pubFile]) {
-      writeFileSync(f, 'content-1234');
-    }
-
-    const symToSecret = join(pubDir, 'alias.png');
-    symlinkSync(secretCard, symToSecret);
-
-    const danglingInVault = join(pubDir, 'dangling-vault.png');
-    symlinkSync(join(secretsDir, 'not-created-yet.png'), danglingInVault);
-
-    const hardLink = join(pubDir, 'hard.kdbx');
-    linkSync(vaultFile, hardLink);
-
-    const privatePaths = ['~/db.kdbx', '~/vault/**', '~/keys/*.pem'];
-    const checker = deniedChecker(home, undefined, privatePaths);
-
-    assert.equal(checker(vaultFile), true);
-    assert.equal(checker(secretCard), true);
-    assert.equal(checker(pemFile), true);
-    assert.equal(checker(noteInKeys), false, 'non-matching file in same dir as *.pem passes');
-    assert.equal(checker(pubFile), false);
-
-    assert.equal(resolveMedia({ path: pubFile }, 'whatsapp', { home, privatePaths }).bytes, 12);
-    assert.equal(resolveMedia({ path: noteInKeys }, 'whatsapp', { home, privatePaths }).bytes, 12);
-
-    for (const p of [vaultFile, secretCard, pemFile, symToSecret, hardLink]) {
-      assert.throws(() => resolveMedia({ path: p }, 'whatsapp', { home, privatePaths }), /refusing to send/);
-      assert.throws(() => assertOrigin(p, { home, privatePaths }), /refusing to send/);
-    }
-    // Dangling symlink pointing inside ~/vault/** must also be caught by assertOrigin even though target does not exist yet.
-    assert.throws(() => assertOrigin(danglingInVault, { home, privatePaths }), /refusing to send/);
-    // Origin checks on valid paths succeed.
-    assertOrigin(pubFile, { home, privatePaths });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals, and PluginApi version/features', async (t) => {
-  const dir = tmp('angelia-call-seam-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const home = join(dir, 'home');
+  const stateDir = join(home, '.angelia');
+  mkdirSync(home, { recursive: true });
+
+  const realVault = join(dir, 'mnt-enc', 'vault');
+  const linkVault = join(home, 'vault-link');
+  mkdirSync(realVault, { recursive: true });
+  writeFileSync(join(realVault, 'card.txt'), 'secret-card');
+  symlinkSync(realVault, linkVault);
+
+  const vaultFile = join(home, 'vault.kdbx');
+  writeFileSync(vaultFile, 'kdbx-bytes');
+
+  const cwds = {
+    'claude-code': join(stateDir, 'workspace', 'profiles', 'c'),
+    codex: join(stateDir, 'workspace', 'profiles', 'x'),
+    pi: join(stateDir, 'workspace', 'profiles', 'p'),
+    agy: join(stateDir, 'workspace', 'profiles', 'a'),
+    grok: join(stateDir, 'workspace', 'profiles', 'g'),
+  } as const;
+  for (const d of Object.values(cwds)) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'CLAUDE.md'), '# test\n');
+  }
+  const inProfileSecretDir = join(cwds['claude-code'], 'private-vault');
+  mkdirSync(inProfileSecretDir, { recursive: true });
+  writeFileSync(join(inProfileSecretDir, 'data.txt'), 'private-data');
+
+  const privatePaths = ['~/vault.kdbx', '~/vault-link/**', inProfileSecretDir];
+  const cfg = Config.parse({
+    defaults: { private_paths: privatePaths },
+    profiles: {
+      c: { cwd: cwds['claude-code'], backend: 'claude-code' },
+      x: { cwd: cwds.codex, backend: 'codex' },
+      p: { cwd: cwds.pi, backend: 'pi' },
+      a: { cwd: cwds.agy, backend: 'agy' },
+      g: { cwd: cwds.grok, backend: 'grok' },
+    },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+
+  // 1. All 5 backends receive both written symlink and realpath target rules in profileFloor.
+  for (const [name, b] of [
+    ['c', 'claude-code'],
+    ['x', 'codex'],
+    ['p', 'pi'],
+    ['a', 'agy'],
+    ['g', 'grok'],
+  ] as const) {
+    const floor = profileFloor(cfg, name, stateDir, home);
+    const priv = privatePathRules(cfg, b, home);
+    assert.ok(priv.every((r) => floor.includes(r)), `${b} missing privatePathRules`);
+    for (const p of [vaultFile, linkVault, realVault]) {
+      assert.ok(floor.includes(pathRule('Read', p, b, home)), `${b} missing Read(${p})`);
+      assert.ok(floor.includes(pathRule('Edit', p, b, home)), `${b} missing Edit(${p})`);
+      assert.ok(floor.includes(pathRule('Read', join(p, '**'), b, home)), `${b} missing Read(${p}/**)`);
+    }
+  }
+
+  // 2. Linux sandboxDenyRead emits literal + symlink + resolved real target unconditionally; darwin returns [].
+  const linuxDr = sandboxDenyRead(home, {}, 'linux', [], privatePaths);
+  assert.ok(linuxDr.includes(vaultFile));
+  assert.ok(linuxDr.includes(linkVault));
+  assert.ok(linuxDr.includes(realVault));
+  assert.ok(linuxDr.includes(inProfileSecretDir));
+  assert.deepEqual(sandboxDenyRead(home, {}, 'darwin', [], privatePaths), []);
+
+  // 3. Codex enforcer (`codexFilesystem`) enforces deny for literal, symlink, and real target; skips glob metachars cleanly.
+  const codexFs = codexFilesystem(profileFloor(cfg, 'x', stateDir, home), [cwds.codex], home);
+  assert.equal(codexFs.entries[vaultFile], 'deny');
+  assert.equal(codexFs.entries[linkVault], 'deny');
+  assert.equal(codexFs.entries[realVault], 'deny');
+  assert.equal(codexFs.skipped.length, 0);
+  const codexGlobs = codexFilesystem(['Read(~/k/a?.txt)', 'Read(~/k/[a])', 'Read(~/k/{a,b})'], [], home);
+  assert.equal(codexGlobs.skipped.length, 3);
+  assert.deepEqual(codexGlobs.entries, {});
+
+  // 4. Pi / Agy enforcer (`decide` + `sandboxProfile`) blocks reads/writes via both symlink and real target.
+  const piPolicy: PiPolicy = {
+    mode: 'bypassPermissions',
+    cwd: cwds.pi,
+    dirs: [],
+    deny: profileFloor(cfg, 'p', stateDir, home),
+    sandbox: true,
+  };
+  assert.equal(decide(piPolicy, 'read', { path: vaultFile }, home).action, 'block');
+  assert.equal(decide(piPolicy, 'read', { path: join(linkVault, 'card.txt') }, home).action, 'block');
+  assert.equal(decide(piPolicy, 'read', { path: join(realVault, 'card.txt') }, home).action, 'block');
+  assert.equal(decide(piPolicy, 'edit', { path: join(realVault, 'card.txt') }, home).action, 'block');
+  const sbpl = sandboxProfile(piPolicy.deny, home);
+  assert.ok(sbpl.includes(vaultFile) && sbpl.includes(linkVault) && sbpl.includes(realVault), 'sandboxProfile missing private paths');
+
+  // 5. Daemon API `hiddenFor` (`deps.files` / `deps.file`) hides and refuses private_paths inside profile cwd.
+  const orch = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir });
+  t.after(async () => { await orch.shutdown(); });
+  const deps = apiDeps(orch, cfg, () => ({ pid: 1 }), stateDir);
+  const listing = deps.files!('c', '') as Array<{ name: string }>;
+  assert.ok(listing.some((e) => e.name === 'CLAUDE.md'));
+  assert.ok(!listing.some((e) => e.name === 'private-vault'), 'hiddenFor must hide private_paths folder in profile listing');
+  assert.throws(() => deps.file!('c', 'private-vault/data.txt'), /not shown|not allowed|cannot read|refus/i);
+
+  // 6. Plan/compile + jobSandbox + floorWarnings + refreshFloor + launch guard.
+  const cfg0 = Config.parse({
+    profiles: { c: { cwd: cwds['claude-code'], backend: 'claude-code' } },
+    routes: [{ platform: 'telegram', chat: '1', profile: 'c' }],
+  });
+  planProfile(cfg0, 'c', { home, stateDir, env: {}, platform: 'linux' }).apply();
+  assert.deepEqual(launchCheck(cfg0, 'c', stateDir, home, {}), []);
+  assert.deepEqual(floorWarnings(cfg0, stateDir, home), []);
+
+  const warns = floorWarnings(cfg, stateDir, home);
+  assert.equal(warns.length, 5);
+  const cWarns = warns.filter((w) => w.startsWith('profiles.c:'));
+  assert.equal(cWarns.length, 1);
+  assert.match(cWarns[0]!, /^profiles\.c: .*deny rules missing/);
+
+  const logs: string[] = [];
+  const guard = makeLaunchGuard(cfg, stateDir, (l) => logs.push(l), home);
+  const r = refreshFloor(cfg, 'c', stateDir, home);
+  assert.ok(r.added.includes(pathRule('Read', vaultFile, 'claude-code', home)));
+  assert.ok(r.added.includes(pathRule('Read', realVault, 'claude-code', home)));
+
+  const settingsPath = join(cwds['claude-code'], '.claude', 'settings.json');
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
+    permissions?: { deny?: string[] };
+    sandbox?: { filesystem?: { denyRead?: string[] } };
+  };
+  const rec = readRecord(cwds['claude-code']);
+  const guardFile = readGuard(stateDir, 'c');
+
+  if (process.platform === 'linux') {
+    assert.ok(r.denyReadAdded?.includes(vaultFile));
+    assert.ok(r.denyReadAdded?.includes(realVault));
+    assert.ok(settings.sandbox?.filesystem?.denyRead?.includes(realVault));
+    assert.ok(rec?.denyRead?.includes(realVault));
+    assert.ok(guardFile?.denyRead?.includes(realVault));
+  }
+  assert.deepEqual(floorWarnings(cfg, stateDir, home).filter((w) => w.startsWith('profiles.c:')), []);
+  assert.deepEqual(guard('c', true), []);
+
+  // Compiled jobSandbox check (macOS SBPL directly on darwin, agentDenyRules -> sandboxProfile otherwise).
+  const jobRules = agentDenyRules(cfg, 'c', stateDir, home);
+  assert.ok(jobRules.includes(pathRule('Read', realVault, 'claude-code', home)));
+  if (process.platform === 'darwin') {
+    const jsb = jobSandbox(cfg, 'c', stateDir, home);
+    assert.ok(jsb.includes(realVault) && jsb.includes(linkVault) && jsb.includes(vaultFile));
+  }
+
+  // Tampering check on Linux denyRead must refuse start without re-adding.
+  if (process.platform === 'linux') {
+    const dr = settings.sandbox?.filesystem?.denyRead ?? [];
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({ ...settings, sandbox: { ...settings.sandbox, filesystem: { denyRead: dr.filter((x) => x !== realVault) } } }, null, 2) + '\n',
+    );
+    assert.deepEqual(guard('c', true), [`sandbox denyRead ${realVault}`]);
+  }
+});
+
+test('defaults.private_paths: media.ts deniedChecker, resolveMedia, assertOrigin, symlinks, dangling symlinks, and hard links', (t) => {
+  const dir = tmp('angelia-priv-media-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const home = join(dir, 'home');
+  const pubDir = join(home, 'public');
+  const secretsReal = join(dir, 'real-vault');
+  const secretsLink = join(home, 'vault');
+  mkdirSync(pubDir, { recursive: true });
+  mkdirSync(secretsReal, { recursive: true });
+  symlinkSync(secretsReal, secretsLink);
+
+  const vaultFile = join(home, 'db.kdbx');
+  const secretCard = join(secretsLink, 'card.png');
+  const secretViaReal = join(secretsReal, 'real-card.png');
+  const pubFile = join(pubDir, 'ok.png');
+  for (const f of [vaultFile, secretCard, secretViaReal, pubFile]) {
+    writeFileSync(f, 'content-1234');
+  }
+
+  const symToSecret = join(pubDir, 'alias.png');
+  symlinkSync(secretCard, symToSecret);
+
+  const danglingInVault = join(pubDir, 'dangling-vault.png');
+  symlinkSync(join(secretsLink, 'not-created-yet.png'), danglingInVault);
+
+  const hardLink = join(pubDir, 'hard.kdbx');
+  linkSync(vaultFile, hardLink);
+
+  const privatePaths = ['~/db.kdbx', '~/vault/**'];
+  const checker = deniedChecker(home, undefined, privatePaths);
+
+  assert.equal(checker(vaultFile), true);
+  assert.equal(checker(secretCard), true);
+  assert.equal(checker(secretViaReal), true, 'file inside symlink target real path is denied');
+  assert.equal(checker(pubFile), false);
+
+  assert.equal(resolveMedia({ path: pubFile }, 'whatsapp', { home, privatePaths }).bytes, 12);
+
+  for (const p of [vaultFile, secretCard, secretViaReal, symToSecret, hardLink]) {
+    assert.throws(() => resolveMedia({ path: p }, 'whatsapp', { home, privatePaths }), /refusing to send/);
+    assert.throws(() => assertOrigin(p, { home, privatePaths }), /refusing to send/);
+  }
+  assert.throws(() => assertOrigin(danglingInVault, { home, privatePaths }), /refusing to send/);
+  assertOrigin(pubFile, { home, privatePaths });
+});
+
+test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security refusals, and PluginApi version/features', async (t) => {
+  const dir = tmp('angelia-call-seam-');
+  const lockedDir = join(dir, 'iso');
+  const lockedCompiled = join(lockedDir, 'compiled');
+  t.after(() => {
+    try { chmodSync(lockedCompiled, 0o700); } catch { /* ignore */ }
+    try { chmodSync(join(lockedDir, 'api.token'), 0o600); } catch { /* ignore */ }
+    try { chmodSync(join(lockedDir, 'routing.yaml'), 0o600); } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   const prof = join(dir, 'prof');
   const plgDir = join(dir, 'plugins', 'sec');
@@ -293,7 +367,6 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
     ].join('\n'),
   );
 
-  const apiSeen: { angeliaVersion?: unknown; features?: unknown; frozen?: boolean } = {};
   writeFileSync(
     join(plgDir, 'package.json'),
     JSON.stringify({ name: 'sec', version: '1.0.0', type: 'module', angelia: { apiVersion: 1 } }),
@@ -305,7 +378,7 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
       'export default definePlugin({',
       '  apiVersion: PLUGIN_API_VERSION,',
       '  register(api) {',
-      "    api.registerApiRoute({ method: 'GET', path: '/sec/info', summary: 'Info', token: 'owner', handler() { return { angeliaVersion: api.angeliaVersion, features: api.features, frozen: Object.isFrozen(api.features), exported: CORE_FEATURES }; } });",
+      "    api.registerApiRoute({ method: 'GET', path: '/sec/info', summary: 'Info', token: 'owner', handler() { return { angeliaVersion: api.angeliaVersion, features: api.features, frozen: Object.isFrozen(api.features), exported: CORE_FEATURES, exportedFrozen: Object.isFrozen(CORE_FEATURES) }; } });",
       "    api.registerApiRoute({ method: 'GET', path: '/sec/item', summary: 'Get item', token: 'chat', handler(ctx) { return { method: 'GET', who: ctx.who, q: ctx.query.get('name') }; } });",
       "    api.registerApiRoute({ method: 'POST', path: '/sec/item', summary: 'Create item', token: 'chat', handler(ctx) { return { method: 'POST', who: ctx.who, body: ctx.body }; } });",
       "    api.registerApiRoute({ method: 'PUT', path: '/sec/item', summary: 'Update item', token: 'chat', handler(ctx) { return { method: 'PUT', who: ctx.who, body: ctx.body }; } });",
@@ -331,16 +404,18 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
 
   const pkgVersion = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
   assert.deepEqual(CORE_FEATURES, ['private-paths', 'cli-call']);
+  assert.equal(Object.isFrozen(CORE_FEATURES), true);
 
-  // Verify PluginApi version & frozen features via owner token in isolated stateDir.
+  // Verify PluginApi version & frozen features.
   const ownerEnv: NodeJS.ProcessEnv = { ANGELIA_STATE_DIR: dir };
   const infoRes = await apiRequest({ method: 'GET', path: '/sec/info', socket: sock, env: ownerEnv });
-  Object.assign(apiSeen, infoRes.json);
-  assert.equal(apiSeen.angeliaVersion, pkgVersion);
-  assert.deepEqual(apiSeen.features, ['private-paths', 'cli-call']);
-  assert.equal(apiSeen.frozen, true);
+  const infoBody = infoRes.json as { angeliaVersion: string; features: string[]; frozen: boolean; exportedFrozen: boolean };
+  assert.equal(infoBody.angeliaVersion, pkgVersion);
+  assert.deepEqual(infoBody.features, ['private-paths', 'cli-call']);
+  assert.equal(infoBody.frozen, true);
+  assert.equal(infoBody.exportedFrozen, true);
 
-  // Verify sandboxed chat call: EMPTY ANGELIA_STATE_DIR (no api.token), using ANGELIA_API_TOKEN + ANGELIA_SESSION_KEY.
+  // Verify sandboxed chat calls using ANGELIA_API_TOKEN + ANGELIA_SESSION_KEY.
   const chatTok = sessionToken(ownerTok, chatKey);
   const sandboxEnv: NodeJS.ProcessEnv = {
     ANGELIA_STATE_DIR: emptyStateDir,
@@ -348,55 +423,67 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
     ANGELIA_SESSION_KEY: chatKey,
   };
 
-  const getRes = await apiRequest({ method: 'GET', path: '/sec/item?name=stripe', socket: sock, env: sandboxEnv });
-  assert.deepEqual(getRes.json, { method: 'GET', who: { kind: 'chat', key: chatKey }, q: 'stripe' });
+  assert.deepEqual((await apiRequest({ method: 'GET', path: '/sec/item?name=stripe', socket: sock, env: sandboxEnv })).json, {
+    method: 'GET',
+    who: { kind: 'chat', key: chatKey },
+    q: 'stripe',
+  });
+  assert.deepEqual((await apiRequest({ method: 'POST', path: '/sec/item', data: { name: 'stripe' }, socket: sock, env: sandboxEnv })).json, {
+    method: 'POST',
+    who: { kind: 'chat', key: chatKey },
+    body: { name: 'stripe', key: chatKey },
+  });
+  assert.deepEqual((await apiRequest({ method: 'PUT', path: '/sec/item', data: { val: 2 }, socket: sock, env: sandboxEnv })).json, {
+    method: 'PUT',
+    who: { kind: 'chat', key: chatKey },
+    body: { val: 2, key: chatKey },
+  });
+  assert.deepEqual((await apiRequest({ method: 'DELETE', path: '/sec/item', socket: sock, env: sandboxEnv })).json, {
+    method: 'DELETE',
+    who: { kind: 'chat', key: chatKey },
+    qKey: chatKey,
+    body: {},
+  });
+  assert.deepEqual((await apiRequest({ method: 'DELETE', path: '/sec/item', data: { name: 'stripe' }, socket: sock, env: sandboxEnv })).json, {
+    method: 'DELETE',
+    who: { kind: 'chat', key: chatKey },
+    qKey: null,
+    body: { name: 'stripe', key: chatKey },
+  });
 
-  const postRes = await apiRequest({ method: 'POST', path: '/sec/item', data: { name: 'stripe' }, socket: sock, env: sandboxEnv });
-  assert.deepEqual(postRes.json, { method: 'POST', who: { kind: 'chat', key: chatKey }, body: { name: 'stripe', key: chatKey } });
+  // Forged --key & daemon 4xx error propagation.
+  await assert.rejects(() => apiRequest({ method: 'GET', path: '/sec/item', key: otherKey, socket: sock, env: sandboxEnv }), /bad token/);
+  await assert.rejects(() => apiRequest({ method: 'GET', path: '/sec/fail', socket: sock, env: ownerEnv }), /bad item name/);
 
-  const putRes = await apiRequest({ method: 'PUT', path: '/sec/item', data: { val: 2 }, socket: sock, env: sandboxEnv });
-  assert.deepEqual(putRes.json, { method: 'PUT', who: { kind: 'chat', key: chatKey }, body: { val: 2, key: chatKey } });
-
-  // DELETE without --data sends query ?key=... and empty body; server readJson parses as {}.
-  const delNoData = await apiRequest({ method: 'DELETE', path: '/sec/item', socket: sock, env: sandboxEnv });
-  assert.deepEqual(delNoData.json, { method: 'DELETE', who: { kind: 'chat', key: chatKey }, qKey: chatKey, body: {} });
-
-  // DELETE with --data puts key in JSON body alongside data.
-  const delWithData = await apiRequest({ method: 'DELETE', path: '/sec/item', data: { name: 'stripe' }, socket: sock, env: sandboxEnv });
-  assert.deepEqual(delWithData.json, { method: 'DELETE', who: { kind: 'chat', key: chatKey }, qKey: null, body: { name: 'stripe', key: chatKey } });
-
-  // Forged --key with chat token is rejected 403 by daemon.
-  await assert.rejects(
-    () => apiRequest({ method: 'GET', path: '/sec/item', key: otherKey, socket: sock, env: sandboxEnv }),
-    /bad token/,
+  // Server rejects non-string body.key and mismatched body/query key.
+  const nonStrKey = await rawSocketHttp(
+    sock,
+    'POST',
+    '/sec/item',
+    { authorization: `Bearer ${chatTok}`, 'content-type': 'application/json' },
+    JSON.stringify({ key: [chatKey] }),
   );
-
-  // Daemon 4xx error message is propagated.
-  await assert.rejects(
-    () => apiRequest({ method: 'GET', path: '/sec/fail', socket: sock, env: ownerEnv }),
-    /bad item name/,
+  assert.equal(nonStrKey.status, 400);
+  const mismatchKey = await rawSocketHttp(
+    sock,
+    'POST',
+    `/sec/item?key=${encodeURIComponent(otherKey)}`,
+    { authorization: `Bearer ${chatTok}`, 'content-type': 'application/json' },
+    JSON.stringify({ key: chatKey }),
   );
+  assert.equal(mismatchKey.status, 400);
 
-  // Owner call using --key override on callApi + @file + --raw.
+  // callApi with injectable writer + @file + --key + --raw (never patches process.stdout.write).
   const payloadFile = join(dir, 'payload.json');
   writeFileSync(payloadFile, JSON.stringify({ scope: 'user' }));
   const captured: string[] = [];
-  const origWrite = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    captured.push(String(chunk));
-    return true;
-  }) as typeof process.stdout.write;
-  try {
-    await callApi(['post', '/sec/any', '--data', `@${payloadFile}`, '--key', otherKey, '--raw'], sock, ownerEnv);
-  } finally {
-    process.stdout.write = origWrite;
-  }
-  const cliOut = JSON.parse(captured.join('')) as { method: string; who: { kind: string; key?: string }; body: Record<string, unknown> };
+  await callApi(['post', '/sec/any', '--data', `@${payloadFile}`, '--key', otherKey, '--raw'], sock, ownerEnv, (chunk) => captured.push(chunk));
+  const cliOut = JSON.parse(captured.join('')) as { method: string; who: { kind: string }; body: Record<string, unknown> };
   assert.equal(cliOut.method, 'POST');
   assert.deepEqual(cliOut.who, { kind: 'owner' });
   assert.deepEqual(cliOut.body, { scope: 'user', key: otherKey });
 
-  // Security refusals & argument validation.
+  // Security refusals & Red-Team hardenings.
   for (const badPath of [
     'http://evil.example/send',
     '//evil/send',
@@ -412,15 +499,48 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
   }
   await assert.rejects(() => apiRequest({ method: 'GET', path: '/sec/item', data: { a: 1 }, socket: sock, env: ownerEnv }), /--data is not allowed with GET/);
   await assert.rejects(() => apiRequest({ method: 'POST', path: '/sec/item', data: { token: 'leak' }, socket: sock, env: ownerEnv }), /token cannot be set/);
+  await assert.rejects(
+    () => apiRequest({ method: 'POST', path: '/sec/item', data: JSON.parse('{"__proto__":1}') as Record<string, unknown>, socket: sock, env: ownerEnv }),
+    /reserved key __proto__/,
+  );
+  await assert.rejects(
+    () => apiRequest({ method: 'POST', path: '/sec/item', data: { key: otherKey }, socket: sock, env: sandboxEnv }),
+    /must not override "key"/,
+  );
   await assert.rejects(() => apiRequest({ method: 'GET', path: '/sec/item', socket: sock, env: { ANGELIA_API_TOKEN: chatTok } }), /without ANGELIA_SESSION_KEY/);
+  await assert.rejects(
+    () => apiRequest({ method: 'GET', path: '/sec/item', socket: sock, env: { ANGELIA_STATE_DIR: dir, ANGELIA_SESSION_KEY: chatKey } }),
+    /without ANGELIA_API_TOKEN/,
+  );
+  await assert.rejects(
+    () => apiRequest({ method: 'GET', path: '/sec/item', socket: sock, env: { ANGELIA_STATE_DIR: dir, ANGELIA_API_TOKEN: '', ANGELIA_SESSION_KEY: chatKey } }),
+    /ANGELIA_API_TOKEN is empty/,
+  );
   await assert.rejects(() => callApi(['GET', '/sec/item', '--bogus'], sock, ownerEnv), /unknown option/);
   await assert.rejects(() => callApi(['PATCH', '/sec/item'], sock, ownerEnv), /unsupported method/);
   await assert.rejects(() => callApi(['POST', '/sec/item', '--data', '[1,2]'], sock, ownerEnv), /JSON object/);
 
-  // Real CLI subprocess using a socket dir with NO routing.yaml and NO api.token proves sandbox isolation.
-  const isoDir = join(dir, 'iso');
-  mkdirSync(isoDir, { recursive: true });
-  symlinkSync(sock, join(isoDir, API_SOCKET));
+  // Malformed JSON via @file must NOT echo secret contents in parse error.
+  const badJsonFile = join(dir, 'secret-not-json.txt');
+  writeFileSync(badJsonFile, 'SUPER_SECRET_TOKEN_VALUE_999');
+  await assert.rejects(
+    () => callApi(['POST', '/sec/item', '--data', `@${badJsonFile}`], sock, ownerEnv),
+    (e: Error) => {
+      assert.match(e.message, /invalid JSON for --data/);
+      assert.ok(!e.message.includes('SUPER_SECRET'), 'error leaked file prefix');
+      return true;
+    },
+  );
+
+  // Real denied STATE_PRIVATE: populate api.token, routing.yaml, and compiled/ with mode 000 alongside api.sock.
+  mkdirSync(lockedCompiled, { recursive: true });
+  writeFileSync(join(lockedDir, 'api.token'), 'must-never-be-read');
+  writeFileSync(join(lockedDir, 'routing.yaml'), 'profiles: {}\nroutes: []\n');
+  chmodSync(join(lockedDir, 'api.token'), 0o000);
+  chmodSync(join(lockedDir, 'routing.yaml'), 0o000);
+  chmodSync(lockedCompiled, 0o000);
+  symlinkSync(sock, join(lockedDir, API_SOCKET));
+
   const { stdout: cliStdout } = await execFileAsync(
     process.execPath,
     ['--import', 'tsx', join(repoRoot, 'src', 'cli', 'cli.ts'), 'call', 'POST', '/sec/item', '--data', '{"from":"subproc"}'],
@@ -428,8 +548,8 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
       cwd: repoRoot,
       env: {
         PATH: process.env.PATH,
-        HOME: isoDir,
-        ANGELIA_STATE_DIR: isoDir,
+        HOME: lockedDir,
+        ANGELIA_STATE_DIR: lockedDir,
         ANGELIA_API_TOKEN: chatTok,
         ANGELIA_SESSION_KEY: chatKey,
       },
@@ -444,5 +564,5 @@ test('angelia call CLI seam, live plugin routes, sandbox auth, security refusals
 
   // Verify COMMANDS.call metadata is complete for cli-args validation.
   assert.deepEqual(COMMANDS.call?.flags, { '--data': true, '--key': true, '--raw': false });
-  assert.ok(z.object({ angeliaVersion: z.string(), features: z.array(z.string()) }).parse(apiSeen));
+  assert.ok(z.object({ angeliaVersion: z.string(), features: z.array(z.string()) }).parse(infoBody));
 });

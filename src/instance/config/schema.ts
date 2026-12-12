@@ -103,13 +103,16 @@ const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_pre
 
 function validPrivatePath(raw: string): boolean {
   if (!raw || raw.includes('//') || raw.includes('(') || raw.includes(')')) return false;
+  if (/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(raw)) return false;
   for (let i = 0; i < raw.length; i++) { const n = raw.charCodeAt(i); if (n < 0x20 || n === 0x7f) return false; }
   if (!raw.startsWith('/') && !raw.startsWith('~/')) return false;
-  const body = raw.startsWith('~/') ? raw.slice(2) : raw.slice(1);
+  const prefix = (raw.endsWith('/**') ? raw.slice(0, -3) : raw).replace(/\/+$/, '');
+  const body = prefix.startsWith('~/') ? prefix.slice(2) : prefix.slice(1);
+  if (!prefix || prefix === '~' || !body) return false;
+  if (/[*?[\]{}]/.test(body)) return false;
   const segs = body.split('/').filter(Boolean);
   if (!segs.length) return false;
   if (segs.some((seg) => seg === '.' || seg === '..')) return false;
-  if (/[*?[{]/.test(segs[0]!)) return false;
   return true;
 }
 export const Profile = z.object({
@@ -391,14 +394,14 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
-      /** Extra private files or folders (absolute or ~/..., optional globs below a path prefix) denied to
-       *  every profile's Read/Edit floor, Linux sandbox denyRead, and media sends. Covered by accepted.ts. */
+      /** Extra private files or folders (absolute or ~/... literal path or trailing dir/**) denied to
+       *  every profile's Read/Edit floor, Codex sandbox, Linux denyRead, and media sends. Covered by accepted.ts. */
       private_paths: z.array(
         z.string()
           .trim()
           .min(1, 'defaults.private_paths: path cannot be empty')
-          .refine(validPrivatePath, 'defaults.private_paths: must be an absolute or ~/ path below / or ~/ (no .., //, or root-level wildcard)'),
-      ).default([]),
+          .refine(validPrivatePath, 'defaults.private_paths: must be an absolute or ~/ literal path or folder/** below / or ~/ (no .., //, controls, or wildcards)'),
+      ).max(64, 'defaults.private_paths: at most 64 paths allowed').default([]),
     })
     .strict()
     .prefault({}),

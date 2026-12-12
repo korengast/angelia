@@ -14,6 +14,7 @@ import { AGY_CONFIG_DEFAULT, AGY_INSTRUCTIONS, agyGeminiInputs, agyLaunchProblem
 import { fileURLToPath } from 'node:url';
 import { projectFolder } from '../brain/transcripts.js';
 import { jobSandboxed, profileJobSandboxed } from '../jobs/jobs.js';
+import { onDisk } from '../brain/pi-gate.js';
 
 /**
  * `angelia compile`: turn a profile's capabilities into the profile's own files, the ones its CLI
@@ -761,30 +762,29 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
   ];
 }
 
-function privateSandboxDenyRead(home: string, platform: NodeJS.Platform, privatePaths: string[]): string[] {
-  if (platform !== 'linux') return [];
+function privateBasePaths(privatePaths: string[], home: string): string[] {
   const out: string[] = [];
   for (const raw of privatePaths) {
-    const clean = expandHome(raw.trim(), home).replace(/\/+$/, '');
-    if (!clean) continue;
-    const star = clean.search(/[*?[{]/);
-    if (star === -1) {
-      const abs = resolve(clean);
-      if (abs !== '/' && !out.includes(abs)) out.push(abs);
-    } else if (clean.endsWith('/**')) {
-      const prefix = clean.slice(0, -3);
-      if (prefix && !/[*?[{]/.test(prefix)) {
-        const abs = resolve(prefix);
-        if (abs !== '/' && !out.includes(abs)) out.push(abs);
-      }
-    }
+    let clean = expandHome(raw.trim(), home);
+    if (clean.endsWith('/**')) clean = clean.slice(0, -3);
+    clean = clean.replace(/\/+$/, '');
+    if (!clean || /[*?[\]{}]/.test(clean)) continue;
+    const abs = resolve(clean);
+    if (abs === '/') continue;
+    if (!out.includes(abs)) out.push(abs);
+    const disk = onDisk(abs);
+    if (disk && disk !== '/' && disk !== abs && !out.includes(disk)) out.push(disk);
   }
   return out;
 }
 
+function privateSandboxDenyRead(home: string, platform: NodeJS.Platform, privatePaths: string[]): string[] {
+  return platform === 'linux' ? privateBasePaths(privatePaths, home) : [];
+}
+
 /** What compile puts in a Claude Code profile's sandbox.filesystem.denyRead: on Linux the projects
- *  folders (literal, since bwrap skips glob rules) plus literal paths and non-glob `/**` directories
- *  from `defaults.private_paths`; elsewhere nothing (macOS's sandbox takes the globs, measured on 2.1.339). */
+ *  folders (literal, since bwrap skips glob rules) plus literal and resolved real paths from
+ *  `defaults.private_paths`; elsewhere nothing (macOS's sandbox takes the globs, measured on 2.1.339). */
 export function sandboxDenyRead(
   home = homedir(),
   env: NodeJS.ProcessEnv = process.env,
@@ -950,24 +950,13 @@ export function projectFolderClash(cfg: Config, name: string): string[] {
 /** Pure Read/Edit rules for `defaults.private_paths` (identical across compile, launch guard, jobs, media). */
 export function privatePathRules(cfg: Config, backend: Profile['backend'], home = homedir()): string[] {
   const out: string[] = [];
-  for (const raw of cfg.defaults.private_paths ?? []) {
-    const clean = expandHome(raw.trim(), home).replace(/\/+$/, '');
-    if (!clean) continue;
-    if (/[*?[{]/.test(clean)) {
-      out.push(pathRule('Read', clean, backend, home), pathRule('Edit', clean, backend, home));
-      if (clean.endsWith('/**')) {
-        const base = clean.slice(0, -3);
-        if (base && base !== '/') out.push(pathRule('Read', base, backend, home), pathRule('Edit', base, backend, home));
-      }
-    } else {
-      const abs = resolve(clean);
-      out.push(
-        pathRule('Read', abs, backend, home),
-        pathRule('Edit', abs, backend, home),
-        pathRule('Read', glob(abs), backend, home),
-        pathRule('Edit', glob(abs), backend, home),
-      );
-    }
+  for (const abs of privateBasePaths(cfg.defaults.private_paths ?? [], home)) {
+    out.push(
+      pathRule('Read', abs, backend, home),
+      pathRule('Edit', abs, backend, home),
+      pathRule('Read', glob(abs), backend, home),
+      pathRule('Edit', glob(abs), backend, home),
+    );
   }
   return out;
 }
