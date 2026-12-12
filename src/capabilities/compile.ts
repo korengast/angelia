@@ -1131,11 +1131,11 @@ function settingsDeny(cwd: string): string[] {
 
 /** The deny rules and extra folders a profile's settings hold; with `local`, merged with the owner's
  *  own settings.local.json, as Claude Code merges them. An unreadable file counts as empty. */
-export function profilePermissions(cwd: string, local = true): { deny: string[]; dirs: string[] } {
+export function profilePermissions(cwd: string, local = true): { deny: string[]; dirs: string[]; allow: string[] } {
   const perms = (f: string): Record<string, unknown> => { try { return JSON.parse(readPlainText(join(cwd, '.claude', f)))?.permissions ?? {}; } catch { return {}; } };
   const files = [perms('settings.json'), ...(local ? [perms('settings.local.json')] : [])];
   const list = (k: string) => [...new Set(files.flatMap((x) => (Array.isArray(x[k]) ? (x[k] as unknown[]).filter((v): v is string => typeof v === 'string') : [])))];
-  return { deny: list('deny'), dirs: list('additionalDirectories') };
+  return { deny: list('deny'), dirs: list('additionalDirectories'), allow: list('allow') };
 }
 
 /**

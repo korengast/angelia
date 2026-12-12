@@ -6,6 +6,7 @@ import { matchRoute } from '../core/router/match.js';
 import { parseSessionKey, type Inbound } from '../core/types.js';
 import { permissionPolicy, taskZone, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { AT_GRACE_MS } from '../jobs/jobs.js';
+import { placeRule, profilePermissions } from '../capabilities/compile.js';
 import type { JudgeInput, Verdict } from './judge.js';
 import { lastDone, loadTasks, MAX_PENDING, newId, recordDone, saveTasks, type Done, type Task } from './store.js';
 import type { TaskTimers } from './timers.js';
@@ -34,7 +35,11 @@ export class ScheduleError extends Error {
 // so a sample request matches the profile's rules the way decide() reads them.
 export function ruleToRequest(rule: string, cwd?: string): ToolRequest {
   const m = /^([^()\s]+)(?:\((.*)\))?$/s.exec(rule.trim());
-  if (!m || m[2] === undefined) return { tool: m?.[1] ?? rule };
+  if (!m || m[2] === undefined) {
+    const tool = m?.[1] ?? rule, parts = tool.split('__');
+    // A whole server (`mcp__s`, `mcp__s__*`) stands for one of its tools, as a rule reads a request.
+    return { tool: tool.startsWith('mcp__') && (parts.length === 2 || (parts.length === 3 && parts[2] === '*')) ? `mcp__${parts[1]}__tool` : tool };
+  }
   const [, tool, spec] = m;
   const lit = spec.split('*')[0].trimEnd().replace(/(.)\/+$/, '$1');
   if (tool === 'Bash') return { tool, input: { command: lit } };
@@ -51,8 +56,16 @@ const SEVERITY: Record<Level, number> = { approve: 0, ask: 1, refuse: 2 };
 /** A declared rule's level: its own sample request's, raised to the level of each refuse or ask rule of
  *  the profile that the declared rule would approve (`Bash(*)` covers `Bash(rm *)`). */
 function level(p: Profile, rule: string): Level {
-  const pol = permissionPolicy(p), ctx = { cwd: p.cwd };
-  let l = decide(pol, ruleToRequest(rule, p.cwd), ctx).level;
+  const pol = permissionPolicy(p), ctx = { cwd: p.cwd }, sample = ruleToRequest(rule, p.cwd);
+  // Claude Code reads the profile's own .claude/settings*.json first: what it denies never runs, and what
+  // it allows runs without a prompt, so Angelia's gate never sees it.
+  if (p.backend === 'claude-code') {
+    const own = profilePermissions(p.cwd), placed = (rules: string[]) => rules.flatMap((r) => placeRule(r, p.cwd));
+    const hit = (rules: string[]) => decide({ default: 'refuse', refuse: [], ask: [], approve: placed(rules) }, sample, ctx).level === 'approve';
+    if (hit(own.deny)) return 'refuse';
+    if (hit(own.allow)) return 'approve';
+  }
+  let l = decide(pol, sample, ctx).level;
   for (const lv of ['refuse', 'ask'] as const) {
     for (const r of pol[lv]) {
       if (SEVERITY[lv] > SEVERITY[l] && decide({ default: 'refuse', refuse: [], ask: [], approve: [rule] }, ruleToRequest(r, p.cwd), ctx).level === 'approve') l = lv;

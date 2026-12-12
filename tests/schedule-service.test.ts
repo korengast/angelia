@@ -460,3 +460,17 @@ test('sweep at daemon start: one-time tasks more than 12 h past their time are m
   assert.deepEqual(told, [G, G]);
   assert.deepEqual(r.notes.map((n) => n.text.split(':')[0]), ['Task late1 was missed', 'Task late2 was missed']);
 });
+
+test('add: on Claude Code, the profile\'s own settings allow and deny lists set a declared tool\'s level', async (t) => {
+  const cwd = tmp(t);
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(cwd, '.claude'));
+  writeFileSync(join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { allow: ['mcp__site', 'mcp__both'], deny: ['mcp__both', 'mcp__site__drop'] } }));
+  const r = rig(t, { cwd, permissions: 'refuse' });
+  r.turns.set(G, [msg('own')]);
+  // The CLI approves these itself; Angelia's gate never sees them.
+  assert.equal((await r.svc.add(G, req({ tools: ['mcp__site'] }))).state, 'active');
+  assert.equal((await r.svc.add(G, req({ tools: ['mcp__site__list'] }))).state, 'active');
+  // A CLI deny wins over its allow; a tool neither lists falls to permissions: refuse.
+  for (const tool of ['mcp__both', 'mcp__site__drop', 'mcp__other']) await assert.rejects(r.svc.add(G, req({ tools: [tool] })), status(400, /refuses/), tool);
+});
