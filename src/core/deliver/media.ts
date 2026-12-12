@@ -1,8 +1,9 @@
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve, sep, basename } from 'node:path';
+import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
+import { expandHome } from '../../core/paths.js';
 import { HOME_PRIVATE, STATE_LOGS, STATE_PRIVATE } from '../../instance/instance.js';
 import { fold, parseRules, under } from '../../brain/pi-gate.js';
 
@@ -97,6 +98,8 @@ export interface MediaWhere {
   /** The asking agent's deny rules (compile.ts, agentDenyRules); its `Read(...)` rules bind the send too.
    *  Absent when the owner asked. */
   deny?: string[];
+  /** Extra private paths from `defaults.private_paths`, refused for every send and origin check. */
+  privatePaths?: string[];
 }
 
 /**
@@ -115,7 +118,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
   // The name as the disk holds it. The JavaScript realpath keeps the caller's spelling, and on a
   // case-insensitive disk `~/.ANGELIA/ENV` is the env file.
   try { path = realpathSync.native(resolve(expanded)); } catch { throw new MediaError(`no such file: ${short(raw)}`); }
-  if (denied(path, home, where.stateDir)) throw new MediaError(`refusing to send from that location: ${short(raw)}`);
+  if (denied(path, home, where.stateDir, where.privatePaths)) throw new MediaError(`refusing to send from that location: ${short(raw)}`);
   if (where.deny && parseRules(where.deny, home).some((r) => r.tool === 'Read' && r.test(path))) throw new MediaError(`this profile may not read that file: ${short(raw)}`);
   let st;
   try { st = statSync(path); } catch { throw new MediaError(`no such file: ${short(raw)}`); }
@@ -143,7 +146,7 @@ export function resolveMedia(req: MediaRequest, platform: Platform | (string & {
  */
 export function assertOrigin(from: string, where: MediaWhere = {}): void {
   if (!isAbsolute(from)) throw new MediaError(`not an absolute path: ${short(from)}`);
-  if (denied(real(from), where.home ?? homedir(), where.stateDir)) throw new MediaError(`refusing to send from that location: ${short(from)}`);
+  if (denied(real(from), where.home ?? homedir(), where.stateDir, where.privatePaths)) throw new MediaError(`refusing to send from that location: ${short(from)}`);
 }
 
 /**
@@ -174,25 +177,54 @@ export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
 }
 
 /** A folder as the file system names it, so a check against a realpath'd file cannot be sidestepped
- *  by a symlink in the folder's own path (/tmp is /private/tmp on macOS). */
-const real = (p: string): string => { try { return realpathSync.native(p); } catch { return resolve(p); } };
+ *  by a symlink in the folder's own path (/tmp is /private/tmp on macOS), resolving parents even when the leaf is absent. */
+const real = (p: string, depth = 0): string => {
+  const abs = resolve(p);
+  if (depth > 40) return abs;
+  try { return realpathSync.native(abs); }
+  catch {
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    const base = real(parent, depth + 1);
+    const here = join(base, basename(abs));
+    try {
+      if (lstatSync(here).isSymbolicLink()) return real(resolve(base, readlinkSync(here)), depth + 1);
+    } catch { /* absent leaf */ }
+    return here;
+  }
+};
 
 /** A credential location (the state folder's private files, the CLIs' own folders, keys, env files).
  *  By file identity (`under`), so a hard link to the env file counts as the env file, and by folded
  *  text, so another case or normalisation of a name does not get past. Also used by the profile views
  *  (instance/profile-files.ts). */
-export function denied(path: string, home: string, stateDir?: string): boolean {
-  return deniedChecker(home, stateDir)(path);
+export function denied(path: string, home: string, stateDir?: string, privatePaths: string[] = []): boolean {
+  return deniedChecker(home, stateDir, privatePaths)(path);
 }
 
 /** `denied` with its places worked out once, for a caller that checks many paths (a folder listing). */
-export function deniedChecker(home: string, stateDir?: string): (path: string) => boolean {
+export function deniedChecker(home: string, stateDir?: string, privatePaths: string[] = []): (path: string) => boolean {
   // The state folder at its default place and wherever ANGELIA_STATE_DIR moved it.
   const states = [...new Set([join(home, '.angelia'), ...(stateDir ? [stateDir] : []), ...(process.env.ANGELIA_STATE_DIR ? [process.env.ANGELIA_STATE_DIR] : [])].map(real))];
   const privateState = states.flatMap((s) => [...STATE_PRIVATE.files, ...STATE_PRIVATE.dirs, ...STATE_LOGS].map((f) => join(s, f)));
   const all = [...DENY_DIRS, ...DENY_HOME_DIRS.map((d) => real(join(home, d))), ...privateState];
+  const privateRules = privatePaths.length
+    ? parseRules(
+        privatePaths.flatMap((raw) => {
+          const clean = expandHome(raw.trim(), home).replace(/\/+$/, '');
+          if (!clean) return [];
+          const hasGlob = /[*?[{]/.test(clean);
+          const abs = resolve(clean);
+          const rule = (p: string) => `Read(${p.startsWith('/') ? `/${p}` : p})`;
+          if (!hasGlob) return [rule(abs), rule(`${abs}/**`)];
+          return abs.endsWith('/**') ? [rule(abs), rule(abs.slice(0, -3))] : [rule(abs)];
+        }),
+        home,
+      )
+    : [];
   return (path) => {
     if (all.some((d) => under(path, d))) return true;
+    if (privateRules.some((r) => r.test(path))) return true;
     const parts = path.split(sep);
     if (parts.slice(0, -1).some((p) => DENY_SEGMENTS.includes(fold(p).toLowerCase()))) return true;
     return DENY_NAMES.test(fold(parts[parts.length - 1]));

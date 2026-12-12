@@ -9,13 +9,31 @@ import { configPath as resolveConfigPath, pluginsDir, workspaceDir } from '../in
 import { effectivePluginConfig, enabledPluginIds, instancePluginConfig, profilePluginConfig } from './config.js';
 import { PluginRegistry, withTimeout, type PluginTimeouts } from './registry.js';
 import { pluginHash, readPins } from './pins.js';
+import { packageOf } from '../daemon/update.js';
 import {
+  CORE_FEATURES,
   PLUGIN_API_VERSION,
   type AngeliaPlugin,
   type PluginApi,
   type PluginManifest,
   type PluginMode,
 } from './types.js';
+
+const CORE_FEATURE_LIST = Object.freeze([...CORE_FEATURES]);
+let cachedAngeliaVersion: string | undefined;
+
+function angeliaPackageVersion(): string {
+  if (cachedAngeliaVersion !== undefined) return cachedAngeliaVersion;
+  const root = packageOf(fileURLToPath(import.meta.url));
+  if (root) {
+    try {
+      const v = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown }).version;
+      if (typeof v === 'string' && v.trim()) { cachedAngeliaVersion = v.trim(); return cachedAngeliaVersion; }
+    } catch { /* fallback below */ }
+  }
+  cachedAngeliaVersion = '0.0.0';
+  return cachedAngeliaVersion;
+}
 
 let contractHookInstalled = false;
 /** Real paths of the plugin roots this process loaded from (tests use several). */
@@ -205,6 +223,8 @@ function buildPluginApi(
   return {
     id,
     apiVersion: PLUGIN_API_VERSION,
+    angeliaVersion: angeliaPackageVersion(),
+    features: CORE_FEATURE_LIST,
     mode: opts.mode,
     pluginDir,
     stateDir: opts.stateDir,

@@ -95,7 +95,7 @@ export class Outbound {
       if (!name) throw new MediaError('not a routed chat');
       deny = agentDenyRules(this.h.cfg, name, this.h.opts.stateDir ?? join(homedir(), '.angelia'));
     }
-    const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny });
+    const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny, privatePaths: this.h.cfg.defaults.private_paths });
     const snap = snapshotMedia(m);
     const line = `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`;
     let sent: Sent | void;

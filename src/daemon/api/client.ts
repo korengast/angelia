@@ -160,6 +160,192 @@ export async function worktreeCall(argv: string[], socket = apiSocket()): Promis
   throw new Error(usage);
 }
 
+export type ApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+
+export interface ApiRequestOptions {
+  method: ApiMethod;
+  path: string;
+  data?: Record<string, unknown>;
+  key?: string;
+  socket?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface ApiResponse {
+  status: number;
+  raw: string;
+  json: unknown;
+}
+
+const CALL_FLAGS: Record<string, 'data' | 'key' | 'raw'> = {
+  '--data': 'data',
+  '--key': 'key',
+  '--raw': 'raw',
+};
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseApiUrl(rawPath: string): URL {
+  if (!rawPath || !rawPath.startsWith('/') || rawPath.startsWith('//') || rawPath.includes('#') || /[\s\\]/.test(rawPath) || hasControlChar(rawPath)) {
+    throw new Error(`invalid api path: ${rawPath}`);
+  }
+  let url: URL;
+  try { url = new URL(rawPath, 'http://x'); } catch { throw new Error(`invalid api path: ${rawPath}`); }
+  if (url.origin !== 'http://x' || url.username || url.password || url.hash !== '') {
+    throw new Error(`invalid api path: ${rawPath}`);
+  }
+  for (const k of url.searchParams.keys()) {
+    if (k.toLowerCase() === 'token') throw new Error('token cannot be passed in query string');
+  }
+  return url;
+}
+
+/** One HTTP call to the daemon socket (daemon routes or plugin routes), carrying the bearer token cleanly. */
+export function apiRequest(opts: ApiRequestOptions): Promise<ApiResponse> {
+  if (opts.method !== 'GET' && opts.method !== 'POST' && opts.method !== 'PUT' && opts.method !== 'DELETE') {
+    return Promise.reject(new Error(`unsupported method: ${String(opts.method)}`));
+  }
+  if (opts.method === 'GET' && opts.data !== undefined) {
+    return Promise.reject(new Error('--data is not allowed with GET'));
+  }
+  if (opts.data !== undefined) {
+    if (typeof opts.data !== 'object' || opts.data === null || Array.isArray(opts.data)) {
+      return Promise.reject(new Error('--data must be a JSON object'));
+    }
+    if (Object.hasOwn(opts.data, 'token')) {
+      return Promise.reject(new Error('token cannot be set in --data'));
+    }
+  }
+  if (opts.key !== undefined && !opts.key.trim()) {
+    return Promise.reject(new Error('--key cannot be empty'));
+  }
+  let url: URL;
+  try { url = parseApiUrl(opts.path); } catch (e) { return Promise.reject(e); }
+
+  const env = opts.env ?? process.env;
+  const envToken = env.ANGELIA_API_TOKEN?.trim();
+  const envKey = env.ANGELIA_SESSION_KEY?.trim();
+  if (envToken && !envKey) {
+    return Promise.reject(new Error('ANGELIA_API_TOKEN is set without ANGELIA_SESSION_KEY'));
+  }
+  const stateDir = env.ANGELIA_STATE_DIR || STATE_DIR;
+  const tok = envToken || readApiToken(join(stateDir, 'api.token'));
+  if (!tok) return Promise.reject(new Error('no api token: is the daemon running?'));
+  const sock = opts.socket ?? apiSocket(stateDir);
+
+  let payload: string | undefined;
+  const headers: Record<string, string> = { authorization: `Bearer ${tok}` };
+  if (opts.method === 'GET' || (opts.method === 'DELETE' && opts.data === undefined)) {
+    if (opts.key !== undefined) url.searchParams.set('key', opts.key);
+    else if (envKey && !url.searchParams.has('key')) url.searchParams.set('key', envKey);
+  } else {
+    const bodyObj: Record<string, unknown> = opts.data ? { ...opts.data } : {};
+    if (opts.key !== undefined) bodyObj.key = opts.key;
+    else if (envKey && !Object.hasOwn(bodyObj, 'key') && !url.searchParams.has('key')) bodyObj.key = envKey;
+    payload = JSON.stringify(bodyObj);
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = String(Buffer.byteLength(payload));
+  }
+
+  return new Promise((resolveReq, reject) => {
+    const req = request({ socketPath: sock, path: url.pathname + url.search, method: opts.method, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        const status = res.statusCode ?? 500;
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let parsed: unknown;
+        try { parsed = raw ? JSON.parse(raw) : undefined; } catch { parsed = undefined; }
+        if (status >= 400) {
+          const msg = parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : `http ${status}`;
+          reject(new Error(msg));
+          return;
+        }
+        resolveReq({ status, raw, json: parsed });
+      });
+    });
+    req.on('error', (e: NodeJS.ErrnoException) =>
+      reject(e.code === 'ENOENT' || e.code === 'ECONNREFUSED'
+        ? new Error(`the daemon is not running (no answer on ${sock})`)
+        : e));
+    if (payload !== undefined) req.end(payload);
+    else req.end();
+  });
+}
+
+/** CLI helper for `angelia call <METHOD> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]`. */
+export async function callApi(argv: string[], socket?: string, env = process.env): Promise<void> {
+  const usage = 'usage: angelia call <GET|POST|PUT|DELETE> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]';
+  let dataArg: string | undefined;
+  let keyFlag: string | undefined;
+  let raw = false;
+  let endFlags = false;
+  const pos: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (!endFlags && a === '--') { endFlags = true; continue; }
+    if (!endFlags && a.startsWith('-')) {
+      if (!Object.hasOwn(CALL_FLAGS, a)) throw new Error(`unknown option: ${a}`);
+      const flag = CALL_FLAGS[a]!;
+      if (flag === 'raw') { raw = true; continue; }
+      const val = argv[++i];
+      if (val === undefined) throw new Error(`${a} requires a value`);
+      if (flag === 'data') {
+        if (dataArg !== undefined) throw new Error('duplicate --data');
+        dataArg = val;
+      } else {
+        if (keyFlag !== undefined) throw new Error('duplicate --key');
+        if (!val.trim()) throw new Error('--key cannot be empty');
+        keyFlag = val;
+      }
+      continue;
+    }
+    pos.push(a);
+  }
+  if (pos.length !== 2) throw new Error(usage);
+  const methodRaw = pos[0]!.toUpperCase();
+  if (methodRaw !== 'GET' && methodRaw !== 'POST' && methodRaw !== 'PUT' && methodRaw !== 'DELETE') {
+    throw new Error(`unsupported method ${pos[0]!}; expected GET, POST, PUT, or DELETE`);
+  }
+  const pathArg = pos[1]!;
+  let data: Record<string, unknown> | undefined;
+  if (dataArg !== undefined) {
+    if (methodRaw === 'GET') throw new Error('--data is not allowed with GET');
+    let text: string;
+    if (dataArg === '-') text = readFileSync(0, 'utf8');
+    else if (dataArg.startsWith('@')) {
+      const file = dataArg.slice(1);
+      if (!file) throw new Error('--data @file requires a file path');
+      let st;
+      try { st = statSync(file); } catch (e) { throw new Error(`cannot read --data file ${file}: ${(e as Error).message}`); }
+      if (!st.isFile()) throw new Error(`--data file is not a regular file: ${file}`);
+      text = readFileSync(file, 'utf8');
+    } else text = dataArg;
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch (e) { throw new Error(`invalid JSON for --data: ${(e as Error).message}`); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('--data must be a JSON object');
+    }
+    data = parsed as Record<string, unknown>;
+  }
+  const res = await apiRequest({ method: methodRaw, path: pathArg, data, key: keyFlag, socket, env });
+  if (raw) {
+    process.stdout.write(res.raw);
+  } else if (res.json !== undefined) {
+    console.log(JSON.stringify(res.json, null, 2));
+  } else if (res.raw) {
+    console.log(res.raw);
+  }
+}
+
 /** What `angelia send` and `send-media` print: `sent`, then the message ids and how far they got when
  *  the daemon names them. `acked`: the platform's server took it. `sent` alone: handed over, no ack yet. */
 export function sentLine(r: Record<string, unknown>): string {

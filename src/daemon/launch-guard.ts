@@ -20,10 +20,11 @@ export function makeLaunchGuard(cfg: Config, stateDir: string, log: (line: strin
         try {
           // A short wait for the compile lock: it blocks the daemon's event loop (review fix N3).
           const r = refreshFloor(cfg, name, stateDir, home, { waitMs: 200 });
-          const { added, dropped } = r;
+          const { added, dropped, denyReadAdded } = r;
           floor = r.floor;
           if (added.length) log(`launch guard: ${name}: ${added.length} deny rule(s) added from the floor, such as ${added[0]}`);
           if (dropped.length) log(`launch guard: ${name}: ${dropped.length} deny rule(s) dropped for state entries that are gone, such as ${dropped[0]}`);
+          if (denyReadAdded?.length) log(`launch guard: ${name}: ${denyReadAdded.length} sandbox denyRead path(s) added, such as ${denyReadAdded[0]}`);
         } catch (e) {
           log(`launch guard: ${name}: the floor rules could not be added: ${(e as Error).message}`);
           return [`its deny rules could not be brought up to date (${(e as Error).message})`];

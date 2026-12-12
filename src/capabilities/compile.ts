@@ -761,12 +761,41 @@ export function credentialRules(p: Profile, home = homedir(), env: NodeJS.Proces
   ];
 }
 
+function privateSandboxDenyRead(home: string, platform: NodeJS.Platform, privatePaths: string[]): string[] {
+  if (platform !== 'linux') return [];
+  const out: string[] = [];
+  for (const raw of privatePaths) {
+    const clean = expandHome(raw.trim(), home).replace(/\/+$/, '');
+    if (!clean) continue;
+    const star = clean.search(/[*?[{]/);
+    if (star === -1) {
+      const abs = resolve(clean);
+      if (abs !== '/' && !out.includes(abs)) out.push(abs);
+    } else if (clean.endsWith('/**')) {
+      const prefix = clean.slice(0, -3);
+      if (prefix && !/[*?[{]/.test(prefix)) {
+        const abs = resolve(prefix);
+        if (abs !== '/' && !out.includes(abs)) out.push(abs);
+      }
+    }
+  }
+  return out;
+}
+
 /** What compile puts in a Claude Code profile's sandbox.filesystem.denyRead: on Linux the projects
- *  folders, literal, since bwrap skips glob rules; elsewhere nothing (macOS's sandbox takes the globs,
- *  measured on 2.1.339). */
-export function sandboxDenyRead(home = homedir(), env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, addDirs: string[] = []): string[] {
+ *  folders (literal, since bwrap skips glob rules) plus literal paths and non-glob `/**` directories
+ *  from `defaults.private_paths`; elsewhere nothing (macOS's sandbox takes the globs, measured on 2.1.339). */
+export function sandboxDenyRead(
+  home = homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  addDirs: string[] = [],
+  privatePaths: string[] = [],
+): string[] {
+  if (platform !== 'linux') return [];
   // A folder add_dirs lifts (credentialRules' lift) is not denied here either (review L9).
-  return platform === 'linux' ? claudeProjectsDirs(home, env).filter((x) => !addDirs.some((d) => isInside(d, x, home))) : [];
+  const proj = claudeProjectsDirs(home, env).filter((x) => !addDirs.some((d) => isInside(d, x, home)));
+  return [...new Set([...proj, ...privateSandboxDenyRead(home, platform, privatePaths)])];
 }
 
 /** Claude Code's `projects` folders, as cliStores names them. */
@@ -918,6 +947,31 @@ export function projectFolderClash(cfg: Config, name: string): string[] {
   return Object.entries(cfg.profiles).filter(([n, q]) => n !== name && projectFolder(q.cwd).toLowerCase() === own.toLowerCase() && real(q.cwd) !== me).map(([n]) => n);
 }
 
+/** Pure Read/Edit rules for `defaults.private_paths` (identical across compile, launch guard, jobs, media). */
+export function privatePathRules(cfg: Config, backend: Profile['backend'], home = homedir()): string[] {
+  const out: string[] = [];
+  for (const raw of cfg.defaults.private_paths ?? []) {
+    const clean = expandHome(raw.trim(), home).replace(/\/+$/, '');
+    if (!clean) continue;
+    if (/[*?[{]/.test(clean)) {
+      out.push(pathRule('Read', clean, backend, home), pathRule('Edit', clean, backend, home));
+      if (clean.endsWith('/**')) {
+        const base = clean.slice(0, -3);
+        if (base && base !== '/') out.push(pathRule('Read', base, backend, home), pathRule('Edit', base, backend, home));
+      }
+    } else {
+      const abs = resolve(clean);
+      out.push(
+        pathRule('Read', abs, backend, home),
+        pathRule('Edit', abs, backend, home),
+        pathRule('Read', glob(abs), backend, home),
+        pathRule('Edit', glob(abs), backend, home),
+      );
+    }
+  }
+  return out;
+}
+
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
 export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
   const p = cfg.profiles[name], clash = projectFolderClash(cfg, name).length > 0;
@@ -925,7 +979,7 @@ export function profileFloor(cfg: Config, name: string, stateDir: string, home =
     ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
     ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
-    ...stateClosedRules(cfg, name, stateDir, home, b),
+    ...stateClosedRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
   ]))];
 }
 
@@ -1114,9 +1168,17 @@ export function floorWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homed
 
 function floorDenyWarnings(cfg: Config, stateDir: string, home: string): string[] {
   return Object.keys(cfg.profiles).flatMap((name) => {
-    const deny = settingsDeny(cfg.profiles[name].cwd);
+    const p = cfg.profiles[name];
+    const deny = settingsDeny(p.cwd);
     const missing = profileFloor(cfg, name, stateDir, home).filter((r) => !deny.includes(r));
-    return missing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${missing.length} deny rules missing, such as ${missing[0]}); run angelia compile ${name} --write`] : [];
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? privateSandboxDenyRead(home, process.platform, cfg.defaults.private_paths) : [];
+    let haveDr: unknown;
+    if (wantDr.length) {
+      try { haveDr = (JSON.parse(readPlainText(join(p.cwd, '.claude', 'settings.json'))) as { sandbox?: { filesystem?: { denyRead?: unknown } } }).sandbox?.filesystem?.denyRead; } catch { /* uncompiled */ }
+    }
+    const missingDr = wantDr.filter((x) => !Array.isArray(haveDr) || !haveDr.includes(x)).map((x) => `sandbox denyRead ${x}`);
+    const allMissing = [...missing, ...missingDr];
+    return allMissing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${allMissing.length} deny rules missing, such as ${allMissing[0]}); run angelia compile ${name} --write`] : [];
   });
 }
 
@@ -1823,7 +1885,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   // which the Read tool opens by globs (claudeProjectsRules), are denied to commands whole, by path.
   // Set for every Claude Code profile, sandbox: true or not, so a sandbox the owner turns on by hand
   // keeps it too (review M2); with no sandbox it binds nothing and costs nothing.
-  const wantDenyRead = has('claude-code') ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform, p.add_dirs) : [];
+  const wantDenyRead = has('claude-code') ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform, p.add_dirs, cfg.defaults.private_paths) : [];
   {
     const fsb: Record<string, any> = { ...sb.filesystem };
     const dr: string[] = [...(fsb.denyRead ?? [])];
@@ -1974,7 +2036,7 @@ function tableFloor(cfg: Config, name: string, stateDir: string, home: string): 
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
     ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...sharedRules(p, stateDir, home, b),
-    ...agyStateRules(cfg, name, stateDir, home, b),
+    ...agyStateRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
     ...[...resolveProfile(cfg, name).denied].flatMap(([n, c]) => denyEntries(n, c, b, home)),
   ]))];
 }
@@ -2128,7 +2190,7 @@ export function planHandoffSkill(home = homedir(), source = HANDOFF_SKILL): { ch
 }
 /** What a floor refresh wrote, and how to put it back. `floor`: the floor it worked from, when it read
  *  one (the launch guard checks against that same list, review fix L1). */
-export interface FloorRefresh { added: string[]; dropped: string[]; floor?: string[]; undo(): void }
+export interface FloorRefresh { added: string[]; dropped: string[]; floor?: string[]; denyReadAdded?: string[]; undo(): void }
 
 /**
  * Adds to a compiled profile's deny rules what its floor (profileFloor) holds now and its settings
@@ -2159,6 +2221,11 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const ours = g.deny ?? [];
     const floor = profileFloor(cfg, name, stateDir, home);
     const added = floor.filter((r) => !have.includes(r) && !ours.includes(r));
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? sandboxDenyRead(home, process.env, process.platform, p.add_dirs, cfg.defaults.private_paths) : [];
+    const haveDr = Array.isArray(settings.sandbox?.filesystem?.denyRead)
+      ? settings.sandbox.filesystem.denyRead.filter((r: unknown): r is string => typeof r === 'string') : [];
+    const oursDr = g.denyRead ?? [];
+    const addedDr = wantDr.filter((x) => !haveDr.includes(x) && !oursDr.includes(x));
     const recordPath = join(p.cwd, RECORD);
     let recordText: string | undefined, rec: CompiledRecord | undefined;
     try { recordText = readPlainText(recordPath); rec = JSON.parse(recordText) as CompiledRecord; } catch { recordText = undefined; }
@@ -2175,7 +2242,7 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const seed = !g.stateReach && !ours.some((r) => { const at = r.startsWith('Read(') && rulePath(r, home); return !!at && reachNow.some((x) => isInside(x, at, home) || isInside(at, x, home)); });
     const stateOnly = stateOnlyTest(cfg, name, stateDir, home, lastReach ?? (seed ? reachNow : undefined));
     const dropped = ours.filter((r) => !floor.includes(r) && stateOnly(r) && !existsOrLink(rulePath(r, home)!));
-    if (!added.length && !dropped.length && !seed) return { ...none, floor };
+    if (!added.length && !dropped.length && !addedDr.length && !seed) return { ...none, floor };
     const guardPath = guardFile(stateDir, name), guardText = readPlainText(guardPath);
     const next = (list: string[] | undefined) => [...new Set([...(list ?? []).filter((r) => !dropped.includes(r)), ...added])];
     // With the same wait: in the daemon a failure path must not block every chat either (review fix C2).
@@ -2187,14 +2254,34 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     try {
       // The settings first: a guard rule the settings lack is a refusal (launchCheck), never a gap.
       const rules = added.length || dropped.length;
-      if (rules) replacePlain(p.cwd, settingsPath, JSON.stringify({ ...settings, permissions: { ...settings.permissions, deny: next(have) } }, null, 2) + '\n');
-      if (rec && rules) replacePlain(p.cwd, recordPath, JSON.stringify({ ...rec, deny: next(recDeny) }, null, 2) + '\n');
-      replacePlain(dirname(guardPath), guardPath, JSON.stringify({ ...g, deny: next(g.deny), ...(seed ? { stateReach: reachNow } : {}) }, null, 2) + '\n', 0o600);
+      const nextDr = [...new Set([...haveDr, ...addedDr])];
+      const nextRecDr = [...new Set([...(Array.isArray(rec?.denyRead) ? rec.denyRead.filter((r): r is string => typeof r === 'string') : []), ...addedDr])];
+      const nextGuardDr = [...new Set([...oursDr, ...addedDr])];
+      const nextSandbox = (addedDr.length && typeof settings.sandbox === 'object' && settings.sandbox !== null && !Array.isArray(settings.sandbox))
+        ? settings.sandbox as Record<string, unknown> : {};
+      const nextFs = (addedDr.length && typeof nextSandbox.filesystem === 'object' && nextSandbox.filesystem !== null && !Array.isArray(nextSandbox.filesystem))
+        ? nextSandbox.filesystem as Record<string, unknown> : {};
+      if (rules || addedDr.length) replacePlain(p.cwd, settingsPath, JSON.stringify({
+        ...settings,
+        ...(rules ? { permissions: { ...settings.permissions, deny: next(have) } } : {}),
+        ...(addedDr.length ? { sandbox: { ...nextSandbox, filesystem: { ...nextFs, denyRead: nextDr } } } : {}),
+      }, null, 2) + '\n');
+      if (rec && (rules || addedDr.length)) replacePlain(p.cwd, recordPath, JSON.stringify({
+        ...rec,
+        ...(rules ? { deny: next(recDeny) } : {}),
+        ...(addedDr.length ? { denyRead: nextRecDr } : {}),
+      }, null, 2) + '\n');
+      replacePlain(dirname(guardPath), guardPath, JSON.stringify({
+        ...g,
+        deny: next(g.deny),
+        ...(addedDr.length ? { denyRead: nextGuardDr } : {}),
+        ...(seed ? { stateReach: reachNow } : {}),
+      }, null, 2) + '\n', 0o600);
     } catch (e) {
       try { undo(); } catch { /* the first error says what failed; a half-written refresh only adds denies */ }
       throw e;
     }
-    return { added, dropped, floor, undo };
+    return { added, dropped, floor, ...(addedDr.length ? { denyReadAdded: addedDr } : {}), undo };
   }, o.waitMs);
 }
 
@@ -2220,7 +2307,7 @@ export function refreshFloors(cfg: Config, skip: string[], stateDir = INSTANCE_D
       for (const name of Object.keys(cfg.profiles)) {
         if (skip.includes(name)) continue;
         const r = refreshFloor(cfg, name, stateDir, home, o);
-        if (r.added.length || r.dropped.length) done.push({ name, r });
+        if (r.added.length || r.dropped.length || r.denyReadAdded?.length) done.push({ name, r });
       }
     } catch (e) {
       try { undo(); } catch { /* the first error is the one to report */ }

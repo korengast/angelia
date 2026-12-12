@@ -100,6 +100,18 @@ const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional
 
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
   .refine((s) => !/^angelia-canary(-|$)/i.test(s), 'session_prefix: angelia-canary is the self-test\'s own');
+
+function validPrivatePath(raw: string): boolean {
+  if (!raw || raw.includes('//') || raw.includes('(') || raw.includes(')')) return false;
+  for (let i = 0; i < raw.length; i++) { const n = raw.charCodeAt(i); if (n < 0x20 || n === 0x7f) return false; }
+  if (!raw.startsWith('/') && !raw.startsWith('~/')) return false;
+  const body = raw.startsWith('~/') ? raw.slice(2) : raw.slice(1);
+  const segs = body.split('/').filter(Boolean);
+  if (!segs.length) return false;
+  if (segs.some((seg) => seg === '.' || seg === '..')) return false;
+  if (/[*?[{]/.test(segs[0]!)) return false;
+  return true;
+}
 export const Profile = z.object({
   cwd: z.string(),
   /** Capabilities this profile gets on top of defaults.capabilities; they also lift a default deny. */
@@ -379,6 +391,14 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
+      /** Extra private files or folders (absolute or ~/..., optional globs below a path prefix) denied to
+       *  every profile's Read/Edit floor, Linux sandbox denyRead, and media sends. Covered by accepted.ts. */
+      private_paths: z.array(
+        z.string()
+          .trim()
+          .min(1, 'defaults.private_paths: path cannot be empty')
+          .refine(validPrivatePath, 'defaults.private_paths: must be an absolute or ~/ path below / or ~/ (no .., //, or root-level wildcard)'),
+      ).default([]),
     })
     .strict()
     .prefault({}),

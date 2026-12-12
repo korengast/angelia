@@ -2965,7 +2965,7 @@ export class Orchestrator {
     const profile = this.profileName(key);
     if (!profile) throw new MediaError('not a routed chat');
     const { platform } = parseSessionKey(key);
-    const where = { stateDir: this.opts.stateDir };
+    const where = { stateDir: this.opts.stateDir, privatePaths: this.cfg.defaults.private_paths };
     const checked = files.map(({ path, from }) => {
       if (from !== undefined) assertOrigin(from, where);
       const m = resolveMedia({ path }, platform, where);
