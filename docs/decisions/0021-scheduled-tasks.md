@@ -51,4 +51,6 @@ outside Angelia's routes, rules and sandbox. On Linux a sandboxed agent cannot m
 Ubuntu 26.04, systemd 259, Claude Code 2.1.330: a sandboxed `permissions: refuse` profile with an
 allow list added a one-time task from a WhatsApp group (an owner's request, the agent's question,
 the owner's yes as a reply); the timer and service were written under `~/.config/systemd/user/` and
-enabled, and `systemctl --user list-timers` showed the set minute. The fire itself is not yet measured.
+enabled. The timer fired at the set minute (systemd started the service 3 s after it), the task ran in
+a new session with the profile's connector, posted its answer to the group, was recorded `done`, and
+its one-time timer and service were removed. A cron task (`30 9 * * 0-4`) was then added the same way.
