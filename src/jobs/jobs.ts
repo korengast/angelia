@@ -16,7 +16,7 @@ import { LAUNCH_FILES, agentDenyRules, launchCheck, profilePermissions, stateOpe
 import { SANDBOX_EXEC, sandboxProblem, sandboxProfile } from '../brain/pi-gate.js';
 import { tmuxSocketPath } from '../brain/tmux.js';
 import { domain, escXml, launchctl } from '../daemon/launchd.js';
-import { agentJobProblem, atDate, jobLimits, atParts, cronCalendar, everySeconds, profileJobSandboxed, type Cal } from './job-rules.js';
+import { agentJobProblem, atDate, jobGrants, jobLimits, atParts, cronCalendar, everySeconds, profileJobSandboxed, type Cal } from './job-rules.js';
 
 export { atDate, cronCalendar, everySeconds, jobSandboxed, profileJobSandboxed } from './job-rules.js';
 import { pidAlive } from '../daemon/pid.js';
@@ -24,7 +24,7 @@ import { pidAlive } from '../daemon/pid.js';
 /**
  * Scheduled jobs (design §4). A profile keeps its jobs in `angelia-jobs.yaml` in its own folder, so
  * they move with it and are version controlled. `angelia jobs install` turns each one into an
- * operating-system timer (a LaunchAgent on macOS) that runs `angelia jobs run <profile> <job>`.
+ * operating-system timer (a LaunchAgent on macOS, a systemd user timer on Linux: timers.ts) that runs `angelia jobs run <profile> <job>`.
  *
  * The daemon still contains no scheduler: it never wakes anything up. The OS does the timing, the
  * profile holds the definitions, and delivery goes through the daemon's loopback API like
@@ -67,11 +67,23 @@ export const Job = z.object({
   /** `agent`: the profile's own agent wrote it (`angelia jobs add|edit`): it is held to the profile's
    *  job limits at every run, and delivers with the chat's own token. An owner's edit drops the mark. */
   by: z.literal('agent').optional(),
+  /** For `turn`: permission rules its turn may use without being asked (ADR 0021). Grants only when an
+   *  owner vouched for the job (no `by: agent`), or every `asked_by` is still an owner of `asked_in`. */
+  tools: z.array(z.string().min(1)).optional(),
+  /** For `turn`: `new` runs it in a new session of the profile, beside the chat's own (print mode, at
+   *  most timeout_seconds); its answer is posted to the chat. Default: the chat's own session. */
+  session: z.literal('new').optional(),
+  /** Written by the daemon on an agent's change, never by hand: the chat it was asked in and the people
+   *  of that turn (platform:id). Checked again at every run (jobs.ask_from, the route's owners). */
+  asked_in: z.string().optional(),
+  asked_by: z.array(z.string()).optional(),
 }).strict().superRefine((j, ctx) => {
   if ([j.schedule, j.every, j.at].filter(Boolean).length !== 1) ctx.addIssue({ code: 'custom', message: 'give one of schedule, every or at' });
   if ([j.turn, j.send, j.run].filter(Boolean).length !== 1) ctx.addIssue({ code: 'custom', message: 'give exactly one of turn, send or run' });
   if (j.at) { try { atDate(j.at); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); } }
   if (j.schedule) { try { cronCalendar(j.schedule); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); } }
+  if (!j.turn && (j.tools !== undefined || j.session)) ctx.addIssue({ code: 'custom', message: 'tools and session go with a turn: job only' });
+  if ((j.asked_in === undefined) !== (j.asked_by === undefined)) ctx.addIssue({ code: 'custom', message: 'asked_in and asked_by go together' });
 });
 export type Job = z.infer<typeof Job>;
 
@@ -227,9 +239,9 @@ export function jobLabel(profile: string, job: string): string {
 }
 export const jobPlistPath = (label: string, home = homedir()): string => join(home, 'Library', 'LaunchAgents', `${label}.plist`);
 
-export interface JobPlistInput { label: string; node: string; entry: string; profile: string; job: string; hash: string; config: string; stateDir: string; path: string; home: string; cwd: string; j: Job }
+export interface JobTimerInput { label: string; node: string; entry: string; profile: string; job: string; hash: string; config: string; stateDir: string; path: string; home: string; cwd: string; j: Job }
 
-export function buildJobPlist(i: JobPlistInput): string {
+export function buildJobPlist(i: JobTimerInput): string {
   const env: Record<string, string> = { PATH: i.path, HOME: i.home, ANGELIA_STATE_DIR: i.stateDir, ANGELIA_CONFIG: i.config };
   // launchd calendars have no year: an `at` timer would fire every year, so it removes itself after its
   // run. Its date goes in its arguments (--once), so it knows that even when the file has changed.
@@ -289,7 +301,10 @@ export function installedJobs(stateDir: string, home = homedir()): Map<string, s
 /** `asChat`: the text came from code the agent could have written (a `run:` job's output), so it is
  *  sent with the chat's own token and held to the profile's rules, never with the owner's. */
 /** `source`: who posted, for the chat's agent at its next turn: `job <name>` for every line a job sends. */
-export interface Deliver { (kind: 'send' | 'turn', key: string, text: string, asChat?: boolean, source?: string): Promise<void> }
+/** `turn`: a job's turn, always with the owner's token: its grants, its own session, and whether its
+ *  agent wrote it (then the prompt is labelled as the agent's, as with the chat's own token). */
+export interface Deliver { (kind: 'send' | 'turn', key: string, text: string, asChat?: boolean, source?: string, turn?: JobTurn): Promise<void> }
+export interface JobTurn { grants: string[]; session?: 'new'; byAgent: boolean; timeoutSeconds: number }
 
 /** The sandbox a profile's job runs in: the deny rules its agent is held to, writes only in the folders
  *  its agent writes (its own, add_dirs, the extra folders compile gave it) and temp, Angelia's tmux
@@ -340,7 +355,7 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
     const late = (opts.now ?? new Date()).getTime() - atDate(j.at).getTime();
     if (late < -AT_EARLY_MS) throw new JobEarly(`job ${profile}/${name} is due at ${j.at}, not before`);
     // Only a timer is held to the grace: a run by hand is the owner asking for it now.
-    if (opts.hash && late > AT_GRACE_MS) throw new JobMissed(`job ${profile}/${name} was due at ${j.at}; its timer fired more than ${AT_GRACE_MS / 3600_000} h after that (the Mac was asleep, off or logged out then), so it does not run`);
+    if (opts.hash && late > AT_GRACE_MS) throw new JobMissed(`job ${profile}/${name} was due at ${j.at}; its timer fired more than ${AT_GRACE_MS / 3600_000} h after that (the machine was asleep, off or logged out then), so it does not run`);
   }
   // The table's limits hold at every run, not only when the agent wrote the job: the owner may have
   // lowered one, or taken the profile's run: jobs away, since.
@@ -352,13 +367,20 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
     const problem = agentJobProblem(cfg, profile, j, name, jobs, opts.now);
     if (problem) throw new Error(`job ${name} was written by the profile's agent and is past what the table allows now: ${problem}`);
   }
+  // Who asked (an agent's job) and its tools, as the table and the routes are now (ADR 0021).
+  const g = jobGrants(cfg, profile, j);
+  if (g.problem) throw new Error(`job ${name} does not run: ${g.problem}`);
+  if (g.waiting.length) throw new Error(`job ${name} waits for the owner's yes to its tools ${g.waiting.join(', ')}; the owner turns it on with angelia jobs edit ${name} --profile ${profile} --enable`);
   const chat = jobChat(cfg, profile, name, j);
   const source = `job ${name}`;
   // A job the agent wrote says what the agent wrote: with the chat's own token, as the agent's own
   // angelia send and turn would (MEDIA: lines held to the profile's rules, a turn never a CLI command,
   // and labelled as the agent's, not as the owner's scheduled prompt).
   if (j.send) { await deliver('send', chat, j.send, mine || undefined, source); return `sent to ${chat}`; }
-  if (j.turn) { await deliver('turn', chat, j.turn, mine || undefined, source); return `turn queued in ${chat}`; }
+  if (j.turn) {
+    await deliver('turn', chat, j.turn, undefined, source, { grants: g.grants, ...(j.session ? { session: j.session } : {}), byAgent: mine, timeoutSeconds: j.timeout_seconds });
+    return `turn queued in ${chat}${j.session ? ' (a session of its own)' : ''}`;
+  }
   // What the profile's agent gets: no bot token, no billing variable, and only its own secrets.
   const env = profileEnv(opts.env ?? process.env, opts.secrets ?? {}, tableSecrets(cfg), capabilityEnv(cfg, profile)).env;
   const sandbox = profileJobSandboxed(cfg, profile) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;

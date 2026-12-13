@@ -3,7 +3,7 @@ import { closeSync, createReadStream, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
-import { decide } from './permission-rules.js';
+import { decide, type Decision, type ToolRequest } from './permission-rules.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
 import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
@@ -228,6 +228,10 @@ export function apiRetryLine(waits: number[]): string {
 }
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
+/** The rule a job's own session names for an `ask` its grants do not cover (gateDecision). */
+const NOT_GRANTED = 'not granted';
+/** How long a stop waits for the job sessions it ends to tell their chats. */
+const JOB_SESSION_STOP_MS = 10_000;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
 const AUTO_APPROVE_MAX = 50;
 /** The tail of a /stop or /new answer that also took back waiting messages. */
@@ -364,6 +368,11 @@ export class Orchestrator {
   private readonly sessionLedger = new SessionLedger();
   /** Each CLI process's turn secret (ANGELIA_TURN_SECRET): a grant and its check need it. */
   private readonly turnSecrets = new WeakMap<Brain, string>();
+  /** A job turn's grants (its `tools:`, ADR 0021), by its message: set only by injectTurn from the
+   *  owner's token, never from text or from a file read back (a turn carried over a restart has none). */
+  private readonly turnGrants = new WeakMap<Inbound, string[]>();
+  /** Job turns running in a new session of their own (`session: new`), by chat and job: one each at a time. */
+  private readonly jobSessions = new Map<string, { stop(why: string): void; done: Promise<void> }>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
@@ -1598,13 +1607,16 @@ export class Orchestrator {
     return { customPatches, launchPatches };
   }
 
-  /** A brain for one session of a chat, with its listeners, not started. */
-  private makeBrain(key: string, name: string, row: SessionRow, prepared?: PreparedBrain): Brain {
-    const profile = this.profileFor(key) ?? this.cfg.profiles[name];
+  /** A brain for one session of a chat, with its listeners, not started. `own`: a job's session of its
+   *  own (jobSession): print mode, none of the chat's turn overrides or listeners, and `own.key` in place
+   *  of the chat's in its environment and API token. Plugin patches apply as to the chat's. */
+  private makeBrain(key: string, name: string, row: SessionRow, prepared?: PreparedBrain, own?: { key: string }): Brain {
+    const routed = this.profileFor(key) ?? this.cfg.profiles[name];
+    const profile = own ? { ...routed, tui: false } : routed;
     const route = this.resolveRoute(key);
     const plugins = this.opts.plugins;
     const session: { id: string; started: boolean } = { id: row.id, started: row.started };
-    const turnOverride = this.turnOverrides.get(key);
+    const turnOverride = own ? undefined : this.turnOverrides.get(key);
     const customPatches = prepared?.customPatches ?? [];
     const launchPatches = prepared?.launchPatches ?? [];
 
@@ -1629,7 +1641,8 @@ export class Orchestrator {
     const env = this.childEnv(name);
     // The chat's own API token is a secret like the capability ones: in tmux mode it reaches the
     // pane through the private file, never a command line.
-    const api = this.opts.sessionToken?.(key);
+    const envKey = own?.key ?? key;
+    const api = this.opts.sessionToken?.(envKey);
     const state = this.opts.stateDir ?? join(homedir(), '.angelia');
 
     // A turn hook's system text is added after Angelia's own self prompt, never in place of it.
@@ -1670,10 +1683,10 @@ export class Orchestrator {
     // parked brain's secret (M1): that secret goes on. A pane launched anew gets a new one.
     const parked = this.pool.parked.get(key);
     const parkedName = (parked as { name?: unknown } | undefined)?.name;
-    const reuse = parked && effective.tui && typeof parkedName === 'string' && parkedName === remoteControlName(effective, session) ? this.turnSecrets.get(parked) : undefined;
+    const reuse = !own && parked && effective.tui && typeof parkedName === 'string' && parkedName === remoteControlName(effective, session) ? this.turnSecrets.get(parked) : undefined;
     const turnSecret = reuse ?? randomBytes(24).toString('base64url');
     const b = createBrain(effective, session, {
-      bin: this.binFor(effective), env: { ...mergedEnv, ANGELIA_SESSION_KEY: key, ANGELIA_TURN_SECRET: turnSecret, ...(api ? { ANGELIA_API_TOKEN: api } : {}) },
+      bin: this.binFor(effective), env: { ...mergedEnv, ANGELIA_SESSION_KEY: envKey, ANGELIA_TURN_SECRET: turnSecret, ...(api ? { ANGELIA_API_TOKEN: api } : {}) },
       hostEnv: this.childEnv().env, granted: [...env.granted, 'ANGELIA_TURN_SECRET', ...(api ? ['ANGELIA_API_TOKEN'] : [])].sort(), withheld: env.withheld,
       permissionTimeoutMs: this.cfg.defaults.permission_timeout_minutes * 60_000,
       system,
@@ -1683,7 +1696,7 @@ export class Orchestrator {
       stateOpen: stateOpenPaths(this.cfg, name, this.opts.stateDir ?? join(homedir(), '.angelia')),
       ...(effective.backend === 'claude-code' ? { mcp, mcpSettingsFile: mcp ? launchSettingsFile(state, name, mcp.settings) : undefined } : {}),
       // Only a session that may take messages into a running turn gets the PreToolUse hook (intoTurnAllowed).
-      midturn: effective.tui && effective.midturn !== false,
+      midturn: !own && effective.tui && effective.midturn !== false,
       ...(extraDeny.length ? { deny: extraDeny } : {}),
       ...(extraArgs.length ? { extraArgs } : {}),
       ...(extraSettings ? { extraSettings } : {}),
@@ -1694,6 +1707,7 @@ export class Orchestrator {
     this.brainState.set(b, { baseModel, baseEffort, system: turnOverride?.system });
     this.turnSecrets.set(b, turnSecret);
     b.on('log', (line: string) => this.log(`${line} key=${key}`));
+    if (own) return b;
     b.on('connectors-short', (text: string, blocked: string[] = []) => this.connectorsShort(name, text, blocked));
     // A prompt nobody answered is denied; the chat hears it, or the turn just seems to go wrong.
     b.on('permission-timeout', (id: string) => {
@@ -2153,8 +2167,9 @@ export class Orchestrator {
           await this.reply(i, text).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
         }
         else if (e.kind === 'permission') {
-          // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
-          const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
+          // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask;
+          // a job's turn approves an ask its grants cover.
+          const d = this.gateDecision(profile, e.request, this.turnGrants.get(i));
           const by = d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
           let capped = false;
           if (d.level === 'refuse') {
@@ -3125,7 +3140,79 @@ export class Orchestrator {
   /** `media`: files already in the profile's inbox (`attach`), given to the agent as a chat's are. */
   /** `byOwner`: the owner's own token said `source: owner` (a person at a client, not a script or a job): a person wrote. */
   /** `source`: the owner's token's `source` label (`job <name>` for a job), for GET /turn-origin only. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string): Promise<void> {
+  /** The profile's levels for one request. With a job's `grants`, an `ask` a grant covers is approved;
+   *  `alone` (a job's own session, which has nobody to ask) refuses any other `ask`. */
+  private gateDecision(p: Profile, req: ToolRequest | undefined, grants?: string[], alone = false): Decision {
+    const d = decide(permissionPolicy(p), req, { cwd: p.cwd });
+    if (d.level !== 'ask') return d;
+    if (grants?.length) {
+      const g = decide({ default: 'refuse', refuse: [], ask: [], approve: grants }, req, { cwd: p.cwd });
+      if (g.level === 'approve') return g;
+    }
+    return alone ? { level: 'refuse', rule: NOT_GRANTED } : d;
+  }
+
+  /**
+   * A job's turn in a new session of its profile (`session: new`, ADR 0021), beside the chat's own:
+   * print mode, built as a chat's brain is (plugin patches and launch guards included), its requests
+   * decided with the job's grants and nobody to ask, stopped after `ms`. Its environment names
+   * `job:<chat>`, which no route takes, so it reaches no chat through the API (no `angelia jobs add`
+   * in an owner's name while the owner types in the chat): its answer is what reaches the chat, as the
+   * job's line. One run per job at a time; the daemon's stop ends it, and the chat is told.
+   */
+  private jobSession(key: string, name: string, i: Inbound, grants: string[], source: string, ms: number): void {
+    const id = `${key} ${source}`;
+    if (this.closingDown) { this.log(`shutdown: job session not started key=${key} ${source}`); return; }
+    if (this.jobSessions.has(id)) { this.log(`job session skipped key=${key} ${source}: the last run still runs`); return; }
+    let b: Brain | undefined, why: string | undefined;
+    const stop = (w: string) => { why ??= w; void b?.stop(); };
+    const say = (text: string) => this.notify(key, text, undefined, { source }).catch((e) => this.log(`job session line failed key=${key} ${source}: ${(e as Error).message}`));
+    const done = (async () => {
+      const timer = setTimeout(() => stop(`stopped after ${Math.round(ms / 1000)} s`), ms);
+      try {
+        const p = this.cfg.profiles[name];
+        const plugin = this.opts.plugins?.platformLaunchGuard(key, name, this.cfg);
+        const refused = this.opts.launchGuard?.(name, true) ?? [];
+        // The detail stays in the log, as for a chat's launch: it can carry a home path or a pid.
+        if (plugin || refused.length) { this.log(`job session launch refused key=${key} ${source}: ${plugin ?? refused.join('; ')}`); throw new Error('its agent was not started (angelia check-config on the host says why)'); }
+        if (!this.binFor(p)) throw new Error(`${profileBin(p)} is not installed where Angelia can find it`);
+        const at = new Date().toISOString();
+        const row: SessionRow = { id: randomUUID(), created_at: at, last_used_at: at, turns: 0, started: false, label: source };
+        b = this.makeBrain(key, name, row, await this.prepareBrain(key, name, row), { key: `job:${key}` });
+        if (why) throw new Error(why);
+        this.log(`job session started key=${key} ${source}`);
+        b.start();
+        let result: Extract<BrainEvent, { kind: 'result' }> | undefined, denied = 0;
+        const told = new Set<string>();
+        for await (const e of b.turn(agentText(i, false))) {
+          if (e.kind === 'result') { result = e; continue; }
+          if (e.kind !== 'permission') continue;
+          const d = this.gateDecision(p, e.request, grants, true), allow = d.level === 'approve';
+          b.answerPermission(e.id, allow, allow ? undefined : { message: AUTO_DENY_MESSAGE });
+          this.log(`job session permission ${allow ? 'approved' : 'refused'} key=${key} ${source} tool=${e.tool} by=${d.rule ?? `default ${d.level}`}`);
+          if (d.rule === NOT_GRANTED && !told.has(e.tool)) { told.add(e.tool); await say(`Scheduled ${source}: ${e.tool} was refused (not in its tools, and nobody to ask in its own session).`); }
+          if (!allow && ++denied > AUTO_DENY_MAX) stop(`refused ${AUTO_DENY_MAX} times`);
+        }
+        if (why) throw new Error(why);
+        if (!result || result.isError) throw new Error(result?.reason ?? 'no answer');
+        const text = result.text.trim();
+        if (text && text !== '[SILENT]') await say(text);
+      } catch (e) {
+        const reason = (e as Error).message.split('\n')[0].slice(0, 200);
+        this.log(`job session failed key=${key} ${source}: ${(e as Error).message}`);
+        await say(`Scheduled ${source} did not finish: ${reason}`);
+      } finally {
+        clearTimeout(timer);
+        await b?.stop();
+        this.jobSessions.delete(id);
+      }
+    })();
+    this.jobSessions.set(id, { stop, done });
+  }
+
+  /** `jobTurn`: what a job's timer adds to its turn, from the owner's token only (POST /turn): its grants,
+   *  and `session: 'new'` to run it in a session of its own (jobSession), with `timeoutMs`. */
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }): Promise<void> {
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
     // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
@@ -3133,13 +3220,17 @@ export class Orchestrator {
     const senderName = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : fromAgent ? 'this chat\'s agent' : app ? 'the owner, in the desk app' : label;
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
     // Its kind from who called, never from its text: the API's token and fields decided these.
-    const job = !fromAgent && !fromKey && source?.startsWith('job ') ? source.slice(4) : undefined;
+    // An agent's own job (`by: agent`) comes with the owner's token and a job body (jobTurn) and is
+    // fromAgent: it is still recorded as the job it is; askers() refuses a job origin all the same.
+    const job = (!fromAgent || jobTurn) && !fromKey && source?.startsWith('job ') ? source.slice(4) : undefined;
     i.origin = fromKey ? { kind: 'profile', sender: `profile ${this.profileName(fromKey) ?? '?'}`, chat: fromKey }
       : app ? { kind: 'app', sender: 'owner (app)', chat: key }
       : job ? { kind: 'job', sender: job, chat: key }
       : { kind: 'turn', sender: fromAgent ? 'this chat\'s agent' : label, chat: key };
     const route = this.resolveRoute(key);
     if (!route) return;
+    if (jobTurn?.session === 'new') return this.jobSession(key, route.profile, i, jobTurn.grants ?? [], source ?? label, jobTurn.timeoutMs ?? 600_000);
+    if (jobTurn?.grants?.length) this.turnGrants.set(i, jobTurn.grants);
     // The same cap a chat's own messages have: an agent or a job looping `angelia turn` must not
     // line up model turns without end. The API checks queueFull first and answers 429.
     if (this.queueFull(key)) { this.dropped(key, `reason=queue-full from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return; }
@@ -3576,6 +3667,12 @@ export class Orchestrator {
    *  owner ran): it does not count toward MAX_RECOVERIES. */
   async beforeStop(owed: string[] = [], counted = true): Promise<void> {
     this.closingDown = true;
+    // A job's own session ends with the daemon (its chat told while the chats are still up): bounded.
+    const sessions = [...this.jobSessions.values()];
+    for (const s of sessions) s.stop('Angelia restarted');
+    let stopped: NodeJS.Timeout | undefined;
+    if (sessions.length) await Promise.race([Promise.allSettled(sessions.map((s) => s.done)), new Promise<void>((r) => { stopped = setTimeout(r, JOB_SESSION_STOP_MS); })]);
+    clearTimeout(stopped);
     if (!this.stopping) {
       const settling = [...this.brains.values()].map((b) => b.stopAbsorbing?.()).filter((p): p is Promise<void> => !!p);
       let timer: NodeJS.Timeout | undefined;

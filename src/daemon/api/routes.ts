@@ -171,6 +171,8 @@ export const JobEditBody = z.object({
     chat: z.string().optional().describe('A chat routed to the profile; needed when it has several.'),
     turn: z.string().optional(), send: z.string().optional(), run: z.string().optional(),
     timeout_seconds: z.number().positive().optional(), enabled: z.boolean().optional(),
+    tools: z.array(z.string().min(1)).max(50).optional().describe('A turn\'s permission rules it may use without being asked; replaces the list, [] clears it. An agent\'s ask grants them only when everyone in its turn is an owner of the chat; else the job waits, off, for the owner\'s edit.'),
+    session: z.enum(['new', 'chat']).optional().describe('A turn: `new` runs it in a session of its own, `chat` (the default) in the chat\'s.'),
   }).strict().optional().describe('add: the job; edit: the fields to change (one action given replaces the other two).'),
   token: legacyToken,
 });
@@ -182,6 +184,14 @@ const JobEditSchema = ok.extend({
   commit: z.string().describe('What happened in git.'),
   warnings: z.array(z.string()).describe('What failed after the change was made (a chat not told, no commit); the change stands.'),
 });
+
+/** What a job's timer adds to its turn (POST /turn `job`, ADR 0021). */
+export const TurnJobBody = z.object({
+  grants: z.array(z.string().min(1)).max(50).optional().describe('Permission rules the turn may use without being asked (the job\'s `tools:`, as its run found them granted).'),
+  session: z.literal('new').optional().describe('Run in a new session of the profile, beside the chat\'s own; its answer is posted to the chat.'),
+  by_agent: z.boolean().optional().describe('The job is its agent\'s (`by: agent`): the prompt is labelled as the chat\'s agent\'s, never as the owner\'s.'),
+  timeout_seconds: z.number().positive().max(86_400).optional().describe('With session: new, when it is stopped. Default 600.'),
+}).strict();
 
 export const ROUTES: Route[] = [
   {
@@ -223,6 +233,7 @@ export const ROUTES: Route[] = [
       plain: z.boolean().optional().describe('With reply: caller, a text starting with / stays a message.'),
       files: z.array(fileItem).min(1).max(TURN_FILES_MAX).optional().describe('With reply: caller only: files for the agent, copied into the profile\'s inbox.'),
       source: z.string().max(60).optional().describe('Owner\'s token: who asks (a job sends `job <name>`). Only `owner` counts as a person writing, which lets two profiles\' agents message this chat again (peer_in_a_row); a script, a watch or a job does not.'),
+      job: TurnJobBody.optional().describe('Owner\'s token only: what `angelia jobs run` adds to a job\'s turn (ADR 0021).'),
       token: legacyToken,
     }),
     response: ok.extend({ queued: z.literal(true), turn: z.string().describe('The id the turn\'s events carry.') }),

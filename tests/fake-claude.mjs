@@ -24,6 +24,7 @@
 //   text contains "BUSYTURN" -> forty progress lines, then the answer
 //   text contains "ENVDUMP"  -> the answer lists the canary variables it can see (CANARY_*, the bot token, API keys)
 //   text contains "AUTOMEMORY" -> the answer is CLAUDE_CODE_DISABLE_AUTO_MEMORY as the child sees it
+//   text contains "SESSIONKEY" -> the answer is ANGELIA_SESSION_KEY as the child sees it
 // env FAKE_CLAUDE_APIKEY=1  -> apiKeySource "ANTHROPIC_API_KEY" (billing refusal test)
 // env FAKE_CLAUDE_VERSION   -> claude_code_version override
 import { createInterface } from 'node:readline';
@@ -194,6 +195,10 @@ rl.on('line', (line) => {
   }
   if (text.includes('AUTOMEMORY')) {
     out({ type: 'result', subtype: 'success', is_error: false, result: `auto memory off: ${process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? 'unset'}`, session_id: sid });
+    return;
+  }
+  if (text.includes('SESSIONKEY')) {
+    out({ type: 'result', subtype: 'success', is_error: false, result: `key=${process.env.ANGELIA_SESSION_KEY}`, session_id: sid });
     return;
   }
   if (text.includes('ENVDUMP')) {

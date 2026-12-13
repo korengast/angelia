@@ -425,6 +425,36 @@
                     "type": "string",
                     "maxLength": 60
                   },
+                  "job": {
+                    "description": "Owner's token only: what `angelia jobs run` adds to a job's turn (ADR 0021).",
+                    "type": "object",
+                    "properties": {
+                      "grants": {
+                        "description": "Permission rules the turn may use without being asked (the job's `tools:`, as its run found them granted).",
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "session": {
+                        "description": "Run in a new session of the profile, beside the chat's own; its answer is posted to the chat.",
+                        "type": "string",
+                        "const": "new"
+                      },
+                      "by_agent": {
+                        "description": "The job is its agent's (`by: agent`): the prompt is labelled as the chat's agent's, never as the owner's.",
+                        "type": "boolean"
+                      },
+                      "timeout_seconds": {
+                        "description": "With session: new, when it is stopped. Default 600.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 86400
+                      }
+                    }
+                  },
                   "token": {
                     "deprecated": true,
                     "description": "The token, for clients that predate the Authorization header. Prefer the header.",
@@ -1678,6 +1708,23 @@
                       },
                       "enabled": {
                         "type": "boolean"
+                      },
+                      "tools": {
+                        "description": "A turn's permission rules it may use without being asked; replaces the list, [] clears it. An agent's ask grants them only when everyone in its turn is an owner of the chat; else the job waits, off, for the owner's edit.",
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "session": {
+                        "description": "A turn: `new` runs it in a session of its own, `chat` (the default) in the chat's.",
+                        "type": "string",
+                        "enum": [
+                          "new",
+                          "chat"
+                        ]
                       }
                     }
                   },

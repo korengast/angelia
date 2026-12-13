@@ -13,11 +13,14 @@ import type { AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core
 import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
-import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TURN_FILES_MAX } from './routes.js';
+import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TurnJobBody, TURN_FILES_MAX } from './routes.js';
 import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult } from '../../jobs/jobs-edit.js';
 import { openApiDocument } from './openapi.js';
 import type { ApiRouteEntry, PluginRegistry } from '../../plugin/registry.js';
 import type { ApiCaller, ApiRequestContext, TokenPrincipal, TokenVerifier } from '../../plugin/types.js';
+
+/** A job's grants and own session, for its turn (injectTurn). */
+export interface TurnJob { grants?: string[]; session?: 'new'; timeoutMs?: number }
 
 export interface ApiDeps {
   /** Post a line into a chat. `fromKey`: another profile's agent posted it, and the line says so. */
@@ -25,8 +28,9 @@ export interface ApiDeps {
   send(key: string, text: string, fromKey?: string, source?: string | null, byChat?: boolean): Promise<Sent[] | void>;
   /** Type a prompt into a chat's session. `fromAgent`: an agent asked, with its own chat's token, so
    *  the prompt is plain text and never a CLI command; otherwise it runs as if an owner had sent it. */
-  /** `source`: who the owner's token says it is (a job names itself, `job <name>`); none for a person. */
-  turn(key: string, text: string, fromAgent: boolean, fromKey?: string, surface?: 'app', turnId?: string, media?: string[], source?: string): Promise<void>;
+  /** `source`: who the owner's token says it is (a job names itself, `job <name>`); none for a person.
+   *  `job`: a job's grants and own session (owner's token only, ADR 0021). */
+  turn(key: string, text: string, fromAgent: boolean, fromKey?: string, surface?: 'app', turnId?: string, media?: string[], source?: string, job?: TurnJob): Promise<void>;
   /** Copy files the owner dropped in the app into the chat's inbox; returns the copies. Rejects with a
    *  MediaError whose message is safe to show. */
   attach?(key: string, files: AttachFile[]): Promise<string[]>;
@@ -361,9 +365,15 @@ export class ApiServer {
       try { media = await this.d.attach(key, files); }
       catch (e) { if (e instanceof MediaError) return json(res, { error: e.message }, 400); throw e; }
     }
+    // What a job's timer adds (grants, a session of its own): the owner's token only, as the timer has.
+    const job = body.job === undefined ? undefined : TurnJobBody.safeParse(body.job);
+    if (job && !job.success) return json(res, { error: `job: ${job.error.issues.map((x) => `${x.path.join('.') || 'job'} ${x.message}`).join('; ')}` }, 400);
+    if (job?.data && (who !== 'owner' || app)) return json(res, { error: 'job is for a job\'s timer, with the owner\'s token' }, 403);
+    const j = job?.data;
     // The id the turn's events carry, so a client can tell its turns apart in the stream.
     const turn = randomUUID();
-    void this.d.turn(key, text, who !== 'owner', who === 'peer' ? from : undefined, app ? 'app' : undefined, turn, media, who === 'owner' ? label : undefined);
+    void this.d.turn(key, text, who !== 'owner' || !!j?.by_agent, who === 'peer' ? from : undefined, app ? 'app' : undefined, turn, media, who === 'owner' ? label : undefined,
+      j ? { grants: j.grants, session: j.session, timeoutMs: j.timeout_seconds === undefined ? undefined : j.timeout_seconds * 1000 } : undefined);
     return json(res, { ok: true, queued: true, turn });
   }
 

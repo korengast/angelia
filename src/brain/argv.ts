@@ -19,12 +19,14 @@ export const STRIP_ENV = [
 ];
 export const MIN_CLAUDE_VERSION = '2.1.270';
 
-/** Tools that wait for a click on a screen the chat does not have. AskUserQuestion is offered in
- *  Angelia's launch shape (measured 2026-09-21, claude 2.1.278: listed with --permission-prompt-tool
- *  stdio, gone with this flag); the first onboarded profile called it and waited forever. Without it
- *  the agent asks in its reply, which reaches the chat. The `=` form keeps the variadic flag from
- *  eating the next argument. */
-export const NO_SCREEN_TOOLS = '--disallowed-tools=AskUserQuestion';
+/** Tools a chat's agent never gets. AskUserQuestion waits for a click on a screen the chat does not
+ *  have: it is offered in Angelia's launch shape (measured 2026-09-21, claude 2.1.278: listed with
+ *  --permission-prompt-tool stdio, gone with this flag); the first onboarded profile called it and
+ *  waited forever. Without it the agent asks in its reply, which reaches the chat. The CLI's own
+ *  scheduling (CronCreate, CronDelete, CronList, ScheduleWakeup, RemoteTrigger) runs outside Angelia's
+ *  routes, rules and limits: later work goes through `angelia jobs` (ADR 0021). The `=` form keeps the
+ *  variadic flag from eating the next argument. */
+export const DISALLOWED_TOOLS = '--disallowed-tools=AskUserQuestion,CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger';
 
 export const STOP_HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));
 
@@ -102,7 +104,7 @@ export function claudeArgv(
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
-  a.push(NO_SCREEN_TOOLS);
+  a.push(DISALLOWED_TOOLS);
   for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push(...mcp.args);
   if (extra?.extraArgs?.length) a.push(...extra.extraArgs);
@@ -161,7 +163,7 @@ export function claudeTuiArgv(
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
-  a.push(NO_SCREEN_TOOLS);
+  a.push(DISALLOWED_TOOLS);
   for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push('--remote-control', name);
   // The MCP keys are in the settings file (tuiSettings); the flags here.

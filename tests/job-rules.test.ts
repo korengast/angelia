@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { agentJobProblem, jobLimits, runNoNewPower, runScript, runShape, runsPerDay } from '../src/jobs/job-rules.js';
-import { jobHash, jobPin, readJobs, runJob, JOBS_FILE } from '../src/jobs/jobs.js';
+import { jobHash, jobPin, readJobs, runJob, JOBS_FILE, type Deliver } from '../src/jobs/jobs.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'angelia-jobrules-'));
 
@@ -159,11 +159,12 @@ test('a job its agent wrote delivers as the chat, is held to the limits at every
   const make = (o: Record<string, unknown>) => Config.parse({ profiles: { p: { cwd, shell: true, permission_mode: 'bypassPermissions', ...o, jobs: { agent_edit: true, ...(o.jobs as object | undefined) } } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
   const cfg = make({});
   const calls: [string, string, boolean | undefined][] = [];
-  const deliver = async (kind: 'send' | 'turn', _k: string, text: string, asChat?: boolean) => { calls.push([kind, text, asChat]); };
+  // A turn goes with the owner's token and says whether its agent wrote it (the daemon labels it so).
+  const deliver: Deliver = async (kind, _k, text, asChat, _source, turn) => { calls.push([kind, text, turn ? turn.byAgent : asChat]); };
   await runJob(cfg, 'p', 't', deliver);
   await runJob(cfg, 'p', 's', deliver);
   await runJob(cfg, 'p', 'owner', deliver);
-  assert.deepEqual(calls, [['turn', 'Summarise the mail.', true], ['send', 'Drink water.', true], ['turn', 'Owner prompt.', undefined]]);
+  assert.deepEqual(calls, [['turn', 'Summarise the mail.', true], ['send', 'Drink water.', true], ['turn', 'Owner prompt.', false]]);
   // The owner lowers the cap after the agent wrote the job: the next run refuses, and says why.
   await assert.rejects(runJob(make({ jobs: { turn_runs_per_day: 1 } }), 'p', 't', deliver), /written by the profile's agent and is past what the table allows now: the turn: jobs .* at most 1 times a day together/);
   // The sum bites at run time too: the owner lowers the send cap below what the agent's jobs add up to.
@@ -190,7 +191,7 @@ test('a job its agent wrote delivers as the chat, is held to the limits at every
   await assert.rejects(runJob(off, 'p', 't', deliver), /written by the profile's agent, and profile p's agent jobs are off now \(jobs\.agent_edit\)/);
   await assert.rejects(runJob(make({ shared_write: true }), 'p', 's', deliver), /agent jobs are off now \(jobs\.agent_edit, shared_write\)/);
   await runJob(off, 'p', 'owner', deliver);
-  assert.deepEqual(calls, [['turn', 'Owner prompt.', undefined]], 'nothing the agent wrote was delivered');
+  assert.deepEqual(calls, [['turn', 'Owner prompt.', false]], 'nothing the agent wrote was delivered');
 });
 
 test('a one-time job counts once on its own date, of every kind; done or passed ones not at all', () => {

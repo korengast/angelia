@@ -340,7 +340,8 @@ files stay as they are, to fix and try again):
 - check-config: the routing table loads.
 - compile --check: each profile the commit touches matches the table (angelia compile <p>
   --write). A commit of routing.yaml or of anything outside profiles/ checks every profile.
-- jobs: the job timers of those profiles match their files (angelia jobs install), macOS only.
+- jobs: the job timers of those profiles match their files (angelia jobs install): launchd on
+  macOS, systemd user timers on Linux; skipped where neither runs.
 Then it pushes when the workspace has a remote.
 
 angelia workspace sync saves everything under a dated message, after the secret scan only (a
@@ -389,29 +390,49 @@ macOS sandbox: it writes only in the agent's folders and temp, reads nothing the
 cannot start apps or launchd jobs, and runs only while the profile is compiled.
 
 An at: job runs once, at that local time, and its timer removes itself after it fires, whether
-the run worked or not. A Mac asleep then runs it at the wake if that is within 12 hours; later,
+the run worked or not. A machine asleep then runs it at the wake if that is within 12 hours; later,
 the job does not run and the chat gets one line that it was missed. A Mac off or logged out then
-does not run it at all. After its time angelia jobs lists it as done (it ran) or passed (it did
-not), and install skips it and removes a timer left for it.
+does not run it at all; on Linux the timer fires at the next start, and the same 12 hours hold.
+After its time angelia jobs lists it as done (it ran) or passed (it did not), and install skips it
+and removes a timer left for it.
 
 angelia jobs                 lists jobs and whether their timers match the file
-angelia jobs install [p]     writes and loads the timers (a LaunchAgent each, macOS)
+angelia jobs install [p]     writes and loads the timers: a LaunchAgent each on macOS, a systemd
+                             user timer each on Linux (~/.config/systemd/user; loginctl
+                             enable-linger keeps them running while you are logged out)
 angelia jobs run <p> <job>   runs one now
 angelia jobs remove <p> [job]
 
 The daemon has no scheduler; the operating system runs the timers. A timer runs the job as it
 was when installed: after editing the file, install again, or the timer refuses and says so.
+The CLI's own scheduling (CronCreate, ScheduleWakeup, RemoteTrigger) is disallowed: later work is
+a job.
+
+A turn: job may also have:
+  tools: ["WebFetch(domain:example.com)", "Bash(git pull:*)"]   # asked for nothing these cover
+  session: new        # a session of its own, beside the chat's (at most timeout_seconds); its
+                      # answer is posted to the chat. Default: the chat's own session
+A tool the profile refuses fails the job. In the chat's session a request no tool covers is asked
+in the chat as ever; in a session of its own it is refused (nobody is there to ask), and the chat
+gets one line for it.
 
 A chat's agent cannot edit angelia-jobs.yaml (its file tools are denied it). Off by default, the
 owner may let it change its own profile's jobs (profiles.<p>.jobs.agent_edit: true); it then does so
 through the daemon, which checks the job, writes the file, installs that job's
-timer, posts one line in the owner's chat (defaults.handoff) and one in this chat, and commits:
+timer, posts one line in the owner's chat (defaults.handoff) and one in this chat, and commits.
+Only in a turn of this chat whose every message is from one of its owners (in a DM, its person) or
+from a sender in profiles.<p>.jobs.ask_from (platform:id); a turn a job, a watch, another profile
+or angelia turn started takes no change. Who asked is written in the job (asked_in, asked_by) and
+checked again at every run. Its tools: are granted when everyone who asked is an owner of that
+chat; else the job is written off, and the owner turns it on, which grants them:
+angelia jobs edit <job> --profile <p> --enable (from the phone: /sh angelia jobs edit ...).
 
 angelia jobs add <job> --every 8h --turn "Summarise the new mail."
 angelia jobs add <job> --schedule "0 9 * * mon-fri" --send "Stand-up in 5 minutes." [--chat <key>]
 angelia jobs add <job> --every 1d --run "python3 scripts/report.py --week"
 angelia jobs add <job> --at "2026-11-12 09:00" --send "Call the dentist."   (once, local time)
-angelia jobs edit <job> --every 12h          (or any flag of add; --enable, --disable)
+angelia jobs add <job> --every 1d --turn "Check the build." --tool "Bash(gh run list:*)" --session new
+angelia jobs edit <job> --every 12h          (or any flag of add; --enable, --disable, --no-tools, --session chat)
 angelia jobs rm <job>
 
 What such a job may be (the owner changes the numbers under the profile's jobs: in the table):

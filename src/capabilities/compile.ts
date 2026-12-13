@@ -1088,11 +1088,25 @@ export function privatePathRules(cfg: Config, backend: Profile['backend'], home 
   return out;
 }
 
+/** The commands that start work under the systemd user manager, outside any sandbox (Linux floor). */
+// Only the verbs that start, change or add units; read-only ones (status, is-active, list-timers, show, cat)
+// stay open, since ops profiles check Angelia's own timers with them.
+const USER_UNIT_VERBS = ['start', 'restart', 'reload-or-restart', 'try-restart', 'enable', 'reenable', 'link', 'edit', 'set-property', 'set-environment', 'import-environment', 'daemon-reload', 'kill', 'stop', 'disable', 'mask', 'unmask', 'preset', 'revert', 'isolate'];
+export const LINUX_BUS_BASH = ['Bash(systemd-run:*)', ...USER_UNIT_VERBS.map((v) => `Bash(systemctl --user ${v}:*)`)];
+
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
-export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir()): string[] {
+export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir(), sys: { platform?: string; uid?: number } = {}): string[] {
   const p = cfg.profiles[name], clash = projectFolderClash(cfg, name).length > 0;
+  const platform = sys.platform ?? process.platform;
+  const uid = sys.uid ?? process.getuid?.();
+  // Measured on Linux: with allowAllUnixSockets a sandboxed command reached the systemd user manager over
+  // this socket and started commands outside the sandbox (StartTransientUnit). A Read deny hides it.
+  // The Read deny holds only inside a sandbox, and not for an abstract socket; an unsandboxed agent is
+  // kept from the two commands that reach the manager by Bash rules (ADR 0021 says what is left open).
+  // The daemon's own systemctl and systemd-run calls are not agent Bash, so these do not touch them.
+  const bus = (b: Profile['backend']) => platform === 'linux' && uid !== undefined ? [pathRule('Read', `/run/user/${uid}/bus`, b, home), pathRule('Read', glob(`/run/user/${uid}/systemd`), b, home), ...LINUX_BUS_BASH] : [];
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
-    ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
+    ...bus(b), ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
     ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
     ...stateClosedRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
@@ -1306,11 +1320,11 @@ function settingsDeny(cwd: string): string[] {
 
 /** The deny rules and extra folders a profile's settings hold; with `local`, merged with the owner's
  *  own settings.local.json, as Claude Code merges them. An unreadable file counts as empty. */
-export function profilePermissions(cwd: string, local = true): { deny: string[]; dirs: string[] } {
+export function profilePermissions(cwd: string, local = true): { deny: string[]; dirs: string[]; allow: string[] } {
   const perms = (f: string): Record<string, unknown> => { try { return JSON.parse(readPlainText(join(cwd, '.claude', f)))?.permissions ?? {}; } catch { return {}; } };
   const files = [perms('settings.json'), ...(local ? [perms('settings.local.json')] : [])];
   const list = (k: string) => [...new Set(files.flatMap((x) => (Array.isArray(x[k]) ? (x[k] as unknown[]).filter((v): v is string => typeof v === 'string') : [])))];
-  return { deny: list('deny'), dirs: list('additionalDirectories') };
+  return { deny: list('deny'), dirs: list('additionalDirectories'), allow: list('allow') };
 }
 
 /**

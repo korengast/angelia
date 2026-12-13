@@ -23,7 +23,8 @@ import { Orchestrator } from '../src/core/orchestrator.js';
 import { profilesJson, profilesText } from '../src/instance/profiles.js';
 import { exportChat } from '../src/instance/export.js';
 import { jobSandboxed, profileJobSandboxed, readJobs, runJob, JOBS_FILE } from '../src/jobs/jobs.js';
-import { installTimers, jobsState, type Timers } from '../src/jobs/jobs-cli.js';
+import { installTimers, jobsState } from '../src/jobs/jobs-cli.js';
+import { launchdTimers, type Launchctl } from '../src/jobs/timers.js';
 import type { SessionMapFile } from '../src/core/types.js';
 import type { Inbound } from '../src/core/types.js';
 
@@ -514,14 +515,14 @@ whatsapp: { auth_dir: ${join(dir, 'wa')} }
 
   // installTimers creates one timer per job, and jobsState marks both run jobs (sandboxed): one sandboxed chat sandboxes them all
   const loadedSet = new Set<string>();
-  const timers: Timers = {
+  const ctl: Launchctl = {
     load: (l) => { loadedSet.add(l); },
     unload: (l) => { loadedSet.delete(l); },
     loaded: (l) => loadedSet.has(l),
   };
-  installTimers(cfg, table, ['p'], { stateDir: state, home }, timers);
+  installTimers(cfg, table, ['p'], { stateDir: state, home }, launchdTimers(state, home, ctl));
   assert.equal(loadedSet.size, 3);
-  const { lines } = jobsState(cfg, table, ['p'], { stateDir: state, home });
+  const { lines } = jobsState(cfg, table, ['p'], { stateDir: state, home }, launchdTimers(state, home, ctl));
   const unboxedLine = lines.find((l) => l.includes('unboxed_ping'))!;
   const agyLine = lines.find((l) => l.includes('agy_ping'))!;
   assert.equal(unboxedLine.includes('(sandboxed)'), true);

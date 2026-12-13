@@ -216,6 +216,10 @@ export const Profile = z.object({
     run_unsandboxed: z.boolean().optional(),
     /** Most jobs the agent wrote, enabled or not. Default 10. */
     agent_jobs_max: z.number().int().min(0).max(1000).optional(),
+    /** Senders (platform:id, as turn_origin.owners) besides the chat's owners whose messages may lead the
+     *  agent to change its jobs. Every message of the turn that asks must be from one of them or an owner
+     *  (ADR 0021); checked again at every run of a job the agent wrote. Default none. */
+    ask_from: z.array(z.string().regex(/^(whatsapp|telegram):[^\s:]+$/, 'jobs.ask_from: platform:id, like telegram:123456')).optional(),
   }).strict().optional(),
   /** Optional per-profile plugins (`<id>: true | false | { ... }`). Covered by the accepted table guard. */
   plugins: z.record(PluginId, ProfilePluginEntry).default({}),

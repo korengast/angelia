@@ -61,7 +61,7 @@ test('claudeTuiArgv runs the CLI the way a person does: no print mode, a Stop ho
   assert.equal(fresh.includes('-p'), false);
   assert.equal(fresh.includes('--input-format'), false);
   assert.deepEqual(fresh, ['claude', '--dangerously-skip-permissions', '--settings', '/s/settings.json', '--session-id', 'sess-1',
-    '--model', 'opus', '--effort', 'high', '--add-dir', '/home/example/code', '--disallowed-tools=AskUserQuestion', '--remote-control', 'angelia-angelia-sess']);
+    '--model', 'opus', '--effort', 'high', '--add-dir', '/home/example/code', '--disallowed-tools=AskUserQuestion,CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger', '--remote-control', 'angelia-angelia-sess']);
   const again = claudeTuiArgv(p, { id: 'sess-1', started: true }, 'claude', '/s/settings.json', 'n');
   assert.equal(again[again.indexOf('--resume') + 1], 'sess-1');
 });
@@ -69,7 +69,7 @@ test('claudeTuiArgv runs the CLI the way a person does: no print mode, a Stop ho
 test('no tool that waits for a click on a screen the chat does not have', async () => {
   const { Profile } = await import('../src/instance/config/schema.js');
   const p = Profile.parse({ cwd: '/tmp' });
-  assert.ok(claudeArgv(p, { id: 'x', started: false }).includes('--disallowed-tools=AskUserQuestion'));
+  assert.ok(claudeArgv(p, { id: 'x', started: false }).some((x) => x.startsWith('--disallowed-tools=') && x.includes('AskUserQuestion')));
 });
 
 test('the terminal line resumes the chat\'s session with its folder and stance, home paths short and odd ones quoted', () => {
