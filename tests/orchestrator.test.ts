@@ -542,12 +542,13 @@ test('a chat answer that reaches nobody any more is told so, not dropped in sile
 test('a pile-up in one chat is capped and told once; a very long answer goes as its start plus a file', async (t) => {
   const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
   const sent: string[] = [];
-  const files: { name: string; text: string }[] = [];
+  const files: { name: string; text: string; path: string }[] = [];
   const { readFileSync } = await import('node:fs');
+  const stateDir = mkdtempSync(join(tmpdir(), 'angelia-orch-'));
   const o = new Orchestrator(cfg, { telegram: {
     send: async (_c: string, text: string) => { sent.push(text); },
-    sendMedia: async (_c: string, m: { path: string; fileName: string }) => { files.push({ name: m.fileName, text: readFileSync(m.path, 'utf8') }); },
-  } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE }, chunkGapMs: [10, 20] });
+    sendMedia: async (_c: string, m: { path: string; fileName: string }) => { files.push({ name: m.fileName, text: readFileSync(m.path, 'utf8'), path: m.path }); },
+  } }, { stateDir, bins: { 'claude-code': FAKE }, chunkGapMs: [10, 20] });
   t.after(() => o.shutdown());
   const long = 'x'.repeat(4096 * 6);
   await o.handle(dm('1', long));
@@ -556,6 +557,8 @@ test('a pile-up in one chat is capped and told once; a very long answer goes as 
   assert.equal(files.length, 1);
   assert.equal(files[0].name, 'answer.md');
   assert.ok(files[0].text.endsWith(long));
+  // The file waits in the state folder's staging folder, which no agent may write, not in temp.
+  assert.ok(files[0].path.startsWith(join(stateDir, 'sending') + '/'), files[0].path);
 
   sent.length = 0;
   const pile = Array.from({ length: 14 }, (_, n) => o.handle(dm('1', n === 0 ? 'SLOW first' : `then ${n}`)));

@@ -29,7 +29,8 @@ import { codexFilesystem } from '../src/brain/codex-config.js';
 import { decide, sandboxProfile, type PiPolicy } from '../src/brain/pi-gate.js';
 import { jobSandbox } from '../src/jobs/jobs.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
-import { assertOrigin, deniedChecker, openChecked, resolveMedia, snapshotMedia } from '../src/core/deliver/media.js';
+import { assertOrigin, deniedChecker, openChecked, prepareSendStaging, resolveMedia, snapshotMedia } from '../src/core/deliver/media.js';
+import { STATE_PRIVATE } from '../src/instance/instance.js';
 import { API_SOCKET, ApiServer, BODY_MAX, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { apiRequest, callApi } from '../src/daemon/api/client.js';
@@ -539,6 +540,19 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   symlinkSync(join(dir, 'elsewhere'), join(stateDir, 'sending'));
   assert.throws(() => snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }), stateDir), /not a plain folder/);
   rmSync(join(stateDir, 'sending'));
+  // Every profile is denied the staging folder, also one that reaches the whole state folder (a cwd
+  // of the home folder), and the daemon's start makes it and clears what a stopped send left.
+  assert.ok(STATE_PRIVATE.dirs.includes('sending'));
+  const wide = Config.parse({ defaults: { private_paths: privatePaths }, profiles: { w: { cwd: home } }, routes });
+  assert.ok(profileFloor(wide, 'w', stateDir, home).includes(pathRule('Edit', join(stateDir, 'sending/**'), 'claude-code', home)));
+  prepareSendStaging(stateDir);
+  writeFileSync(join(stateDir, 'sending', 'left'), 'x');
+  mkdirSync(join(stateDir, 'sending', 'send-old'));
+  prepareSendStaging(stateDir);
+  assert.equal(existsSync(join(stateDir, 'sending', 'left')) || existsSync(join(stateDir, 'sending', 'send-old')), false);
+});
+  writeFileSync(grow, 'abcdEFGH', { flag: 'w' });
+  assert.throws(() => snapshotMedia(g, stateDir), /changed before it could be sent/);
 });
 
 test('defaults.private_paths: an allowRead that meets a private path is refused, an unsearchable origin folder is checked as written, and a checked file is held open', (t) => {

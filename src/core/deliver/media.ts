@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
@@ -164,7 +164,9 @@ export function openChecked(m: Media): number {
   let fd: number;
   // No link anywhere in the path, not only the last name: a folder swapped for a link to a private
   // place between the check and the open is refused (red-team).
-  try { fd = openNoFollow(m.path, constants.O_RDONLY); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
+  // O_NONBLOCK: a file swapped for a FIFO after the check would block the daemon's only thread at
+  // the open; non-blocking, the open returns and the fstat below refuses it (red-team).
+  try { fd = openNoFollow(m.path, constants.O_RDONLY | constants.O_NONBLOCK); } catch { throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`); }
   try {
     const st = fstatSync(fd);
     const id = checkedIds.get(m);
@@ -178,9 +180,11 @@ export function openChecked(m: Media): number {
   }
 }
 
-/** The folder in the state folder where a send's copies wait: no profile may write there (the state
- *  folder is closed, and no sandbox opens this name), unlike the temp folder, which the sandboxes for
- *  pi's commands, agy and jobs may write, and where an agent could swap a waiting copy for a link. */
+/** The folder in the state folder where a send's copies, a long answer's file and a voice conversion
+ *  wait until the adapter reads them by path. It is in STATE_PRIVATE, so every profile is denied it
+ *  whatever it reaches in the state folder (a profile handed the whole home folder included), unlike
+ *  the temp folder, which the sandboxes for pi's commands, agy and jobs may write, and where an agent
+ *  could swap a waiting file for a link to a private one (red-team). */
 export const SEND_STAGING = 'sending';
 
 function sendStaging(stateDir: string): string {
@@ -193,6 +197,18 @@ function sendStaging(stateDir: string): string {
   return dir;
 }
 
+/** A new private folder in the staging folder (`SEND_STAGING`) for one send. The caller removes it. */
+export function stagingDir(stateDir: string, prefix: string): string {
+  return mkdtempSync(join(sendStaging(stateDir), prefix));
+}
+
+/** At the daemon's start: make the staging folder, so it exists when the profiles' sandboxes are
+ *  built, and remove what a send left there when the daemon stopped mid-send. */
+export function prepareSendStaging(stateDir: string): void {
+  const dir = sendStaging(stateDir);
+  for (const n of readdirSync(dir)) rmSync(join(dir, n), { recursive: true, force: true });
+}
+
 /**
  * A private copy of a checked file, taken at once, which is what the adapter sends. The send may wait
  * for the rate limit, and the file could change under the checked name in that time, so the copy is
@@ -203,14 +219,15 @@ function sendStaging(stateDir: string): string {
 export function snapshotMedia(m: Media, stateDir: string): { media: Media; cleanup(): void } {
   const fd = openChecked(m);
   try {
-    const dir = mkdtempSync(join(sendStaging(stateDir), 'send-'));
+    const dir = stagingDir(stateDir, 'send-');
     const cleanup = () => rmSync(dir, { recursive: true, force: true });
     try {
       const copy = join(dir, basename(m.path));
       const out = openSync(copy, 'wx', 0o600);
       try {
+        // No more than the checked size: the agent may still append to the same file (red-team).
         const buf = Buffer.allocUnsafe(1 << 20);
-        for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) writeSync(out, buf, 0, n);
+        for (let left = m.bytes, n; left > 0 && (n = readSync(fd, buf, 0, Math.min(buf.length, left), null)) > 0; left -= n) writeSync(out, buf, 0, n);
       } finally { closeSync(out); }
       return { media: { ...m, path: copy }, cleanup };
     } catch (e) {

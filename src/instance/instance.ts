@@ -30,7 +30,8 @@ export const INSTANCE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.a
 export const STATE_PRIVATE = {
   // app-notes.json: the posted lines' name before 0.4.6, closed for one more version.
   files: ['env', 'api.token', 'sessions.json', 'posted-lines.json', 'app-notes.json', 'adopt-turns.json', 'adopt-turns.json.tmp', 'cut-turns.json'],
-  dirs: ['wa', 'tui', 'compiled', 'kept', 'plugins'],
+  // sending: where a send's file waits for the adapter (media.ts SEND_STAGING).
+  dirs: ['wa', 'tui', 'compiled', 'kept', 'plugins', 'sending'],
 };
 
 /** Credential and private-mail locations under the home folder. Every profile's file tools are denied
