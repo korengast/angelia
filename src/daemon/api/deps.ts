@@ -76,7 +76,7 @@ function rulesFor(cfg: Config, profile: string, stateDir: string, home = homedir
  *  the profile's own `Read(...)` deny rules keep its agent out of. */
 function hiddenFor(cfg: Config, profile: string, stateDir: string, home = homedir()): Hidden {
   const rules = parseRules(agentDenyRules(cfg, profile, stateDir, home), home).filter((r) => r.tool === 'Read');
-  const credential = deniedChecker(home, stateDir);
+  const credential = deniedChecker(home, stateDir, cfg.defaults.private_paths);
   return (path) => credential(path) || rules.some((r) => r.test(path));
 }
 

@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { isOpus } from '../core/deliver/media.js';
@@ -29,7 +28,10 @@ export const FFMPEG_MS = 60_000;
 
 export async function asVoice(path: string): Promise<Converted> {
   if (isOpus(path)) return { path, cleanup: () => {} };
-  const dir = mkdtempSync(join(tmpdir(), 'angelia-voice-'));
+  // The converted file is read by its path when sent, so it is made next to the copy being sent, in
+  // the send's own staging folder that no agent may write, never in the temp folder (red-team).
+  let dir: string;
+  try { dir = mkdtempSync(join(dirname(path), 'voice-')); } catch { return { path, cleanup: () => {} }; }
   const out = join(dir, `${randomBytes(6).toString('hex')}.ogg`);
   const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* gone already */ } };
   try {

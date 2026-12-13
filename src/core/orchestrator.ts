@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createReadStream, readdirSync, rmSync } from 'node:fs';
+import { closeSync, createReadStream, readdirSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
@@ -36,7 +36,7 @@ import { remoteControlName } from '../brain/argv.js';
 import { effectiveRouterModel, isNativeRouterActive } from '../brain/native-router.js';
 import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
 import { claudeTerminalLine } from '../brain/argv.js';
-import { assertOrigin, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
+import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
@@ -2965,23 +2965,35 @@ export class Orchestrator {
     const profile = this.profileName(key);
     if (!profile) throw new MediaError('not a routed chat');
     const { platform } = parseSessionKey(key);
-    const where = { stateDir: this.opts.stateDir };
+    const where = { stateDir: this.opts.stateDir, privatePaths: this.cfg.defaults.private_paths };
     const checked = files.map(({ path, from }) => {
       if (from !== undefined) assertOrigin(from, where);
       const m = resolveMedia({ path }, platform, where);
       if (m.bytes > MAX_INBOUND) throw new MediaError(`too big: ${Math.round(m.bytes / 1e6)} MB, limit ${MAX_INBOUND >> 20} MB`);
-      return m.path;
+      return m;
     });
+    // Every file is opened, as the file that was checked, before any copy starts: a copy lands where
+    // the agent can see it, and it must not be able to swap a later file for a link meanwhile (red-team).
+    const fds: number[] = [];
+    try { for (const m of checked) fds.push(openChecked(m)); }
+    catch (e) { for (const fd of fds) closeSync(fd); throw e; }
     const saved: string[] = [];
     try {
-      for (const path of checked) {
-        const dest = await saveInbound(this.cfg.profiles[profile].cwd, extname(path), createReadStream(path));
+      for (let i = 0; i < checked.length; i++) {
+        // The stream owns the descriptor from here and closes it; destroy() covers a save that never read it.
+        const src = createReadStream('', { fd: fds[i] });
+        fds[i] = -1;
+        let dest: string | undefined;
+        try { dest = await saveInbound(this.cfg.profiles[profile].cwd, extname(checked[i].path), src); }
+        finally { src.destroy(); }
         if (!dest) throw new MediaError(`too big: limit ${MAX_INBOUND >> 20} MB`);
         saved.push(dest);
       }
     } catch (e) {
       for (const f of saved) rmSync(f, { force: true });
       throw e;
+    } finally {
+      for (const fd of fds) if (fd >= 0) closeSync(fd);
     }
     this.log(`attach key=${key} files=${saved.length}`);
     return saved;

@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import type { Config, Profile } from '../../instance/config/schema.js';
 import type { Inbound } from '../types.js';
 import { parseSessionKey, sessionKey } from '../types.js';
 import { chunk, LIMITS } from './chunk.js';
-import { extractMediaTags, resolveMedia, snapshotMedia, MediaError, type MediaRequest } from './media.js';
+import { extractMediaTags, resolveMedia, snapshotMedia, stagingDir, MediaError, type MediaRequest } from './media.js';
 import { finalSendError, RateLimiter } from './rate.js';
 import { OwedStore } from '../session/owed.js';
 import { KEPT_DIR } from '../session/kept-file.js';
@@ -95,8 +95,8 @@ export class Outbound {
       if (!name) throw new MediaError('not a routed chat');
       deny = agentDenyRules(this.h.cfg, name, this.h.opts.stateDir ?? join(homedir(), '.angelia'));
     }
-    const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny });
-    const snap = snapshotMedia(m);
+    const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny, privatePaths: this.h.cfg.defaults.private_paths });
+    const snap = snapshotMedia(m, this.h.stateDir);
     const line = `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`;
     let sent: Sent | void;
     try {
@@ -183,7 +183,9 @@ export class Outbound {
       catch (e) { throw failed(e, n); }
     }
     if (whole) {
-      const dir = mkdtempSync(join(tmpdir(), 'angelia-answer-'));
+      // In the state folder's staging folder, never the temp folder: the adapter reads the file by path
+      // after the rate-limit wait, and a sandbox that writes the temp folder could swap it (review).
+      const dir = stagingDir(this.h.stateDir, 'answer-');
       const path = join(dir, 'answer.md');
       try {
         writeFileSync(path, sender.hidePhones?.(i.chat, whole) ?? whole, { mode: 0o600 });

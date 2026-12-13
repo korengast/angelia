@@ -137,7 +137,7 @@ test('the file sent is a copy taken at once: a swap under the checked name after
   const f = join(dir, 'report.pdf');
   writeFileSync(f, 'the real report');
   const m = resolveMedia({ path: f }, 'telegram');
-  const snap = snapshotMedia(m);
+  const snap = snapshotMedia(m, join(dir, 'state'));
   writeFileSync(f, 'swapped!');
   assert.equal(readFileSync(snap.media.path, 'utf8'), 'the real report');
   snap.cleanup();
@@ -147,7 +147,7 @@ test('the file sent is a copy taken at once: a swap under the checked name after
   rmSync(f);
   writeFileSync(join(dir, 'secret'), 'x'.repeat(8));
   symlinkSync(join(dir, 'secret'), f);
-  assert.throws(() => snapshotMedia(m2), /changed before it could be sent/);
+  assert.throws(() => snapshotMedia(m2, join(dir, 'state')), /changed before it could be sent/);
 });
 
 test('media tags: a long run of "MEDIA:/" is parsed in linear time, not stalling the daemon', async () => {
