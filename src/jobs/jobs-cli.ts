@@ -16,7 +16,7 @@ import {
 import { NO_TIMERS, osTimers, type JobTimers } from './timers.js';
 import type { JobPatch } from './jobs-edit.js';
 import { lastRuns } from './jobs-view.js';
-import { TOOLS_NEED_NEW } from './job-rules.js';
+import { jobGrants, TOOLS_NEED_NEW } from './job-rules.js';
 
 /** What a job delivers: its own definition (`send:`, `turn:`) with the owner's token, as written in
  *  the table's folder and pinned at install; a command's output with the chat's token, so the daemon
@@ -345,9 +345,12 @@ export function jobsState(cfg: Config, table: string, profiles: string[], at: Pl
       const label = jobLabel(profile, name);
       // A one-time job after its moment is done or passed, and a timer still left for it is drift.
       const once = p.past.get(label)?.state;
-      const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(t, p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
+      // An agent's job with ask-level tools (on in 0.4.35) throws at every fire now: it waits for the owner.
+      const waits = j.enabled && !once ? jobGrants(cfg, profile, j).waiting : [];
+      const state = !j.enabled ? 'disabled' : once ?? (waits.length ? 'waiting for owner' : !p.have.has(label) ? 'not installed' : !same(t, p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
+      if (waits.length) drift++;
       if ((state === 'not installed' && opts.missing !== false) || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
-      const note = j.turn && j.tools?.length && j.session !== 'new' && j.by !== 'agent' ? ` (${TOOLS_NEED_NEW})` : '';
+      const note = waits.length ? ` (its tools ${waits.join(', ')} wait for the owner's yes: angelia jobs edit ${name} --profile ${profile} --enable)` : j.turn && j.tools?.length && j.session !== 'new' && j.by !== 'agent' ? ` (${TOOLS_NEED_NEW})` : '';
       lines.push(`  ${name.padEnd(18)} ${jobWhen(j).padEnd(22)} ${state.padEnd(13)} ${jobWhat(j, profileJobSandboxed(cfg, profile))}${note}`);
     }
     for (const label of p.have.keys()) if (![...p.want.keys()].includes(label) && !Object.keys(p.jobs).some((n) => jobLabel(profile, n) === label)) { lines.push(`  ${label}: a timer with no job in the file (angelia jobs install removes it)`); drift++; }

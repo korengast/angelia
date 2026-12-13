@@ -216,6 +216,9 @@ export interface Brain extends EventEmitter {
   /** The background tasks (shell commands, subagents, teammates) still running in the session. A
    *  session with one is not reaped: reaping would end it (print mode) or stop reading for its end. */
   openTaskCount?(): number;
+  /** True for a CLI that keeps no background work between turns (no background shells, subagents or
+   *  self-wakes): a job edit reads 0 open tasks for it (ADR 0021). The turn-origin grant stays strict. */
+  readonly noBackgroundWork?: boolean;
   /** tmux mode, GET /turn-origin: whether the running turn is proven typed by this daemon into an idle
    *  session (its own prompt row opened it), and why not when a row nobody typed joined it since
    *  ('' when none did). Undefined for a brain that runs one prompt per process (nothing else can run). */

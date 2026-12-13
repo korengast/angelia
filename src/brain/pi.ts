@@ -90,6 +90,8 @@ function previewInput(input: Msg): unknown {
  * readline also splits on U+2028/U+2029, which are valid inside a JSON string.
  */
 export class PiBrain extends EventEmitter implements Brain {
+  /** No background shells or subagents outlive a turn here (job edits, ADR 0021). */
+  readonly noBackgroundWork = true;
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;

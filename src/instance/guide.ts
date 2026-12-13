@@ -430,7 +430,9 @@ timer, posts one line in the owner's chat (defaults.handoff) and one in this cha
 Only in a turn of this chat whose every message is from one of its owners (in a DM, its person) or
 from a sender in profiles.<p>.jobs.ask_from (platform:id); a turn a job, a watch, another profile
 or angelia turn started takes no change, nor one whose prompt is still pending or whose session
-has a background task open. Who asked is written in the job (asked_in, asked_by) and checked again
+has a background task open. Codex, pi and grok keep no background work between turns, so they
+pass; agy runs background commands Angelia does not count, so on agy only the owner changes jobs.
+Who asked is written in the job (asked_in, asked_by) and checked again
 at every run. An agent's job never has grants, whoever asked, and tools: need session: new: one
 whose tools: the profile does not already approve is written off, and the owner turns it on, which
 vouches for it and grants them (its tools hold only with --session new):

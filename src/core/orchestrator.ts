@@ -55,7 +55,7 @@ import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
-import { GrantBook, grantRefusal, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
+import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
@@ -3112,10 +3112,12 @@ export class Orchestrator {
     return grantRefusal(o, { owners: (this.cfg.turn_origin?.owners.length ?? 0) > 0, openTasks: tasks }) ?? this.originProfileNo(key);
   }
 
-  /** The background tasks a chat's CLI reports open; undefined when it cannot tell. */
+  /** The background tasks a chat's CLI reports open, for a job edit; undefined when it cannot tell
+   *  (agy: background commands it does not count, so fail closed). A CLI with no background work
+   *  (codex, pi, grok) reads 0. grantNo keeps the strict reading. */
   openTasks(key: string): number | undefined {
     const b = this.origins.get(key)?.brain ?? this.brains.get(key);
-    return b?.alive && b.openTaskCount ? b.openTaskCount() : undefined;
+    return jobEditOpenTasks(b);
   }
 
   /** POST /turn-origin/grant: a one-use grant bound to the running turn (one live per turn), or why not. */

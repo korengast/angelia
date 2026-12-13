@@ -11,7 +11,12 @@ import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } fro
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import type { OriginItem, TurnOrigin } from '../src/core/turn-origin.js';
+import { grantRefusal, jobEditOpenTasks, type OriginItem, type TurnOrigin } from '../src/core/turn-origin.js';
+import { CodexBrain } from '../src/brain/codex.js';
+import { PiBrain } from '../src/brain/pi.js';
+import { GrokBrain } from '../src/brain/grok.js';
+import { AgyBrain } from '../src/brain/agy.js';
+import { ClaudeBrain } from '../src/brain/claude.js';
 import type { PluginRegistry } from '../src/plugin/registry.js';
 import { jobGrants, mayAsk, toolLevel } from '../src/jobs/job-rules.js';
 import { JOBS_FILE, readJobs, runJob, type Deliver, type Job, type JobTurn } from '../src/jobs/jobs.js';
@@ -215,11 +220,11 @@ test('who may ask: a turn whose prompt is still pending, or with a background ta
   const open = await s.agent(GROUP, turnOf(GROUP, ['10']), add);
   assert.equal(open.status, 403);
   assert.match(open.body.error, /2 background task\(s\)/);
-  // A session that cannot report its background tasks: fail closed, as grantRefusal.
+  // A CLI that has background commands it does not count (agy): fail closed.
   s.openTasks.n = undefined;
   const unknown = await s.agent(GROUP, turnOf(GROUP, ['10']), add);
   assert.equal(unknown.status, 403);
-  assert.match(unknown.body.error, /does not report its background tasks/);
+  assert.match(unknown.body.error, /does not count its background commands \(agy\)/);
   s.openTasks.n = 0;
   assert.equal((await s.agent(GROUP, turnOf(GROUP, ['10']), add)).status, 200);
 });
@@ -335,4 +340,74 @@ test('a file valid in 0.4.35 still reads: a run: job past 86400 s, an owner\'s t
   const at = { stateDir: mkdtempSync(join(tmpdir(), 'angelia-jobtools-st-')), home: cwd } as unknown as Parameters<typeof jobsState>[3];
   const lines = jobsState(cfg, 'routing.yaml', ['a'], at, { text: () => '', installed: () => new Map(), put() {}, remove() {} } as unknown as Parameters<typeof jobsState>[4]).lines;
   assert.ok(lines.some((l) => l.startsWith('  own ') && l.endsWith('(tools need session: new; running without grants)')), lines.join('\n'));
+});
+
+test('M1: a job edit reads 0 open tasks from codex, pi and grok (no background work), agy stays unknown; the grant stays strict', () => {
+  const profile = table(mkdtempSync(join(tmpdir(), 'angelia-jobtools-b-'))).profiles.a;
+  const session = { id: 'unused', started: false };
+  const live = <T extends object>(b: T): T => { Object.defineProperty(b, 'alive', { get: () => true }); return b; };
+  for (const B of [CodexBrain, PiBrain, GrokBrain]) {
+    const b = live(new B(profile, session));
+    assert.equal(jobEditOpenTasks(b), 0, B.name);
+    assert.equal(b.openTaskCount, undefined, `${B.name}: grantRefusal still reads it as unknown`);
+  }
+  assert.equal(jobEditOpenTasks(live(new AgyBrain(profile, session))), undefined, 'agy: fail closed');
+  const claude = live(new ClaudeBrain(profile, session));
+  assert.equal(jobEditOpenTasks(claude), claude.openTaskCount());
+  assert.equal(jobEditOpenTasks(new CodexBrain(profile, session)), undefined, 'not running: unknown');
+  const owners = { ...turnOf(GROUP, ['10'], 'owner') };
+  assert.match(grantRefusal(owners, { owners: true, openTasks: undefined })!, /does not report its background tasks/);
+});
+
+test('M1: through the daemon, an agent on a codex, pi or grok profile changes its jobs; agy is refused', async (t) => {
+  const s = await rig(t);
+  const add = (name: string) => ({ action: 'add', name, job: { every: '1d', send: 'hi', chat: GROUP } });
+  const orchBrains = (s.orch as unknown as { brains: Map<string, unknown> }).brains;
+  const profile = s.cfg.profiles.a, session = { id: 'unused', started: false };
+  // The rig's openTasks stands for the orchestrator's: wire the real one here.
+  s.openTasks.n = 0;
+  for (const [i, B] of ([CodexBrain, PiBrain, GrokBrain, AgyBrain] as const).entries()) {
+    const b = new B(profile, session);
+    Object.defineProperty(b, 'alive', { get: () => true });
+    orchBrains.set(GROUP, b);
+    s.openTasks.n = s.orch.openTasks(GROUP);
+    const r = await s.agent(GROUP, turnOf(GROUP, ['10']), add(`j${i}`));
+    if (B === AgyBrain) { assert.equal(r.status, 403, B.name); assert.match(r.body.error, /agy/); }
+    else assert.equal(r.status, 200, `${B.name}: ${JSON.stringify(r.body)}`);
+  }
+  orchBrains.delete(GROUP);
+});
+
+test('L1: the owner can always disable or remove a legacy job that breaks the new caps', async (t) => {
+  const s = await rig(t);
+  writeFileSync(join(s.cwd, JOBS_FILE), [
+    'jobs:',
+    `  own: {every: 1d, chat: "${GROUP}", turn: "Owner.", tools: ["${RM}"]}`,
+    `  long: {every: 1d, chat: "${GROUP}", turn: "Long.", timeout_seconds: 172800}`,
+    `  own2: {every: 1d, chat: "${GROUP}", turn: "Owner.", tools: ["${RM}"]}`,
+    `  long2: {every: 1d, chat: "${GROUP}", turn: "Long.", timeout_seconds: 172800}`,
+  ].join('\n'));
+  for (const name of ['own', 'long']) {
+    const r = await s.owner({ action: 'edit', name, job: { enabled: false } });
+    assert.equal(r.status, 200, `${name}: ${JSON.stringify(r.body)}`);
+    assert.equal(s.jobs()[name].enabled, false);
+    // Turning it on again checks the caps.
+    assert.notEqual((await s.owner({ action: 'edit', name, job: { enabled: true } })).status, 200, name);
+  }
+  for (const name of ['own2', 'long2']) assert.equal((await s.owner({ action: 'rm', name })).status, 200, name);
+});
+
+test('L2: a 0.4.35 agent job with ask-level tools lists as waiting for owner, not installed', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'angelia-jobtools-l2-'));
+  writeFileSync(join(cwd, JOBS_FILE), [
+    'jobs:',
+    `  tidy: {every: 1d, chat: "${GROUP}", turn: "Tidy.", tools: ["${RM}"], session: new, by: agent, asked_in: "${GROUP}", asked_by: ["telegram:10"]}`,
+  ].join('\n'));
+  const cfg = table(cwd);
+  const label = 'x';
+  const at = { stateDir: mkdtempSync(join(tmpdir(), 'angelia-jobtools-st-')), home: cwd } as unknown as Parameters<typeof jobsState>[3];
+  const { lines, drift } = jobsState(cfg, 'routing.yaml', ['a'], at, { text: () => label, installed: () => new Map([[label, label]]), put() {}, remove() {} } as unknown as Parameters<typeof jobsState>[4]);
+  const row = lines.find((l) => l.startsWith('  tidy '));
+  assert.ok(row && row.includes('waiting for owner') && !row.includes(' installed ') && row.includes('--enable'), lines.join('\n'));
+  assert.ok(drift > 0);
 });

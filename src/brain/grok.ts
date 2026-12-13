@@ -28,6 +28,8 @@ export function trustFolder(bin: string, cwd: string, timeoutMs = 30_000): Promi
  * The protocol itself is in AcpBrain (acp.ts).
  */
 export class GrokBrain extends AcpBrain {
+  /** No background shells or subagents outlive a turn here (job edits, ADR 0021). */
+  readonly noBackgroundWork = true;
   static override startTimeoutMs = 60_000;
   protected readonly cliName = 'grok';
 

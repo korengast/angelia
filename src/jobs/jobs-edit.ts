@@ -234,7 +234,10 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     now = parsed.data;
     const g = jobGrants(cfg, profile, now);
     if (g.problem) throw new JobEditError(g.problem);
-    const cap = turnCaps(now) ?? needsNewSession(now, req.name, profile);
+    // Checked for a job that ends on: one left or turned off never fires, so a legacy job that breaks
+    // them (tools without session: new, a 2-day turn: timeout) can always be disabled; turning it on
+    // again checks them (L1).
+    const cap = now.enabled ? turnCaps(now) ?? needsNewSession(now, req.name, profile) : undefined;
     if (cap) throw new JobEditError(cap);
     if (g.waiting.length) {
       if (req.job?.enabled === true) throw new JobEditError(`its tools ${g.waiting.join(', ')} wait for the owner's yes, so only the owner turns it on (angelia jobs edit ${req.name} --profile ${profile} --enable)`, 403);
@@ -441,9 +444,10 @@ function askers(w: JobEditWiring, profile: string, key: string): { chat: string;
   // As grantRefusal: a prompt not yet shown typed into an idle session, or a background task an
   // earlier turn left running, may be what calls, not this turn's asker.
   if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
-  // Fail closed, as grantRefusal: a session that cannot report its background tasks may have one open.
+  // A CLI with no background work reads 0 (codex, pi, grok); only one that has some it cannot count
+  // (agy) reads undefined, and stays refused: such a task may be what calls.
   const tasks = w.openTasks ? w.openTasks(key) : undefined;
-  if (tasks === undefined) throw no('this session does not report its background tasks, so none can be ruled out');
+  if (tasks === undefined) throw no('this session\'s CLI does not count its background commands (agy), so none can be ruled out; the owner changes this profile\'s jobs');
   if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
   const platform = parseSessionKey(key).platform;
   const who = [...new Set(o.items.map((x) => `${platform}:${x.sender}`))].sort();

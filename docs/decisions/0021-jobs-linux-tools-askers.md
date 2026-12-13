@@ -61,7 +61,10 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   (`platform:id`, matched as `turn_origin.owners` is). A turn a job, a watch, another profile,
   `angelia turn` or the app started is refused, as is a turn still `pending` or one whose CLI
   reports a background task open (grantRefusal's conditions): a loop an earlier turn started must
-  not make its change while an owner types. The daemon writes who asked into the job
+  not make its change while an owner types. Unlike grantRefusal, a CLI that keeps no background work
+  between turns (codex, pi, grok: one prompt in flight, nothing outlives it) reads 0 open tasks here.
+  agy runs background commands and subagents it does not count, so it stays fail-closed: on agy only
+  the owner changes jobs. The daemon writes who asked into the job
   (`asked_in`, `asked_by`); every run checks them again against the table and routes as they are
   then. An owner's edit drops them with the `by: agent` mark. Agent jobs written before this have no
   `asked_in` and are not held to it.
