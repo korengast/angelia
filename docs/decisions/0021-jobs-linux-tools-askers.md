@@ -38,7 +38,7 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
 - **The user bus is closed to agents.** The deny floor of every Linux profile denies
   `Read(//run/user/<uid>/bus)` and `/run/user/<uid>/systemd/**`: with `allowAllUnixSockets` a
   sandboxed command reached the user manager and started commands outside the sandbox. It also
-  denies `Bash(systemd-run:*)` and `Bash(systemctl --user:*)`. Only the daemon writes timers; its
+  denies `Bash(systemd-run:*)` and the `systemctl --user` verbs that start, change or add units (`start`, `enable`, `link`, `edit`, `set-property`, `daemon-reload` and the like); read-only verbs (`status`, `is-active`, `list-timers`) stay open for ops health checks. Only the daemon writes timers; its
   own `systemctl` and `systemd-run` calls are not agent Bash, so the rules do not touch them.
   What this covers, plainly:
   - Sandboxed profile: the path denies keep the sandbox from the bus socket and the manager's

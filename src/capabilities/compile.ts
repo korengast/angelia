@@ -1089,7 +1089,10 @@ export function privatePathRules(cfg: Config, backend: Profile['backend'], home 
 }
 
 /** The commands that start work under the systemd user manager, outside any sandbox (Linux floor). */
-export const LINUX_BUS_BASH = ['Bash(systemd-run:*)', 'Bash(systemctl --user:*)'];
+// Only the verbs that start, change or add units; read-only ones (status, is-active, list-timers, show, cat)
+// stay open, since ops profiles check Angelia's own timers with them.
+const USER_UNIT_VERBS = ['start', 'restart', 'reload-or-restart', 'try-restart', 'enable', 'reenable', 'link', 'edit', 'set-property', 'set-environment', 'import-environment', 'daemon-reload', 'kill', 'stop', 'disable', 'mask', 'unmask', 'preset', 'revert', 'isolate'];
+export const LINUX_BUS_BASH = ['Bash(systemd-run:*)', ...USER_UNIT_VERBS.map((v) => `Bash(systemctl --user ${v}:*)`)];
 
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
 export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir(), sys: { platform?: string; uid?: number } = {}): string[] {
