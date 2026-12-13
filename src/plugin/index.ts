@@ -8,8 +8,9 @@
  * callback that updates only that plugin's own already-scoped config under `setPluginConfig`
  * guardrails (pin verification, `pendingRefusal`, `beyond()`, and no scope widening).
  */
-export { PLUGIN_API_VERSION, definePlugin } from './types.js';
+export { PLUGIN_API_VERSION, CORE_FEATURES, definePlugin } from './types.js';
 export type {
+  CoreFeature,
   AfterTurnContext,
   AngeliaPlugin,
   ApiCaller,

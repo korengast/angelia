@@ -15,6 +15,7 @@ import { trustFolder } from '../brain/grok.js';
 import { locateBin, profileBin } from '../brain/locate.js';
 import { profileEnv, readEnvFile, SESSION_ENV, tableSecrets } from '../core/env.js';
 import { Orchestrator, type Sender } from '../core/orchestrator.js';
+import { prepareSendStaging } from '../core/deliver/media.js';
 import { adoptOldNotes } from '../core/session/notes.js';
 import { TelegramAdapter } from '../adapters/telegram/adapter.js';
 import { WhatsAppAdapter } from '../adapters/whatsapp/adapter.js';
@@ -249,6 +250,8 @@ export async function runDaemon(configPath: string): Promise<void> {
         : { kind: 'route' as const, profile: o.profile, route: o.route! };
     return setProfilePluginConfig({ table, cfg, pluginId: o.pluginId, scope, value: o.value, instance: STATE_DIR });
   };
+  // A send's waiting files: the folder exists before any agent starts, and leftovers go.
+  try { prepareSendStaging(STATE_DIR); } catch (e) { logLine(`send staging: ${(e as Error).message}`); }
   const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.

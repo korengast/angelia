@@ -190,6 +190,11 @@ try {
       await sendMediaCall(rest);
       break;
     }
+    case 'call': {
+      const { callApi } = await import('../daemon/api/client.js');
+      await callApi(rest);
+      break;
+    }
     case 'pair': {
       const { pairWhatsApp } = await import('../adapters/whatsapp/pair.js');
       await pairWhatsApp(configPath(rest[0]));
