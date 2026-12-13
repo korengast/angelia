@@ -12,7 +12,7 @@ import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
 import type { TurnOrigin } from '../core/turn-origin.js';
-import { agentJobProblem, atDate, jobGrants, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
+import { agentJobProblem, atDate, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
 import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
 import { NO_TIMERS, type JobTimers } from './timers.js';
 
@@ -234,6 +234,8 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     now = parsed.data;
     const g = jobGrants(cfg, profile, now);
     if (g.problem) throw new JobEditError(g.problem);
+    const cap = turnCaps(now) ?? needsNewSession(now, req.name, profile);
+    if (cap) throw new JobEditError(cap);
     if (g.waiting.length) {
       if (req.job?.enabled === true) throw new JobEditError(`its tools ${g.waiting.join(', ')} wait for the owner's yes, so only the owner turns it on (angelia jobs edit ${req.name} --profile ${profile} --enable)`, 403);
       waiting = g.waiting;
@@ -352,7 +354,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
 
   const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
   const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
-  const said = line(profile, req, by, now, old, chat, oldChat) + (waiting.length ? ` It is off until the owner says yes to its tools ${quote(waiting.join(', '), profile, req.name)}: the owner turns it on with angelia jobs edit ${req.name} --profile ${profile} --enable.` : '');
+  const said = line(profile, req, by, now, old, chat, oldChat) + (waiting.length ? ` It is off until the owner says yes to its tools ${quote(waiting.join(', '), profile, req.name)}: the owner turns it on with angelia jobs edit ${req.name} --profile ${profile} --enable (its tools grant only with --session new, which it has).` : '');
   const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
@@ -439,7 +441,9 @@ function askers(w: JobEditWiring, profile: string, key: string): { chat: string;
   // As grantRefusal: a prompt not yet shown typed into an idle session, or a background task an
   // earlier turn left running, may be what calls, not this turn's asker.
   if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
-  const tasks = w.openTasks?.(key);
+  // Fail closed, as grantRefusal: a session that cannot report its background tasks may have one open.
+  const tasks = w.openTasks ? w.openTasks(key) : undefined;
+  if (tasks === undefined) throw no('this session does not report its background tasks, so none can be ruled out');
   if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
   const platform = parseSessionKey(key).platform;
   const who = [...new Set(o.items.map((x) => `${platform}:${x.sender}`))].sort();

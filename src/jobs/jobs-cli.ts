@@ -16,6 +16,7 @@ import {
 import { NO_TIMERS, osTimers, type JobTimers } from './timers.js';
 import type { JobPatch } from './jobs-edit.js';
 import { lastRuns } from './jobs-view.js';
+import { TOOLS_NEED_NEW } from './job-rules.js';
 
 /** What a job delivers: its own definition (`send:`, `turn:`) with the owner's token, as written in
  *  the table's folder and pinned at install; a command's output with the chat's token, so the daemon
@@ -346,7 +347,8 @@ export function jobsState(cfg: Config, table: string, profiles: string[], at: Pl
       const once = p.past.get(label)?.state;
       const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(t, p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
       if ((state === 'not installed' && opts.missing !== false) || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
-      lines.push(`  ${name.padEnd(18)} ${jobWhen(j).padEnd(22)} ${state.padEnd(13)} ${jobWhat(j, profileJobSandboxed(cfg, profile))}`);
+      const note = j.turn && j.tools?.length && j.session !== 'new' && j.by !== 'agent' ? ` (${TOOLS_NEED_NEW})` : '';
+      lines.push(`  ${name.padEnd(18)} ${jobWhen(j).padEnd(22)} ${state.padEnd(13)} ${jobWhat(j, profileJobSandboxed(cfg, profile))}${note}`);
     }
     for (const label of p.have.keys()) if (![...p.want.keys()].includes(label) && !Object.keys(p.jobs).some((n) => jobLabel(profile, n) === label)) { lines.push(`  ${label}: a timer with no job in the file (angelia jobs install removes it)`); drift++; }
   }

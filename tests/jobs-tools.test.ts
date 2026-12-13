@@ -15,6 +15,7 @@ import type { OriginItem, TurnOrigin } from '../src/core/turn-origin.js';
 import type { PluginRegistry } from '../src/plugin/registry.js';
 import { jobGrants, mayAsk, toolLevel } from '../src/jobs/job-rules.js';
 import { JOBS_FILE, readJobs, runJob, type Deliver, type Job, type JobTurn } from '../src/jobs/jobs.js';
+import { jobsState } from '../src/jobs/jobs-cli.js';
 import { fakeTimers } from './jobs-rig.js';
 
 // ADR 0021: who may ask an agent for a job, the tools a job's turn may use, and a job's own session.
@@ -58,7 +59,7 @@ async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]
     { stateDir: inst, bins: { 'claude-code': FAKE }, sendRetryMs: [], sessionToken: (k) => sessionToken(token, k), ...(o.plugins ? { plugins: o.plugins } : {}) });
   const token = loadOrMintToken(join(inst, 'api.token'));
   let origin: ((key: string) => TurnOrigin) | undefined;
-  const openTasks = { n: 0 };
+  const openTasks: { n: number | undefined } = { n: 0 };
   const timers = new Map<string, string>();
   const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, {
     timers: fakeTimers(timers), table: join(inst, 'routing.yaml'), commit: async () => 'not committed: a test',
@@ -132,7 +133,7 @@ test('tools: an agent\'s job never grants, even asked by an owner; it waits, off
   assert.equal(s.jobs().tidy2.enabled, false);
   assert.equal(byListed.body.timer, 'none (disabled)');
   const told = s.sent.filter(([c]) => c === '9').at(-1)![1];
-  assert.match(told, /It is off until the owner says yes to its tools «Bash\(rm -rf \/tmp\/\*\)»: the owner turns it on with angelia jobs edit tidy2 --profile a --enable\.$/);
+  assert.match(told, /It is off until the owner says yes to its tools «Bash\(rm -rf \/tmp\/\*\)»: the owner turns it on with angelia jobs edit tidy2 --profile a --enable \(its tools grant only with --session new, which it has\)\.$/);
   // The agent cannot turn it on; the owner's edit does, and vouches for the job.
   const self = await s.agent(GROUP, turnOf(GROUP, ['20']), { action: 'edit', name: 'tidy2', job: { enabled: true } });
   assert.equal(self.status, 403);
@@ -175,9 +176,10 @@ test('at every run: who asked and the grants are checked again against the table
   const deliver: Deliver = async (_k, _c, _t, _a, _s, turn) => { if (turn) turns.push(turn); };
   // An agent's job never grants, even when an owner asked for it: it waits for the owner's own edit.
   await assert.rejects(runJob(table(cwd), 'a', 't', deliver), /job t waits for the owner's yes to its tools Bash\(rm -rf \/tmp\/\*\)/);
-  await runJob(table(cwd), 'a', 'own', deliver);
-  await runJob(table(cwd), 'a', 'ownNew', deliver);
-  // In the chat's own session an owner's job runs with no grants; in a session of its own it has them.
+  // A 0.4.35 file: an owner's job with tools and no session: new still loads, and its run says so.
+  assert.match(await runJob(table(cwd), 'a', 'own', deliver), /tools need session: new; running without grants$/);
+  assert.doesNotMatch(await runJob(table(cwd), 'a', 'ownNew', deliver), /running without grants/);
+  // In the chat's own session an owner's job runs with no grants (and says so); in a session of its own it has them.
   assert.deepEqual(turns, [
     { grants: [], byAgent: false, timeoutSeconds: 600 },
     { grants: [RM], session: 'new', byAgent: false, timeoutSeconds: 600 },
@@ -213,8 +215,32 @@ test('who may ask: a turn whose prompt is still pending, or with a background ta
   const open = await s.agent(GROUP, turnOf(GROUP, ['10']), add);
   assert.equal(open.status, 403);
   assert.match(open.body.error, /2 background task\(s\)/);
+  // A session that cannot report its background tasks: fail closed, as grantRefusal.
+  s.openTasks.n = undefined;
+  const unknown = await s.agent(GROUP, turnOf(GROUP, ['10']), add);
+  assert.equal(unknown.status, 403);
+  assert.match(unknown.body.error, /does not report its background tasks/);
   s.openTasks.n = 0;
   assert.equal((await s.agent(GROUP, turnOf(GROUP, ['10']), add)).status, 200);
+});
+
+test('tools: with no session: new is refused on add and edit, the owner\'s and the agent\'s, naming --session new', async (t) => {
+  const s = await rig(t);
+  const job = { every: '1d', turn: 'Tidy.', chat: GROUP, tools: [RM] };
+  const own = await s.owner({ action: 'add', name: 'o', job });
+  assert.equal(own.status, 400);
+  assert.match(own.body.error, /--session new/);
+  const ag = await s.agent(GROUP, turnOf(GROUP, ['10']), { action: 'add', name: 'a', job });
+  assert.equal(ag.status, 400);
+  assert.match(ag.body.error, /--session new/);
+  assert.equal((await s.owner({ action: 'add', name: 'o', job: { ...job, session: 'new' } })).status, 200);
+  const back = await s.owner({ action: 'edit', name: 'o', job: { session: 'chat' } });
+  assert.equal(back.status, 400);
+  assert.match(back.body.error, /--session new/);
+  // A turn: job keeps the caps POST /turn has.
+  const long = await s.owner({ action: 'add', name: 'l', job: { every: '1d', turn: 'x', chat: GROUP, timeout_seconds: 172_800 } });
+  assert.equal(long.status, 400);
+  assert.match(long.body.error, /at most 86400 for a turn: job/);
 });
 
 test('M3: an agent\'s approve-level rule that a sample request misjudges is never a grant', async () => {
@@ -288,4 +314,25 @@ test('an agent\'s own job turn (by_agent) is recorded with its job origin, and s
   const edit = await s.agent(DM, undefined, { action: 'add', name: 'x', job: { every: '1d', send: 'hi', chat: DM } });
   assert.equal(edit.status, 403);
   assert.match(edit.body.error, /not a person's in this chat \(job\)/);
+});
+
+test('a file valid in 0.4.35 still reads: a run: job past 86400 s, an owner\'s turn with 51 tools and no session: new', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'angelia-jobtools-old-'));
+  const many = Array.from({ length: 51 }, (_, k) => `"Bash(echo ${k}:*)"`).join(', ');
+  writeFileSync(join(cwd, JOBS_FILE), [
+    'jobs:',
+    `  long: {every: 1d, chat: "${GROUP}", run: "sleep 1", timeout_seconds: 172800}`,
+    `  own: {every: 1d, chat: "${GROUP}", turn: "Owner.", tools: ["${RM}"]}`,
+    `  many: {every: 1d, chat: "${GROUP}", turn: "Many.", tools: [${many}], session: new}`,
+  ].join('\n'));
+  const cfg = table(cwd);
+  cfg.profiles.a.shell = true;
+  const { jobs } = readJobs(cfg, 'a');
+  assert.equal(jobs.long.timeout_seconds, 172_800);
+  assert.equal(jobs.many.tools!.length, 51);
+  // Only the turn: job past a cap stops, at its run; the list names the job that runs without grants.
+  await assert.rejects(runJob(cfg, 'a', 'many', async () => {}), /job many does not run: tools: at most 50/);
+  const at = { stateDir: mkdtempSync(join(tmpdir(), 'angelia-jobtools-st-')), home: cwd } as unknown as Parameters<typeof jobsState>[3];
+  const lines = jobsState(cfg, 'routing.yaml', ['a'], at, { text: () => '', installed: () => new Map(), put() {}, remove() {} } as unknown as Parameters<typeof jobsState>[4]).lines;
+  assert.ok(lines.some((l) => l.startsWith('  own ') && l.endsWith('(tools need session: new; running without grants)')), lines.join('\n'));
 });

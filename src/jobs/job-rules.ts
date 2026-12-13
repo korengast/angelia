@@ -397,10 +397,27 @@ export function toolLevel(p: Profile, rule: string): Level {
  * What a job's turn may use without being asked, checked when it is written and at every run.
  * `problem`: it may not run at all (a tool the profile refuses, or for a job its agent wrote: the chat
  * it was asked in no longer routes here, or someone who asked may no longer ask). `waiting`: the tools
- * at `ask` that wait for the owner's yes (the owner's edit vouches for the job). `grants`: the tools,
- * when the owner vouched (an owner's job) or everyone who asked is still an owner of that chat.
+ * at `ask` that wait for the owner's yes (the owner's edit vouches for the job). `grants`: the tools of
+ * an owner's job with `session: new`; an agent's job never has any, whoever asked. `note`: an owner's
+ * job with tools: and no session: new (valid in 0.4.35; refused on add and edit now) runs without them.
  */
-export function jobGrants(cfg: Config, profile: string, j: Job): { grants: string[]; waiting: string[]; problem?: string } {
+/** Said for an owner's job with tools: and no session: new, in `angelia jobs` and at every run. */
+export const TOOLS_NEED_NEW = 'tools need session: new; running without grants';
+
+/** A job's tools grant only in a session of its own: a job with tools: and no session: new is refused
+ *  when added or edited, by the owner or its agent, so it is never silently without them. */
+export const needsNewSession = (j: { tools?: string[]; session?: string }, name: string, profile: string): string | undefined =>
+  j.tools?.length && j.session !== 'new' ? `its tools grant only in a session of its own: add --session new (angelia jobs edit ${name} --profile ${profile} --session new), or clear them with --no-tools` : undefined;
+
+/** Caps that hold for a turn: job only (POST /turn takes no more); a run: job may wait longer. */
+export function turnCaps(j: { turn?: string; tools?: string[]; timeout_seconds: number }): string | undefined {
+  if (!j.turn) return undefined;
+  if (j.timeout_seconds > 86_400) return `timeout_seconds: at most 86400 for a turn: job (it is ${j.timeout_seconds})`;
+  if ((j.tools?.length ?? 0) > 50) return `tools: at most 50 rules (it has ${j.tools!.length})`;
+  return undefined;
+}
+
+export function jobGrants(cfg: Config, profile: string, j: Job): { grants: string[]; waiting: string[]; problem?: string; note?: string } {
   const p = cfg.profiles[profile];
   const tools = j.tools ?? [];
   const asked = j.by === 'agent' && j.asked_in !== undefined ? { chat: j.asked_in, by: j.asked_by ?? [] } : undefined;
@@ -420,5 +437,6 @@ export function jobGrants(cfg: Config, profile: string, j: Job): { grants: strin
   // rule judged by one sample request may cover more than it shows (Bash(git commit:*) covers --force).
   if (j.by === 'agent') return { grants: [], waiting: tools.filter((r) => toolLevel(p, r) !== 'approve') };
   // Grants hold only in a session of the job's own: the chat's session may hold text nobody vouched for.
-  return { grants: j.session === 'new' ? tools : [], waiting: [] };
+  if (j.session === 'new') return { grants: tools, waiting: [] };
+  return { grants: [], waiting: [], ...(tools.length ? { note: TOOLS_NEED_NEW } : {}) };
 }

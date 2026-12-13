@@ -86,9 +86,16 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   run per job at a time. The daemon's stop ends it and tells the chat. Grants hold only here: in the
   chat's own session a job's turn has none (that session may hold a member's, a peer's or another
   job's text, and a grant would last the whole turn), and every `ask` is asked in the chat as before.
+  So that it is never silent, a job with `tools:` and no `session: new` is refused on add and edit,
+  the owner's and the agent's alike, with a message naming `--session new`. One already in a file
+  from 0.4.35 still loads; `angelia jobs` and each run say "tools need session: new; running
+  without grants". The caps a turn takes (50 tools, `timeout_seconds` at most 86400) are checked on
+  add, edit and run of a `turn:` job, never when the file is read, so a `run:` job valid before
+  keeps its longer timeout.
 - **Linux commit gate.** On Linux the workspace commit gate checks only the timers Angelia
   installed: a job with none may be fired by a timer or cron line of the deployment's own, and the
-  gate must not push the owner to install over it.
+  gate must not push the owner to install over it. A job added by hand with no timer therefore
+  passes the gate; only `angelia jobs` shows it as `not installed`.
 - **A job's turn goes with the owner's token.** `angelia jobs run` sends every `turn:` with the
   owner's token and a `job` field (its grants, `session`, `by_agent`, `timeout_seconds`), which
   `POST /turn` takes from the owner's token only. `by_agent` labels the prompt as the chat's agent's,

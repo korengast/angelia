@@ -70,7 +70,7 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
   // writes on macOS (launchdTimers), as daemon.ts wires it.
   const fake = fakeTimers(timers, { fail: o.failTimer, real: o.realPlist ? inst : undefined });
   const token = loadOrMintToken(join(inst, 'api.token'));
-  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, table: join(inst, 'routing.yaml'), turnOrigin: o.turnOrigin ?? asOwnerTurn, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
+  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, table: join(inst, 'routing.yaml'), turnOrigin: o.turnOrigin ?? asOwnerTurn, openTasks: () => 0, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
   const socket = join(inst, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);
