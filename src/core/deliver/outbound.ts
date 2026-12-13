@@ -96,7 +96,7 @@ export class Outbound {
       deny = agentDenyRules(this.h.cfg, name, this.h.opts.stateDir ?? join(homedir(), '.angelia'));
     }
     const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny, privatePaths: this.h.cfg.defaults.private_paths });
-    const snap = snapshotMedia(m);
+    const snap = snapshotMedia(m, this.h.stateDir);
     const line = `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`;
     let sent: Sent | void;
     try {

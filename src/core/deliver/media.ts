@@ -1,5 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep, basename, dirname } from 'node:path';
 import type { Platform } from '../types.js';
@@ -169,7 +168,8 @@ export function openChecked(m: Media): number {
   try {
     const st = fstatSync(fd);
     const id = checkedIds.get(m);
-    const same = !id || (st.dev === id.dev && st.ino === id.ino);
+    // A Media not checked by resolveMedia has no recorded identity, and is refused.
+    const same = !!id && st.dev === id.dev && st.ino === id.ino;
     if (!st.isFile() || !same || st.nlink > 1 || st.size !== m.bytes || realpathSync.native(m.path) !== m.path) throw new MediaError(`the file changed before it could be sent: ${short(m.path)}`);
     return fd;
   } catch (e) {
@@ -178,15 +178,32 @@ export function openChecked(m: Media): number {
   }
 }
 
+/** The folder in the state folder where a send's copies wait: no profile may write there (the state
+ *  folder is closed, and no sandbox opens this name), unlike the temp folder, which the sandboxes for
+ *  pi's commands, agy and jobs may write, and where an agent could swap a waiting copy for a link. */
+export const SEND_STAGING = 'sending';
+
+function sendStaging(stateDir: string): string {
+  const dir = join(stateDir, SEND_STAGING);
+  mkdirSync(stateDir, { recursive: true });
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+  const st = lstatSync(dir);
+  if (!st.isDirectory()) throw new MediaError('refusing to send: the staging folder is not a plain folder');
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new MediaError('refusing to send: the staging folder belongs to another user');
+  return dir;
+}
+
 /**
  * A private copy of a checked file, taken at once, which is what the adapter sends. The send may wait
  * for the rate limit, and the file could change under the checked name in that time, so the copy is
- * taken from the descriptor `openChecked` holds. `cleanup` removes the copy.
+ * taken from the descriptor `openChecked` holds. The adapter later reads the copy by its path, so it
+ * is kept in the state folder (`SEND_STAGING`), where no agent may write, never in the temp folder
+ * (red-team). `cleanup` removes the copy.
  */
-export function snapshotMedia(m: Media): { media: Media; cleanup(): void } {
+export function snapshotMedia(m: Media, stateDir: string): { media: Media; cleanup(): void } {
   const fd = openChecked(m);
   try {
-    const dir = mkdtempSync(join(tmpdir(), 'angelia-send-'));
+    const dir = mkdtempSync(join(sendStaging(stateDir), 'send-'));
     const cleanup = () => rmSync(dir, { recursive: true, force: true });
     try {
       const copy = join(dir, basename(m.path));

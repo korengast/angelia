@@ -527,10 +527,18 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   const checked = resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths });
   writeFileSync(join(pubDir, 'other.tmp'), 'other-12345!');
   renameSync(join(pubDir, 'other.tmp'), swapped);
-  assert.throws(() => snapshotMedia(checked), /changed before it could be sent/);
-  const fresh = snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }));
+  assert.throws(() => snapshotMedia(checked, stateDir), /changed before it could be sent/);
+  const fresh = snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }), stateDir);
   assert.equal(readFileSync(fresh.media.path, 'utf8'), 'other-12345!');
+  // The copy waits in the state folder, which no agent may write, not in the temp folder.
+  assert.ok(fresh.media.path.startsWith(join(stateDir, 'sending') + '/'), fresh.media.path);
   fresh.cleanup();
+  // A staging folder swapped for a link is refused.
+  rmSync(join(stateDir, 'sending'), { recursive: true, force: true });
+  mkdirSync(join(dir, 'elsewhere'));
+  symlinkSync(join(dir, 'elsewhere'), join(stateDir, 'sending'));
+  assert.throws(() => snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }), stateDir), /not a plain folder/);
+  rmSync(join(stateDir, 'sending'));
 });
 
 test('defaults.private_paths: an allowRead that meets a private path is refused, an unsearchable origin folder is checked as written, and a checked file is held open', (t) => {
