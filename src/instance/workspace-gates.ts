@@ -43,7 +43,9 @@ export function workspaceGates(table: string, workspace: string, at: Place = { s
         // launchd on macOS, the systemd user manager on Linux; none here (cron): nothing to compare.
         const t = timers();
         if (!t) return undefined;
-        const { drift } = jobsState(cfg, path, names, at, t);
+        // On Linux only the timers Angelia installed are checked: a job a hand-made timer or cron line
+        // fires has none of Angelia's, and the commit must not push the owner to install over it.
+        const { drift } = jobsState(cfg, path, names, at, t, { missing: t.kind !== 'systemd' });
         return drift ? `${drift} job timer${drift > 1 ? 's' : ''} out of step with the job files; angelia jobs shows which, angelia jobs install fixes it` : undefined;
       },
     },

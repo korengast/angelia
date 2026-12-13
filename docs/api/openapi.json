@@ -1710,7 +1710,7 @@
                         "type": "boolean"
                       },
                       "tools": {
-                        "description": "A turn's permission rules it may use without being asked; replaces the list, [] clears it. An agent's ask grants them only when everyone in its turn is an owner of the chat; else the job waits, off, for the owner's edit.",
+                        "description": "A turn's permission rules it may use without being asked; replaces the list, [] clears it. Granted only with session: new (a job with tools and no session: new is refused). An agent's job never gets grants, whoever asked: one whose tools the profile does not already approve waits, off, for the owner's edit, which grants them.",
                         "maxItems": 50,
                         "type": "array",
                         "items": {

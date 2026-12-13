@@ -12,7 +12,7 @@ import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
 import type { TurnOrigin } from '../core/turn-origin.js';
-import { agentJobProblem, atDate, jobGrants, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
+import { agentJobProblem, atDate, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
 import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
 import { NO_TIMERS, type JobTimers } from './timers.js';
 
@@ -81,6 +81,8 @@ export interface JobEditWiring {
   /** The turn running now in a chat (orchestrator.turnOrigin): who asked for an agent's change.
    *  Absent: no agent's change is taken. */
   turnOrigin?(key: string): TurnOrigin;
+  /** Background tasks the chat's CLI reports open (orchestrator.openTasks); undefined: it cannot tell. */
+  openTasks?(key: string): number | undefined;
   /** The profile a chat's key reaches; undefined for one no route takes. */
   profileOf(key: string): string | undefined;
   /** Post a line of Angelia's own into a chat. Rejects when it could not be posted. */
@@ -232,6 +234,11 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     now = parsed.data;
     const g = jobGrants(cfg, profile, now);
     if (g.problem) throw new JobEditError(g.problem);
+    // Checked for a job that ends on: one left or turned off never fires, so a legacy job that breaks
+    // them (tools without session: new, a 2-day turn: timeout) can always be disabled; turning it on
+    // again checks them (L1).
+    const cap = now.enabled ? turnCaps(now) ?? needsNewSession(now, req.name, profile) : undefined;
+    if (cap) throw new JobEditError(cap);
     if (g.waiting.length) {
       if (req.job?.enabled === true) throw new JobEditError(`its tools ${g.waiting.join(', ')} wait for the owner's yes, so only the owner turns it on (angelia jobs edit ${req.name} --profile ${profile} --enable)`, 403);
       waiting = g.waiting;
@@ -350,7 +357,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
 
   const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
   const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
-  const said = line(profile, req, by, now, old, chat, oldChat) + (waiting.length ? ` It is off until the owner says yes to its tools ${quote(waiting.join(', '), profile, req.name)}: the owner turns it on with angelia jobs edit ${req.name} --profile ${profile} --enable.` : '');
+  const said = line(profile, req, by, now, old, chat, oldChat) + (waiting.length ? ` It is off until the owner says yes to its tools ${quote(waiting.join(', '), profile, req.name)}: the owner turns it on with angelia jobs edit ${req.name} --profile ${profile} --enable (its tools grant only with --session new, which it has).` : '');
   const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
@@ -434,6 +441,14 @@ function askers(w: JobEditWiring, profile: string, key: string): { chat: string;
   if (!o?.running) throw no('no turn of this chat runs now');
   const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
   if (other || !o.items.length) throw no(other ? `this turn holds a message that is not a person's in this chat (${other.kind})` : 'this turn holds no message');
+  // As grantRefusal: a prompt not yet shown typed into an idle session, or a background task an
+  // earlier turn left running, may be what calls, not this turn's asker.
+  if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
+  // A CLI with no background work reads 0 (codex, pi, grok); only one that has some it cannot count
+  // (agy) reads undefined, and stays refused: such a task may be what calls.
+  const tasks = w.openTasks ? w.openTasks(key) : undefined;
+  if (tasks === undefined) throw no('this session\'s CLI does not count its background commands (agy), so none can be ruled out; the owner changes this profile\'s jobs');
+  if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
   const platform = parseSessionKey(key).platform;
   const who = [...new Set(o.items.map((x) => `${platform}:${x.sender}`))].sort();
   const bad = who.find((x) => !mayAsk(w.cfg, profile, key, x));

@@ -15,7 +15,7 @@ import { parseSessionKey } from '../../core/types.js';
 
 /** What changing jobs from a chat needs besides the API's own deps (jobs/jobs-edit.ts): the daemon's
  *  timers and the table they name, and how the file is committed (a test hands in its own). */
-export type JobWiring = Pick<JobEditWiring, 'timers' | 'table' | 'commit' | 'log' | 'ownerLineMs' | 'afterRename' | 'turnOrigin'>;
+export type JobWiring = Pick<JobEditWiring, 'timers' | 'table' | 'commit' | 'log' | 'ownerLineMs' | 'afterRename' | 'turnOrigin' | 'openTasks'>;
 import { join } from 'node:path';
 import { worktreeOp, WorktreeError } from '../../core/worktree.js';
 
@@ -47,7 +47,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     history: (key, session, limit, before) => orch.historyOf(key, session, limit, before),
     permissions: () => orch.waitingPermissions(),
     jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir) : undefined),
-    ...(stateDir && jobs ? { editJob: jobEditor({ turnOrigin: (key) => orch.turnOrigin(key), ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text) => orch.notify(key, text, undefined, { source: 'angelia' }) }) } : {}),
+    ...(stateDir && jobs ? { editJob: jobEditor({ turnOrigin: (key) => orch.turnOrigin(key), openTasks: (key) => orch.openTasks(key), ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text) => orch.notify(key, text, undefined, { source: 'angelia' }) }) } : {}),
     // The profile views need the state folder (the profile's deny rules, the credential places):
     // without one, as in a bare test, they are absent rather than read from the real instance.
     instructions: (profile) => view(cfg, profile, stateDir, (sd) => readInstructions(cfg.profiles[profile].cwd, profileBackends(cfg, profile), hiddenFor(cfg, profile, sd))),

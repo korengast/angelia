@@ -59,16 +59,24 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   every message (`turnOrigin`, the record the daemon keeps of each turn) is a person's in that chat:
   an owner of the chat's route (in a DM, its person) or a sender in `profiles.<p>.jobs.ask_from`
   (`platform:id`, matched as `turn_origin.owners` is). A turn a job, a watch, another profile,
-  `angelia turn` or the app started is refused. The daemon writes who asked into the job
+  `angelia turn` or the app started is refused, as is a turn still `pending` or one whose CLI
+  reports a background task open (grantRefusal's conditions): a loop an earlier turn started must
+  not make its change while an owner types. Unlike grantRefusal, a CLI that keeps no background work
+  between turns (codex, pi, grok: one prompt in flight, nothing outlives it) reads 0 open tasks here.
+  agy runs background commands and subagents it does not count, so it stays fail-closed: on agy only
+  the owner changes jobs. The daemon writes who asked into the job
   (`asked_in`, `asked_by`); every run checks them again against the table and routes as they are
   then. An owner's edit drops them with the `by: agent` mark. Agent jobs written before this have no
   `asked_in` and are not held to it.
 - **Tools, granted only by an owner.** A `turn:` job may name `tools:`, permission rules its turn
   uses without being asked. A rule the profile refuses (its levels, a broader rule covering a
   refuse rule, or on Claude Code its own `.claude/settings*.json` deny) fails the change and every
-  run. The tools are grants when the owner vouched for the job (an owner's add or edit, ADR 0016's
-  rule) or when everyone who asked is still an owner of that chat. An agent's job whose `ask` tools
-  are not so granted is written off, and the owner's line says how to turn it on:
+  run. The tools are grants only when the owner vouched for the job (an owner's add or edit, ADR
+  0016's rule), never from who asked: the chat token alone makes an agent's change, so a background
+  loop or text planted in the session could make one while an owner types. An agent's job has no
+  grants at all; one whose tools the profile does not already approve is written off (a rule is
+  judged by one sample request, so `Bash(git commit:*)` under `ask: [Bash(*--force*)]` reads approve
+  yet covers `--force`: without a grant that request is still decided by the levels), and the owner's line says how to turn it on:
   `angelia jobs edit <job> --profile <p> --enable`, also from the phone with `/sh`. That edit is the
   owner's yes: no new yes or no command. The agent cannot turn it on.
 - **A session of its own.** `session: new` runs a `turn:` job in a new print-mode session of the
@@ -78,8 +86,19 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   and the chat gets one line per tool. Its environment names `job:<chat>`, which no route takes,
   so it reaches no chat through the API, and cannot change jobs in the chat's name while an owner
   types there; its answer is posted to the chat as the job's line (`[SILENT]` posts nothing). One
-  run per job at a time. The daemon's stop ends it and tells the chat. In the chat's own session a
-  grant approves an `ask` it covers, and anything else is asked in the chat as before.
+  run per job at a time. The daemon's stop ends it and tells the chat. Grants hold only here: in the
+  chat's own session a job's turn has none (that session may hold a member's, a peer's or another
+  job's text, and a grant would last the whole turn), and every `ask` is asked in the chat as before.
+  So that it is never silent, a job with `tools:` and no `session: new` is refused on add and edit,
+  the owner's and the agent's alike, with a message naming `--session new`. One already in a file
+  from 0.4.35 still loads; `angelia jobs` and each run say "tools need session: new; running
+  without grants". The caps a turn takes (50 tools, `timeout_seconds` at most 86400) are checked on
+  add, edit and run of a `turn:` job, never when the file is read, so a `run:` job valid before
+  keeps its longer timeout.
+- **Linux commit gate.** On Linux the workspace commit gate checks only the timers Angelia
+  installed: a job with none may be fired by a timer or cron line of the deployment's own, and the
+  gate must not push the owner to install over it. A job added by hand with no timer therefore
+  passes the gate; only `angelia jobs` shows it as `not installed`.
 - **A job's turn goes with the owner's token.** `angelia jobs run` sends every `turn:` with the
   owner's token and a `job` field (its grants, `session`, `by_agent`, `timeout_seconds`), which
   `POST /turn` takes from the owner's token only. `by_agent` labels the prompt as the chat's agent's,

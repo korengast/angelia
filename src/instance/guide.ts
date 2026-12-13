@@ -412,9 +412,16 @@ A turn: job may also have:
   tools: ["WebFetch(domain:example.com)", "Bash(git pull:*)"]   # asked for nothing these cover
   session: new        # a session of its own, beside the chat's (at most timeout_seconds); its
                       # answer is posted to the chat. Default: the chat's own session
-A tool the profile refuses fails the job. In the chat's session a request no tool covers is asked
-in the chat as ever; in a session of its own it is refused (nobody is there to ask), and the chat
-gets one line for it.
+A tool the profile refuses fails the job. tools: are granted only with session: new, so a job
+with tools: and no session: new is refused on add and edit (add --session new, or --no-tools). One
+written that way before 0.4.36 still loads and runs without them: angelia jobs and its run say
+"tools need session: new; running without grants". In the chat's own session every request is
+asked in the chat as ever (that session may hold others' text). In a session of its own a request
+no tool covers is refused (nobody is there to ask), and the chat gets one line for it. A turn: job
+has at most 50 tools and timeout_seconds at most 86400; a run: job may wait longer.
+
+On Linux the workspace commit gate checks only the timers Angelia installed: a job added to the
+file by hand, with no timer, passes it, and only angelia jobs shows it as "not installed".
 
 A chat's agent cannot edit angelia-jobs.yaml (its file tools are denied it). Off by default, the
 owner may let it change its own profile's jobs (profiles.<p>.jobs.agent_edit: true); it then does so
@@ -422,9 +429,13 @@ through the daemon, which checks the job, writes the file, installs that job's
 timer, posts one line in the owner's chat (defaults.handoff) and one in this chat, and commits.
 Only in a turn of this chat whose every message is from one of its owners (in a DM, its person) or
 from a sender in profiles.<p>.jobs.ask_from (platform:id); a turn a job, a watch, another profile
-or angelia turn started takes no change. Who asked is written in the job (asked_in, asked_by) and
-checked again at every run. Its tools: are granted when everyone who asked is an owner of that
-chat; else the job is written off, and the owner turns it on, which grants them:
+or angelia turn started takes no change, nor one whose prompt is still pending or whose session
+has a background task open. Codex, pi and grok keep no background work between turns, so they
+pass; agy runs background commands Angelia does not count, so on agy only the owner changes jobs.
+Who asked is written in the job (asked_in, asked_by) and checked again
+at every run. An agent's job never has grants, whoever asked, and tools: need session: new: one
+whose tools: the profile does not already approve is written off, and the owner turns it on, which
+vouches for it and grants them (its tools hold only with --session new):
 angelia jobs edit <job> --profile <p> --enable (from the phone: /sh angelia jobs edit ...).
 
 angelia jobs add <job> --every 8h --turn "Summarise the new mail."

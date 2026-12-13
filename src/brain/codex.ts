@@ -66,6 +66,8 @@ export function describeGrant(g: Msg | null | undefined): string {
  * pi: Node's readline also splits on U+2028/U+2029, which JSON strings may hold raw.
  */
 export class CodexBrain extends EventEmitter implements Brain {
+  /** No background shells or subagents outlive a turn here (job edits, ADR 0021). */
+  readonly noBackgroundWork = true;
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;

@@ -55,7 +55,7 @@ import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
-import { GrantBook, grantRefusal, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
+import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 
@@ -368,9 +368,6 @@ export class Orchestrator {
   private readonly sessionLedger = new SessionLedger();
   /** Each CLI process's turn secret (ANGELIA_TURN_SECRET): a grant and its check need it. */
   private readonly turnSecrets = new WeakMap<Brain, string>();
-  /** A job turn's grants (its `tools:`, ADR 0021), by its message: set only by injectTurn from the
-   *  owner's token, never from text or from a file read back (a turn carried over a restart has none). */
-  private readonly turnGrants = new WeakMap<Inbound, string[]>();
   /** Job turns running in a new session of their own (`session: new`), by chat and job: one each at a time. */
   private readonly jobSessions = new Map<string, { stop(why: string): void; done: Promise<void> }>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
@@ -2167,9 +2164,9 @@ export class Orchestrator {
           await this.reply(i, text).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
         }
         else if (e.kind === 'permission') {
-          // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask;
-          // a job's turn approves an ask its grants cover.
-          const d = this.gateDecision(profile, e.request, this.turnGrants.get(i));
+          // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
+          // A chat's session never holds a job's grants (ADR 0021): only jobSession's own does.
+          const d = this.gateDecision(profile, e.request);
           const by = d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
           let capped = false;
           if (d.level === 'refuse') {
@@ -3115,6 +3112,14 @@ export class Orchestrator {
     return grantRefusal(o, { owners: (this.cfg.turn_origin?.owners.length ?? 0) > 0, openTasks: tasks }) ?? this.originProfileNo(key);
   }
 
+  /** The background tasks a chat's CLI reports open, for a job edit; undefined when it cannot tell
+   *  (agy: background commands it does not count, so fail closed). A CLI with no background work
+   *  (codex, pi, grok) reads 0. grantNo keeps the strict reading. */
+  openTasks(key: string): number | undefined {
+    const b = this.origins.get(key)?.brain ?? this.brains.get(key);
+    return jobEditOpenTasks(b);
+  }
+
   /** POST /turn-origin/grant: a one-use grant bound to the running turn (one live per turn), or why not. */
   turnGrant(key: string, secret = ''): Grant | { refused: string } {
     const o = this.turnOrigin(key);
@@ -3230,7 +3235,9 @@ export class Orchestrator {
     const route = this.resolveRoute(key);
     if (!route) return;
     if (jobTurn?.session === 'new') return this.jobSession(key, route.profile, i, jobTurn.grants ?? [], source ?? label, jobTurn.timeoutMs ?? 600_000);
-    if (jobTurn?.grants?.length) this.turnGrants.set(i, jobTurn.grants);
+    // Grants only in a session of the job's own (ADR 0021): the chat's session may hold text a member,
+    // a peer or another job put there, which a whole-turn grant would act on.
+    if (jobTurn?.grants?.length) this.log(`job turn in the chat's session key=${key}: its tools are not granted there (session: new grants them)`);
     // The same cap a chat's own messages have: an agent or a job looping `angelia turn` must not
     // line up model turns without end. The API checks queueFull first and answers 429.
     if (this.queueFull(key)) { this.dropped(key, `reason=queue-full from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return; }

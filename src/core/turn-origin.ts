@@ -169,6 +169,15 @@ export class GrantBook {
   }
 }
 
+/** The open background tasks a job edit reads from a chat's CLI (ADR 0021): its own count when it has one;
+ *  0 for a CLI that keeps no background work between turns (codex, pi, grok); undefined otherwise (agy,
+ *  whose background commands are not counted: fail closed). grantRefusal never reads this. */
+export function jobEditOpenTasks(b: { alive: boolean; openTaskCount?(): number; noBackgroundWork?: boolean } | undefined): number | undefined {
+  if (!b?.alive) return undefined;
+  if (b.openTaskCount) return b.openTaskCount();
+  return b.noBackgroundWork ? 0 : undefined;
+}
+
 /** Why the chat gives no grant now, or undefined when it does. `owners`: is `turn_origin.owners` set;
  *  `openTasks`: the background tasks the CLI reports open (undefined: this CLI cannot tell, so no grant). */
 export function grantRefusal(o: TurnOrigin, f: { owners: boolean; openTasks?: number }): string | undefined {
