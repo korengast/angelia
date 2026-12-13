@@ -79,6 +79,7 @@ test('systemd timers: put writes both units and (re)starts the timer; drop disab
   const a = t.installed().get(label)!, b = a.replace('"PATH=', '"PATH=/other:').replace('ExecStart="', 'ExecStart="/x');
   assert.ok(other.same(a, b));
   assert.ok(!other.same(a, a.replace('3600s', '7200s')));
+  assert.ok(other.same(a, a.replace(/"TZ=[^"]*"/, '"TZ=Europe/Paris"')), 'the installer\'s TZ is not drift');
   calls.length = 0;
   t.drop(label);
   assert.deepEqual(calls, [['disable', '--now', `${label}.timer`], ['daemon-reload']]);
@@ -163,7 +164,7 @@ test('systemd timers: a relative or trailing-slash state folder is stored resolv
   assert.deepEqual([...t.installed().keys()], [label]);
 });
 
-test('workspace commit gate: job timers are checked on Linux through the same interface, skipped with none', async () => {
+test('workspace commit gate on Linux: only timers Angelia installed are checked (a job fired by a timer or cron of its own passes); skipped with none', async () => {
   const { workspaceGates } = await import('../src/instance/workspace-gates.js');
   const home = tmp(), state = tmp(), ws = tmp(), cwd = join(ws, 'profiles', 'p');
   mkdirSync(cwd, { recursive: true });
@@ -177,9 +178,19 @@ test('workspace commit gate: job timers are checked on Linux through the same in
     g.find((x) => x.name === 'check-config')!.check([]);
     return g.find((x) => x.name === 'jobs')!.check([join(cwd, 'notes.md')]);
   };
-  assert.match(gate(() => t) ?? '', /1 job timer out of step/);
+  // No Angelia timer for the job: a hand-made timer or cron line may fire it, so the commit passes.
+  assert.equal(gate(() => t), undefined);
   const cfg = Config.parse({ profiles: { p: { cwd } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
   installTimers(cfg, table, ['p'], at, t);
   assert.equal(gate(() => t), undefined);
+  // A timer Angelia installed that no longer matches the file is still drift.
+  writeFileSync(join(cwd, 'angelia-jobs.yaml'), 'jobs:\n  tick: {every: 2h, send: tock}\n');
+  assert.match(gate(() => t) ?? '', /1 job timer out of step/);
   assert.equal(gate(() => undefined), undefined, 'no timers on this machine: nothing to compare');
+});
+
+test('the deny floor closes every systemctl --user verb that starts, changes or adds units', async () => {
+  const { LINUX_BUS_BASH } = await import('../src/capabilities/compile.js');
+  for (const v of ['exit', 'add-wants', 'add-requires', 'reload', 'daemon-reexec', 'unset-environment', 'start', 'enable']) assert.ok(LINUX_BUS_BASH.includes(`Bash(systemctl --user ${v}:*)`), v);
+  for (const v of ['status', 'is-active', 'list-timers']) assert.ok(!LINUX_BUS_BASH.includes(`Bash(systemctl --user ${v}:*)`), v);
 });

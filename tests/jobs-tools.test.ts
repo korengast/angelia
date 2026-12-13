@@ -14,7 +14,7 @@ import { Orchestrator } from '../src/core/orchestrator.js';
 import type { OriginItem, TurnOrigin } from '../src/core/turn-origin.js';
 import type { PluginRegistry } from '../src/plugin/registry.js';
 import { jobGrants, mayAsk, toolLevel } from '../src/jobs/job-rules.js';
-import { JOBS_FILE, readJobs, runJob, type Deliver, type JobTurn } from '../src/jobs/jobs.js';
+import { JOBS_FILE, readJobs, runJob, type Deliver, type Job, type JobTurn } from '../src/jobs/jobs.js';
 import { fakeTimers } from './jobs-rig.js';
 
 // ADR 0021: who may ask an agent for a job, the tools a job's turn may use, and a job's own session.
@@ -58,10 +58,12 @@ async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]
     { stateDir: inst, bins: { 'claude-code': FAKE }, sendRetryMs: [], sessionToken: (k) => sessionToken(token, k), ...(o.plugins ? { plugins: o.plugins } : {}) });
   const token = loadOrMintToken(join(inst, 'api.token'));
   let origin: ((key: string) => TurnOrigin) | undefined;
+  const openTasks = { n: 0 };
   const timers = new Map<string, string>();
   const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, {
     timers: fakeTimers(timers), table: join(inst, 'routing.yaml'), commit: async () => 'not committed: a test',
     turnOrigin: (key) => (origin ? origin(key) : orch.turnOrigin(key)),
+    openTasks: () => openTasks.n,
   }), token);
   const socket = join(inst, API_SOCKET);
   await claimSocket(socket);
@@ -83,7 +85,7 @@ async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]
   };
   const owner = (body: Record<string, unknown>) => call('/job', token, { profile: 'a', ...body });
   const jobs = () => parse(readFileSync(join(cwd, JOBS_FILE), 'utf8'))?.jobs ?? {};
-  return { inst, cwd, cfg, orch, sent, token, timers, call, agent, owner, jobs };
+  return { inst, cwd, cfg, orch, sent, token, timers, call, agent, owner, jobs, openTasks };
 }
 
 const until = async (ok: () => boolean, ms = 8000) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 20)); } };
@@ -116,14 +118,14 @@ test('who may ask: every message of the turn is an owner\'s of the chat or from 
   assert.equal(s.jobs().y.asked_in, undefined);
 });
 
-test('tools: an owner\'s ask grants them at once; a listed sender\'s ask waits, off, for the owner\'s edit', async (t) => {
+test('tools: an agent\'s job never grants, even asked by an owner; it waits, off, for the owner\'s own edit', async (t) => {
   const s = await rig(t);
-  const add = (name: string, tools: string[]) => ({ action: 'add', name, job: { every: '1d', turn: 'Tidy /tmp.', chat: GROUP, tools } });
+  const add = (name: string, tools: string[]) => ({ action: 'add', name, job: { every: '1d', turn: 'Tidy /tmp.', chat: GROUP, tools, session: 'new' } });
+  // An owner typing in the chat is no proof the change is theirs (a loop or planted text may make it).
   const byOwner = await s.agent(GROUP, turnOf(GROUP, ['10']), add('tidy', [RM]));
   assert.equal(byOwner.status, 200, JSON.stringify(byOwner.body));
-  assert.equal(s.jobs().tidy.enabled, undefined, 'on');
-  assert.deepEqual(jobGrants(s.cfg, 'a', readJobs(s.cfg, 'a').jobs.tidy), { grants: [RM], waiting: [] });
-  assert.match(s.sent.at(-1)![1], /tools «Bash\(rm -rf \/tmp\/\*\)»/);
+  assert.equal(s.jobs().tidy.enabled, false, 'off');
+  assert.deepEqual(jobGrants(s.cfg, 'a', readJobs(s.cfg, 'a').jobs.tidy), { grants: [], waiting: [RM] });
 
   const byListed = await s.agent(GROUP, turnOf(GROUP, ['20']), add('tidy2', [RM]));
   assert.equal(byListed.status, 200, JSON.stringify(byListed.body));
@@ -137,7 +139,7 @@ test('tools: an owner\'s ask grants them at once; a listed sender\'s ask waits, 
   assert.match(self.body.error, /wait for the owner's yes, so only the owner turns it on/);
   const yes = await s.owner({ action: 'edit', name: 'tidy2', job: { enabled: true } });
   assert.equal(yes.status, 200, JSON.stringify(yes.body));
-  assert.deepEqual(s.jobs().tidy2, { every: '1d', turn: 'Tidy /tmp.', chat: GROUP, tools: [RM], enabled: true });
+  assert.deepEqual(s.jobs().tidy2, { every: '1d', turn: 'Tidy /tmp.', chat: GROUP, tools: [RM], session: 'new', enabled: true });
   assert.deepEqual(jobGrants(s.cfg, 'a', readJobs(s.cfg, 'a').jobs.tidy2).grants, [RM]);
 });
 
@@ -167,17 +169,19 @@ test('at every run: who asked and the grants are checked again against the table
     `  t: {every: 1d, chat: "${GROUP}", turn: "Tidy.", tools: ["${RM}"], session: new, by: agent, asked_in: "${GROUP}", asked_by: ["telegram:10"]}`,
     `  s: {every: 1d, chat: "${GROUP}", send: "hi", by: agent, asked_in: "${GROUP}", asked_by: ["telegram:20"]}`,
     `  own: {every: 1d, chat: "${GROUP}", turn: "Owner.", tools: ["${RM}"]}`,
+    `  ownNew: {every: 1d, chat: "${GROUP}", turn: "Owner.", tools: ["${RM}"], session: new}`,
   ].join('\n'));
   const turns: JobTurn[] = [];
   const deliver: Deliver = async (_k, _c, _t, _a, _s, turn) => { if (turn) turns.push(turn); };
-  await runJob(table(cwd), 'a', 't', deliver);
+  // An agent's job never grants, even when an owner asked for it: it waits for the owner's own edit.
+  await assert.rejects(runJob(table(cwd), 'a', 't', deliver), /job t waits for the owner's yes to its tools Bash\(rm -rf \/tmp\/\*\)/);
   await runJob(table(cwd), 'a', 'own', deliver);
+  await runJob(table(cwd), 'a', 'ownNew', deliver);
+  // In the chat's own session an owner's job runs with no grants; in a session of its own it has them.
   assert.deepEqual(turns, [
-    { grants: [RM], session: 'new', byAgent: true, timeoutSeconds: 600 },
-    { grants: [RM], byAgent: false, timeoutSeconds: 600 },
+    { grants: [], byAgent: false, timeoutSeconds: 600 },
+    { grants: [RM], session: 'new', byAgent: false, timeoutSeconds: 600 },
   ]);
-  // 10 is no longer an owner but is listed: still may ask, but its ask no longer grants.
-  await assert.rejects(runJob(table(cwd, { owners: ['11'], askFrom: ['telegram:10'] }), 'a', 't', deliver), /job t waits for the owner's yes to its tools Bash\(rm -rf \/tmp\/\*\)/);
   // Neither an owner nor listed: what it asked for stops.
   await assert.rejects(runJob(table(cwd, { owners: ['11'] }), 'a', 't', deliver), /job t does not run: telegram:10, who asked for it, may no longer ask for jobs there/);
   await assert.rejects(runJob(table(cwd, { askFrom: [] }), 'a', 's', deliver), /telegram:20, who asked for it, may no longer ask/);
@@ -188,16 +192,37 @@ test('at every run: who asked and the grants are checked again against the table
   assert.ok(mayAsk(table(cwd), 'a', DM, 'telegram:1'), 'a DM\'s person');
 });
 
-test('a job turn: the owner\'s token only; in the chat\'s session a grant approves its ask, without one the chat is asked', async (t) => {
+test('a job turn: the owner\'s token only; in the chat\'s session grants are not honoured and the chat is asked', async (t) => {
   const s = await rig(t);
   const job = { grants: [RM] };
   assert.equal((await s.call('/turn', sessionToken(s.token, DM), { key: DM, text: 'PERM do it', job })).status, 403);
+  // The chat's session may hold text nobody vouched for: even with grants, the profile's ask goes to the chat.
   const r = await s.call('/turn', s.token, { key: DM, text: 'PERM do it', source: 'job tidy', job });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  await until(() => s.sent.some(([, l]) => l === 'tool allowed: rm -rf /tmp/x'));
-  // No grant: the profile's ask goes to the chat as ever.
-  await s.call('/turn', s.token, { key: DM, text: 'PERM do it', source: 'job tidy', job: {} });
-  await until(() => s.sent.some(([, l]) => /rm -rf \/tmp\/x/.test(l) && /yes|no/i.test(l) && l !== 'tool allowed: rm -rf /tmp/x'));
+  await until(() => s.sent.some(([, l]) => /rm -rf \/tmp\/x/.test(l) && /yes|no/i.test(l)));
+  assert.ok(!s.sent.some(([, l]) => l === 'tool allowed: rm -rf /tmp/x'), 'no grant approved it');
+});
+
+test('who may ask: a turn whose prompt is still pending, or with a background task open, is refused (a loop cannot ride an owner\'s turn)', async (t) => {
+  const s = await rig(t);
+  const add = { action: 'add', name: 'x', job: { every: '1d', send: 'hi', chat: GROUP } };
+  const pending = await s.agent(GROUP, { ...turnOf(GROUP, ['10']), pending: true } as TurnOrigin, add);
+  assert.equal(pending.status, 403);
+  assert.match(pending.body.error, /idle session/);
+  s.openTasks.n = 2;
+  const open = await s.agent(GROUP, turnOf(GROUP, ['10']), add);
+  assert.equal(open.status, 403);
+  assert.match(open.body.error, /2 background task\(s\)/);
+  s.openTasks.n = 0;
+  assert.equal((await s.agent(GROUP, turnOf(GROUP, ['10']), add)).status, 200);
+});
+
+test('M3: an agent\'s approve-level rule that a sample request misjudges is never a grant', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'angelia-jobtools-m3-'));
+  const cfg = table(cwd, { permissions: { default: 'approve', ask: ['Bash(*--force*)'] } });
+  assert.equal(toolLevel(cfg.profiles.a, 'Bash(git commit:*)'), 'approve', 'judged by one sample request');
+  const j = { every: '1d', turn: 'go', chat: GROUP, tools: ['Bash(git commit:*)'], session: 'new', by: 'agent', asked_in: GROUP, asked_by: ['telegram:10'], timeout_seconds: 600, enabled: true } as unknown as Job;
+  assert.deepEqual(jobGrants(cfg, 'a', j), { grants: [], waiting: [] });
 });
 
 test('session: new runs beside the chat\'s own session, with its grants and nobody to ask, and posts its answer', async (t) => {

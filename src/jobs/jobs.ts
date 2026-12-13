@@ -62,14 +62,14 @@ export const Job = z.object({
   send: z.string().min(1).optional(),
   run: z.string().min(1).optional(),
   /** For `run`: seconds before the command is stopped. */
-  timeout_seconds: z.number().positive().default(600),
+  timeout_seconds: z.number().positive().max(86_400).default(600),
   enabled: z.boolean().default(true),
   /** `agent`: the profile's own agent wrote it (`angelia jobs add|edit`): it is held to the profile's
    *  job limits at every run, and delivers with the chat's own token. An owner's edit drops the mark. */
   by: z.literal('agent').optional(),
   /** For `turn`: permission rules its turn may use without being asked (ADR 0021). Grants only when an
-   *  owner vouched for the job (no `by: agent`), or every `asked_by` is still an owner of `asked_in`. */
-  tools: z.array(z.string().min(1)).optional(),
+   *  owner vouched for the job (no `by: agent`), and only with `session: new` (ADR 0021). */
+  tools: z.array(z.string().min(1)).max(50).optional(),
   /** For `turn`: `new` runs it in a new session of the profile, beside the chat's own (print mode, at
    *  most timeout_seconds); its answer is posted to the chat. Default: the chat's own session. */
   session: z.literal('new').optional(),

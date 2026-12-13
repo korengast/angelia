@@ -15,6 +15,8 @@ import { buildJobPlist, installedJobs, JOB_PREFIX, jobLabel, jobLoaded, jobPin, 
  * `angelia jobs run <profile> <job> --hash <pin> [--once <at>]`; the daemon still wakes nothing up.
  */
 export interface JobTimers {
+  /** Which OS timers these are (absent: launchd, or a test's stand-in). */
+  kind?: 'launchd' | 'systemd';
   /** The timer a job gets, as written: compared with what `installed` holds. */
   text(cfg: Config, table: string, profile: string, name: string, j: Job): string;
   /** This instance's job timers on disk, by label. Another instance's are never touched. */
@@ -113,6 +115,7 @@ const unitState = (text: string): string | undefined => {
 };
 const stripShell = (text: string): string => text
   .replace(/"PATH=(?:[^"\\]|\\.)*" /, '')
+  .replace(/ "TZ=(?:[^"\\]|\\.)*"/, '')
   .replace(/^(ExecStart=)"(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*" /m, '$1');
 
 export function systemdTimers(stateDir: string, home = homedir(), run: Run = systemctl, zone?: string): JobTimers {
@@ -124,6 +127,7 @@ export function systemdTimers(stateDir: string, home = homedir(), run: Run = sys
     if (r.code !== 0) throw new Error(`systemctl --user ${args.join(' ')} failed: ${r.out || `exit ${r.code}`}`);
   };
   return {
+    kind: 'systemd',
     text: (cfg, table, profile, name, j) => buildJobUnits(timerInput(cfg, table, stateDir, profile, name, j, home), zone === undefined ? undefined : jobZone(zone)),
     installed: () => {
       const out = new Map<string, string>();

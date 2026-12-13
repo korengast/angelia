@@ -81,6 +81,8 @@ export interface JobEditWiring {
   /** The turn running now in a chat (orchestrator.turnOrigin): who asked for an agent's change.
    *  Absent: no agent's change is taken. */
   turnOrigin?(key: string): TurnOrigin;
+  /** Background tasks the chat's CLI reports open (orchestrator.openTasks); undefined: it cannot tell. */
+  openTasks?(key: string): number | undefined;
   /** The profile a chat's key reaches; undefined for one no route takes. */
   profileOf(key: string): string | undefined;
   /** Post a line of Angelia's own into a chat. Rejects when it could not be posted. */
@@ -434,6 +436,11 @@ function askers(w: JobEditWiring, profile: string, key: string): { chat: string;
   if (!o?.running) throw no('no turn of this chat runs now');
   const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
   if (other || !o.items.length) throw no(other ? `this turn holds a message that is not a person's in this chat (${other.kind})` : 'this turn holds no message');
+  // As grantRefusal: a prompt not yet shown typed into an idle session, or a background task an
+  // earlier turn left running, may be what calls, not this turn's asker.
+  if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
+  const tasks = w.openTasks?.(key);
+  if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
   const platform = parseSessionKey(key).platform;
   const who = [...new Set(o.items.map((x) => `${platform}:${x.sender}`))].sort();
   const bad = who.find((x) => !mayAsk(w.cfg, profile, key, x));

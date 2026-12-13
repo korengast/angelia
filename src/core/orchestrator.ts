@@ -3115,6 +3115,12 @@ export class Orchestrator {
     return grantRefusal(o, { owners: (this.cfg.turn_origin?.owners.length ?? 0) > 0, openTasks: tasks }) ?? this.originProfileNo(key);
   }
 
+  /** The background tasks a chat's CLI reports open; undefined when it cannot tell. */
+  openTasks(key: string): number | undefined {
+    const b = this.origins.get(key)?.brain ?? this.brains.get(key);
+    return b?.alive && b.openTaskCount ? b.openTaskCount() : undefined;
+  }
+
   /** POST /turn-origin/grant: a one-use grant bound to the running turn (one live per turn), or why not. */
   turnGrant(key: string, secret = ''): Grant | { refused: string } {
     const o = this.turnOrigin(key);
@@ -3230,7 +3236,9 @@ export class Orchestrator {
     const route = this.resolveRoute(key);
     if (!route) return;
     if (jobTurn?.session === 'new') return this.jobSession(key, route.profile, i, jobTurn.grants ?? [], source ?? label, jobTurn.timeoutMs ?? 600_000);
-    if (jobTurn?.grants?.length) this.turnGrants.set(i, jobTurn.grants);
+    // Grants only in a session of the job's own (ADR 0021): the chat's session may hold text a member,
+    // a peer or another job put there, which a whole-turn grant would act on.
+    if (jobTurn?.grants?.length) this.log(`job turn in the chat's session key=${key}: its tools are not granted there (session: new grants them)`);
     // The same cap a chat's own messages have: an agent or a job looping `angelia turn` must not
     // line up model turns without end. The API checks queueFull first and answers 429.
     if (this.queueFull(key)) { this.dropped(key, `reason=queue-full from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return; }

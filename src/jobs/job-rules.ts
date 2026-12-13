@@ -414,11 +414,11 @@ export function jobGrants(cfg: Config, profile: string, j: Job): { grants: strin
     if (typeof bad === 'string') return { grants: [], waiting: [], problem: `tools: ${bad}` };
     if (toolLevel(p, rule) === 'refuse') return { grants: [], waiting: [], problem: `the profile refuses ${rule}` };
   }
-  const vouched = j.by !== 'agent' || (!!asked && asked.by.length > 0 && asked.by.every((w) => {
-    const at = w.indexOf(':');
-    return ownerIn(jobRoute(cfg, profile, asked.chat)!, asked.chat, w.slice(0, at), w.slice(at + 1));
-  }));
-  if (vouched) return { grants: tools, waiting: [] };
-  const waiting = tools.filter((r) => toolLevel(p, r) === 'ask');
-  return { grants: waiting.length ? [] : tools, waiting };
+  // Only the owner's own edit vouches (ADR 0021). Who asked in a chat turn is no proof: a loop an
+  // earlier turn left running, or text planted in the session, can make an agent's change while an
+  // owner types. An agent's job gets no grants at all; tools its profile approves need none, and a
+  // rule judged by one sample request may cover more than it shows (Bash(git commit:*) covers --force).
+  if (j.by === 'agent') return { grants: [], waiting: tools.filter((r) => toolLevel(p, r) !== 'approve') };
+  // Grants hold only in a session of the job's own: the chat's session may hold text nobody vouched for.
+  return { grants: j.session === 'new' ? tools : [], waiting: [] };
 }

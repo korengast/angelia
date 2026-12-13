@@ -330,7 +330,9 @@ export async function jobsCommand(argv: string[]): Promise<void> {
 }
 
 /** Each profile's jobs and whether its timers match the file; `drift` counts the ones that do not. */
-export function jobsState(cfg: Config, table: string, profiles: string[], at: Place = here(), t: JobTimers | undefined = osTimers(at.stateDir, at.home)): { lines: string[]; drift: number } {
+/** `missing`: count a job with no timer as drift (default). Off for the Linux commit gate: a
+ *  deployment may fire jobs from timers or cron of its own, which Angelia does not see. */
+export function jobsState(cfg: Config, table: string, profiles: string[], at: Place = here(), t: JobTimers | undefined = osTimers(at.stateDir, at.home), opts: { missing?: boolean } = {}): { lines: string[]; drift: number } {
   const lines: string[] = [];
   let drift = 0;
   for (const profile of profiles) {
@@ -343,7 +345,7 @@ export function jobsState(cfg: Config, table: string, profiles: string[], at: Pl
       // A one-time job after its moment is done or passed, and a timer still left for it is drift.
       const once = p.past.get(label)?.state;
       const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(t, p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
-      if (state === 'not installed' || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
+      if ((state === 'not installed' && opts.missing !== false) || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
       lines.push(`  ${name.padEnd(18)} ${jobWhen(j).padEnd(22)} ${state.padEnd(13)} ${jobWhat(j, profileJobSandboxed(cfg, profile))}`);
     }
     for (const label of p.have.keys()) if (![...p.want.keys()].includes(label) && !Object.keys(p.jobs).some((n) => jobLabel(profile, n) === label)) { lines.push(`  ${label}: a timer with no job in the file (angelia jobs install removes it)`); drift++; }
