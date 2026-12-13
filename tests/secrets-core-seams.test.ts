@@ -551,9 +551,6 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   prepareSendStaging(stateDir);
   assert.equal(existsSync(join(stateDir, 'sending', 'left')) || existsSync(join(stateDir, 'sending', 'send-old')), false);
 });
-  writeFileSync(grow, 'abcdEFGH', { flag: 'w' });
-  assert.throws(() => snapshotMedia(g, stateDir), /changed before it could be sent/);
-});
 
 test('defaults.private_paths: an allowRead that meets a private path is refused, an unsearchable origin folder is checked as written, and a checked file is held open', (t) => {
   const dir = tmp('angelia-priv-third-');
