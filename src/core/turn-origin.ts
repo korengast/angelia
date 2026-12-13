@@ -101,6 +101,16 @@ export class SessionLedger {
     this.per.set(key, fresh ? { row } : { row, reason: BEGUN });
   }
 
+  /** The chat's record now, for `restore` (a turn cancelled before it began). */
+  snapshot(key: string): { row: object | undefined; reason?: string } | undefined {
+    const cur = this.per.get(key);
+    return cur && { ...cur };
+  }
+
+  restore(key: string, snap: { row: object | undefined; reason?: string } | undefined): void {
+    if (snap) this.per.set(key, { ...snap }); else this.per.delete(key);
+  }
+
   /** /resume: whatever session the chat takes next is not clean until /new. */
   resumed(key: string): void { this.per.set(key, { row: undefined, reason: RESUMED }); }
 

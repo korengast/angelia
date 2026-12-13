@@ -381,6 +381,8 @@ export class Orchestrator {
   /** The messages that came through handle() as a chat's own turn: only such a running turn takes
    *  more messages (not a job's, a watch's, `angelia turn`'s, a peer's or the app's). */
   private chatTurns = new WeakSet<Inbound>();
+  /** Turns a plugin asked for with `midturn` (DaemonRuntime.turn): another such turn may go into one. */
+  private midturnTurns = new WeakSet<Inbound>();
   /** Each chat's running turn id, for the `turn` event of a message typed into it. */
   private turnIds = new Map<string, string>();
   /** Set at shutdown: a message waiting for a safe moment in the running turn is dropped, never typed. */
@@ -1082,12 +1084,15 @@ export class Orchestrator {
 
   /** tmux mode: the chat's message may go into the turn that runs now (TuiBrain.absorb). Only a message
    *  for the model (no command), to a plain chat turn of the same chat, with nothing waiting before it. */
-  private intoTurnAllowed(i: Inbound, key: string, profile: Profile, bare: boolean): boolean {
+  private intoTurnAllowed(i: Inbound, key: string, profile: Profile, bare: boolean, plugin = false): boolean {
     if (!profile.tui || profile.midturn === false || bare || i.surface === 'app') return false;
     const r = this.running.get(key);
     // Only a turn of the chat's own: one typed in the desk app, a job's, a watch's, `angelia turn`'s or
-    // another profile's is not this chat's conversation (and may answer [SILENT] to all of it).
-    if (!r || !this.chatTurns.has(r) || r.surface === 'app' || r.sender === 'profile' || r.sender === 'local') return false;
+    // another profile's is not this chat's conversation (and may answer [SILENT] to all of it). A
+    // plugin's `midturn` turn may also go into another plugin `midturn` turn: both are the plugin's.
+    if (!r || r.surface === 'app') return false;
+    const own = this.chatTurns.has(r) && r.sender !== 'profile' && r.sender !== 'local';
+    if (!own && !(plugin && this.midturnTurns.has(r))) return false;
     const b = this.brains.get(key);
     // The running turn only: nothing queued behind it, held messages aside (they are this chain).
     return this.queue.queued(key) - this.queue.holding(key) === 1 && !!b?.alive && !b.midturnOff && typeof b.absorb === 'function';
@@ -1100,12 +1105,13 @@ export class Orchestrator {
    * wait behind it, and a /stop meanwhile drops them as it drops the queue. Resolves when the message
    * is in the turn, or when its own turn is over.
    */
-  private intoTurn(i: Inbound, key: string, name: string, profile: Profile, bare: boolean): Promise<unknown> | null {
+  private intoTurn(i: Inbound, key: string, name: string, profile: Profile, bare: boolean, plugin?: { run: () => Promise<void> }): Promise<unknown> | null {
     const prev = this.intoTurnChain.get(key);
-    if (!prev && !this.intoTurnAllowed(i, key, profile, bare)) return null;
+    if (!prev && !this.intoTurnAllowed(i, key, profile, bare, !!plugin)) return null;
     // Held in the queue's count while it waits: /stop and /new take it back as they take back a queued
-    // turn, and their reply counts it; at shutdown it is dropped (closingDown).
-    const held = this.queue.hold(key, { inbound: i, bare } satisfies AdoptWaiting);
+    // turn, and their reply counts it; at shutdown it is dropped (closingDown). A plugin's turn is not
+    // a chat message: it is never carried to the next daemon, as its queued turn is not.
+    const held = plugin ? this.queue.hold(key) : this.queue.hold(key, { inbound: i, bare } satisfies AdoptWaiting);
     const step = (prev ?? Promise.resolve()).then(async (): Promise<{ run?: Promise<unknown> }> => {
       try {
         // At a stop, before the cut is made, it waits held, so cutTurns carries it (untilCut).
@@ -1126,7 +1132,7 @@ export class Orchestrator {
         if (rec && item) rec.items.push(item);
         const unpress = () => { if (rec && item) { const n = rec.items.indexOf(item); if (n >= 0) rec.items.splice(n, 1); } };
         let absorbed = false;
-        try { absorbed = this.intoTurnAllowed(i, key, profile, bare) && !!b?.absorb && await b.absorb(agentText(i, false), this.msgId(i)); }
+        try { absorbed = this.intoTurnAllowed(i, key, profile, bare, !!plugin) && !!b?.absorb && await b.absorb(agentText(i, false), this.msgId(i)); }
         finally { if (!absorbed) unpress(); }
         // In the session now, whatever turn runs it (a member's message stays in the conversation).
         if (absorbed && item) this.sessionLedger.note(key, item);
@@ -1145,6 +1151,8 @@ export class Orchestrator {
           return {};
         }
         if (await gone()) return {};
+        // A plugin's turn that could not go in: queued as its own turn, as without `midturn`.
+        if (plugin) return { run: plugin.run() };
         // Taken into the queue here, inside the chain: the next message is queued after this one.
         this.chatTurns.add(i);
         return { run: this.queue.enqueue(key, () => this.turn(i, key, name, { bare }), { inbound: i, bare } satisfies AdoptWaiting) };
@@ -1951,6 +1959,9 @@ export class Orchestrator {
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const sender = this.senders[i.platform];
     const era = this.era.get(key) ?? 0;
+    // Put back as it was when a plugin cancels the turn: a cancelled turn leaves no session row.
+    const mapBefore = this.map.mark(key);
+    const ledgerBefore = this.sessionLedger.snapshot(key);
     const row = this.map.ensureActive(key, i.text, profile.backend);
     // The session this turn runs in: what the turn took goes into its ledger (a grant needs it clean).
     this.sessionLedger.bind(key, row, this.map.madeHere(row) && !row.started);
@@ -1988,6 +1999,8 @@ export class Orchestrator {
         resending: o.resending === true,
       });
       if (pluginTurn.cancel !== undefined) {
+        this.map.undoStart(key, row, mapBefore);
+        this.sessionLedger.restore(key, ledgerBefore);
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
         return 'plugin cancelled';
       }
@@ -3217,7 +3230,7 @@ export class Orchestrator {
 
   /** `jobTurn`: what a job's timer adds to its turn, from the owner's token only (POST /turn): its grants,
    *  and `session: 'new'` to run it in a session of its own (jobSession), with `timeoutMs`. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }): Promise<void> {
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }, midturn = false): Promise<void> {
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
     // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
@@ -3243,6 +3256,16 @@ export class Orchestrator {
     if (this.queueFull(key)) { this.dropped(key, `reason=queue-full from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return; }
     // Behind the chat's messages that wait to go into its running turn: those came first. Held in the
     // queue's count while it waits, so the cap, /stop and /new see it as a queued turn; shutdown drops it.
+    const bare = !fromAgent && isAgentCommand(i);
+    const run = () => this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare, ...(madeHere ? { sent: '' } : {}) }));
+    // `midturn` (a plugin's DaemonRuntime.turn): typed into the chat's running turn as a chat message
+    // is (intoTurn), under the same checks; when it cannot go in, queued as below. Never cuts the turn.
+    if (midturn && !this.stopping && !this.closingDown) {
+      this.midturnTurns.add(i);
+      const profile = this.profileFor(key) ?? this.cfg.profiles[route.profile];
+      const into = this.intoTurn(i, key, route.profile, profile, bare, { run });
+      if (into) { await Promise.resolve(into).catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`)); return; }
+    }
     const waiting = this.intoTurnChain.get(key);
     if (waiting) {
       const held = this.queue.hold(key);
@@ -3251,7 +3274,7 @@ export class Orchestrator {
       if (this.closingDown) { this.log(`shutdown: an injected turn waiting behind the chat's messages dropped key=${key}`); return; }
     }
     // Nobody awaits this for an API caller (it was told "queued" already): a failure ends here, logged.
-    await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare: !fromAgent && isAgentCommand(i), ...(madeHere ? { sent: '' } : {}) }))
+    await run()
       .catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`));
   }
 

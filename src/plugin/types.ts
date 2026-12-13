@@ -363,7 +363,13 @@ export interface DaemonRuntime {
   routed(key: string): boolean;
   profileFor(key: string): Profile | undefined;
   send(key: string, text: string, opts?: SendOptions & { source?: string | null; fromKey?: string }): Promise<void>;
-  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string }): Promise<void>;
+  /**
+   * Run a turn in chat `key`. Queued behind the chat's running turn by default. `midturn: true` (tmux
+   * mode): typed into the chat's running turn the way a chat message is, under the same checks (the
+   * profile's tui and midturn switch, a live session that can take it, nothing else queued); when it
+   * cannot go in, it is queued as without it. It never stops or cuts the running step.
+   */
+  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string; midturn?: boolean }): Promise<void>;
   command(key: string, name: string): Promise<string>;
 }
 
