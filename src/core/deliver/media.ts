@@ -187,13 +187,23 @@ export function openChecked(m: Media): number {
  *  could swap a waiting file for a link to a private one (red-team). */
 export const SEND_STAGING = 'sending';
 
+/** The staging folder the daemon made, by identity, for each state folder. */
+const stagingIds = new Map<string, { dev: number; ino: number }>();
+
 function sendStaging(stateDir: string): string {
-  const dir = join(stateDir, SEND_STAGING);
+  const dir = resolve(stateDir, SEND_STAGING);
   mkdirSync(stateDir, { recursive: true });
-  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+  let made = true;
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; made = false; }
   const st = lstatSync(dir);
   if (!st.isDirectory()) throw new MediaError('refusing to send: the staging folder is not a plain folder');
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new MediaError('refusing to send: the staging folder belongs to another user');
+  // A profile that may write the state folder itself cannot write in `sending/`, but could move it
+  // aside and put a folder of its own in its place. Only the folder this daemon made is used: one
+  // found in its place, by another identity, is refused (a folder the daemon makes anew is its own).
+  const id = stagingIds.get(dir);
+  if (made || !id) stagingIds.set(dir, { dev: st.dev, ino: st.ino });
+  else if (id.dev !== st.dev || id.ino !== st.ino) throw new MediaError('refusing to send: the staging folder was replaced');
   return dir;
 }
 
@@ -205,6 +215,7 @@ export function stagingDir(stateDir: string, prefix: string): string {
 /** At the daemon's start: make the staging folder, so it exists when the profiles' sandboxes are
  *  built, and remove what a send left there when the daemon stopped mid-send. */
 export function prepareSendStaging(stateDir: string): void {
+  stagingIds.delete(resolve(stateDir, SEND_STAGING));
   const dir = sendStaging(stateDir);
   for (const n of readdirSync(dir)) rmSync(join(dir, n), { recursive: true, force: true });
 }

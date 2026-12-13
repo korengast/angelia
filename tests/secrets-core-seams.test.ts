@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { closeSync, existsSync, chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -550,6 +550,22 @@ test('defaults.private_paths: an entry that cannot be inspected stays denied wit
   mkdirSync(join(stateDir, 'sending', 'send-old'));
   prepareSendStaging(stateDir);
   assert.equal(existsSync(join(stateDir, 'sending', 'left')) || existsSync(join(stateDir, 'sending', 'send-old')), false);
+  // A staging folder moved aside and replaced by another folder is refused; one the daemon makes
+  // anew after it went is used.
+  renameSync(join(stateDir, 'sending'), join(stateDir, 'sending.old'));
+  mkdirSync(join(stateDir, 'sending'), { mode: 0o700 });
+  assert.throws(() => snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }), stateDir), /staging folder was replaced/);
+  rmSync(join(stateDir, 'sending'), { recursive: true });
+  const again = snapshotMedia(resolveMedia({ path: swapped }, 'whatsapp', { home, privatePaths }), stateDir);
+  again.cleanup();
+  // A checked file swapped for a FIFO before the copy is refused at once, not waited on.
+  const fifoDir = join(pubDir, 'fifo');
+  mkdirSync(fifoDir);
+  const piped = join(fifoDir, 'p.png');
+  writeFileSync(piped, 'png!');
+  const pc = resolveMedia({ path: piped }, 'whatsapp', { home, privatePaths });
+  rmSync(piped);
+  if (spawnSync('mkfifo', [piped]).status === 0) assert.throws(() => snapshotMedia(pc, stateDir), /changed before it could be sent/);
 });
 
 test('defaults.private_paths: an allowRead that meets a private path is refused, an unsearchable origin folder is checked as written, and a checked file is held open', (t) => {
