@@ -24,15 +24,12 @@
 //   text contains "BUSYTURN" -> forty progress lines, then the answer
 //   text contains "ENVDUMP"  -> the answer lists the canary variables it can see (CANARY_*, the bot token, API keys)
 //   text contains "AUTOMEMORY" -> the answer is CLAUDE_CODE_DISABLE_AUTO_MEMORY as the child sees it
-//   text contains "TASKENV"  -> the answer is ANGELIA_SESSION_KEY and ANGELIA_API_TOKEN (a test's own token)
-//   text contains "SCHEDADD <socket>" -> POSTs /schedule/add (once, in an hour UTC, one Bash grant, prompt "PERM do it") on that
-//                               socket with its own token and key, then answers with the daemon's reply
+//   text contains "SESSIONKEY" -> the answer is ANGELIA_SESSION_KEY as the child sees it
 // env FAKE_CLAUDE_APIKEY=1  -> apiKeySource "ANTHROPIC_API_KEY" (billing refusal test)
 // env FAKE_CLAUDE_VERSION   -> claude_code_version override
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { request } from 'node:http';
 
 // `angelia ask`: one question, the prompt on stdin, one JSON result. The answer echoes what the copy
 // was started with, so a test can see the flags. "ASKSLOW" answers after 1.5 s, "ASKFAIL" fails.
@@ -200,19 +197,8 @@ rl.on('line', (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, result: `auto memory off: ${process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? 'unset'}`, session_id: sid });
     return;
   }
-  const sched = /SCHEDADD (\S+)/.exec(text);
-  if (sched) {
-    const body = { token: process.env.ANGELIA_API_TOKEN, key: process.env.ANGELIA_SESSION_KEY, at: new Date(Date.now() + 3600_000).toISOString().slice(0, 16).replace('T', ' '), tools: ['Bash(rm -rf /tmp/*)'], prompt: 'PERM do it' };
-    const req = request({ socketPath: sched[1], path: '/schedule/add', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
-      let got = '';
-      res.on('data', (d) => { got += d; });
-      res.on('end', () => out({ type: 'result', subtype: 'success', is_error: false, result: `added ${res.statusCode} ${got}`, session_id: sid }));
-    });
-    req.end(JSON.stringify(body));
-    return;
-  }
-  if (text.includes('TASKENV')) {
-    out({ type: 'result', subtype: 'success', is_error: false, result: `key=${process.env.ANGELIA_SESSION_KEY} token=${process.env.ANGELIA_API_TOKEN}`, session_id: sid });
+  if (text.includes('SESSIONKEY')) {
+    out({ type: 'result', subtype: 'success', is_error: false, result: `key=${process.env.ANGELIA_SESSION_KEY}`, session_id: sid });
     return;
   }
   if (text.includes('ENVDUMP')) {

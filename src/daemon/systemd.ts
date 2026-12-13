@@ -69,7 +69,7 @@ export function readUnit(text: string): ServiceProgram | undefined {
   } catch { return undefined; }
 }
 
-const systemctl: Run = (args) => exec('systemctl', ['--user', ...args]);
+export const systemctl: Run = (args) => exec('systemctl', ['--user', ...args]);
 
 /** A user manager answers: `show-environment` exits 0. False in a container or over ssh without one. */
 export function systemdAvailable(run: Run = systemctl): boolean {

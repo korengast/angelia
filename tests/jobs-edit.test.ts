@@ -14,8 +14,8 @@ import {apiDeps} from '../src/daemon/api/deps.js';
 import {Config} from '../src/instance/config/schema.js';
 import {Orchestrator} from '../src/core/orchestrator.js';
 import {jobLabel, jobPin, readJobs, runJob, JOBS_FILE} from '../src/jobs/jobs.js';
-import {type JobTimers} from '../src/jobs/jobs-edit.js';
-import {jobPlistFor} from '../src/jobs/jobs-cli.js';
+import {asOwnerTurn, fakeTimers} from './jobs-rig.js';
+import type {TurnOrigin} from '../src/core/turn-origin.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const run = promisify(execFile);
@@ -27,7 +27,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
  * Profiles: a (the agent under test, bypassPermissions, shell), b (another one), c (asks before
  * commands), iso (isolated), off (no jobs: setting, so its agent may not edit), master (keeps the instance). The owner's chat is telegram:9, master's.
  */
-async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean; turnOrigin?: (key: string) => TurnOrigin } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobedit-'));
   const ws = join(inst, 'workspace');
   const dirs: Record<string, string> = {};
@@ -65,15 +65,12 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
   };
   const orch = new Orchestrator(cfg, { telegram: { send } }, { stateDir: inst, bins: { 'claude-code': join(here, 'fake-claude.mjs') }, sendRetryMs: [] });
   const timers = new Map<string, string>();
-  const fake: JobTimers = { installed: (l) => timers.get(l), put: (l, p) => { if (o.failTimer) throw new Error('launchd said no'); timers.set(l, p); }, drop: (l) => { timers.delete(l); } };
   const logs: string[] = [];
-  // The plist's one part a test reads: the pin the timer runs the job with.
-  // `realPlist`: the plist the daemon writes (daemon.ts wires jobPlistFor the same way).
-  const plist = o.realPlist
-    ? (profile: string, name: string, j: Parameters<typeof jobPin>[0]) => jobPlistFor(cfg, join(inst, 'routing.yaml'), inst, profile, name, j, inst)
-    : (profile: string, _name: string, j: Parameters<typeof jobPin>[0]) => `pin=${jobPin(j, cfg.profiles[profile])}`;
+  // The timer's one part a test reads: the pin it runs the job with. `realPlist`: the plist the daemon
+  // writes on macOS (launchdTimers), as daemon.ts wires it.
+  const fake = fakeTimers(timers, { fail: o.failTimer, real: o.realPlist ? inst : undefined });
   const token = loadOrMintToken(join(inst, 'api.token'));
-  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, plist, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
+  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, table: join(inst, 'routing.yaml'), turnOrigin: o.turnOrigin ?? asOwnerTurn, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
   const socket = join(inst, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);
@@ -101,7 +98,7 @@ test('jobs edit: an agent adds a job to its own profile: written, marked, instal
   assert.deepEqual(r.body.told, ['telegram:9', 'telegram:1']);
   assert.deepEqual(r.body.warnings, []);
   assert.match(r.body.commit, /^committed [0-9a-f]+$/);
-  assert.deepEqual(s.jobsOf('a').digest, { every: '8h', turn: 'Summarise the new mail.', by: 'agent' });
+  assert.deepEqual(s.jobsOf('a').digest, { every: '8h', turn: 'Summarise the new mail.', by: 'agent', asked_in: 'telegram:1', asked_by: ['telegram:1'] });
   const text = readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8');
   assert.match(text, /# The jobs of a\.\n/, 'the owner\'s comments stay');
   assert.match(text, /# eight o'clock/);
@@ -113,9 +110,9 @@ test('jobs edit: an agent adds a job to its own profile: written, marked, instal
   assert.deepEqual(s.sent, [['9', line], ['1', line]]);
   assert.equal(git(s.ws, 'log', '-1', '--format=%s').trim(), 'Job digest added in a by its agent');
   assert.equal(git(s.ws, 'status', '--porcelain'), '', 'the commit holds the file');
-  // Delivered as the chat, at the run, never as the owner.
+  // Labelled as the chat's agent, at the run, never as the owner.
   const calls: [string, boolean | undefined][] = [];
-  await runJob(s.cfg, 'a', 'digest', async (kind, _k, _t, asChat) => { calls.push([kind, asChat]); }, { hash: jobPin(j, s.cfg.profiles.a) });
+  await runJob(s.cfg, 'a', 'digest', async (kind, _k, _t, _asChat, _source, turn) => { calls.push([kind, turn?.byAgent]); }, { hash: jobPin(j, s.cfg.profiles.a) });
   assert.deepEqual(calls, [['turn', true]]);
 });
 
@@ -159,7 +156,7 @@ test('jobs edit: the limits hold for an agent: turn cap by every and by cron, se
   assert.match((await s.as('telegram:1', { action: 'edit', name: 'ok', job: { every: '1h' } })).body.error, /at most 3 times a day/);
   const edit = await s.as('telegram:1', { action: 'edit', name: 'morning', job: { send: 'Good morning, all.' } });
   assert.equal(edit.status, 200, JSON.stringify(edit.body));
-  assert.deepEqual(s.jobsOf('a').morning, { schedule: '0 8 * * *', send: 'Good morning, all.', by: 'agent' });
+  assert.deepEqual(s.jobsOf('a').morning, { schedule: '0 8 * * *', send: 'Good morning, all.', by: 'agent', asked_in: 'telegram:1', asked_by: ['telegram:1'] });
   assert.match(s.sent.at(-1)![1], /^Job morning of a changed by profile a's agent: now cron 0 8 \* \* \*, send in telegram:1: «Good morning, all\.» \(the agent's words\); was cron 0 8 \* \* \*, send in telegram:1: «Good morning\.»\.$/);
 });
 
@@ -280,7 +277,7 @@ test('jobs edit: a one-time job with at: counts once on its date, is edited to a
   const once = await add('remind', { at: '2099-01-02 09:00', turn: 'Call the dentist.' });
   assert.equal(once.status, 200, JSON.stringify(once.body));
   assert.equal(once.body.when, 'at 2099-01-02 09:00');
-  assert.deepEqual(s.jobsOf('a').remind, { at: '2099-01-02 09:00', turn: 'Call the dentist.', by: 'agent' });
+  assert.deepEqual(s.jobsOf('a').remind, { at: '2099-01-02 09:00', turn: 'Call the dentist.', by: 'agent', asked_in: 'telegram:1', asked_by: ['telegram:1'] });
   assert.match(s.sent.at(-1)![1], /at 2099-01-02 09:00, turn in telegram:1: «Call the dentist\.»/);
   const more = await add('remind2', { at: '2099-01-02 17:00', turn: 'Again.' });
   assert.equal(more.status, 400);
@@ -298,9 +295,9 @@ test('jobs edit: a one-time job with at: counts once on its date, is edited to a
   const daily = await s.as('telegram:1', { action: 'edit', name: 'remind', job: { schedule: '0 9,12 * * *' } });
   assert.equal(daily.status, 400, 'two a day more: past the cap');
   assert.equal((await s.as('telegram:1', { action: 'edit', name: 'remind', job: { at: '2099-03-01 10:00', send: 'Dentist.' } })).status, 200);
-  assert.deepEqual(s.jobsOf('a').remind, { at: '2099-03-01 10:00', send: 'Dentist.', by: 'agent' });
+  assert.deepEqual(s.jobsOf('a').remind, { at: '2099-03-01 10:00', send: 'Dentist.', by: 'agent', asked_in: 'telegram:1', asked_by: ['telegram:1'] });
   assert.equal((await s.as('telegram:1', { action: 'edit', name: 'remind', job: { every: '1d' } })).status, 200);
-  assert.deepEqual(s.jobsOf('a').remind, { every: '1d', send: 'Dentist.', by: 'agent' });
+  assert.deepEqual(s.jobsOf('a').remind, { every: '1d', send: 'Dentist.', by: 'agent', asked_in: 'telegram:1', asked_by: ['telegram:1'] });
   // A one-time job whose moment is gone (written by hand): an edit that keeps its at: is refused.
   writeFileSync(join(s.dirs.a, JOBS_FILE), `${readFileSync(join(s.dirs.a, JOBS_FILE), 'utf8')}  gone:\n    at: "2020-01-01 09:00"\n    send: Old.\n`);
   const keep = await s.as('telegram:1', { action: 'edit', name: 'gone', job: { send: 'Still old.' } });

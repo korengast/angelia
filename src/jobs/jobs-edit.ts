@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { closeSync, constants as fsc, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Stats } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { isMap, parseDocument, stringify } from 'yaml';
@@ -12,8 +11,10 @@ import { agentDenyRules } from '../capabilities/compile.js';
 import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
-import { agentJobProblem, atDate, jobLimits, profileJobSandboxed, runScript } from './job-rules.js';
-import { installedJobs, Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobPlistPath, jobScripts, jobWhat, jobWhen, loadJob, readJobs, unloadJob, JOBS_FILE } from './jobs.js';
+import type { TurnOrigin } from '../core/turn-origin.js';
+import { agentJobProblem, atDate, jobGrants, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
+import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
+import { NO_TIMERS, type JobTimers } from './timers.js';
 
 /**
  * `angelia jobs add|edit|rm`: a profile's agent changes its own profile's jobs, through the daemon
@@ -21,9 +22,10 @@ import { installedJobs, Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobPli
  * owner's process, reads the request, holds it to the profile's limits (job-rules.ts), writes the file,
  * installs that one job's timer, tells the owner's chat and the profile's chat, and commits the file.
  *
- * The daemon does the writing and the launchd call, never the agent's process: an agent may be
- * sandboxed (no launchd, no ~/Library/LaunchAgents), and one that is not must still not hold a way to
+ * The daemon does the writing and the launchd or systemd call, never the agent's process: an agent may
+ * be sandboxed (no launchd, no systemd user bus), and one that is not must still not hold a way to
  * write a timer of its own choosing. The timer is built from the very file the daemon just checked.
+ * An agent's change is taken only when everyone in the turn that asked for it may ask (ADR 0021).
  */
 
 /** A change that cannot be made; `status` for the API. The message is for the agent that asked. */
@@ -40,6 +42,8 @@ export interface JobPatch {
   schedule?: string; every?: string; at?: string; chat?: string;
   turn?: string; send?: string; run?: string;
   timeout_seconds?: number; enabled?: boolean;
+  /** A turn's tools (replaces the list; [] clears it), and its session: `new`, or `chat` (the default). */
+  tools?: string[]; session?: 'new' | 'chat';
 }
 
 export interface JobEditRequest {
@@ -66,38 +70,17 @@ export interface JobEditResult {
   warnings: string[];
 }
 
-/** One job's timer in launchd, for this instance. A test hands in its own. */
-export interface JobTimers {
-  /** The plist installed for this label, if any. */
-  installed(label: string): string | undefined;
-  /** Write the plist and load it (replacing one loaded under the label). */
-  put(label: string, plist: string): void;
-  /** Unload it and delete its plist. */
-  drop(label: string): void;
-}
-
-/** This instance's timers in launchd, as `angelia jobs install` writes them; undefined off macOS. */
-export function launchdTimers(stateDir: string, home = homedir()): JobTimers | undefined {
-  if (process.platform !== 'darwin') return undefined;
-  return {
-    installed: (label) => installedJobs(stateDir, home).get(label),
-    put: (label, plist) => {
-      mkdirSync(dirname(jobPlistPath(label, home)), { recursive: true });
-      writeFileSync(jobPlistPath(label, home), plist, { mode: 0o644 });
-      loadJob(label, home);
-    },
-    drop: (label) => unloadJob(label, home),
-  };
-}
-
 export interface JobEditWiring {
   /** The table the daemon runs on (the accepted one). */
   cfg: Config;
   stateDir: string;
-  /** Undefined: this machine has no launchd (the file is written; a cron line runs angelia jobs run). */
+  /** The table the timers name (ANGELIA_CONFIG). */
+  table: string;
+  /** Undefined: this machine has no timers (the file is written; a cron line runs angelia jobs run). */
   timers?: JobTimers;
-  /** The plist a job's timer gets (jobs-cli.ts, jobPlistFor). */
-  plist(profile: string, name: string, j: Job): string;
+  /** The turn running now in a chat (orchestrator.turnOrigin): who asked for an agent's change.
+   *  Absent: no agent's change is taken. */
+  turnOrigin?(key: string): TurnOrigin;
   /** The profile a chat's key reaches; undefined for one no route takes. */
   profileOf(key: string): string | undefined;
   /** Post a line of Angelia's own into a chat. Rejects when it could not be posted. */
@@ -222,6 +205,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     if (!jobLimits(p).agentEdit) throw new JobEditError(`profile ${profile}'s agent may not change its jobs: the owner turns this on with profiles.${profile}.jobs.agent_edit: true (off by default); ask the owner`, 403);
     if (!owner) throw new JobEditError('the routing table names no owner\'s chat (defaults.handoff, a chat or a profile with one chat), and every change an agent makes to its jobs is told there; ask the owner', 409);
   }
+  const asked = by.kind === 'chat' ? askers(w, profile, by.key) : undefined;
   if (!jobNameOk(req.name)) throw new JobEditError(JOB_NAME_RULE);
   const file = join(p.cwd, JOBS_FILE);
   // A link or a second name would have the daemon read some other file, and quote it in an error.
@@ -237,13 +221,23 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const doc = parseDocument(before ?? 'jobs:\n');
   if (doc.errors.length) throw new JobEditError(`the job file does not load now (${doc.errors[0].message}); the owner fixes it first`, 409);
   let now: Job | undefined;
+  // The tools of an agent's job that wait for the owner's yes: the job is written off until then.
+  let waiting: string[] = [];
   if (req.action === 'rm') {
     doc.deleteIn(['jobs', req.name]);
   } else {
-    const raw = merged(req.action === 'edit' ? toPlain(doc.getIn(['jobs', req.name])) : {}, req.job ?? {}, agent);
+    const raw = merged(req.action === 'edit' ? toPlain(doc.getIn(['jobs', req.name])) : {}, req.job ?? {}, asked);
     const parsed = Job.safeParse(raw);
     if (!parsed.success) throw new JobEditError(parsed.error.issues.map((i) => `${i.path.join('.') || 'job'}: ${i.message}`).join('; '));
     now = parsed.data;
+    const g = jobGrants(cfg, profile, now);
+    if (g.problem) throw new JobEditError(g.problem);
+    if (g.waiting.length) {
+      if (req.job?.enabled === true) throw new JobEditError(`its tools ${g.waiting.join(', ')} wait for the owner's yes, so only the owner turns it on (angelia jobs edit ${req.name} --profile ${profile} --enable)`, 403);
+      waiting = g.waiting;
+      raw.enabled = false;
+      now = { ...now, enabled: false };
+    }
     try { jobChat(cfg, profile, req.name, now); } catch (e) { throw new JobEditError((e as Error).message); }
     if (now.run && !p.shell) throw new JobEditError(`profile ${profile} does not have shell: true, so it has no run: jobs`);
     // A one-time job whose moment is gone would never fire: `angelia jobs install` skips it. Refused for
@@ -254,7 +248,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     // Nothing to change: the same definition, and its timer already the one it would get (a script
     // rewritten since gives another pin, so editing the job again takes the new script).
     const label = jobLabel(profile, req.name);
-    if (old && sameDefinition(old, now) && (!w.timers || !now.enabled || w.timers.installed(label) === w.plist(profile, req.name, now))) {
+    if (old && sameDefinition(old, now) && (!w.timers || !now.enabled || w.timers.installed().get(label) === w.timers.text(cfg, w.table, profile, req.name, now))) {
       throw new JobEditError(`job ${req.name} is already so, and its timer too; nothing to change`);
     }
     if (agent) checkAgentJob(w, profile, req.name, now, current.jobs);
@@ -336,7 +330,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   try { readJobs(cfg, profile); } catch (e) { put(before); throw new JobEditError(`the change would leave a job file that does not load (${(e as Error).message}); nothing changed`, 500); }
 
   const label = jobLabel(profile, req.name);
-  const had = w.timers?.installed(label);
+  const had = w.timers?.installed().get(label);
   // Undo the file only when it is still what this change wrote: the owner may have edited it since.
   // Never throws: the timer and the owner's line come after it either way. Undefined when the file is
   // as it was (or the owner's), else why it is not.
@@ -356,7 +350,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
 
   const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
   const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
-  const said = line(profile, req, by, now, old, chat, oldChat);
+  const said = line(profile, req, by, now, old, chat, oldChat) + (waiting.length ? ` It is off until the owner says yes to its tools ${quote(waiting.join(', '), profile, req.name)}: the owner turns it on with angelia jobs edit ${req.name} --profile ${profile} --enable.` : '');
   const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
@@ -383,8 +377,8 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
 
   let timer: string;
   try {
-    if (!w.timers) timer = 'none: this machine has no launchd; call angelia jobs run from cron';
-    else if (now?.enabled) { w.timers.put(label, w.plist(profile, req.name, now)); timer = 'installed'; }
+    if (!w.timers) timer = `none: ${NO_TIMERS}`;
+    else if (now?.enabled) { w.timers.put(label, w.timers.text(cfg, w.table, profile, req.name, now)); timer = 'installed'; }
     else if (had) { w.timers.drop(label); timer = 'removed'; }
     else timer = now ? 'none (disabled)' : 'none';
   } catch (e) {
@@ -413,17 +407,38 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   };
 }
 
-/** The job as it is written: the old one's fields (on edit), the request's over them, the mark. */
-function merged(old: Record<string, unknown>, patch: JobPatch, agent: boolean): Record<string, unknown> {
+/** The job as it is written: the old one's fields (on edit), the request's over them, the mark and
+ *  who asked (an agent's change: `asked`). */
+function merged(old: Record<string, unknown>, patch: JobPatch, asked: { chat: string; by: string[] } | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = { ...old };
-  const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+  const given: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
   if ('schedule' in given || 'every' in given || 'at' in given) { delete out.schedule; delete out.every; delete out.at; }
-  if ('turn' in given || 'send' in given || 'run' in given) { delete out.turn; delete out.send; delete out.run; }
+  // tools and session belong to a turn: another kind of job drops them.
+  if ('turn' in given || 'send' in given || 'run' in given) { delete out.turn; delete out.send; delete out.run; if (!('turn' in given)) { delete out.tools; delete out.session; } }
+  if (Array.isArray(given.tools) && !given.tools.length) { delete given.tools; delete out.tools; }
+  if (given.session === 'chat') { delete given.session; delete out.session; }
   Object.assign(out, given);
-  // The owner's edit vouches for the whole job, so its limits no longer apply; an agent's marks it.
-  delete out.by;
-  if (agent) out.by = 'agent';
+  // The owner's edit vouches for the whole job, so its limits no longer apply; an agent's marks it,
+  // with who asked for it in which chat (checked again at every run).
+  delete out.by; delete out.asked_in; delete out.asked_by;
+  if (asked) Object.assign(out, { by: 'agent', asked_in: asked.chat, asked_by: asked.by });
   return out;
+}
+
+/** Who asks for an agent's change: everyone in the chat's running turn, each an owner of the chat or in
+ *  the profile's jobs.ask_from (ADR 0021). A turn nobody typed (a job's, a watch's, another profile's,
+ *  `angelia turn`, the app) or none at all is refused. */
+function askers(w: JobEditWiring, profile: string, key: string): { chat: string; by: string[] } {
+  const no = (why: string) => new JobEditError(`${why}; an agent changes its jobs only in a turn of this chat whose every message is from one of its owners or from a sender in profiles.${profile}.jobs.ask_from`, 403);
+  const o = w.turnOrigin?.(key);
+  if (!o?.running) throw no('no turn of this chat runs now');
+  const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
+  if (other || !o.items.length) throw no(other ? `this turn holds a message that is not a person's in this chat (${other.kind})` : 'this turn holds no message');
+  const platform = parseSessionKey(key).platform;
+  const who = [...new Set(o.items.map((x) => `${platform}:${x.sender}`))].sort();
+  const bad = who.find((x) => !mayAsk(w.cfg, profile, key, x));
+  if (bad) throw no(`${bad} may not ask for jobs here`);
+  return { chat: key, by: who };
 }
 
 /** Two definitions that do the same, run the same way, and carry the same mark. */
@@ -469,7 +484,8 @@ function line(profile: string, req: JobEditRequest, by: JobCaller, now: Job | un
   const who = by.kind === 'chat' ? `profile ${profile}'s agent` : 'the owner';
   const desc = (j: Job, to: string) => {
     const [kind, text] = j.turn ? ['turn', j.turn] : j.send ? ['send', j.send] : ['run', j.run!];
-    return `${oneLine(jobWhen(j))}, ${kind} in ${to}: ${quote(text, profile, req.name)}${j.by === 'agent' ? ' (the agent\'s words)' : ''}`;
+    const extra = `${j.tools?.length ? `, tools ${quote(j.tools.join(', '), profile, req.name)}` : ''}${j.session ? ', in a session of its own' : ''}`;
+    return `${oneLine(jobWhen(j))}, ${kind} in ${to}: ${quote(text, profile, req.name)}${extra}${j.by === 'agent' ? ' (the agent\'s words)' : ''}`;
   };
   const was = old ? desc(old, oldChat ?? chat) : '';
   if (req.action === 'rm') return `Job ${req.name} of ${profile} removed by ${who}. It was: ${was}.`;

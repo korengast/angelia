@@ -425,6 +425,36 @@
                     "type": "string",
                     "maxLength": 60
                   },
+                  "job": {
+                    "description": "Owner's token only: what `angelia jobs run` adds to a job's turn (ADR 0021).",
+                    "type": "object",
+                    "properties": {
+                      "grants": {
+                        "description": "Permission rules the turn may use without being asked (the job's `tools:`, as its run found them granted).",
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "session": {
+                        "description": "Run in a new session of the profile, beside the chat's own; its answer is posted to the chat.",
+                        "type": "string",
+                        "const": "new"
+                      },
+                      "by_agent": {
+                        "description": "The job is its agent's (`by: agent`): the prompt is labelled as the chat's agent's, never as the owner's.",
+                        "type": "boolean"
+                      },
+                      "timeout_seconds": {
+                        "description": "With session: new, when it is stopped. Default 600.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 86400
+                      }
+                    }
+                  },
                   "token": {
                     "deprecated": true,
                     "description": "The token, for clients that predate the Authorization header. Prefer the header.",
@@ -1678,6 +1708,23 @@
                       },
                       "enabled": {
                         "type": "boolean"
+                      },
+                      "tools": {
+                        "description": "A turn's permission rules it may use without being asked; replaces the list, [] clears it. An agent's ask grants them only when everyone in its turn is an owner of the chat; else the job waits, off, for the owner's edit.",
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "session": {
+                        "description": "A turn: `new` runs it in a session of its own, `chat` (the default) in the chat's.",
+                        "type": "string",
+                        "enum": [
+                          "new",
+                          "chat"
+                        ]
                       }
                     }
                   },
@@ -1805,373 +1852,6 @@
             "$ref": "#/components/responses/Error"
           },
           "502": {
-            "$ref": "#/components/responses/Error"
-          }
-        }
-      }
-    },
-    "/schedule/add": {
-      "post": {
-        "summary": "Schedule a task for this chat (`angelia schedule add`)",
-        "description": "A chat's own token only, with its own chat as key; not the owner's, not a peer's. The chat's running turn must hold a message from an owner or a scheduler of the profile. Exactly one of `at` (a date and time in the profile's timezone) and `cron`. A tool the profile asks for makes the task wait for an owner's `/task yes <id>`.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
-        "operationId": "postScheduleAdd",
-        "tags": [
-          "stable"
-        ],
-        "x-stability": "stable",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "key": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
-                  },
-                  "at": {
-                    "description": "`YYYY-MM-DD HH:MM`, once.",
-                    "type": "string"
-                  },
-                  "cron": {
-                    "description": "Five fields, repeating.",
-                    "type": "string"
-                  },
-                  "tools": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "Permission rules the task may use; empty for none."
-                  },
-                  "prompt": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "token": {
-                    "deprecated": true,
-                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "key",
-                  "tools",
-                  "prompt"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "state": {
-                      "type": "string",
-                      "enum": [
-                        "active",
-                        "waiting-owner"
-                      ]
-                    },
-                    "when": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "state",
-                    "when"
-                  ]
-                },
-                "example": {
-                  "id": "3f9a1c2e",
-                  "state": "active",
-                  "when": "2026-12-01 09:00 (Europe/Berlin)"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/Error"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error"
-          }
-        }
-      }
-    },
-    "/schedule/list": {
-      "post": {
-        "summary": "The pending tasks, or the last finished ones (`angelia schedule list`)",
-        "description": "A chat's token lists its own chat. The owner's token lists every chat unless it names one.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
-        "operationId": "postScheduleList",
-        "tags": [
-          "stable"
-        ],
-        "x-stability": "stable",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "key": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
-                  },
-                  "done": {
-                    "description": "The last finished tasks instead of the pending ones.",
-                    "type": "boolean"
-                  },
-                  "token": {
-                    "deprecated": true,
-                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "tasks": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {}
-                      }
-                    }
-                  },
-                  "required": [
-                    "tasks"
-                  ]
-                },
-                "example": {
-                  "tasks": [
-                    {
-                      "id": "3f9a1c2e",
-                      "profile": "a",
-                      "key": "telegram:1",
-                      "creator": "telegram:1",
-                      "group": false,
-                      "cron": "0 9 * * 1",
-                      "tz": "Europe/Berlin",
-                      "prompt": "Summarise the week.",
-                      "tools": [],
-                      "state": "active",
-                      "created": "2026-11-28T10:00:00.000Z",
-                      "approval": "creator"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/Error"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error"
-          }
-        }
-      }
-    },
-    "/schedule/cancel": {
-      "post": {
-        "summary": "Cancel a pending task (`angelia schedule cancel`)",
-        "description": "A chat's token: a task of its own chat, when every sender of the running turn is the task's creator or an owner. The owner's token: any task.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
-        "operationId": "postScheduleCancel",
-        "tags": [
-          "stable"
-        ],
-        "x-stability": "stable",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "key": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
-                  },
-                  "id": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{8}$",
-                    "description": "A task id: 8 hex digits, as `angelia schedule add` gave it."
-                  },
-                  "token": {
-                    "deprecated": true,
-                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "id"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "type": "boolean",
-                      "const": true
-                    }
-                  },
-                  "required": [
-                    "ok"
-                  ]
-                },
-                "example": {
-                  "ok": true
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/Error"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error"
-          }
-        }
-      }
-    },
-    "/schedule/run": {
-      "post": {
-        "summary": "Run a task now, in the daemon (its timer calls this)",
-        "description": "The owner's token only. Waits for the run to end; the answer goes to the task's chat. 503: the daemon is stopping; try again when the next one is up.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
-        "operationId": "postScheduleRun",
-        "tags": [
-          "stable"
-        ],
-        "x-stability": "stable",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{8}$",
-                    "description": "A task id: 8 hex digits, as `angelia schedule add` gave it."
-                  },
-                  "token": {
-                    "deprecated": true,
-                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "id"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "line": {
-                      "type": "string",
-                      "description": "What happened, for the timer's log."
-                    }
-                  },
-                  "required": [
-                    "line"
-                  ]
-                },
-                "example": {
-                  "line": "task 3f9a1c2e done"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/Error"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error"
-          },
-          "503": {
             "$ref": "#/components/responses/Error"
           }
         }

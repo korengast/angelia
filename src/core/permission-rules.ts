@@ -14,10 +14,6 @@ import { basename, dirname, join, resolve } from 'node:path';
 export type Level = 'refuse' | 'ask' | 'approve';
 export interface PermissionPolicy { default: Level; refuse: string[]; ask: string[]; approve: string[] }
 
-/** Every profile may run `angelia schedule`: the task's own gate (schedulers, the judge) decides. The
- *  orchestrator's gate adds it to the approve rules (gateDecision); a refuse rule still wins. */
-export const SCHEDULE_RULE = 'Bash(angelia schedule *)';
-
 /** A request in Claude Code's naming: its tool and its input. A backend that cannot name one this way
  *  sends none, and then no rule can match (decide()). */
 export interface ToolRequest { tool: string; input?: unknown }
@@ -541,8 +537,7 @@ export function decide(policy: PermissionPolicy, req: ToolRequest | undefined, c
 function decideIn(policy: PermissionPolicy, req: ToolRequest | undefined, ctx: Ctx): Decision {
   if (!req) {
     if (policy.default === 'approve' && (policy.refuse.length || policy.ask.length)) return { level: 'ask', unchecked: true };
-    // The gate's own schedule rule is no rule of the profile's: alone, it leaves nothing unchecked.
-    return { level: policy.default, ...(policy.refuse.length || policy.ask.length || policy.approve.some((r) => r !== SCHEDULE_RULE) ? { unchecked: true as const } : {}) };
+    return { level: policy.default, ...(policy.refuse.length || policy.ask.length || policy.approve.length ? { unchecked: true as const } : {}) };
   }
   for (const level of ['refuse', 'ask', 'approve'] as const) {
     for (const text of policy[level]) {

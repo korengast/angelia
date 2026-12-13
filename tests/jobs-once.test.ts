@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { buildJobPlist, jobHash, jobLabel, jobPlistPath, logJob, onceRan, readJobs, recordOnce, JOBS_FILE } from '../src/jobs/jobs.js';
 import { installTimers, jobsState, runAndReport } from '../src/jobs/jobs-cli.js';
+import { launchdTimers } from '../src/jobs/timers.js';
 import { jobsView, lastRuns } from '../src/jobs/jobs-view.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'angelia-once-'));
@@ -80,7 +81,7 @@ test('after its moment the timer goes in every outcome: a failure, a refusal, a 
   const z = run(r);
   await assert.rejects(z.go('once', hash, plus(13 * H), AT), /more than 12 h after that/);
   assert.deepEqual(z.events.map((e) => e.replace(/ after log: .*/, '')), [
-    'send whatsapp:g@g.us Scheduled job once missed its time, 2030-06-01 09:00: the Mac was asleep, off or logged out then, so it does not run.',
+    'send whatsapp:g@g.us Scheduled job once missed its time, 2030-06-01 09:00: the machine was asleep, off or logged out then, so it does not run.',
     `unload ${label}`,
   ]);
   assert.match(z.log(), /p\/once missed: /);
@@ -135,14 +136,14 @@ test('install skips a past one-time job, removes a timer left for it, and the li
   ].join('\n') + '\n');
   const at = { stateDir: r.state, home, now: plus(24 * H) };
 
-  const before = jobsState(r.cfg, table, ['p'], at);
+  const before = jobsState(r.cfg, table, ['p'], at, launchdTimers(at.stateDir, at.home));
   // The state column of `angelia jobs`: after a name of 18 and a when of 22, 13 wide.
   const state = (lines: string[], name: string) => lines.find((l) => l.startsWith(`  ${name} `))?.slice(44, 57).trim();
   assert.deepEqual(['ran', 'missed', 'later', 'off'].map((n) => state(before.lines, n)), ['done', 'passed', 'not installed', 'disabled']);
   assert.equal(before.drift, 2, 'the later job is not installed, and a timer is left for a past one');
 
   const calls: string[] = [];
-  const out = installTimers(r.cfg, table, ['p'], at, { load: (l) => calls.push(`load ${l}`), unload: (l) => calls.push(`unload ${l}`), loaded: () => false });
+  const out = installTimers(r.cfg, table, ['p'], at, launchdTimers(at.stateDir, at.home, { load: (l) => calls.push(`load ${l}`), unload: (l) => calls.push(`unload ${l}`), loaded: () => false }));
   assert.deepEqual(calls, [`unload ${left}`, `load ${jobLabel('p', 'later')}`]);
   assert.deepEqual(out, [
     `removed ${left}: at ${AT} has passed, and it did not run (missed)`,
@@ -200,7 +201,7 @@ test('done survives jobs.log growing, and a Hebrew or dotted profile name is rea
   appendFileSync(join(r.state, 'jobs.log'), filler.repeat(Math.ceil((600 * 1024) / filler.length)));
   assert.equal(lastRuns(r.state).get('p/once'), undefined, 'the run line is past the tail read');
   const at = { stateDir: r.state, home, now: plus(24 * H) };
-  assert.match(jobsState(r.cfg, table, ['p'], at).lines.find((l) => l.startsWith('  once '))!, / done /);
+  assert.match(jobsState(r.cfg, table, ['p'], at, launchdTimers(at.stateDir, at.home)).lines.find((l) => l.startsWith('  once '))!, / done /);
   assert.equal(jobsView(r.cfg, 'p', r.state, home, plus(24 * H)).jobs[0]?.state, 'done');
 
   const state = tmp();
@@ -338,7 +339,7 @@ test('installing or removing a timer clears its failing mark, so its next failur
   setJobFailing(r.state, label, '2030-06-01T09:00:00.000Z');
   assert.equal(jobFailing(r.state, label), '2030-06-01T09:00:00.000Z');
   const home = tmp();
-  installTimers(r.cfg, 'routing.yaml', ['p'], { stateDir: r.state, home }, { load: () => {}, unload: () => {}, loaded: () => false });
+  installTimers(r.cfg, 'routing.yaml', ['p'], { stateDir: r.state, home }, launchdTimers(r.state, home, { load: () => {}, unload: () => {}, loaded: () => false }));
   assert.equal(jobFailing(r.state, label), undefined);
 });
 

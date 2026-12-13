@@ -1,6 +1,5 @@
 import { join, resolve } from 'node:path';
 import { request } from 'node:http';
-import { connect } from 'node:net';
 import { readFileSync, statSync } from 'node:fs';
 import { STATE_DIR } from '../daemon.js';
 import { API_SOCKET, readApiToken } from './server.js';
@@ -12,7 +11,7 @@ export function apiSocket(stateDir = STATE_DIR): string {
 
 /** An agent's own token (its environment) first, else the owner's file. The agent's works only
  *  for its own chat. */
-export function token(): string {
+function token(): string {
   const t = process.env.ANGELIA_API_TOKEN || readApiToken(join(STATE_DIR, 'api.token'));
   if (!t) throw new Error('no api token: is the daemon running?');
   return t;
@@ -23,30 +22,6 @@ export function ownerToken(): string {
   const t = readApiToken(join(STATE_DIR, 'api.token'));
   if (!t) throw new Error('no api token: is the daemon running?');
   return t;
-}
-
-/** Is a daemon answering on the socket? */
-export const socketAnswers = (socket: string) => new Promise<boolean>((resolve) => {
-  const s = connect(socket);
-  s.once('connect', () => { s.destroy(); resolve(true); });
-  s.once('error', () => resolve(false));
-});
-
-/** How long a timer's run waits for a daemon that is down (a restart, an update). */
-export const DOWN_WAIT_MS = 2 * 60_000;
-
-/** An answer that means "try the next daemon": none on the socket, or one that is stopping. */
-export const daemonDown = (e: unknown): boolean => /^the daemon is (not running|stopping)/.test(String((e as Error)?.message ?? e));
-
-/** Try `up` now, then every `tryMs`, for at most `ms`: a daemon that is down for a moment (a restart,
- *  an update). True as soon as `up` is; false when the time runs out. `up` defaults to the socket. */
-export async function waitForDaemon(ms: number, tryMs = 1000, up: () => Promise<boolean> = () => socketAnswers(apiSocket())): Promise<boolean> {
-  const until = Date.now() + ms;
-  for (;;) {
-    if (await up()) return true;
-    if (Date.now() >= until) return false;
-    await new Promise((r) => setTimeout(r, Math.min(tryMs, Math.max(1, until - Date.now()))));
-  }
 }
 
 /** One POST to the running daemon over its socket. Throws with the daemon's own error text. */

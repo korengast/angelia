@@ -1,4 +1,3 @@
-import { TASK_ID } from '../schedule/store.js';
 import type { SessionMap } from './session/map.js';
 import { rowBackend } from './types.js';
 
@@ -7,11 +6,7 @@ export type Command =
   | { name: 'resume'; selector?: string }
   | { name: 'model'; value?: string } | { name: 'effort'; value?: string } | { name: 'router'; value?: string } | { name: 'backend'; value?: string }
   | { name: 'resend'; value?: string } | { name: 'log'; value?: string } | { name: 'always'; value?: string }
-  | { name: 'sh'; script: string }
-  /** `/task yes|no <id>`; without `id` the form was wrong (the usage line answers). */
-  | { name: 'task'; yes?: boolean; id?: string };
-
-export const TASK_USAGE = 'usage: /task yes|no <id> (an owner answers a scheduled task that waits)';
+  | { name: 'sh'; script: string };
 
 /** The router commands the desk app has buttons for. */
 export const APP_COMMANDS = ['new', 'stop', 'status'] as const;
@@ -22,18 +17,13 @@ export function parseCommand(text: string): Command | null {
   const trimmed = text.trim();
   const sh = /^\/sh(?:@\w+)?(?:\s+|\n)([\s\S]+)$/i.exec(trimmed);
   if (sh) return { name: 'sh', script: sh[1].trim() };
-  const task = /^\/task(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(trimmed);
-  if (task) {
-    const w = /^(yes|no)\s+(\S+)$/i.exec(task[1] ?? '');
-    return w && TASK_ID.test(w[2]) ? { name: 'task', yes: w[1].toLowerCase() === 'yes', id: w[2] } : { name: 'task' };
-  }
   const rt = /^\/router(?:@\w+)?(?:\s+([\s\S]+?))?\s*$/i.exec(trimmed);
   if (rt) return { name: 'router', value: rt[1] };
   const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart|resend|log|always)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(trimmed);
   if (!m) return null;
   const word = m[1].toLowerCase();
   // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
-  const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh' | 'task'>;
+  const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh'>;
   if (name === 'resume') return { name, selector: m[2] };
   if (name === 'model' || name === 'effort' || name === 'backend') return { name, value: m[2] };
   if (name === 'resend' || name === 'log' || name === 'always') return m[2] ? { name, value: m[2] } : { name };
@@ -56,7 +46,6 @@ export const COMMANDS: { command: string; args?: string; description: string }[]
   { command: 'log', args: '[N]', description: 'the last permission decisions in this chat: approved, refused, asked, answered (owner only)' },
   { command: 'always', args: '[code]', description: 'in your private chat: the approve rules you said yes to often enough, and add one (owner only)' },
   { command: 'restart', args: '[confirm]', description: 'check the routing table, then restart Angelia; confirm accepts new rights it lists (owner only)' },
-  { command: 'task', args: 'yes|no <id>', description: 'answer a scheduled task that waits for an owner (owner only)' },
   { command: 'help', description: 'this list' },
 ];
 

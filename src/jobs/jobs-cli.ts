@@ -1,34 +1,38 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { loadConfig } from '../instance/config/load.js';
 import { effectiveTable } from '../instance/accepted.js';
 import type { Config } from '../instance/config/schema.js';
 import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
-import { pathWithBins } from '../brain/locate.js';
-import { entry, servicePath, stableNode } from '../daemon/service.js';
-import { apiCall, daemonDown, DOWN_WAIT_MS, jobCall, ownerToken, post, textArg, waitForDaemon } from '../daemon/api/client.js';
+import { apiCall, jobCall, ownerToken, post, textArg } from '../daemon/api/client.js';
 import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
 import {
-  buildJobPlist, installedJobs, jobChat, jobLabel, jobPin, jobLoaded, jobPlistPath, loadJob, logJob,
-  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, sameJob, setJobFailing, unloadJob, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  jobChat, jobLabel, logJob,
+  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
+import { NO_TIMERS, osTimers, type JobTimers } from './timers.js';
 import type { JobPatch } from './jobs-edit.js';
 import { lastRuns } from './jobs-view.js';
 
 /** What a job delivers: its own definition (`send:`, `turn:`) with the owner's token, as written in
  *  the table's folder and pinned at install; a command's output with the chat's token, so the daemon
- *  holds its MEDIA: lines to the profile's rules like anything else the agent could have written. */
-const jobDeliver = async (kind: 'send' | 'turn', key: string, text: string, asChat?: boolean, source?: string): Promise<void> => {
+ *  holds its MEDIA: lines to the profile's rules like anything else the agent could have written. A
+ *  turn goes with the owner's token and what its run found (grants, its own session, by its agent). */
+const jobDeliver: Deliver = async (kind, key, text, asChat, source, turn) => {
+  if (turn) {
+    await post('/turn', { token: ownerToken(), key, text, ...(source ? { source } : {}), job: { grants: turn.grants, ...(turn.session ? { session: turn.session } : {}), by_agent: turn.byAgent, timeout_seconds: turn.timeoutSeconds } });
+    return;
+  }
   if (!asChat) { await apiCall(kind, key, text, source); return; }
   await post(`/${kind}`, { token: sessionToken(ownerToken(), key), key, text, ...(source ? { source } : {}) });
 };
 
 const EDIT_USAGE = `       angelia jobs add <job> (--every <30m|2h|1d> | --schedule "<cron>" | --at "YYYY-MM-DD HH:MM") (--turn <text> | --send <text> | --run "<command>")
                         [--chat <platform:chat>] [--timeout <seconds>] [--disable] [--profile <p>]
+                        [--tool <rule>]... [--no-tools] [--session new|chat]   (a turn: its tools, its own session)
        angelia jobs edit <job> [any of the flags above] [--enable | --disable]
        angelia jobs rm <job> [--profile <p>]
          a chat's agent changes its own profile's jobs; the owner's terminal names --profile.
@@ -55,6 +59,9 @@ async function jobEdit(action: 'add' | 'edit' | 'rm', argv: string[]): Promise<v
     if (a === '--profile') profile = value();
     else if (a === '--timeout') { const n = Number(value()); if (!(n > 0)) throw new Error('--timeout: a number of seconds'); job.timeout_seconds = n; }
     else if (a === '--enable') job.enabled = true;
+    else if (a === '--tool') job.tools = [...(job.tools ?? []), value().trim()];
+    else if (a === '--no-tools') job.tools = [];
+    else if (a === '--session') { const v = value(); if (v !== 'new' && v !== 'chat') throw new Error('--session: new (a session of its own) or chat (the chat\'s own)'); job.session = v; }
     else if (a === '--disable') job.enabled = false;
     else if (a in EDIT_FLAGS) {
       const field = EDIT_FLAGS[a];
@@ -88,23 +95,16 @@ function tableOf(argv: string[]): { table: string; words: string[] } {
   return { table, words };
 }
 
-/** What a timer does, without what is copied from the installer's shell: comparing that would call a
- *  timer out of date merely because another shell looked at it. */
-const same = (a: string | undefined, b: string | undefined): boolean => !!a && !!b && sameJob(a, b);
-
-/** The plist of one job's timer, as `angelia jobs install` writes it and the daemon does for a job its
- *  agent added (jobs-edit.ts): one place, so the two never install different timers. */
-export function jobPlistFor(cfg: Config, table: string, stateDir: string, profile: string, name: string, j: Job, home = homedir()): string {
-  const extra = [...pathWithBins(cfg).path.split(delimiter), dirname(process.execPath)];
-  const label = jobLabel(profile, name);
-  return buildJobPlist({ label, node: stableNode(), entry: entry(), profile, job: name, hash: jobPin(j, cfg.profiles[profile]), config: table, stateDir, path: servicePath(process.env, extra), home, cwd: cfg.profiles[profile].cwd, j });
-}
-
 /** Where timers and their log live, and the time now: the real ones, or a test's. */
 export interface Place { stateDir: string; home: string; now?: Date }
 const here = (): Place => ({ stateDir: STATE_DIR, home: homedir() });
 
-function plan(cfg: Config, table: string, profile: string, at: Place = here()) {
+/** What a timer does, without what is copied from the installer's shell: comparing that would call a
+ *  timer out of date merely because another shell looked at it. */
+const same = (t: JobTimers | undefined, a: string | undefined, b: string | undefined): boolean => !!t && !!a && !!b && t.same(a, b);
+
+/** `t` undefined: this machine has no timers, so none is installed and each job wants one. */
+function plan(cfg: Config, table: string, profile: string, at: Place, t: JobTimers | undefined) {
   const { jobs, file } = readJobs(cfg, profile);
   const want = new Map<string, { plist: string; name: string; j: Job }>();
   // A one-time job after its moment gets no timer, and says whether it ran.
@@ -116,34 +116,35 @@ function plan(cfg: Config, table: string, profile: string, at: Place = here()) {
     const label = jobLabel(profile, name);
     const once = onceState(j, runs.get(`${profile}/${name}`) ?? [], at.now, ran[`${profile}/${name}`]);
     if (once) { past.set(label, { name, j, state: once }); continue; }
-    want.set(label, { name, j, plist: jobPlistFor(cfg, table, at.stateDir, profile, name, j, at.home) });
+    want.set(label, { name, j, plist: t ? t.text(cfg, table, profile, name, j) : '' });
   }
   const prefix = jobLabel(profile, '');
-  const have = new Map([...installedJobs(at.stateDir, at.home)].filter(([l]) => l.startsWith(prefix)));
+  const have = new Map([...(t?.installed() ?? [])].filter(([l]) => l.startsWith(prefix)));
   return { file, jobs, want, have, past };
 }
 
-/** What the timers are done with; launchctl itself, or a test's stand-in. */
-export interface Timers { load(label: string): void; unload(label: string): void; loaded(label: string): boolean }
-const launchd = (home: string): Timers => ({ load: (l) => loadJob(l, home), unload: (l) => unloadJob(l, home), loaded: jobLoaded });
+/** This machine's timers, or why there are none. */
+const needTimers = (at: Place): JobTimers => {
+  const t = osTimers(at.stateDir, at.home);
+  if (!t) throw new Error(`angelia jobs installs launchd timers (macOS) or systemd user timers (Linux), and ${NO_TIMERS}.`);
+  return t;
+};
 
 /** `angelia jobs install`: each profile's timers made to match its file. Returns the lines it says. */
-export function installTimers(cfg: Config, table: string, profiles: string[], at: Place = here(), t: Timers = launchd(at.home)): string[] {
+export function installTimers(cfg: Config, table: string, profiles: string[], at: Place = here(), t: JobTimers = needTimers(at)): string[] {
   const out: string[] = [];
   for (const profile of profiles) {
-    const { want, have, past } = plan(cfg, table, profile, at);
+    const { want, have, past } = plan(cfg, table, profile, at, t);
     for (const label of have.keys()) {
       if (want.has(label)) continue;
-      t.unload(label);
+      t.drop(label);
       setJobFailing(at.stateDir, label, undefined);
       const p = past.get(label);
       out.push(p ? `removed ${label}: at ${p.j.at} has passed${p.state === 'done' ? '' : ', and it did not run (missed)'}` : `removed ${label}`);
     }
     for (const [label, w] of want) {
-      if (same(have.get(label), w.plist) && t.loaded(label)) continue;
-      mkdirSync(dirname(jobPlistPath(label, at.home)), { recursive: true });
-      writeFileSync(jobPlistPath(label, at.home), w.plist, { mode: 0o644 });
-      t.load(label);
+      if (same(t, have.get(label), w.plist) && t.loaded(label)) continue;
+      t.put(label, w.plist);
       // A timer written anew starts with a clean slate: its next failure is said again.
       setJobFailing(at.stateDir, label, undefined);
       out.push(`installed ${label}: ${jobWhen(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${jobWhat(w.j, profileJobSandboxed(cfg, profile))}`);
@@ -156,8 +157,8 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
 /** An ISO time as the owner reads it: local, to the minute. */
 const localTime = (iso: string): string => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('sv-SE').slice(0, 16); };
 
-/** How often a one-time timer tries a daemon that is down. */
-const DOWN_TRY_MS = 5000;
+/** How long a one-time timer waits for a daemon that is down, and how often it tries. */
+const DOWN_WAIT_MS = 2 * 60_000, DOWN_TRY_MS = 5000;
 
 /** `angelia jobs run`: one run, logged, and from a timer said in the chat when it did not run. A
  *  one-time job's timer (`hash` and `once`, its date, given) is removed after it fires, whatever
@@ -181,14 +182,13 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
   // A one-time timer has no next time: a daemon that is down for a moment (a restart, an update) is
   // waited for, per message, so the run itself is never repeated.
   const deliver: Deliver = !once ? d.deliver : async (...args) => {
-    let down: unknown;
-    const sent = await waitForDaemon(d.downWaitMs ?? DOWN_WAIT_MS, DOWN_TRY_MS, async () => {
-      try { await d.deliver(...args); return true; } catch (e) {
-        if (!daemonDown(e)) throw e;
-        down = e; return false;
+    const until = Date.now() + (d.downWaitMs ?? DOWN_WAIT_MS);
+    for (;;) {
+      try { return await d.deliver(...args); } catch (e) {
+        if (!/the daemon is not running/.test((e as Error).message) || Date.now() >= until) throw e;
+        await new Promise((r) => setTimeout(r, Math.min(DOWN_TRY_MS, Math.max(1, until - Date.now()))));
       }
-    });
-    if (!sent) throw down;
+    }
   };
   let late = 0;
   try { if (once) late = (d.now ?? new Date()).getTime() - atDate(once).getTime(); } catch { /* not a date: the run below says what is wrong */ }
@@ -230,7 +230,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
       // As the chat, never the owner: the message can echo text the job printed (a daemon error
       // quoting a MEDIA: path), and the owner's token would attach it past the profile's rules.
       const text = e instanceof JobMissed
-        ? `Scheduled job ${job} missed its time, ${once ?? def?.at}: the Mac was asleep, off or logged out then, so it does not run.`
+        ? `Scheduled job ${job} missed its time, ${once ?? def?.at}: the machine was asleep, off or logged out then, so it does not run.`
         : `Scheduled job ${job} did not run: ${msg}`;
       try {
         const to = chat();
@@ -285,7 +285,6 @@ export async function jobsCommand(argv: string[]): Promise<void> {
     for (const n of list) if (!cfg.profiles[n]) throw new Error(`unknown profile "${n}"`);
     return list.length ? list : Object.keys(cfg.profiles);
   };
-  const needMac = () => { if (process.platform !== 'darwin') throw new Error('angelia jobs installs launchd timers, so macOS only for now. On Linux, call angelia jobs run <profile> <job> from a systemd timer or cron.'); };
 
   switch (sub) {
     case 'run': {
@@ -295,7 +294,7 @@ export async function jobsCommand(argv: string[]): Promise<void> {
       await runAndReport(cfg, profile, job, hash, {
         once: onceAt, stateDir: STATE_DIR, deliver: jobDeliver, secrets: envFile(STATE_DIR), chatToken: (key) => sessionToken(ownerToken(), key),
         print: (line) => console.log(line),
-        unload: (label) => { console.log(`${profile}/${job}: one-time job, its timer is removed`); unloadJob(label); },
+        unload: (label) => { console.log(`${profile}/${job}: one-time job, its timer is removed`); osTimers(STATE_DIR)?.drop(label); },
       });
       return;
     }
@@ -307,18 +306,17 @@ export async function jobsCommand(argv: string[]): Promise<void> {
       return;
     }
     case 'install': {
-      needMac();
       for (const line of installTimers(cfg, table, names(rest))) console.log(line);
       return;
     }
     case 'remove': {
-      needMac();
+      const t = needTimers(here());
       const [profile, job] = rest;
       if (!profile) throw new Error(USAGE);
       names([profile]);
       const prefix = jobLabel(profile, job ?? '');
-      const labels = [...installedJobs(STATE_DIR).keys()].filter((l) => (job ? l === prefix : l.startsWith(prefix)));
-      for (const l of labels) { unloadJob(l); setJobFailing(STATE_DIR, l, undefined); console.log(`removed ${l}`); }
+      const labels = [...t.installed().keys()].filter((l) => (job ? l === prefix : l.startsWith(prefix)));
+      for (const l of labels) { t.drop(l); setJobFailing(STATE_DIR, l, undefined); console.log(`removed ${l}`); }
       if (!labels.length) console.log('no timers to remove');
       return;
     }
@@ -332,19 +330,19 @@ export async function jobsCommand(argv: string[]): Promise<void> {
 }
 
 /** Each profile's jobs and whether its timers match the file; `drift` counts the ones that do not. */
-export function jobsState(cfg: Config, table: string, profiles: string[], at: Place = here()): { lines: string[]; drift: number } {
+export function jobsState(cfg: Config, table: string, profiles: string[], at: Place = here(), t: JobTimers | undefined = osTimers(at.stateDir, at.home)): { lines: string[]; drift: number } {
   const lines: string[] = [];
   let drift = 0;
   for (const profile of profiles) {
     let p;
-    try { p = plan(cfg, table, profile, at); } catch (e) { lines.push(`${profile}: ${(e as Error).message}`); drift++; continue; }
+    try { p = plan(cfg, table, profile, at, t); } catch (e) { lines.push(`${profile}: ${(e as Error).message}`); drift++; continue; }
     if (!Object.keys(p.jobs).length && !p.have.size) continue;
     lines.push(`${profile}  (${join(cfg.profiles[profile].cwd, JOBS_FILE)})`);
     for (const [name, j] of Object.entries(p.jobs)) {
       const label = jobLabel(profile, name);
       // A one-time job after its moment is done or passed, and a timer still left for it is drift.
       const once = p.past.get(label)?.state;
-      const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
+      const state = !j.enabled ? 'disabled' : once ?? (!p.have.has(label) ? 'not installed' : !same(t, p.have.get(label), p.want.get(label)?.plist) ? 'out of date' : 'installed');
       if (state === 'not installed' || state === 'out of date' || ((state === 'disabled' || once) && p.have.has(label))) drift++;
       lines.push(`  ${name.padEnd(18)} ${jobWhen(j).padEnd(22)} ${state.padEnd(13)} ${jobWhat(j, profileJobSandboxed(cfg, profile))}`);
     }

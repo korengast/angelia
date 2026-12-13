@@ -1,7 +1,14 @@
 import { realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
-import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
+import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { codexSandboxed } from '../brain/codex-config.js';
+import { decide, parseRule, type Level, type ToolRequest } from '../core/permission-rules.js';
+import { isOwner } from '../core/router/gate.js';
+import { matchRoute } from '../core/router/match.js';
+import { listedOwner } from '../core/turn-origin.js';
+import { isGroupChat, parseSessionKey } from '../core/types.js';
+import { placeRule, profilePermissions } from '../capabilities/compile.js';
 import type { Job } from './jobs.js';
 
 /**
@@ -308,4 +315,100 @@ export function agentJobProblem(cfg: Config, profile: string, j: Job, name: stri
     try { runScript(j.run, p.cwd); } catch (e) { return (e as Error).message; }
   }
   return undefined;
+}
+
+// ---- who may ask, and tools (ADR 0021) --------------------------------------------------------
+
+/** May `who` (platform:sender) ask the profile's agent to change its jobs, in chat `chat`: an owner of
+ *  that chat's route (in a DM, its one person), or a sender in the profile's jobs.ask_from. */
+export function mayAsk(cfg: Config, profile: string, chat: string, who: string): boolean {
+  const route = jobRoute(cfg, profile, chat);
+  const at = who.indexOf(':');
+  if (!route || at < 1) return false;
+  const platform = who.slice(0, at), sender = who.slice(at + 1);
+  return ownerIn(route, chat, platform, sender) || listedOwner(cfg.profiles[profile].jobs?.ask_from, platform, sender);
+}
+
+const jobRoute = (cfg: Config, profile: string, chat: string): Route | undefined => {
+  let route: Route | undefined;
+  try { route = matchRoute(cfg, parseSessionKey(chat)); } catch { return undefined; }
+  return route?.profile === profile ? route : undefined;
+};
+const ownerIn = (route: Route, chat: string, platform: string, sender: string): boolean => {
+  const k = parseSessionKey(chat);
+  return k.platform === platform && isOwner({ sender, isGroup: isGroupChat(k.platform, k.chat) }, route);
+};
+
+/**
+ * A sample request a permission rule stands for: its literal start (`Bash(git status:*)` is the
+ * command `git status`), a path placed as the profile's rules place it (`//x` absolute, `~/x` home,
+ * `/x` and `x` in the profile folder), a whole MCP server as one of its tools. Enough to read a
+ * declared tool against the profile's refuse, ask and approve rules (toolLevel).
+ */
+export function ruleToRequest(rule: string, cwd: string, home = homedir()): ToolRequest {
+  const m = /^([^()\s]+)(?:\((.*)\))?$/s.exec(rule.trim());
+  if (!m || m[2] === undefined) {
+    const tool = m?.[1] ?? rule, parts = tool.split('__');
+    return { tool: tool.startsWith('mcp__') && (parts.length === 2 || (parts.length === 3 && parts[2] === '*')) ? `mcp__${parts[1]}__tool` : tool };
+  }
+  const [, tool, spec] = m;
+  const lit = spec.split('*')[0].trimEnd().replace(/(.)\/+$/, '$1');
+  // `Bash(git status:*)`, the older prefix form, stands for `git status`.
+  if (tool === 'Bash') return { tool, input: { command: lit.replace(/:$/, '') } };
+  if (tool === 'WebFetch') return { tool, input: { url: `https://${lit.replace(/^domain:/, '')}` } };
+  const path = spec.startsWith('//') ? lit.slice(1) || '/' : lit === '~' || lit.startsWith('~/') ? home + lit.slice(1) : join(cwd, lit);
+  return { tool, input: { file_path: path.length > 1 ? path.replace(/\/+$/, '') : path } };
+}
+
+const SEVERITY: Record<Level, number> = { approve: 0, ask: 1, refuse: 2 };
+
+/** The level a declared tool has in the profile: its sample request's, raised to that of each refuse
+ *  or ask rule of the profile it would cover (`Bash(*)` covers `Bash(rm *)`). On Claude Code the
+ *  profile's own .claude/settings*.json count first: what they deny never runs, what they allow is
+ *  never asked, so Angelia's gate never sees either. */
+export function toolLevel(p: Profile, rule: string): Level {
+  const pol = permissionPolicy(p), ctx = { cwd: p.cwd }, sample = ruleToRequest(rule, p.cwd);
+  if (p.backend === 'claude-code') {
+    const own = profilePermissions(p.cwd), placed = (rules: string[]) => rules.flatMap((r) => placeRule(r, p.cwd));
+    const hit = (rules: string[]) => decide({ default: 'refuse', refuse: [], ask: [], approve: placed(rules) }, sample, ctx).level === 'approve';
+    if (hit(own.deny)) return 'refuse';
+    if (hit(own.allow)) return 'approve';
+  }
+  let l = decide(pol, sample, ctx).level;
+  for (const lv of ['refuse', 'ask'] as const) {
+    for (const r of pol[lv]) {
+      if (SEVERITY[lv] > SEVERITY[l] && decide({ default: 'refuse', refuse: [], ask: [], approve: [rule] }, ruleToRequest(r, p.cwd), ctx).level === 'approve') l = lv;
+    }
+  }
+  return l;
+}
+
+/**
+ * What a job's turn may use without being asked, checked when it is written and at every run.
+ * `problem`: it may not run at all (a tool the profile refuses, or for a job its agent wrote: the chat
+ * it was asked in no longer routes here, or someone who asked may no longer ask). `waiting`: the tools
+ * at `ask` that wait for the owner's yes (the owner's edit vouches for the job). `grants`: the tools,
+ * when the owner vouched (an owner's job) or everyone who asked is still an owner of that chat.
+ */
+export function jobGrants(cfg: Config, profile: string, j: Job): { grants: string[]; waiting: string[]; problem?: string } {
+  const p = cfg.profiles[profile];
+  const tools = j.tools ?? [];
+  const asked = j.by === 'agent' && j.asked_in !== undefined ? { chat: j.asked_in, by: j.asked_by ?? [] } : undefined;
+  if (asked) {
+    if (!jobRoute(cfg, profile, asked.chat)) return { grants: [], waiting: [], problem: `it was asked for in ${asked.chat}, which no longer routes to profile ${profile}` };
+    const gone = asked.by.find((w) => !mayAsk(cfg, profile, asked.chat, w));
+    if (gone) return { grants: [], waiting: [], problem: `${gone}, who asked for it, may no longer ask for jobs there (an owner of that chat, or profiles.${profile}.jobs.ask_from)` };
+  }
+  for (const rule of tools) {
+    const bad = parseRule(rule);
+    if (typeof bad === 'string') return { grants: [], waiting: [], problem: `tools: ${bad}` };
+    if (toolLevel(p, rule) === 'refuse') return { grants: [], waiting: [], problem: `the profile refuses ${rule}` };
+  }
+  const vouched = j.by !== 'agent' || (!!asked && asked.by.length > 0 && asked.by.every((w) => {
+    const at = w.indexOf(':');
+    return ownerIn(jobRoute(cfg, profile, asked.chat)!, asked.chat, w.slice(0, at), w.slice(at + 1));
+  }));
+  if (vouched) return { grants: tools, waiting: [] };
+  const waiting = tools.filter((r) => toolLevel(p, r) === 'ask');
+  return { grants: waiting.length ? [] : tools, waiting };
 }

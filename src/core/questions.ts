@@ -46,7 +46,7 @@ export interface QuestionHost {
 
 /** Where questions keep their work files: under compiled/, which every profile's deny floor closes.
  *  Emptied at the daemon's start (Questions.recover). */
-export function askRoot(stateDir: string): string {
+function askRoot(stateDir: string): string {
   const root = join(stateDir, 'compiled', 'ask');
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return root;

@@ -17,8 +17,10 @@ import {Config} from '../src/instance/config/schema.js';
 import {Orchestrator} from '../src/core/orchestrator.js';
 import {agentDenyRules, LAUNCH_FILES} from '../src/capabilities/compile.js';
 import {jobLabel, jobPin, readJobs, JOBS_FILE} from '../src/jobs/jobs.js';
-import {commitJobFile, jobEditor, jobVolumeWarnings, ownerChat, type JobTimers} from '../src/jobs/jobs-edit.js';
-import {jobPlistFor, showJob} from '../src/jobs/jobs-cli.js';
+import {commitJobFile, jobEditor, jobVolumeWarnings, ownerChat} from '../src/jobs/jobs-edit.js';
+import {showJob} from '../src/jobs/jobs-cli.js';
+import {asOwnerTurn, fakeTimers} from './jobs-rig.js';
+import type {TurnOrigin} from '../src/core/turn-origin.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const run = promisify(execFile);
@@ -30,7 +32,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
  * Profiles: a (the agent under test, bypassPermissions, shell), b (another one), c (asks before
  * commands), iso (isolated), off (no jobs: setting, so its agent may not edit), master (keeps the instance). The owner's chat is telegram:9, master's.
  */
-async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean; turnOrigin?: (key: string) => TurnOrigin } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobedit-'));
   const ws = join(inst, 'workspace');
   const dirs: Record<string, string> = {};
@@ -68,15 +70,12 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
   };
   const orch = new Orchestrator(cfg, { telegram: { send } }, { stateDir: inst, bins: { 'claude-code': join(here, 'fake-claude.mjs') }, sendRetryMs: [] });
   const timers = new Map<string, string>();
-  const fake: JobTimers = { installed: (l) => timers.get(l), put: (l, p) => { if (o.failTimer) throw new Error('launchd said no'); timers.set(l, p); }, drop: (l) => { timers.delete(l); } };
   const logs: string[] = [];
-  // The plist's one part a test reads: the pin the timer runs the job with.
-  // `realPlist`: the plist the daemon writes (daemon.ts wires jobPlistFor the same way).
-  const plist = o.realPlist
-    ? (profile: string, name: string, j: Parameters<typeof jobPin>[0]) => jobPlistFor(cfg, join(inst, 'routing.yaml'), inst, profile, name, j, inst)
-    : (profile: string, _name: string, j: Parameters<typeof jobPin>[0]) => `pin=${jobPin(j, cfg.profiles[profile])}`;
+  // The timer's one part a test reads: the pin it runs the job with. `realPlist`: the plist the daemon
+  // writes on macOS (launchdTimers), as daemon.ts wires it.
+  const fake = fakeTimers(timers, { fail: o.failTimer, real: o.realPlist ? inst : undefined });
   const token = loadOrMintToken(join(inst, 'api.token'));
-  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, plist, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
+  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, { timers: fake, table: join(inst, 'routing.yaml'), turnOrigin: o.turnOrigin ?? asOwnerTurn, log: (l) => logs.push(l), ...(o.ownerLineMs ? { ownerLineMs: o.ownerLineMs } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) }), token);
   const socket = join(inst, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);
@@ -349,6 +348,6 @@ test('jobs edit: the mode is kept past the umask, and temp files a crash left ar
   assert.equal(lstatSync(join(s.dirs.a, JOBS_FILE)).mode & 0o777, 0o664);
   const left = join(s.inst, 'kept', 'jobs-tmp', 'a-0123456789abcdef');
   writeFileSync(left, 'half');
-  jobEditor({ cfg: s.cfg, stateDir: s.inst, plist: () => '', profileOf: () => undefined, notify: async () => {} });
+  jobEditor({ cfg: s.cfg, stateDir: s.inst, table: '', profileOf: () => undefined, notify: async () => {} });
   assert.equal(existsSync(left), false);
 });

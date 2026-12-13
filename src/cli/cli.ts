@@ -185,11 +185,6 @@ try {
       await worktreeCall(rest);
       break;
     }
-    case 'schedule': {
-      const { scheduleCommand } = await import('../schedule/schedule-cli.js');
-      await scheduleCommand(rest);
-      break;
-    }
     case 'send-media': {
       const { sendMediaCall } = await import('../daemon/api/client.js');
       await sendMediaCall(rest);

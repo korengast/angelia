@@ -1,6 +1,6 @@
 # ADR 0016 — A profile's agent changes its own jobs, through the daemon
 
-Status: accepted 2026-11-07.
+Status: accepted 2026-11-07; amended by [ADR 0021](0021-jobs-linux-tools-askers.md) (Linux timers, who may ask, tools, a job's own session; a job's turn now goes with the owner's token and says whether its agent wrote it).
 
 ## Context
 
