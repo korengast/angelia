@@ -49,7 +49,17 @@ function field(text: string, f: typeof FIELDS[number]): number[] | null {
 export function cronFields(expr: string): (number[] | null)[] {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 5) throw new Error(`schedule: five fields (minute hour day month weekday), got "${expr}"`);
-  return FIELDS.map((f, i) => field(parts[i], f));
+  const out = FIELDS.map((f, i) => field(parts[i], f));
+  // Vixie cron: a day or weekday field that starts with * counts as unrestricted when the two are
+  // combined, so a step like */2 with a weekday runs only on days that match both (AND), while two
+  // plain fields run on either (OR). A * field that covers every value is simply "every". launchd's
+  // calendar and systemd's OnCalendar pairs can only OR, so an AND of two real restrictions is refused.
+  const full = (i: number) => out[i]!.length === (i === 4 ? 7 : FIELDS[i].max - FIELDS[i].min + 1);
+  for (const i of [2, 4]) if (out[i] && parts[i].startsWith('*') && full(i)) out[i] = null;
+  if (out[2] && out[4] && (parts[2].startsWith('*') || parts[4].startsWith('*'))) {
+    throw new Error(`schedule: "${expr}" runs in cron only on days that match both the day of the month and the weekday; that cannot be a timer here. Give one of the two as *`);
+  }
+  return out;
 }
 
 /** A five-field cron expression as launchd calendar entries: one dict per combination of the

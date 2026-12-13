@@ -340,7 +340,8 @@ files stay as they are, to fix and try again):
 - check-config: the routing table loads.
 - compile --check: each profile the commit touches matches the table (angelia compile <p>
   --write). A commit of routing.yaml or of anything outside profiles/ checks every profile.
-- jobs: the job timers of those profiles match their files (angelia jobs install), macOS only.
+- jobs: the job timers of those profiles match their files (angelia jobs install): launchd on
+  macOS, systemd user timers on Linux; skipped where neither runs.
 Then it pushes when the workspace has a remote.
 
 angelia workspace sync saves everything under a dated message, after the secret scan only (a

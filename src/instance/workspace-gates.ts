@@ -3,7 +3,10 @@ import { loadConfig } from './config/load.js';
 import type { Config } from './config/schema.js';
 import { compileDrift } from '../capabilities/cli.js';
 import { readRecord } from '../capabilities/compile.js';
-import { jobsState } from '../jobs/jobs-cli.js';
+import { homedir } from 'node:os';
+import { STATE_DIR } from '../daemon/daemon.js';
+import { jobsState, type Place } from '../jobs/jobs-cli.js';
+import { osTimers, type JobTimers } from '../jobs/timers.js';
 import type { Gate } from './workspace-commit.js';
 
 /**
@@ -15,7 +18,7 @@ import type { Gate } from './workspace-commit.js';
  * profile out of date until each is recompiled, and one agent's notes must not wait for that. A
  * commit of the table, or of what several profiles share, checks them all.
  */
-export function workspaceGates(table: string, workspace: string): Gate[] {
+export function workspaceGates(table: string, workspace: string, at: Place = { stateDir: STATE_DIR, home: homedir() }, timers: () => JobTimers | undefined = () => osTimers(at.stateDir, at.home)): Gate[] {
   const path = resolve(table);
   let cfg: Config | undefined;
   return [
@@ -34,10 +37,13 @@ export function workspaceGates(table: string, workspace: string): Gate[] {
     {
       name: 'jobs',
       check: (files) => {
-        if (!cfg || process.platform !== 'darwin') return undefined; // timers are launchd's, macOS only
+        if (!cfg) return undefined;
         const names = touched(cfg, path, workspace, files);
         if (!names.length) return undefined;
-        const { drift } = jobsState(cfg, path, names);
+        // launchd on macOS, the systemd user manager on Linux; none here (cron): nothing to compare.
+        const t = timers();
+        if (!t) return undefined;
+        const { drift } = jobsState(cfg, path, names, at, t);
         return drift ? `${drift} job timer${drift > 1 ? 's' : ''} out of step with the job files; angelia jobs shows which, angelia jobs install fixes it` : undefined;
       },
     },

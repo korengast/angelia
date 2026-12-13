@@ -39,6 +39,8 @@ export function timerInput(cfg: Config, table: string, stateDir: string, profile
 export interface Launchctl { load(label: string): void; unload(label: string): void; loaded(label: string): boolean }
 
 export function launchdTimers(stateDir: string, home = homedir(), ctl: Launchctl = { load: (l) => loadJob(l, home), unload: (l) => unloadJob(l, home), loaded: jobLoaded }): JobTimers {
+  // Absolute in the timer, so installed() and remove() find it whatever form the folder was given in.
+  stateDir = resolve(stateDir);
   return {
     text: (cfg, table, profile, name, j) => buildJobPlist(timerInput(cfg, table, stateDir, profile, name, j, home)),
     installed: () => installedJobs(stateDir, home),
@@ -114,6 +116,7 @@ const stripShell = (text: string): string => text
   .replace(/^(ExecStart=)"(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*" /m, '$1');
 
 export function systemdTimers(stateDir: string, home = homedir(), run: Run = systemctl, zone?: string): JobTimers {
+  stateDir = resolve(stateDir); // as written into the unit, so installed() matches it
   const dir = join(home, '.config', 'systemd', 'user');
   const unit = (label: string, kind: 'service' | 'timer') => join(dir, `${label}.${kind}`);
   const step = (args: string[]) => {

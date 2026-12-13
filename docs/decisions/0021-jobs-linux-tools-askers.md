@@ -37,8 +37,21 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   as on macOS. There is no time zone per profile: launchd cannot honour one.
 - **The user bus is closed to agents.** The deny floor of every Linux profile denies
   `Read(//run/user/<uid>/bus)` and `/run/user/<uid>/systemd/**`: with `allowAllUnixSockets` a
-  sandboxed command reached the user manager and started commands outside the sandbox. Only the
-  daemon writes timers.
+  sandboxed command reached the user manager and started commands outside the sandbox. It also
+  denies `Bash(systemd-run:*)` and `Bash(systemctl --user:*)`. Only the daemon writes timers; its
+  own `systemctl` and `systemd-run` calls are not agent Bash, so the rules do not touch them.
+  What this covers, plainly:
+  - Sandboxed profile: the path denies keep the sandbox from the bus socket and the manager's
+    private socket, and the Bash rules stop the two direct commands. A user bus on an abstract
+    socket (`unix:abstract=...`) is not a path, so a path deny cannot hide it; it is closed only
+    if the sandbox's network rules refuse abstract sockets.
+  - Unsandboxed profile: a Read deny holds only Claude's file tools, not a shell command, so the
+    sockets stay open to Bash. Only the two Bash rules hold, and only as prefixes: another client
+    (`busctl --user`, `dbus-send`, a script, `systemctl` with its options in another order) still
+    reaches the manager. An unsandboxed profile is trusted with the owner's account; this is a
+    speed bump, not a wall.
+  - macOS: the floor has no `launchctl` deny. An unsandboxed agent can load a LaunchAgent itself.
+    That gap predates this ADR and is left for its own change.
 - **The CLI's own scheduling is off.** `--disallowed-tools` holds `CronCreate`, `CronDelete`,
   `CronList`, `ScheduleWakeup` and `RemoteTrigger` beside `AskUserQuestion`, on both launch paths.
   The self prompt says to schedule only through `angelia jobs`.

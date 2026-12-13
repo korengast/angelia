@@ -1088,6 +1088,9 @@ export function privatePathRules(cfg: Config, backend: Profile['backend'], home 
   return out;
 }
 
+/** The commands that start work under the systemd user manager, outside any sandbox (Linux floor). */
+export const LINUX_BUS_BASH = ['Bash(systemd-run:*)', 'Bash(systemctl --user:*)'];
+
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
 export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir(), sys: { platform?: string; uid?: number } = {}): string[] {
   const p = cfg.profiles[name], clash = projectFolderClash(cfg, name).length > 0;
@@ -1095,7 +1098,10 @@ export function profileFloor(cfg: Config, name: string, stateDir: string, home =
   const uid = sys.uid ?? process.getuid?.();
   // Measured on Linux: with allowAllUnixSockets a sandboxed command reached the systemd user manager over
   // this socket and started commands outside the sandbox (StartTransientUnit). A Read deny hides it.
-  const bus = (b: Profile['backend']) => platform === 'linux' && uid !== undefined ? [pathRule('Read', `/run/user/${uid}/bus`, b, home), pathRule('Read', glob(`/run/user/${uid}/systemd`), b, home)] : [];
+  // The Read deny holds only inside a sandbox, and not for an abstract socket; an unsandboxed agent is
+  // kept from the two commands that reach the manager by Bash rules (ADR 0021 says what is left open).
+  // The daemon's own systemctl and systemd-run calls are not agent Bash, so these do not touch them.
+  const bus = (b: Profile['backend']) => platform === 'linux' && uid !== undefined ? [pathRule('Read', `/run/user/${uid}/bus`, b, home), pathRule('Read', glob(`/run/user/${uid}/systemd`), b, home), ...LINUX_BUS_BASH] : [];
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
     ...bus(b), ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),

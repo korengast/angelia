@@ -252,3 +252,15 @@ test('session: new gets the plugin brain patches a chat\'s session gets', async 
   assert.match(env, /CANARY_CUSTOM=yes/);
   assert.match(env, /CANARY_LAUNCH=yes/);
 });
+
+test('an agent\'s own job turn (by_agent) is recorded with its job origin, and still may not change jobs', async (t) => {
+  const s = await rig(t);
+  const r = await s.call('/turn', s.token, { key: DM, text: 'SLOW tick', source: 'job tick', job: { by_agent: true } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await until(() => !!s.orch.turnOrigin(DM)?.running);
+  const o = s.orch.turnOrigin(DM)!;
+  assert.deepEqual(o.items.map((x) => [x.kind, x.sender]), [['job', 'tick']]);
+  const edit = await s.agent(DM, undefined, { action: 'add', name: 'x', job: { every: '1d', send: 'hi', chat: DM } });
+  assert.equal(edit.status, 403);
+  assert.match(edit.body.error, /not a person's in this chat \(job\)/);
+});

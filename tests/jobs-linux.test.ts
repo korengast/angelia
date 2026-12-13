@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { profileFloor } from '../src/capabilities/compile.js';
 import { claudeArgv, claudeTuiArgv } from '../src/brain/argv.js';
 import { Config, Profile } from '../src/instance/config/schema.js';
 import { jobLabel, jobPin, type Job } from '../src/jobs/jobs.js';
+import { cronCalendar } from '../src/jobs/job-rules.js';
 import { buildJobUnits, jobZone, onCalendar, osTimers, systemdTimers } from '../src/jobs/timers.js';
 import { installTimers, jobsState } from '../src/jobs/jobs-cli.js';
 
@@ -118,6 +119,11 @@ test('Linux floor hides the systemd user bus; darwin does not', () => {
   assert.ok(linux.includes('Read(//run/user/1001/systemd/**)'));
   const mac = profileFloor(cfg, 'a', '/s/.angelia', '/home/example', { platform: 'darwin', uid: 501 });
   assert.ok(!mac.some((r) => r.includes('/run/user/')));
+  // Unsandboxed, the Read deny does nothing: the two commands that reach the manager are denied as Bash.
+  assert.ok(linux.includes('Bash(systemd-run:*)') && linux.includes('Bash(systemctl --user:*)'));
+  assert.ok(!mac.some((r) => r.startsWith('Bash(')), 'no launchctl deny: out of scope');
+  const codex = Config.parse({ profiles: { a: { cwd: '/tmp/a', backend: 'codex' } }, routes: [] });
+  assert.ok(profileFloor(codex, 'a', '/s/.angelia', '/home/example', { platform: 'linux', uid: 1001 }).includes('Bash(systemd-run:*)'));
 });
 
 test('both launch paths disallow the CLI\'s own scheduling tools, once', () => {
@@ -128,4 +134,51 @@ test('both launch paths disallow the CLI\'s own scheduling tools, once', () => {
     assert.equal(d.length, 1);
     for (const tool of ['AskUserQuestion', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'RemoteTrigger']) assert.ok(d[0].includes(tool), tool);
   }
+});
+
+test('cron day and weekday: a field starting with * ANDs as in Vixie cron, so it is refused on both timers; plain fields OR', () => {
+  for (const s of ['0 9 */2 * 1', '0 9 1 * */2']) {
+    assert.throws(() => onCalendar(s, 'UTC'), /match both/, s);
+    assert.throws(() => cronCalendar(s), /match both/, s);
+  }
+  assert.deepEqual(onCalendar('0 9 1 * 1', 'UTC'), ['*-*-01 09:00:00 UTC', 'Mon *-*-* 09:00:00 UTC']);
+  assert.deepEqual(cronCalendar('0 9 1 * 1'), [{ Minute: 0, Hour: 9, Day: 1, Weekday: 1 }]);
+  assert.deepEqual(onCalendar('0 9 * * 1', 'UTC'), ['Mon *-*-* 09:00:00 UTC']);
+  assert.deepEqual(cronCalendar('0 9 * * 1'), [{ Minute: 0, Hour: 9, Weekday: 1 }]);
+  assert.deepEqual(onCalendar('0 9 */1 * 1', 'UTC'), ['Mon *-*-* 09:00:00 UTC']);
+  assert.deepEqual(onCalendar('0 9 */2 * *', 'UTC').length, 1);
+});
+
+test('systemd timers: a relative or trailing-slash state folder is stored resolved, so installed() and drop() match it', () => {
+  const home = tmp(), state = tmp();
+  const cfg = Config.parse({ profiles: { p: { cwd: tmp() } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
+  const ok = () => ({ code: 0, out: '' });
+  const label = jobLabel('p', 'x');
+  const t = systemdTimers(`${state}/`, home, ok, 'UTC');
+  t.put(label, t.text(cfg, '/c/routing.yaml', 'p', 'x', job({ every: '1h', send: 'hi' })));
+  assert.match(readFileSync(join(home, '.config', 'systemd', 'user', `${label}.service`), 'utf8'), new RegExp(`"ANGELIA_STATE_DIR=${state}"`));
+  assert.deepEqual([...systemdTimers(state, home, ok).installed().keys()], [label]);
+  assert.deepEqual([...systemdTimers(relative(process.cwd(), state), home, ok).installed().keys()], [label]);
+  assert.deepEqual([...t.installed().keys()], [label]);
+});
+
+test('workspace commit gate: job timers are checked on Linux through the same interface, skipped with none', async () => {
+  const { workspaceGates } = await import('../src/instance/workspace-gates.js');
+  const home = tmp(), state = tmp(), ws = tmp(), cwd = join(ws, 'profiles', 'p');
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(cwd, 'angelia-jobs.yaml'), 'jobs:\n  tick: {every: 1h, send: tock}\n');
+  const table = join(ws, 'routing.yaml');
+  writeFileSync(table, `telegram: { token_env: QA_TG }\nprofiles:\n  p: {cwd: ${JSON.stringify(cwd)}}\nroutes:\n  - {platform: telegram, chat: 1, profile: p}\n`);
+  const t = systemdTimers(state, home, () => ({ code: 0, out: '' }), 'UTC');
+  const at = { stateDir: state, home };
+  const gate = (timers: () => ReturnType<typeof osTimers>) => {
+    const g = workspaceGates(table, ws, at, timers);
+    g.find((x) => x.name === 'check-config')!.check([]);
+    return g.find((x) => x.name === 'jobs')!.check([join(cwd, 'notes.md')]);
+  };
+  assert.match(gate(() => t) ?? '', /1 job timer out of step/);
+  const cfg = Config.parse({ profiles: { p: { cwd } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
+  installTimers(cfg, table, ['p'], at, t);
+  assert.equal(gate(() => t), undefined);
+  assert.equal(gate(() => undefined), undefined, 'no timers on this machine: nothing to compare');
 });

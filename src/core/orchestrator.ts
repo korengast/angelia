@@ -3220,7 +3220,9 @@ export class Orchestrator {
     const senderName = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : fromAgent ? 'this chat\'s agent' : app ? 'the owner, in the desk app' : label;
     const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
     // Its kind from who called, never from its text: the API's token and fields decided these.
-    const job = !fromAgent && !fromKey && source?.startsWith('job ') ? source.slice(4) : undefined;
+    // An agent's own job (`by: agent`) comes with the owner's token and a job body (jobTurn) and is
+    // fromAgent: it is still recorded as the job it is; askers() refuses a job origin all the same.
+    const job = (!fromAgent || jobTurn) && !fromKey && source?.startsWith('job ') ? source.slice(4) : undefined;
     i.origin = fromKey ? { kind: 'profile', sender: `profile ${this.profileName(fromKey) ?? '?'}`, chat: fromKey }
       : app ? { kind: 'app', sender: 'owner (app)', chat: key }
       : job ? { kind: 'job', sender: job, chat: key }
