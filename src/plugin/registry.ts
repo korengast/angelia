@@ -757,6 +757,7 @@ export class PluginRegistry {
         ...(res.effort !== undefined ? { effort: res.effort } : {}),
         ...(res.system !== undefined ? { system: res.system } : {}),
         ...(res.prompt !== undefined ? { prompt: res.prompt } : {}),
+        ...(res.answerTo && !acc.answerTo && typeof res.answerTo.key === 'string' ? { answerTo: { key: res.answerTo.key, ...(typeof res.answerTo.line === 'string' ? { line: res.answerTo.line } : {}) } } : {}),
         ...(res.preface ? { preface: [acc.preface, res.preface].filter(Boolean).join('\n\n') } : {}),
         ...(footer ? { replyFooter: [acc.replyFooter, footer].filter(Boolean).join('\n') } : {}),
       };

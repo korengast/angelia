@@ -2481,6 +2481,9 @@ export class Orchestrator {
         own = true; // the limit is the CLI's line, not the agent's answer
         if (fresh) await this.reply(i, result.text);
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
+      } else if (result.text && fresh && await this.answerElsewhere(key, name, pluginTurn.answerTo, result.text)) {
+        const line = pluginTurn.answerTo?.line?.trim();
+        if (tail.length || line) await this.replyFromAgent(i, [...tail, ...(line ? [line] : [])].join('\n\n'), profile);
       } else if (result.text && fresh) await this.replyFromAgent(i, withFooter([...tail, result.text].join('\n\n')), profile);
       else if (tail.length) await this.replyFromAgent(i, withFooter(tail.join('\n\n')), profile);
       else if (footer && result.text && !fresh) { own = true; await this.reply(i, footer); }
@@ -3423,6 +3426,18 @@ export class Orchestrator {
   /** Post into the chat behind a session key (`angelia send`, a cron launcher). `fromKey`: another
    *  profile's agent posted it; the line starts with that profile's name. `o.mentions`: the text is an
    *  agent's or a script's (`angelia send`), not one of Angelia's own lines, so it may tag (SendOptions). */
+  /** A plugin's `answerTo` (BeforeTurnResult): the final answer goes to that chat. Only a routed chat of
+   *  the same profile, never this one. False when not moved (not set, not allowed, the send failed). */
+  private async answerElsewhere(key: string, name: string, to: BeforeTurnResult['answerTo'], text: string): Promise<boolean> {
+    if (!to) return false;
+    const target = this.resolveRoute(to.key);
+    if (to.key === key || !target || target.profile !== name) { this.log(`answerTo refused key=${key} to=${to.key}: not a routed chat of this profile`); return false; }
+    try { await this.notify(to.key, text, undefined, { source: null }); }
+    catch (e) { this.log(`answerTo send failed key=${key} to=${to.key}: ${(e as Error).message}; the answer comes here`); return false; }
+    this.log(`answer moved key=${key} to=${to.key}`);
+    return true;
+  }
+
   async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<void> {
     await this.postLine(key, text, fromKey, o);
   }

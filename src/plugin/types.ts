@@ -235,6 +235,14 @@ export interface BeforeTurnResult {
   replyFooter?: string;
   /** Cancel the turn before invoking the brain; if non-empty, posted back to the sender/chat. */
   cancel?: string;
+  /**
+   * Deliver the turn's final answer to another chat instead of this one. `key` must be a routed chat of
+   * the same profile, not this chat; otherwise it is ignored and the answer comes here as usual. This chat
+   * still gets its progress lines, then `line` in place of the answer (nothing when empty). A [SILENT]
+   * answer, the usage-limit line and Angelia's own status lines are never moved. When the send to `key`
+   * fails, the answer comes here as usual. The first hook that sets it wins.
+   */
+  answerTo?: { key: string; line?: string };
 }
 
 export interface AfterTurnContext {
