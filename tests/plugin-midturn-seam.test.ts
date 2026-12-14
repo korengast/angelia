@@ -331,19 +331,84 @@ describe('review fixes (sync groups review 2)', () => {
     assert.deepEqual(owed, []);
   });
 
-  test('M1: a mid-turn or late answer of a message that carries answerTo moves; one shared by several messages does not', { timeout: 30_000 }, async (t) => {
+  test('review 3 M2: a mid-turn or late answer never moves on lastTurn\'s guess; it stays in this chat', { timeout: 30_000 }, async (t) => {
     const c = await twoChats(t);
     const o = c.o as any;
     const base = { platform: 'telegram', chat: '1', sender: 'profile', text: 'sync: date?', isGroup: false, mentioned: true, media: [], answerTo: { key: 'telegram:2', line: 'answered there' } };
     o.lastTurn.set(c.key, base);
     await o.unasked(c.key, { answer: 'midturn', text: 'Friday.' });
-    assert.deepEqual(c.sent, ['2: Friday.', '1: answered there']);
-    const shared = { ...base };
-    o.sharedTurns.add(shared);
-    o.lastTurn.set(c.key, shared);
-    await o.unasked(c.key, { answer: 'late', text: 'Both.' });
-    assert.deepEqual(c.sent.slice(2), ['1: Both.']);
+    await o.unasked(c.key, { answer: 'late', text: 'Owner answer.' });
+    assert.deepEqual(c.sent, ['1: Friday.', '1: Owner answer.']);
   });
+
+  test('review 3 M2: a sync message taken as the turn ends does not become lastTurn', { timeout: 40_000 }, async (t) => {
+    const c = await twoChats(t);
+    const o = c.o as any;
+    c.onEnter((n, p) => { if (n === 1) working(p); });
+    const first = c.say('owner: run the check');
+    await until(() => c.pane()?.enters === 1);
+    await wait(150);
+    // The turn ends while the message is typed: its turn id changes under the absorb.
+    const b = o.brains.get(c.key);
+    const absorb = b.absorb.bind(b);
+    b.absorb = async (...a: unknown[]) => { const r = await absorb(...a); o.turnIds.set(c.key, 'another'); return r; };
+    const owner = o.running.get(c.key);
+    assert.equal(await pluginTurn(c.o, c.key, 'sync: date?', true, { answerTo: { key: 'telegram:2', line: 'moved' } }), 'unasked');
+    assert.equal(o.lastTurn.get(c.key) === undefined || o.lastTurn.get(c.key) === owner || !o.lastTurn.get(c.key).answerTo, true);
+    const p = c.pane();
+    p.rows(ROW.result('t1'), ROW.text('Done.'));
+    p.show('idle');
+    p.stop('Done.');
+    await Promise.race([first, wait(10_000)]);
+  });
+
+  test('review 3 L3: a queued plugin turn that /stop takes back reads dropped', { timeout: 40_000 }, async (t) => {
+    const c = await twoChats(t);
+    const o = c.o as any;
+    c.onEnter((n, p) => { if (n === 1) working(p); });
+    const first = c.say('owner: run the check');
+    await until(() => c.pane()?.enters === 1);
+    const fate = pluginTurn(c.o, c.key, 'sync: queued', false);
+    await until(() => o.queue.queued(c.key) > 0);
+    o.queue.drop(c.key);
+    const p = c.pane();
+    p.rows(ROW.result('t1'), ROW.text('Done.'));
+    p.show('idle');
+    p.stop('Done.');
+    await Promise.race([first, wait(10_000)]);
+    assert.equal(await fate, 'dropped');
+    assert.equal(p.enters, 1, 'the dropped turn never ran');
+  });
+
+  test('review 3 L1: restoreIfUnchanged puts the record back only while it is what bind made', async () => {
+    const { SessionLedger } = await import('../src/core/turn-origin.js');
+    const l = new SessionLedger();
+    const row = {};
+    const before = l.snapshot('k');
+    l.bind('k', row, true);
+    const bound = l.snapshot('k');
+    l.taint('k', 'woken meanwhile');
+    assert.equal(l.restoreIfUnchanged('k', before, bound), false);
+    assert.equal(l.state('k', row).reason, 'woken meanwhile');
+    const l2 = new SessionLedger();
+    l2.bind('k', row, true);
+    assert.equal(l2.restoreIfUnchanged('k', undefined, l2.snapshot('k')), true);
+    assert.equal(l2.snapshot('k'), undefined);
+  });
+
+  test('review 3 L1: a cancel keeps a ledger change that landed while beforeTurn ran', { timeout: 30_000 }, async (t) => {
+    const c = await twoChats(t);
+    const o = c.o as any;
+    o.opts.plugins = new Proxy({}, { get: (_t, k) => k === 'runBeforeTurn' ? async () => { o.sessionLedger.per.get(c.key).reason = 'woken meanwhile'; return { cancel: '' }; } : k === 'stopChecksForProfile' ? () => [] : k === 'chatStatusLines' ? () => [] : k === 'runSessionReset' ? async () => {} : k === 'onNotify' ? async () => false : () => undefined });
+    await c.say('sync route message');
+    assert.equal(o.sessionLedger.snapshot(c.key)?.reason, 'woken meanwhile');
+    assert.ok(c.log.some((x) => /session ledger changed meanwhile, kept/.test(x)));
+    o.opts.plugins = hooks({ cancel: '' });
+    o.sessionLedger.restore(c.key, undefined);
+    await c.say('another');
+    assert.equal(o.sessionLedger.snapshot(c.key), undefined, 'unchanged: put back as it was');
+  });
+
 
   test('L2: undoStart keeps a row a /new made active meanwhile', async () => {
     const { SessionMap } = await import('../src/core/session/map.js');

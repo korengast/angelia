@@ -387,8 +387,6 @@ export class Orchestrator {
   private turnMoved = new Map<string, string>();
   /** Chats whose turn that just ended was asked to move its answer (answerTo) and did not: why (AnswerNotMoved). */
   private turnNotMoved = new Map<string, AnswerNotMoved>();
-  /** The last message of a turn Claude Code ran for several typed messages: its answer is not that message's alone. */
-  private sharedTurns = new WeakSet<Inbound>();
   /** Where each chat's last turn moved its answer (answerTo), for the turn-end of the messages typed into it. */
   private movedLast = new Map<string, string | undefined>();
   /** Each chat's running turn id, for the `turn` event of a message typed into it. */
@@ -1149,8 +1147,7 @@ export class Orchestrator {
           // The turn ended as Claude Code took it: no turn here answers it, and an entry kept now would be
           // taken for the next turn's. Claude Code runs it as a turn of its own; the reader between turns
           // sends that answer (an unasked one).
-          // A plugin's message (answerTo) is where that answer goes (unasked reads lastTurn).
-          if (!this.running.get(key) || this.turnIds.get(key) !== into) { if (plugin) { plugin.fate = 'unasked'; if (i.answerTo) this.lastTurn.set(key, i); } this.log(`midturn: the turn ended as the message was taken; its answer comes as an unasked one key=${key}`); return {}; }
+          if (!this.running.get(key) || this.turnIds.get(key) !== into) { if (plugin) plugin.fate = 'unasked'; this.log(`midturn: the turn ended as the message was taken; its answer comes as an unasked one key=${key}`); return {}; }
           if (plugin) plugin.fate = 'into';
           const turn = i.turnId ?? randomUUID();
           let taken = this.intoTurnTaken.get(key);
@@ -1858,7 +1855,6 @@ export class Orchestrator {
       // Claude Code runs them as one turn; its answer replies to the last of them.
       const last = untaken[untaken.length - 1].i;
       this.chatTurns.add(last);
-      if (untaken.length > 1) this.sharedTurns.add(last);
       const f = await this.turnOnce(last, key, name, { follow: b.followAbsorbed(), midturnFollow: true, items: untaken.map((t) => t.i) });
       end(untaken.slice(0, -1), f);
       if (f && f !== 'stopped' && f !== TMUX_STALLED) this.intoTurnAgain(key, name, untaken, f);
@@ -1985,6 +1981,7 @@ export class Orchestrator {
     // The session this turn runs in: what the turn took goes into its ledger (a grant needs it clean).
     this.sessionLedger.bind(key, row, this.map.madeHere(row) && !row.started);
     for (const x of this.origins.get(key)?.items ?? []) this.sessionLedger.note(key, x);
+    const ledgerBound = this.sessionLedger.snapshot(key);
     let pluginTurn: BeforeTurnResult = {};
     const route = this.resolveRoute(key);
     if (this.opts.plugins && !follow) {
@@ -2019,7 +2016,10 @@ export class Orchestrator {
       });
       if (pluginTurn.cancel !== undefined) {
         // Only the row this turn minted, still active: a /new meanwhile keeps its own row and ledger.
-        if (this.map.undoStart(key, row, mapBefore) || this.map.getActive(key)?.id === row.id) this.sessionLedger.restore(key, ledgerBefore);
+        if (this.map.undoStart(key, row, mapBefore) || this.map.getActive(key)?.id === row.id) {
+          // A taint that landed while beforeTurn ran is kept (L1).
+          if (!this.sessionLedger.restoreIfUnchanged(key, ledgerBefore, ledgerBound)) this.log(`plugin cancel: session ledger changed meanwhile, kept key=${key}`);
+        }
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
         return 'plugin cancelled';
       }
@@ -2588,16 +2588,8 @@ export class Orchestrator {
         // typed into a turn came from the chat that turn was for.
         const prev = this.lastTurn.get(key);
         if (prev) to = prev;
-        // That turn's answer was to go to another chat (answerTo), and it was that message's alone: so is this.
-        const name = this.resolveRoute(key)?.profile;
-        if (prev?.answerTo && !this.sharedTurns.has(prev) && name && !isLimitText(text)) {
-          if (await this.answerElsewhere(key, name, profile, prev.answerTo, text) === 'moved') {
-            this.log(`${what} moved key=${key} to=${prev.answerTo.key}`);
-            const line = prev.answerTo.line?.trim();
-            if (line) await this.replyFromAgent(prev, line, profile).catch((e) => this.log(`${what} moved, line failed key=${key} ${(e as Error).message}`));
-            return;
-          }
-        }
+        // Never moved to another chat (answerTo): which turn a late or mid-turn answer belongs to is not
+        // proven (lastTurn is a guess), so it stays in this chat; a plugin posts its own pending line.
       } else {
         const now = Date.now(), teammate = a.by === 'teammate';
         const { sent, max } = this.hourOf(key, teammate, profile, now);
@@ -3306,7 +3298,9 @@ export class Orchestrator {
     // Behind the chat's messages that wait to go into its running turn: those came first. Held in the
     // queue's count while it waits, so the cap, /stop and /new see it as a queued turn; shutdown drops it.
     const bare = !fromAgent && isAgentCommand(i);
-    const run = () => this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare, ...(madeHere ? { sent: '' } : {}) }));
+    // `started`: the queue ran it. A /stop, /new or restart that takes it back first makes it 'dropped' (L3).
+    let started = false;
+    const run = () => this.queue.enqueue(key, () => { started = true; return this.turn(i, key, route.profile, { bare, ...(madeHere ? { sent: '' } : {}) }); });
     // `midturn` (a plugin's DaemonRuntime.turn): typed into the chat's running turn as a chat message
     // is (intoTurn), under the same checks; when it cannot go in, queued as below. Never cuts the turn.
     if (midturn && !this.stopping && !this.closingDown) {
@@ -3314,7 +3308,7 @@ export class Orchestrator {
       const profile = this.profileFor(key) ?? this.cfg.profiles[route.profile];
       const pt: { run: () => Promise<void>; fate?: TurnFate } = { run };
       const into = this.intoTurn(i, key, route.profile, profile, bare, pt);
-      if (into) { await Promise.resolve(into).catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`)); return pt.fate ?? 'ran'; }
+      if (into) { await Promise.resolve(into).catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`)); return pt.fate ?? (started ? 'ran' : 'dropped'); }
     }
     const waiting = this.intoTurnChain.get(key);
     if (waiting) {
@@ -3326,7 +3320,7 @@ export class Orchestrator {
     // Nobody awaits this for an API caller (it was told "queued" already): a failure ends here, logged.
     await run()
       .catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`));
-    return 'ran';
+    return started ? 'ran' : 'dropped';
   }
 
   /**
