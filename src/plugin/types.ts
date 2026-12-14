@@ -245,6 +245,9 @@ export interface BeforeTurnResult {
   answerTo?: { key: string; line?: string };
 }
 
+/** What became of a plugin's turn (DaemonRuntime.turn). */
+export type TurnFate = 'into' | 'unasked' | 'ran' | 'dropped';
+
 export interface AfterTurnContext {
   key: string;
   profileName: string;
@@ -254,6 +257,8 @@ export interface AfterTurnContext {
   ok: boolean;
   reason?: string;
   answer?: string;
+  /** The answer went to another chat (answerTo), not this one. */
+  answerMoved?: boolean;
   config: Record<string, unknown>;
 }
 
@@ -376,8 +381,14 @@ export interface DaemonRuntime {
    * mode): typed into the chat's running turn the way a chat message is, under the same checks (the
    * profile's tui and midturn switch, a live session that can take it, nothing else queued); when it
    * cannot go in, it is queued as without it. It never stops or cuts the running step.
+   * `answerTo`: the final answer of the turn this message runs as (its own, or the one Claude Code runs
+   * for it after a turn it was typed into) goes to that chat, as BeforeTurnResult.answerTo. `owner`:
+   * with `source` (the plugin's name), the plugin says the owner wrote the text; the envelope says so.
+   * Resolves with what became of it: 'into' (typed into the running turn, answered by it), 'unasked'
+   * (the turn ended as it was taken; its answer comes as an unasked one), 'ran' (a turn of its own
+   * ran), 'dropped' (not run: unrouted, queue full, stopped or shutting down).
    */
-  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string; midturn?: boolean }): Promise<void>;
+  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string; midturn?: boolean; answerTo?: { key: string; line?: string }; owner?: boolean }): Promise<TurnFate | void>;
   command(key: string, name: string): Promise<string>;
 }
 

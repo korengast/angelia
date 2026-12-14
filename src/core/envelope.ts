@@ -51,7 +51,8 @@ function quoteBlock(quoted: string | undefined): string {
  *  `[voice note: …]` line) is quoted with ">", so a member cannot pose as the owner in a second
  *  envelope, or hand the agent a file line pointing at a key. The self prompt tells the agent so. */
 export function quoteLookalikes(text: string): string {
-  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|desk\s*app|file\s*:|voice note\s*:)/i.test(l) ? `> ${l}` : l)).join('\n');
+  // Also any bracketed line with a " · " in it: the shape of every header Angelia or a plugin writes.
+  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|desk\s*app|file\s*:|voice note\s*:)/i.test(l) || /^\s*\[[^\]\n]*\u00b7/.test(l) ? `> ${l}` : l)).join('\n');
 }
 
 /** The first line of a turn. A chat message's starts with its platform (`[whatsapp group …]`); a turn the
@@ -63,6 +64,8 @@ export function envelope(i: Inbound): string {
   const who = name ? `${name} (${i.sender})` : i.sender;
   const chat = `${i.platform} ${kind} ${i.chat}${i.thread ? ` thread ${i.thread}` : ''}`;
   if (i.surface === 'app') return `[desk app · the owner (local) · session of ${chat}]`;
+  // A plugin's turn: the plugin, and whether it says the owner wrote it. Never from the text.
+  if (i.via) return `[${chat} · plugin ${cleanName(i.via.plugin)} · ${i.via.owner ? 'written by the owner' : 'not the owner'}]`;
   if (i.heldAt !== undefined) return `[${chat} · ${who} · sent ${localTime(i.at ?? i.heldAt)}, held until the chat was connected]`;
   return `[${chat} · ${who}]`;
 }

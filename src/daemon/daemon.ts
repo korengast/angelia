@@ -390,7 +390,11 @@ export async function runDaemon(configPath: string): Promise<void> {
     routed: (key) => orch.routed(key),
     profileFor: (key) => orch.profileFor(key),
     send: (key, text, o) => orch.notify(key, text, o?.fromKey, o),
-    turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner', undefined, undefined, o?.midturn === true),
+    turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner', undefined, undefined, {
+      midturn: o?.midturn === true,
+      ...(o?.answerTo && typeof o.answerTo.key === 'string' ? { answerTo: { key: o.answerTo.key, ...(typeof o.answerTo.line === 'string' ? { line: o.answerTo.line } : {}) } } : {}),
+      ...(o?.source && o.source !== 'owner' ? { via: { plugin: o.source, owner: o.owner === true } } : {}),
+    }),
     command: (key, name) => orch.appCommand(key, name as AppCommand),
   };
   await plugins.startAll(pluginRuntime);

@@ -46,7 +46,7 @@ import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import { effectivePluginConfig } from '../plugin/config.js';
 import type { PluginRegistry } from '../plugin/registry.js';
-import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck } from '../plugin/types.js';
+import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck, TurnFate } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
@@ -383,6 +383,8 @@ export class Orchestrator {
   private chatTurns = new WeakSet<Inbound>();
   /** Turns a plugin asked for with `midturn` (DaemonRuntime.turn): another such turn may go into one. */
   private midturnTurns = new WeakSet<Inbound>();
+  /** Chats whose turn that just ended sent its answer to another chat (answerTo): for afterTurn and turn-end. */
+  private turnMoved = new Set<string>();
   /** Each chat's running turn id, for the `turn` event of a message typed into it. */
   private turnIds = new Map<string, string>();
   /** Set at shutdown: a message waiting for a safe moment in the running turn is dropped, never typed. */
@@ -1105,7 +1107,7 @@ export class Orchestrator {
    * wait behind it, and a /stop meanwhile drops them as it drops the queue. Resolves when the message
    * is in the turn, or when its own turn is over.
    */
-  private intoTurn(i: Inbound, key: string, name: string, profile: Profile, bare: boolean, plugin?: { run: () => Promise<void> }): Promise<unknown> | null {
+  private intoTurn(i: Inbound, key: string, name: string, profile: Profile, bare: boolean, plugin?: { run: () => Promise<void>; fate?: TurnFate }): Promise<unknown> | null {
     const prev = this.intoTurnChain.get(key);
     if (!prev && !this.intoTurnAllowed(i, key, profile, bare, !!plugin)) return null;
     // Held in the queue's count while it waits: /stop and /new take it back as they take back a queued
@@ -1123,7 +1125,7 @@ export class Orchestrator {
           if (held.dropped) { this.dropped(key, 'reason=stopped-while-waiting-for-the-turn'); return true; }
           return false;
         };
-        if (await gone()) return {};
+        if (await gone()) { if (plugin) plugin.fate = 'dropped'; return {}; }
         const b = this.brains.get(key);
         const into = this.running.get(key) ? this.turnIds.get(key) : undefined;
         // Counted in the running turn's origin before it is typed: a helper asking meanwhile must see it.
@@ -1141,7 +1143,8 @@ export class Orchestrator {
           // The turn ended as Claude Code took it: no turn here answers it, and an entry kept now would be
           // taken for the next turn's. Claude Code runs it as a turn of its own; the reader between turns
           // sends that answer (an unasked one).
-          if (!this.running.get(key) || this.turnIds.get(key) !== into) { this.log(`midturn: the turn ended as the message was taken; its answer comes as an unasked one key=${key}`); return {}; }
+          if (!this.running.get(key) || this.turnIds.get(key) !== into) { if (plugin) plugin.fate = 'unasked'; this.log(`midturn: the turn ended as the message was taken; its answer comes as an unasked one key=${key}`); return {}; }
+          if (plugin) plugin.fate = 'into';
           const turn = i.turnId ?? randomUUID();
           let taken = this.intoTurnTaken.get(key);
           if (!taken) this.intoTurnTaken.set(key, taken = []);
@@ -1150,7 +1153,7 @@ export class Orchestrator {
           this.emit(key, { type: 'turn', turn, text: i.text, sender: i.senderName ?? i.sender, surface: 'chat', queued: this.queue.queued(key), ...(into ? { into } : {}) });
           return {};
         }
-        if (await gone()) return {};
+        if (await gone()) { if (plugin) plugin.fate = 'dropped'; return {}; }
         // A plugin's turn that could not go in: queued as its own turn, as without `midturn`.
         if (plugin) return { run: plugin.run() };
         // Taken into the queue here, inside the chain: the next message is queued after this one.
@@ -1914,7 +1917,8 @@ export class Orchestrator {
         this.wokenPending.delete(key);
         void this.wokenLine(key, woken);
       }
-      this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key) });
+      const answerMoved = this.turnMoved.delete(key);
+      this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key), ...(answerMoved ? { answerMoved: true } : {}) });
       const answer = this.turnAnswers.get(key);
       this.turnAnswers.delete(key);
       this.turnOverrides.delete(key);
@@ -1931,6 +1935,7 @@ export class Orchestrator {
             ok: !failed,
             ...(failed ? { reason: failed } : {}),
             ...(answer !== undefined ? { answer } : {}),
+            ...(answerMoved ? { answerMoved: true } : {}),
           });
         }
       }
@@ -2103,7 +2108,12 @@ export class Orchestrator {
     let reached = false;
     // Progress lines never hold the turn: they queue, merge while the bucket is full, and give way
     // to the answer and to permission prompts (deliver/rate.ts).
-    const progress = new ProgressOutbox(this.rateFor(i.platform), (t) => this.replyFromAgent(i, t, profile, true),
+    // The answer goes to another chat (a plugin's answerTo, or one set on the message by DaemonRuntime.turn;
+    // in a turn Claude Code runs for several typed messages, only the beforeTurn one): this chat gets one
+    // line, so progress lines are kept back. They come here only if the answer does not move.
+    const moveTo = pluginTurn.answerTo ?? (o.midturnFollow && (o.items?.length ?? 1) > 1 ? undefined : i.answerTo);
+    const keptProgress: string[] = [];
+    const progress = new ProgressOutbox(this.rateFor(i.platform), moveTo ? async (t) => { keptProgress.push(t); } : (t) => this.replyFromAgent(i, t, profile, true),
       (e) => this.log(`progress failed key=${key} ${(e as Error).message}`));
     // A CLI that stops answering would hold the chat for good, typing, with every later message
     // queued behind it. In print mode any event is a sign of life: none for half the stall time and
@@ -2268,6 +2278,7 @@ export class Orchestrator {
     if (reached || (result && !result.isError) || result?.reason === TMUX_STALLED) given?.();
     // What the agent said along the way and the rate limit held back goes in front of the answer.
     const unsent = await progress.close();
+    if (keptProgress.length) unsent.unshift(...keptProgress);
     if (stalled) {
       // Progress lines the rate limit held back never went out, so they go as the agent's words and may
       // tag; the same on the failure path below.
@@ -2481,9 +2492,10 @@ export class Orchestrator {
         own = true; // the limit is the CLI's line, not the agent's answer
         if (fresh) await this.reply(i, result.text);
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
-      } else if (result.text && fresh && await this.answerElsewhere(key, name, pluginTurn.answerTo, result.text)) {
-        const line = pluginTurn.answerTo?.line?.trim();
-        if (tail.length || line) await this.replyFromAgent(i, [...tail, ...(line ? [line] : [])].join('\n\n'), profile);
+      } else if (result.text && moveTo && await this.answerElsewhere(key, name, profile, moveTo, result.text)) {
+        this.turnMoved.add(key);
+        const line = moveTo.line?.trim();
+        if (line) await this.replyFromAgent(i, line, profile);
       } else if (result.text && fresh) await this.replyFromAgent(i, withFooter([...tail, result.text].join('\n\n')), profile);
       else if (tail.length) await this.replyFromAgent(i, withFooter(tail.join('\n\n')), profile);
       else if (footer && result.text && !fresh) { own = true; await this.reply(i, footer); }
@@ -3233,13 +3245,14 @@ export class Orchestrator {
 
   /** `jobTurn`: what a job's timer adds to its turn, from the owner's token only (POST /turn): its grants,
    *  and `session: 'new'` to run it in a session of its own (jobSession), with `timeoutMs`. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }, midturn = false): Promise<void> {
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }, pl: { midturn?: boolean; answerTo?: { key: string; line?: string }; via?: { plugin: string; owner: boolean } } = {}): Promise<TurnFate> {
+    const midturn = pl.midturn === true;
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
     // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
     if (!fromAgent && !fromKey && (app || byOwner)) this.personWrote(key);
     const senderName = fromKey ? `profile ${this.profileName(fromKey) ?? '?'} (${fromKey})` : fromAgent ? 'this chat\'s agent' : app ? 'the owner, in the desk app' : label;
-    const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}) };
+    const i: Inbound = { ...k, sender: fromKey ? 'profile' : 'local', senderName, text: cleanText(text), isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media, ...(app ? { surface: 'app' as const } : {}), ...(turnId ? { turnId } : {}), ...(pl.via ? { via: pl.via } : {}), ...(pl.answerTo ? { answerTo: pl.answerTo } : {}) };
     // Its kind from who called, never from its text: the API's token and fields decided these.
     // An agent's own job (`by: agent`) comes with the owner's token and a job body (jobTurn) and is
     // fromAgent: it is still recorded as the job it is; askers() refuses a job origin all the same.
@@ -3249,14 +3262,14 @@ export class Orchestrator {
       : job ? { kind: 'job', sender: job, chat: key }
       : { kind: 'turn', sender: fromAgent ? 'this chat\'s agent' : label, chat: key };
     const route = this.resolveRoute(key);
-    if (!route) return;
-    if (jobTurn?.session === 'new') return this.jobSession(key, route.profile, i, jobTurn.grants ?? [], source ?? label, jobTurn.timeoutMs ?? 600_000);
+    if (!route) { this.dropped(key, 'reason=unrouted from=plugin-or-api'); return 'dropped'; }
+    if (jobTurn?.session === 'new') { this.jobSession(key, route.profile, i, jobTurn.grants ?? [], source ?? label, jobTurn.timeoutMs ?? 600_000); return 'ran'; }
     // Grants only in a session of the job's own (ADR 0021): the chat's session may hold text a member,
     // a peer or another job put there, which a whole-turn grant would act on.
     if (jobTurn?.grants?.length) this.log(`job turn in the chat's session key=${key}: its tools are not granted there (session: new grants them)`);
     // The same cap a chat's own messages have: an agent or a job looping `angelia turn` must not
     // line up model turns without end. The API checks queueFull first and answers 429.
-    if (this.queueFull(key)) { this.dropped(key, `reason=queue-full from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return; }
+    if (this.queueFull(key)) { this.dropped(key, `reason=queue-full from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return 'dropped'; }
     // Behind the chat's messages that wait to go into its running turn: those came first. Held in the
     // queue's count while it waits, so the cap, /stop and /new see it as a queued turn; shutdown drops it.
     const bare = !fromAgent && isAgentCommand(i);
@@ -3266,19 +3279,21 @@ export class Orchestrator {
     if (midturn && !this.stopping && !this.closingDown) {
       this.midturnTurns.add(i);
       const profile = this.profileFor(key) ?? this.cfg.profiles[route.profile];
-      const into = this.intoTurn(i, key, route.profile, profile, bare, { run });
-      if (into) { await Promise.resolve(into).catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`)); return; }
+      const pt: { run: () => Promise<void>; fate?: TurnFate } = { run };
+      const into = this.intoTurn(i, key, route.profile, profile, bare, pt);
+      if (into) { await Promise.resolve(into).catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`)); return pt.fate ?? 'ran'; }
     }
     const waiting = this.intoTurnChain.get(key);
     if (waiting) {
       const held = this.queue.hold(key);
       try { await waiting; } finally { held.release(); }
-      if (held.dropped) { this.dropped(key, `reason=stopped-while-waiting from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return; }
-      if (this.closingDown) { this.log(`shutdown: an injected turn waiting behind the chat's messages dropped key=${key}`); return; }
+      if (held.dropped) { this.dropped(key, `reason=stopped-while-waiting from=${fromKey ? 'peer' : fromAgent ? 'agent' : label}`); return 'dropped'; }
+      if (this.closingDown) { this.log(`shutdown: an injected turn waiting behind the chat's messages dropped key=${key}`); return 'dropped'; }
     }
     // Nobody awaits this for an API caller (it was told "queued" already): a failure ends here, logged.
     await run()
       .catch((e) => this.log(`injected turn failed key=${key}: ${(e as Error).message}`));
+    return 'ran';
   }
 
   /**
@@ -3428,11 +3443,14 @@ export class Orchestrator {
    *  agent's or a script's (`angelia send`), not one of Angelia's own lines, so it may tag (SendOptions). */
   /** A plugin's `answerTo` (BeforeTurnResult): the final answer goes to that chat. Only a routed chat of
    *  the same profile, never this one. False when not moved (not set, not allowed, the send failed). */
-  private async answerElsewhere(key: string, name: string, to: BeforeTurnResult['answerTo'], text: string): Promise<boolean> {
+  private async answerElsewhere(key: string, name: string, profile: Profile, to: BeforeTurnResult['answerTo'], text: string): Promise<boolean> {
     if (!to) return false;
     const target = this.resolveRoute(to.key);
     if (to.key === key || !target || target.profile !== name) { this.log(`answerTo refused key=${key} to=${to.key}: not a routed chat of this profile`); return false; }
-    try { await this.notify(to.key, text, undefined, { source: null }); }
+    // Sent as the agent's answer is (media tags, @tags), to the target chat.
+    const k = parseSessionKey(to.key);
+    const there: Inbound = { ...k, sender: 'local', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media: [] };
+    try { await this.replyFromAgent(there, text, effectiveProfile(this.cfg.profiles[name] ?? profile, target)); }
     catch (e) { this.log(`answerTo send failed key=${key} to=${to.key}: ${(e as Error).message}; the answer comes here`); return false; }
     this.log(`answer moved key=${key} to=${to.key}`);
     return true;
