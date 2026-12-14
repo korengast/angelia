@@ -20,7 +20,9 @@ export type ChatEvent = { key: string; at: string } & (
   /** `timeout`: nobody answered in time, so it was denied. `terminal`: answered in the CLI's own
    *  dialog (a tmux pane, or the CLI's app attached to it). */
   | { type: 'permission-answered'; id: string; allow: boolean; by: 'chat' | 'app' | 'timeout' | 'terminal' }
-  | { type: 'turn-end'; turn: string; ok: boolean; reason?: string; queued: number }
+  /** `answerMoved`: the turn's answer went to another chat (a plugin's answerTo, `movedTo`), not this one.
+   *  For a message typed into a turn, its answer is that turn's. `answerNotMoved`: asked to move, and why not. */
+  | { type: 'turn-end'; turn: string; ok: boolean; reason?: string; queued: number; answerMoved?: boolean; movedTo?: string; answerNotMoved?: 'send-failed' | 'refused' | 'shared' | 'limit' | 'no-answer' | 'not-sent' }
 );
 
 /** A `ChatEvent` without the fields every event carries, as the orchestrator builds it. */

@@ -101,6 +101,26 @@ export class SessionLedger {
     this.per.set(key, fresh ? { row } : { row, reason: BEGUN });
   }
 
+  /** The chat's record now, for `restore` (a turn cancelled before it began). */
+  snapshot(key: string): { row: object | undefined; reason?: string } | undefined {
+    const cur = this.per.get(key);
+    return cur && { ...cur };
+  }
+
+  restore(key: string, snap: { row: object | undefined; reason?: string } | undefined): void {
+    if (snap) this.per.set(key, { ...snap }); else this.per.delete(key);
+  }
+
+  /** `restore`, only while the record is still `expected` (what the cancelled turn's bind made): a
+   *  taint that landed meanwhile (an unasked answer, say) is kept. True when it restored. */
+  restoreIfUnchanged(key: string, snap: { row: object | undefined; reason?: string } | undefined, expected: { row: object | undefined; reason?: string } | undefined): boolean {
+    const cur = this.per.get(key);
+    const same = cur === undefined ? expected === undefined : expected !== undefined && cur.row === expected.row && cur.reason === expected.reason;
+    if (!same) return false;
+    this.restore(key, snap);
+    return true;
+  }
+
   /** /resume: whatever session the chat takes next is not clean until /new. */
   resumed(key: string): void { this.per.set(key, { row: undefined, reason: RESUMED }); }
 

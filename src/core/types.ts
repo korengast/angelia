@@ -57,6 +57,12 @@ export interface Inbound {
   /** Set only on a message replayed from the hold for unknown chats: when the daemon received it (ms).
    *  Such a message is plain text to the agent: never a command, a permission answer or a CLI command. */
   heldAt?: number;
+  /** Set only on a plugin's turn (DaemonRuntime.turn), never from text: the plugin that asked for it, and
+   *  whether that plugin says the owner wrote what it carries. The envelope says so in Angelia's line. */
+  via?: { plugin: string; owner: boolean };
+  /** Set only on a plugin's turn (DaemonRuntime.turn `answerTo`): the final answer of the turn this
+   *  message runs as goes to that chat (BeforeTurnResult.answerTo has the rules). */
+  answerTo?: { key: string; line?: string };
 }
 
 export interface SessionRow {

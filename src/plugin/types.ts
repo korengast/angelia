@@ -235,7 +235,25 @@ export interface BeforeTurnResult {
   replyFooter?: string;
   /** Cancel the turn before invoking the brain; if non-empty, posted back to the sender/chat. */
   cancel?: string;
+  /**
+   * Deliver the turn's final answer to another chat instead of this one. `key` must be a routed chat of
+   * the same profile, not this chat; otherwise it is ignored and the answer comes here as usual. While it
+   * runs, this chat's progress lines are kept back; they come here only when the answer does not move.
+   * When it moves, this chat gets `line` in place of the answer (nothing when empty). A [SILENT]
+   * answer, the usage-limit line and Angelia's own status lines are never moved. When the send to `key`
+   * fails, the answer comes here as usual. The first hook that sets it wins.
+   */
+  answerTo?: { key: string; line?: string };
 }
+
+/** Why a turn asked to move its answer (answerTo) did not: `send-failed` (the send to the other chat
+ *  failed; the answer came here), `refused` (not a routed chat of this profile), `shared` (a turn Claude
+ *  Code ran for several typed messages), `limit` (the usage-limit line), `no-answer` (none, or [SILENT]),
+ *  `not-sent` (the delivery here failed first). */
+export type AnswerNotMoved = 'send-failed' | 'refused' | 'shared' | 'limit' | 'no-answer' | 'not-sent';
+
+/** What became of a plugin's turn (DaemonRuntime.turn). */
+export type TurnFate = 'into' | 'unasked' | 'ran' | 'dropped';
 
 export interface AfterTurnContext {
   key: string;
@@ -246,6 +264,10 @@ export interface AfterTurnContext {
   ok: boolean;
   reason?: string;
   answer?: string;
+  /** The answer went to another chat (answerTo), not this one. */
+  answerMoved?: boolean;
+  /** Asked to move its answer (answerTo) and did not: why. Only `send-failed` leaves an answer the plugin may post itself. */
+  answerNotMoved?: AnswerNotMoved;
   config: Record<string, unknown>;
 }
 
@@ -363,7 +385,19 @@ export interface DaemonRuntime {
   routed(key: string): boolean;
   profileFor(key: string): Profile | undefined;
   send(key: string, text: string, opts?: SendOptions & { source?: string | null; fromKey?: string }): Promise<void>;
-  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string }): Promise<void>;
+  /**
+   * Run a turn in chat `key`. Queued behind the chat's running turn by default. `midturn: true` (tmux
+   * mode): typed into the chat's running turn the way a chat message is, under the same checks (the
+   * profile's tui and midturn switch, a live session that can take it, nothing else queued); when it
+   * cannot go in, it is queued as without it. It never stops or cuts the running step.
+   * `answerTo`: the final answer of the turn this message runs as (its own, or the one Claude Code runs
+   * for it after a turn it was typed into) goes to that chat, as BeforeTurnResult.answerTo. `owner`:
+   * with `source` (the plugin's name), the plugin says the owner wrote the text; the envelope says so.
+   * Resolves with what became of it: 'into' (typed into the running turn, answered by it), 'unasked'
+   * (the turn ended as it was taken; its answer comes as an unasked one), 'ran' (a turn of its own
+   * ran), 'dropped' (not run: unrouted, queue full, stopped or shutting down).
+   */
+  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string; midturn?: boolean; answerTo?: { key: string; line?: string }; owner?: boolean }): Promise<TurnFate | void>;
   command(key: string, name: string): Promise<string>;
 }
 

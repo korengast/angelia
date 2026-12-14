@@ -26,7 +26,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
   return {
     // `angelia send` is an agent's or a script's text: it may tag WhatsApp group members.
     send: (key, text, fromKey, source, byChat) => orch.postLine(key, text, fromKey, { mentions: true, source, byChat }),
-    turn: (key, text, fromAgent, fromKey, surface, turnId, media, source, job) => orch.injectTurn(key, text, fromAgent, fromKey, 'scheduled', surface, turnId, media, false, source === 'owner', source, job),
+    turn: (key, text, fromAgent, fromKey, surface, turnId, media, source, job) => orch.injectTurn(key, text, fromAgent, fromKey, 'scheduled', surface, turnId, media, false, source === 'owner', source, job).then(() => {}),
     turnOrigin: (key) => orch.turnOrigin(key),
     turnGrant: (key, secret) => orch.turnGrant(key, secret),
     turnGrantCheck: (key, grant, secret) => orch.turnGrantCheck(key, grant, secret),
