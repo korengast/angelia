@@ -1,0 +1,119 @@
+// The plugin mid-turn seam, part 1. Split in parts: node's --test-timeout applies to a file as a whole.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ROW, stubChat, until, wait } from './tui-stub.js';
+import { pluginTurn, working } from './plugin-midturn-helpers.js';
+
+// Own state dir and socket before the brain modules load: nothing here can touch a live Angelia.
+process.env.ANGELIA_STATE_DIR = mkdtempSync(join(tmpdir(), 'angelia-plugin-midturn-'));
+process.env.ANGELIA_TMUX_SOCKET = `angelia-test-plugin-midturn-1-${process.pid}`;
+
+describe('a plugin turn with midturn: true', { concurrency: true, timeout: 120_000 }, () => {
+  test('goes into the chat\'s running turn, as a chat message does, and the step is not cut', { timeout: 45_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((n, p) => { if (n === 1) working(p); });
+    const first = c.say('run the long check');
+    await until(() => c.pane()?.enters === 1);
+    await wait(150);
+    await pluginTurn(c.o, c.key, '[sync] the VPS asks for the date', true);
+    const p = c.pane();
+    assert.equal(p.queued.length, 1);
+    assert.match(p.queued[0], /the VPS asks for the date/);
+    assert.equal(p.enters, 1, 'no turn of its own was typed');
+    p.rows(ROW.queuedPrompt(p.queued[0]), ROW.result('t1'), ROW.text('Done. It is Tuesday.'));
+    p.show('idle');
+    p.stop('Done. It is Tuesday.');
+    await first;
+    assert.deepEqual(c.sent, ['Done. It is Tuesday.'], 'the running turn\'s one answer');
+    assert.ok(c.log.some((l) => /message went into the running turn key=telegram:1 sender=local/.test(l)));
+  });
+
+  test('without midturn it waits in the queue for its own turn (unchanged)', { timeout: 45_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((n, p) => {
+      if (n === 1) working(p);
+      if (n === 2) { p.rows(p.prompt(), ROW.text('Second.')); p.stop('Second.'); }
+    });
+    const first = c.say('run the long check');
+    await until(() => c.pane()?.enters === 1);
+    await wait(150);
+    const second = pluginTurn(c.o, c.key, 'queued please', false);
+    await wait(300);
+    const p = c.pane();
+    assert.equal(p.queued.length, 0, 'not typed into the running turn');
+    p.rows(ROW.result('t1'), ROW.text('First.'));
+    p.show('idle');
+    p.stop('First.'); p.rows(ROW.over());
+    await first;
+    await second;
+    assert.equal(p.enters, 2, 'a turn of its own');
+    assert.deepEqual(c.sent, ['First.', 'Second.']);
+  });
+
+  test('falls back to the queue when it cannot go in: the switch off, or a running turn that is not the chat\'s', { timeout: 60_000 }, async (t) => {
+    for (const k of ['off', 'job'] as const) {
+      const c = await stubChat({}, {}, k === 'off' ? { midturn: false } : {}); t.after(() => c.o.shutdown());
+      c.onEnter((n, p) => {
+        if (n === 1) working(p);
+        if (n === 2) { p.rows(p.prompt(), ROW.text('Second.')); p.stop('Second.'); }
+      });
+      // A job's turn (a plugin turn without midturn) is not one a midturn turn may join.
+      const first = k === 'job' ? pluginTurn(c.o, c.key, 'a job runs', false) : c.say('run the long check');
+      await until(() => c.pane()?.enters === 1);
+      await wait(150);
+      const second = pluginTurn(c.o, c.key, 'sync message', true);
+      await wait(300);
+      const p = c.pane();
+      assert.equal(p.queued.length, 0, `${k}: not typed into the running turn`);
+      p.rows(ROW.result('t1'), ROW.text('First.'));
+      p.show('idle');
+      p.stop('First.'); p.rows(ROW.over());
+      await first;
+      await second;
+      assert.equal(p.enters, 2, `${k}: run as a turn of its own after the first`);
+    }
+  });
+
+  test('a second midturn turn may go into a running midturn turn', { timeout: 45_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    c.onEnter((n, p) => { if (n === 1) working(p); });
+    const first = pluginTurn(c.o, c.key, 'sync one', true);
+    await until(() => c.pane()?.enters === 1);
+    await wait(150);
+    await pluginTurn(c.o, c.key, 'sync two', true);
+    const p = c.pane();
+    assert.equal(p.queued.length, 1);
+    assert.match(p.queued[0], /sync two/);
+    p.rows(ROW.queuedPrompt(p.queued[0]), ROW.result('t1'), ROW.text('Both done.'));
+    p.show('idle');
+    p.stop('Both done.');
+    await first;
+    assert.equal(p.enters, 1);
+  });
+});
+
+describe('a turn a plugin cancels in beforeTurn', { concurrency: true, timeout: 120_000 }, () => {
+  test('leaves no session row and no brain for the chat', { timeout: 30_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    const o = c.o as any;
+    o.opts.plugins = new Proxy({}, { get: (_t, k) => k === 'runBeforeTurn' ? async () => ({ cancel: '' }) : k === 'stopChecksForProfile' ? () => [] : k === 'chatStatusLines' ? () => [] : k === 'runSessionReset' ? async () => {} : () => undefined });
+    await c.say('sync route message');
+    assert.equal(o.map.getActive(c.key), undefined, 'no active session');
+    assert.equal(o.map.list(c.key).length, 0, 'no row in the history');
+    assert.equal(c.pane(), undefined, 'no pane was opened');
+    assert.deepEqual(c.sent, []);
+  });
+
+  test('keeps a row that was there before', { timeout: 30_000 }, async (t) => {
+    const c = await stubChat(); t.after(() => c.o.shutdown());
+    const o = c.o as any;
+    const before = o.map.startNew(c.key, 'earlier');
+    o.opts.plugins = new Proxy({}, { get: (_t, k) => k === 'runBeforeTurn' ? async () => ({ cancel: '' }) : k === 'stopChecksForProfile' ? () => [] : k === 'chatStatusLines' ? () => [] : k === 'runSessionReset' ? async () => {} : () => undefined });
+    await c.say('sync route message');
+    assert.equal(o.map.getActive(c.key)?.id, before.id);
+    assert.equal(o.map.list(c.key).length, 1);
+  });
+});
