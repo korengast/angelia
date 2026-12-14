@@ -90,13 +90,15 @@ export class SessionMap {
 
   /** Take back a row minted since `mark` (ensureActive) that no turn ran in: a turn a plugin
    *  cancelled before it began leaves no session behind. A row that was there before stays. */
-  undoStart(key: string, row: SessionRow, before: { active: string | null; had: boolean }): void {
+  undoStart(key: string, row: SessionRow, before: { active: string | null; had: boolean }): boolean {
     const c = this.data.chats[key];
-    if (!c || !this.made.has(row) || row.started || row.turns > 0 || row.id === before.active) return;
+    // A /new (or /resume) meanwhile made another row active: that one stays.
+    if (!c || !this.made.has(row) || row.started || row.turns > 0 || row.id === before.active || c.active !== row.id) return false;
     c.history = c.history.filter((r) => r !== row);
     c.active = before.active;
     if (!before.had && !c.history.length) delete this.data.chats[key];
     this.write();
+    return true;
   }
 
   /** Active row, minting one if the chat has none, or if the CLI changed since the row started

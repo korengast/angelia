@@ -237,13 +237,20 @@ export interface BeforeTurnResult {
   cancel?: string;
   /**
    * Deliver the turn's final answer to another chat instead of this one. `key` must be a routed chat of
-   * the same profile, not this chat; otherwise it is ignored and the answer comes here as usual. This chat
-   * still gets its progress lines, then `line` in place of the answer (nothing when empty). A [SILENT]
+   * the same profile, not this chat; otherwise it is ignored and the answer comes here as usual. While it
+   * runs, this chat's progress lines are kept back; they come here only when the answer does not move.
+   * When it moves, this chat gets `line` in place of the answer (nothing when empty). A [SILENT]
    * answer, the usage-limit line and Angelia's own status lines are never moved. When the send to `key`
    * fails, the answer comes here as usual. The first hook that sets it wins.
    */
   answerTo?: { key: string; line?: string };
 }
+
+/** Why a turn asked to move its answer (answerTo) did not: `send-failed` (the send to the other chat
+ *  failed; the answer came here), `refused` (not a routed chat of this profile), `shared` (a turn Claude
+ *  Code ran for several typed messages), `limit` (the usage-limit line), `no-answer` (none, or [SILENT]),
+ *  `not-sent` (the delivery here failed first). */
+export type AnswerNotMoved = 'send-failed' | 'refused' | 'shared' | 'limit' | 'no-answer' | 'not-sent';
 
 /** What became of a plugin's turn (DaemonRuntime.turn). */
 export type TurnFate = 'into' | 'unasked' | 'ran' | 'dropped';
@@ -259,6 +266,8 @@ export interface AfterTurnContext {
   answer?: string;
   /** The answer went to another chat (answerTo), not this one. */
   answerMoved?: boolean;
+  /** Asked to move its answer (answerTo) and did not: why. Only `send-failed` leaves an answer the plugin may post itself. */
+  answerNotMoved?: AnswerNotMoved;
   config: Record<string, unknown>;
 }
 

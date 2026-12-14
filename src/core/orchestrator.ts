@@ -46,7 +46,7 @@ import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import { effectivePluginConfig } from '../plugin/config.js';
 import type { PluginRegistry } from '../plugin/registry.js';
-import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck, TurnFate } from '../plugin/types.js';
+import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck, TurnFate, AnswerNotMoved } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
@@ -384,7 +384,13 @@ export class Orchestrator {
   /** Turns a plugin asked for with `midturn` (DaemonRuntime.turn): another such turn may go into one. */
   private midturnTurns = new WeakSet<Inbound>();
   /** Chats whose turn that just ended sent its answer to another chat (answerTo): for afterTurn and turn-end. */
-  private turnMoved = new Set<string>();
+  private turnMoved = new Map<string, string>();
+  /** Chats whose turn that just ended was asked to move its answer (answerTo) and did not: why (AnswerNotMoved). */
+  private turnNotMoved = new Map<string, AnswerNotMoved>();
+  /** The last message of a turn Claude Code ran for several typed messages: its answer is not that message's alone. */
+  private sharedTurns = new WeakSet<Inbound>();
+  /** Where each chat's last turn moved its answer (answerTo), for the turn-end of the messages typed into it. */
+  private movedLast = new Map<string, string | undefined>();
   /** Each chat's running turn id, for the `turn` event of a message typed into it. */
   private turnIds = new Map<string, string>();
   /** Set at shutdown: a message waiting for a safe moment in the running turn is dropped, never typed. */
@@ -1143,7 +1149,8 @@ export class Orchestrator {
           // The turn ended as Claude Code took it: no turn here answers it, and an entry kept now would be
           // taken for the next turn's. Claude Code runs it as a turn of its own; the reader between turns
           // sends that answer (an unasked one).
-          if (!this.running.get(key) || this.turnIds.get(key) !== into) { if (plugin) plugin.fate = 'unasked'; this.log(`midturn: the turn ended as the message was taken; its answer comes as an unasked one key=${key}`); return {}; }
+          // A plugin's message (answerTo) is where that answer goes (unasked reads lastTurn).
+          if (!this.running.get(key) || this.turnIds.get(key) !== into) { if (plugin) { plugin.fate = 'unasked'; if (i.answerTo) this.lastTurn.set(key, i); } this.log(`midturn: the turn ended as the message was taken; its answer comes as an unasked one key=${key}`); return {}; }
           if (plugin) plugin.fate = 'into';
           const turn = i.turnId ?? randomUUID();
           let taken = this.intoTurnTaken.get(key);
@@ -1837,8 +1844,9 @@ export class Orchestrator {
       if (!joined?.length) { b?.releaseFollow?.(); return; }
       const n = Math.min(out?.taken ?? joined.length, joined.length);
       const taken = joined.slice(0, n), untaken = joined.slice(n);
-      const end = (list: typeof joined, why: string | undefined) => { for (const t of list) this.emit(key, { type: 'turn-end', turn: t.turn, ok: !why, ...(why ? { reason: why } : {}), queued: this.queue.queued(key) }); };
-      end(taken, failed);
+      const end = (list: typeof joined, why: string | undefined, movedTo?: string) => { for (const t of list) this.emit(key, { type: 'turn-end', turn: t.turn, ok: !why, ...(why ? { reason: why } : {}), queued: this.queue.queued(key), ...(movedTo ? { answerMoved: true, movedTo } : {}) }); };
+      // The messages it took are answered by its answer: moved with it, when it moved.
+      end(taken, failed, this.movedLast.get(key));
       // /stop, /new: what was typed into the turn goes with it, as what waited for it does.
       if (failed === 'stopped') { b?.releaseFollow?.(); end(untaken, failed); if (joined.length) this.log(`midturn: ${joined.length} message(s) typed into a stopped turn dropped key=${key}`); return; }
       // A stalled tmux ends the reader, not the turn: it runs on and answers them (late, or as a midturn
@@ -1850,6 +1858,7 @@ export class Orchestrator {
       // Claude Code runs them as one turn; its answer replies to the last of them.
       const last = untaken[untaken.length - 1].i;
       this.chatTurns.add(last);
+      if (untaken.length > 1) this.sharedTurns.add(last);
       const f = await this.turnOnce(last, key, name, { follow: b.followAbsorbed(), midturnFollow: true, items: untaken.map((t) => t.i) });
       end(untaken.slice(0, -1), f);
       if (f && f !== 'stopped' && f !== TMUX_STALLED) this.intoTurnAgain(key, name, untaken, f);
@@ -1917,8 +1926,12 @@ export class Orchestrator {
         this.wokenPending.delete(key);
         void this.wokenLine(key, woken);
       }
+      const movedTo = this.turnMoved.get(key);
       const answerMoved = this.turnMoved.delete(key);
-      this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key), ...(answerMoved ? { answerMoved: true } : {}) });
+      this.movedLast.set(key, movedTo);
+      const answerNotMoved = this.turnNotMoved.get(key);
+      this.turnNotMoved.delete(key);
+      this.emit(key, { type: 'turn-end', turn, ok: !failed, ...(failed ? { reason: failed } : {}), queued: this.queue.queued(key), ...(answerMoved ? { answerMoved: true, movedTo } : {}), ...(answerNotMoved ? { answerNotMoved } : {}) });
       const answer = this.turnAnswers.get(key);
       this.turnAnswers.delete(key);
       this.turnOverrides.delete(key);
@@ -1936,6 +1949,7 @@ export class Orchestrator {
             ...(failed ? { reason: failed } : {}),
             ...(answer !== undefined ? { answer } : {}),
             ...(answerMoved ? { answerMoved: true } : {}),
+            ...(answerNotMoved ? { answerNotMoved } : {}),
           });
         }
       }
@@ -2004,8 +2018,8 @@ export class Orchestrator {
         resending: o.resending === true,
       });
       if (pluginTurn.cancel !== undefined) {
-        this.map.undoStart(key, row, mapBefore);
-        this.sessionLedger.restore(key, ledgerBefore);
+        // Only the row this turn minted, still active: a /new meanwhile keeps its own row and ledger.
+        if (this.map.undoStart(key, row, mapBefore) || this.map.getActive(key)?.id === row.id) this.sessionLedger.restore(key, ledgerBefore);
         if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
         return 'plugin cancelled';
       }
@@ -2473,6 +2487,7 @@ export class Orchestrator {
     // Set before a line of Angelia's own is sent (the no-answer line, "Denied", "/x done.", the usage
     // limit and its hint): when that send fails, the line is not kept for later.
     let own = false, limited = false;
+    let how: 'moved' | 'refused' | 'send-failed' | undefined;
     const status = (line: string): Promise<void> => { own = true; return this.told(i, line); };
     // The CLI often sends its answer as a last progress line too: never deliver it twice.
     const tail = unsent.length && unsent[unsent.length - 1] === result.text ? unsent.slice(0, -1) : unsent;
@@ -2492,8 +2507,10 @@ export class Orchestrator {
         own = true; // the limit is the CLI's line, not the agent's answer
         if (fresh) await this.reply(i, result.text);
         await status(this.limitLines(i, key, name, profile, result.text, b, result.isError).join('\n'));
-      } else if (result.text && moveTo && await this.answerElsewhere(key, name, profile, moveTo, result.text)) {
-        this.turnMoved.add(key);
+      } else if (result.text && moveTo && (how = await this.answerElsewhere(key, name, profile, moveTo, result.text)) === 'moved') {
+        this.turnMoved.set(key, moveTo.key);
+        // The answer is out: a failed line below must not keep it for this chat too.
+        own = true;
         const line = moveTo.line?.trim();
         if (line) await this.replyFromAgent(i, line, profile);
       } else if (result.text && fresh) await this.replyFromAgent(i, withFooter([...tail, result.text].join('\n\n')), profile);
@@ -2531,6 +2548,12 @@ export class Orchestrator {
       if (rest && !own) this.keepOwed(key, rest);
     }
     this.turnAnswers.set(key, result.text);
+    // Asked to move and did not: why, so a plugin re-posts only an answer whose send failed.
+    const wanted = pluginTurn.answerTo ?? i.answerTo;
+    if (wanted && !this.turnMoved.has(key)) {
+      const t = result.text?.trim();
+      this.turnNotMoved.set(key, !moveTo ? 'shared' : limited ? 'limit' : !t || t === '[SILENT]' ? 'no-answer' : how === 'send-failed' ? 'send-failed' : how === 'refused' ? 'refused' : 'not-sent');
+    }
     return undefined;
   }
 
@@ -2565,6 +2588,16 @@ export class Orchestrator {
         // typed into a turn came from the chat that turn was for.
         const prev = this.lastTurn.get(key);
         if (prev) to = prev;
+        // That turn's answer was to go to another chat (answerTo), and it was that message's alone: so is this.
+        const name = this.resolveRoute(key)?.profile;
+        if (prev?.answerTo && !this.sharedTurns.has(prev) && name && !isLimitText(text)) {
+          if (await this.answerElsewhere(key, name, profile, prev.answerTo, text) === 'moved') {
+            this.log(`${what} moved key=${key} to=${prev.answerTo.key}`);
+            const line = prev.answerTo.line?.trim();
+            if (line) await this.replyFromAgent(prev, line, profile).catch((e) => this.log(`${what} moved, line failed key=${key} ${(e as Error).message}`));
+            return;
+          }
+        }
       } else {
         const now = Date.now(), teammate = a.by === 'teammate';
         const { sent, max } = this.hourOf(key, teammate, profile, now);
@@ -3443,17 +3476,17 @@ export class Orchestrator {
    *  agent's or a script's (`angelia send`), not one of Angelia's own lines, so it may tag (SendOptions). */
   /** A plugin's `answerTo` (BeforeTurnResult): the final answer goes to that chat. Only a routed chat of
    *  the same profile, never this one. False when not moved (not set, not allowed, the send failed). */
-  private async answerElsewhere(key: string, name: string, profile: Profile, to: BeforeTurnResult['answerTo'], text: string): Promise<boolean> {
-    if (!to) return false;
+  private async answerElsewhere(key: string, name: string, profile: Profile, to: BeforeTurnResult['answerTo'], text: string): Promise<'moved' | 'refused' | 'send-failed'> {
+    if (!to) return 'refused';
     const target = this.resolveRoute(to.key);
-    if (to.key === key || !target || target.profile !== name) { this.log(`answerTo refused key=${key} to=${to.key}: not a routed chat of this profile`); return false; }
+    if (to.key === key || !target || target.profile !== name) { this.log(`answerTo refused key=${key} to=${to.key}: not a routed chat of this profile`); return 'refused'; }
     // Sent as the agent's answer is (media tags, @tags), to the target chat.
     const k = parseSessionKey(to.key);
     const there: Inbound = { ...k, sender: 'local', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: true, media: [] };
     try { await this.replyFromAgent(there, text, effectiveProfile(this.cfg.profiles[name] ?? profile, target)); }
-    catch (e) { this.log(`answerTo send failed key=${key} to=${to.key}: ${(e as Error).message}; the answer comes here`); return false; }
+    catch (e) { this.log(`answerTo send failed key=${key} to=${to.key}: ${(e as Error).message}; the answer comes here`); return 'send-failed'; }
     this.log(`answer moved key=${key} to=${to.key}`);
-    return true;
+    return 'moved';
   }
 
   async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<void> {

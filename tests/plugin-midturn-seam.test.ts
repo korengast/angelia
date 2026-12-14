@@ -281,3 +281,95 @@ describe('H3/M6: a plugin turn\'s envelope', () => {
     assert.match(c.pane().typed, /^\[telegram dm 1 · plugin sync-groups · written by the owner\]/);
   });
 });
+
+describe('review fixes (sync groups review 2)', () => {
+  const recorder = (res: object, after: any[]) => new Proxy({}, { get: (_t, k) => k === 'runBeforeTurn' ? async () => res : k === 'runAfterTurn' ? async (_c: unknown, ctx: any) => { after.push(ctx); } : k === 'stopChecksForProfile' ? () => [] : k === 'chatStatusLines' ? () => [] : k === 'runSessionReset' ? async () => {} : k === 'onNotify' ? async () => false : () => undefined });
+  const twoChats = async (t: any, send?: (chat: string, text: string) => void) => {
+    const c = await stubChat({}, {}, {}, { orch: { sendRetryMs: [0] } }); t.after(() => c.o.shutdown());
+    const o = c.o as any;
+    o.cfg.routes.push({ ...o.cfg.routes[0], chat: '2' });
+    o.senders.telegram.send = async (chat: string, text: string) => { send?.(chat, text); c.sent.push(`${chat}: ${text}`); };
+    return c;
+  };
+
+  test('H1: afterTurn and turn-end say why an answer did not move; only a failed send says send-failed', { timeout: 60_000 }, async (t) => {
+    for (const [to, answer, want, failSend] of [['telegram:2', 'Tue.', 'send-failed', true], ['telegram:99', 'Tue.', 'refused', false], ['telegram:2', '[SILENT]', 'no-answer', false]] as const) {
+      const c = await twoChats(t, (chat) => { if (failSend && chat === '2') throw new Error('down'); });
+      const after: any[] = [], ends: any[] = [];
+      (c.o as any).listeners.add((e: any) => { if (e.type === 'turn-end') ends.push(e); });
+      (c.o as any).opts.plugins = recorder({ answerTo: { key: to, line: 'moved' } }, after);
+      c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ROW.text(answer)); p.stop(answer); } });
+      await c.say('[sync] date?');
+      await until(() => after.length === 1);
+      assert.equal(after[0].answerNotMoved, want, to);
+      assert.equal(after[0].answerMoved, undefined);
+      assert.equal(ends.at(-1).answerNotMoved, want);
+    }
+  });
+
+  test('H1: a moved answer carries movedTo on turn-end and no answerNotMoved', { timeout: 30_000 }, async (t) => {
+    const c = await twoChats(t);
+    const after: any[] = [], ends: any[] = [];
+    (c.o as any).listeners.add((e: any) => { if (e.type === 'turn-end') ends.push(e); });
+    (c.o as any).opts.plugins = recorder({ answerTo: { key: 'telegram:2', line: 'moved' } }, after);
+    c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ROW.text('Tue.')); p.stop('Tue.'); } });
+    await c.say('[sync] date?');
+    await until(() => after.length === 1);
+    assert.equal(after[0].answerNotMoved, undefined);
+    assert.equal(ends.at(-1).movedTo, 'telegram:2');
+  });
+
+  test('L1: the answer moved and the one line failed: the answer is not kept for this chat too', { timeout: 30_000 }, async (t) => {
+    const c = await twoChats(t, (chat) => { if (chat === '1') throw new Error('down'); });
+    const o = c.o as any;
+    const owed: string[] = [];
+    o.outbound.keepOwed = (_k: string, text: string) => { owed.push(text); };
+    o.opts.plugins = recorder({ answerTo: { key: 'telegram:2', line: 'moved' } }, []);
+    c.onEnter((n, p) => { if (n === 1) { p.rows(p.prompt(), ROW.text('Tue.')); p.stop('Tue.'); } });
+    await c.say('[sync] date?');
+    assert.deepEqual(c.sent, ['2: Tue.']);
+    assert.deepEqual(owed, []);
+  });
+
+  test('M1: a mid-turn or late answer of a message that carries answerTo moves; one shared by several messages does not', { timeout: 30_000 }, async (t) => {
+    const c = await twoChats(t);
+    const o = c.o as any;
+    const base = { platform: 'telegram', chat: '1', sender: 'profile', text: 'sync: date?', isGroup: false, mentioned: true, media: [], answerTo: { key: 'telegram:2', line: 'answered there' } };
+    o.lastTurn.set(c.key, base);
+    await o.unasked(c.key, { answer: 'midturn', text: 'Friday.' });
+    assert.deepEqual(c.sent, ['2: Friday.', '1: answered there']);
+    const shared = { ...base };
+    o.sharedTurns.add(shared);
+    o.lastTurn.set(c.key, shared);
+    await o.unasked(c.key, { answer: 'late', text: 'Both.' });
+    assert.deepEqual(c.sent.slice(2), ['1: Both.']);
+  });
+
+  test('L2: undoStart keeps a row a /new made active meanwhile', async () => {
+    const { SessionMap } = await import('../src/core/session/map.js');
+    const m = new SessionMap(join(mkdtempSync(join(tmpdir(), 'map-')), 'm.json'));
+    const before = m.mark('telegram:1');
+    const row = m.ensureActive('telegram:1');
+    const fresh = m.startNew('telegram:1', 'after /new');
+    assert.equal(m.undoStart('telegram:1', row, before), false);
+    assert.equal(m.getActive('telegram:1')?.id, fresh.id);
+  });
+
+  test('L5: a sync message taken by a turn whose answer moved: its turn-end says so', { timeout: 40_000 }, async (t) => {
+    const c = await twoChats(t);
+    const ends: any[] = [];
+    (c.o as any).listeners.add((e: any) => { if (e.type === 'turn-end') ends.push(e); });
+    c.onEnter((n, p) => { if (n === 1) working(p); });
+    const first = pluginTurn(c.o, c.key, 'sync one', true, { answerTo: { key: 'telegram:2', line: 'moved' } });
+    await until(() => c.pane()?.enters === 1);
+    await wait(150);
+    assert.equal(await pluginTurn(c.o, c.key, 'sync two', true), 'into');
+    const p = c.pane();
+    p.rows(ROW.queuedPrompt(p.queued[0]), ROW.result('t1'), ROW.text('Both done.'));
+    p.show('idle');
+    p.stop('Both done.');
+    await first;
+    await until(() => ends.length === 2);
+    assert.ok(ends.every((e) => e.answerMoved === true && e.movedTo === 'telegram:2'), JSON.stringify(ends));
+  });
+});
