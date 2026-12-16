@@ -323,6 +323,10 @@ export const Config = z.object({
       max_out_per_min: z.number().int().positive().default(10),
       /** Messages in per hour from each sender who is not an owner, for each profile. 0: no limit. */
       max_in_per_hour: z.number().int().nonnegative().default(50),
+      /** A photo, video, document or voice note with no text or only a caption waits this long (ms) for
+       *  more from the same sender in the same chat; back-to-back ones go as one turn (core/burst.ts).
+       *  A text message or another sender ends the wait at once. 0: off, every file its own turn. */
+      burst_ms: z.number().int().nonnegative().max(30_000).default(2500),
       idle_exit_minutes: z.number().positive().max(35_000).default(30),
       permission_timeout_minutes: z.number().positive().max(35_000).default(10),
       /** tmux mode: a pane no chat is reading, idle on screen this many hours, is ended; the next

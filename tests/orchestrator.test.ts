@@ -561,7 +561,9 @@ test('a pile-up in one chat is capped and told once; a very long answer goes as 
   assert.ok(files[0].path.startsWith(join(stateDir, 'sending') + '/'), files[0].path);
 
   sent.length = 0;
-  const pile = Array.from({ length: 14 }, (_, n) => o.handle(dm('1', n === 0 ? 'SLOW first' : `then ${n}`)));
+  // The four past the cap come from another sender: one from the sender of the last waiting turn
+  // would join that turn instead (ADR 0022, photo-burst.test.ts).
+  const pile = Array.from({ length: 14 }, (_, n) => o.handle(dm('1', n === 0 ? 'SLOW first' : `then ${n}`, n >= 10 ? { sender: 'u2' } : {})));
   await Promise.all(pile);
   assert.equal(sent.filter((x) => /Still working through earlier messages/.test(x)).length, 1, 'told once');
   assert.equal(sent.filter((x) => !/Still working through/.test(x)).length, 10, 'the running turn and nine waiting ones are answered');
