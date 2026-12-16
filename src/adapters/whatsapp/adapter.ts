@@ -36,6 +36,8 @@ export interface WhatsAppAdapterOptions {
   /** No route knows this chat (the hold for unknown chats): a file sent there is marked mediaNotFetched.
    *  Unset (the pairing wizard): never marked. */
   unrouted?: (i: Omit<Inbound, 'media'>) => boolean;
+  /** A file of this message starts downloading: returns the function that ends the wait (core bursts). */
+  fileComing?: (i: Pick<Inbound, 'platform' | 'chat' | 'thread' | 'sender'>) => () => void;
   onInbound: (i: Inbound) => Promise<void>;
   /** The bot was added to a group: the group, the one who added it by every id known (phone, lid), and
    *  when the add was seen (ms). Baileys gives the event no time of its own, so an add that arrives while
@@ -468,7 +470,7 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     // One builder for the Inbound (toInbound), so a field parseMessage adds cannot be dropped here again.
     const { media: _none, ...head }: Inbound = toInbound(p, senderId, []);
     const inbox = this.opts.inboxFor(head);
-    const note = (why: string) => { head.text = `${head.text}${head.text ? '\n' : ''}[${why}]`; };
+    const note = (why: string) => { head.text = `${head.text}${head.text ? '\n' : ''}[${why}]`; head.mediaFailed = true; };
     let fetchIt = false;
     // The declared size is checked before a byte is fetched, as Telegram does; the download itself is
     // capped too, since the declaration is the sender's word. A file not fetched is said to the agent,
@@ -478,8 +480,10 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       else if (!this.quota.take(senderId)) { this.log(`whatsapp: media not downloaded chat=${p.chat.slice(0, 8)}… reason=sender-hourly-limit`); note(`a ${p.media.kind} was sent and not downloaded: too many files from this sender this hour`); }
       else fetchIt = true;
     }
+    // A burst of this sender's files waits while this one downloads (core/burst.ts): counted from arrival.
+    const release = fetchIt ? this.opts.fileComing?.(head) : undefined;
     // In order within the chat (a text after a photo arrives after it), side by side across chats.
-    await this.chains.run(p.chat, async () => {
+    try { await this.chains.run(p.chat, async () => {
       const media: string[] = [];
       if (fetchIt && inbox && p.media) {
         // Baileys' fetch takes no signal, so the wait is cut here, and a stream already flowing is
@@ -517,7 +521,7 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
       if (!head.text && !media.length && !head.mediaNotFetched) return;
       // Not awaited: the chat's turn queue keeps the order from here, and a turn can run for hours.
       void this.opts.onInbound({ ...head, media }).catch((e) => this.log(`whatsapp: handler error ${(e as Error).message}`));
-    });
+    }); } finally { release?.(); }
   }
 
   /**

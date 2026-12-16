@@ -21,6 +21,8 @@ export interface TelegramAdapterOptions {
    *  run for hours: waiting here would hold every later update behind it, including the owner's
    *  `yes <id>` to that turn's own permission prompt, and `/stop`. The call is synchronous up to its
    *  first await, so the order of messages within a chat is kept. */
+  /** A file of this message starts downloading: returns the function that ends the wait (core bursts). */
+  fileComing?: (i: Pick<Inbound, 'platform' | 'chat' | 'thread' | 'sender'>) => () => void;
   onInbound: (i: Inbound) => Promise<void> | void;
   /** The bot was added to a group: the chat, and the id of the one who added it. */
   onJoined?: (chat: string, by: string[], at?: number) => Promise<void>;
@@ -285,7 +287,7 @@ export class TelegramAdapter implements Sender {
     };
     const inbox = this.opts.inboxFor(head);
     const file = inbox ? m.document ?? m.photo?.at(-1) ?? m.voice ?? m.audio ?? m.video : undefined;
-    const note = (why: string) => { head.text = `${head.text}${head.text ? '\n' : ''}[${why}]`; };
+    const note = (why: string) => { head.text = `${head.text}${head.text ? '\n' : ''}[${why}]`; head.mediaFailed = true; };
     let fetchIt = false;
     // The Bot API serves files up to 20 MB. A file not fetched is said to the agent, as WhatsApp does, so
     // it can tell the sender instead of answering as if nothing came.
@@ -293,6 +295,8 @@ export class TelegramAdapter implements Sender {
     else if (file && !this.quota.take(head.sender)) { this.log(`telegram: file not downloaded chat=${chat} reason=sender-hourly-limit`); note('a file was sent and not downloaded: too many files from this sender this hour'); }
     else if (file) fetchIt = true;
     const failed = (e: unknown) => this.log(`telegram: handler error ${e instanceof Error ? e.message : String(e)}`);
+    // A burst of this sender's files waits while this one downloads (core/burst.ts): counted from arrival.
+    const release = fetchIt ? this.opts.fileComing?.(head) : undefined;
     void this.chains.run(chat, async () => {
       const media: string[] = [];
       if (fetchIt && file && inbox) {
@@ -316,7 +320,7 @@ export class TelegramAdapter implements Sender {
       if (!head.text && !media.length && !unfetched) return;
       if (unfetched) head.mediaNotFetched = true;
       try { void Promise.resolve(this.opts.onInbound({ ...head, media })).catch(failed); } catch (e) { failed(e); }
-    }).catch(failed);
+    }).catch(failed).finally(() => release?.());
   }
 
   /**

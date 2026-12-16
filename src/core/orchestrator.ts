@@ -6,6 +6,7 @@ import { effectiveProfile, permissionPolicy, type Config, type Profile, type Rou
 import { decide, type Decision, type ToolRequest } from './permission-rules.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
 import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
+import { Bursts, BURST_MAX_FILES, burstable } from './burst.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
 export { agentCommandName, agentText, envelope, isAgentCommand, mediaLine, QUOTE_LABEL, QUOTE_MAX, quoteLookalikes } from './envelope.js';
 import { matchRoute } from './router/match.js';
@@ -58,6 +59,8 @@ import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js'
 import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
+/** Most text a queue-full merge lets one waiting turn grow to (mergeWaiting). */
+const MERGE_TEXT_MAX = 8000;
 
 /** `mentions`: the text is the agent's own (an answer, `angelia send`): WhatsApp turns `@<number>` of a
  *  group member into a tag. Off for everything Angelia writes itself and for progress lines. A late
@@ -673,6 +676,28 @@ export class Orchestrator {
   /** `inQueue`: called from a job of the chat's own queue (replayHeld at start): the turn runs in that
    *  job, never enqueued behind it, so nothing that queued meanwhile runs ahead of it. */
   async handle(raw: Inbound, inQueue = false): Promise<void> {
+    // A file-only message waits a moment for more files from the same sender (core/burst.ts); any other
+    // message to the chat lets an open burst go first, so the order in the chat is kept.
+    if (!inQueue) {
+      const key = sessionKey(raw);
+      if (this.cfg.defaults.burst_ms > 0 && burstable(raw)) return this.bursts.add(key, raw);
+      this.bursts.cut(key);
+    }
+    return this.take(raw, inQueue);
+  }
+
+  /** An adapter starts downloading a file of this message (its text and sender known): an open burst of
+   *  the sender waits for it, so the quiet wait counts from arrival, not from the end of a slow download.
+   *  Call the returned function once the message is handed to `handle` (or dropped). */
+  fileComing(i: Pick<Inbound, 'platform' | 'chat' | 'thread' | 'sender'>): () => void {
+    if (!(this.cfg.defaults.burst_ms > 0)) return () => {};
+    return this.bursts.hold(sessionKey(i as Inbound), i.sender);
+  }
+
+  /** Back-to-back file-only messages, gathered (handle). */
+  private bursts = new Bursts(() => this.cfg.defaults.burst_ms, (i) => this.take(i));
+
+  private async take(raw: Inbound, inQueue = false): Promise<void> {
     // The quote is someone else's text as much as the message is: cleaned the same way, so a `\r` in it
     // cannot start a line of its own when the turn is pasted into a pane.
     const i = { ...raw, text: cleanText(raw.text), ...(raw.senderName !== undefined ? { senderName: cleanText(raw.senderName) } : {}), ...(raw.quoted !== undefined ? { quoted: cleanText(raw.quoted) } : {}) };
@@ -791,6 +816,7 @@ export class Orchestrator {
     // MCP, permissions and the user-wide default model.
     const bare = !replayed && isAgentCommand(i) && (isOwner(i, route) || profile.agent_commands.includes(agentCommandName(i.text)));
     if (isAgentCommand(i) && !bare && !replayed) this.log(`agent command sent as text key=${key} sender=${i.sender} reason=not-owner`);
+    if (this.queueFull(key) && this.mergeWaiting(i, key, bare)) return;
     if (this.queueFull(key)) {
       // One chat cannot line up an hour of turns, each drawing on the platform's one bucket; said once per pile-up.
       this.dropped(key, 'reason=queue-full');
@@ -1295,6 +1321,8 @@ export class Orchestrator {
     switch (name) {
       case 'status': return this.statusOf(key, profile, true);
       case 'new': {
+        // An open burst goes into the queue first, so it is dropped and counted as the chat's /new does.
+        this.bursts.cut(key);
         const n = this.queue.drop(key);
         this.dropResend(key, 'new session from the desk app');
         const said = await this.newSession(key);
@@ -1303,6 +1331,7 @@ export class Orchestrator {
       }
       case 'stop': {
         const chatTurn = this.running.get(key)?.surface !== 'app' && this.running.has(key);
+        this.bursts.cut(key);
         const n = this.queue.drop(key);
         const r = this.dropResend(key, 'stopped from the desk app');
         if (!await this.stop(key) && !n && !r) return 'Nothing running.';
@@ -3272,6 +3301,8 @@ export class Orchestrator {
    *  and `session: 'new'` to run it in a session of its own (jobSession), with `timeoutMs`. */
   async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }, pl: { midturn?: boolean; answerTo?: { key: string; line?: string }; via?: { plugin: string; owner: boolean } } = {}): Promise<TurnFate> {
     const midturn = pl.midturn === true;
+    // Photos still gathering came first: they take their place in the queue before this turn.
+    this.bursts.cut(key);
     const k = parseSessionKey(key);
     const app = surface === 'app' && !fromAgent && !fromKey;
     // The owner, in the desk app or at a terminal: a person wrote, so agents may message this chat again.
@@ -3360,6 +3391,25 @@ export class Orchestrator {
     const k = parseSessionKey(key);
     const route = matchRoute(this.cfg, k);
     return route ? sessionKey({ platform: k.platform, chat: k.chat, ...(route.thread !== undefined ? { thread: k.thread } : {}) }) : undefined;
+  }
+
+  /** The chat is full: a message from the sender of the last waiting turn goes into that turn (its text
+   *  on a new line, its files after that turn's), not dropped. Only a plain message into a plain turn
+   *  from the same person: never a CLI command, never one of another sender (the envelope names one). */
+  private mergeWaiting(i: Inbound, key: string, bare: boolean): boolean {
+    // The daemon stops: the message goes the drop path, not into a turn the stop then discards. A quote
+    // or reply would be lost in a merge, so such a message is not merged.
+    if (bare || this.stopping || i.quoted !== undefined || i.reply !== undefined) return false;
+    const last = this.queue.waitingTags(key).at(-1) as Partial<AdoptWaiting> | undefined;
+    const w = last?.inbound;
+    if (!w || last.bare || w.sender !== i.sender || w.surface !== i.surface || w.origin !== i.origin || w.heldAt !== undefined) return false;
+    // Bounded: no more files than a burst, no more text than MERGE_TEXT_MAX; past that the drop path.
+    if (w.media.length + i.media.length > BURST_MAX_FILES || w.text.length + i.text.length > MERGE_TEXT_MAX) return false;
+    w.text = [w.text.trim(), i.text.trim()].filter(Boolean).join('\n');
+    w.media = [...w.media, ...i.media];
+    if (i.mentioned) w.mentioned = true;
+    this.log(`merged key=${key} reason=queue-full files=${i.media.length}`);
+    return true;
   }
 
   /** True when the chat already has QUEUE_MAX turns running and waiting. */
@@ -3757,6 +3807,8 @@ export class Orchestrator {
    *  owner ran): it does not count toward MAX_RECOVERIES. */
   async beforeStop(owed: string[] = [], counted = true): Promise<void> {
     this.closingDown = true;
+    // A burst still gathering goes now: it waits for the cut, as any message that came at the stop.
+    this.bursts.cutAll();
     // A job's own session ends with the daemon (its chat told while the chats are still up): bounded.
     const sessions = [...this.jobSessions.values()];
     for (const s of sessions) s.stop('Angelia restarted');
