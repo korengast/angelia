@@ -112,3 +112,98 @@ test('a full queue still drops a message from another sender', async (t) => {
   await Promise.all(all);
   assert.ok(logs.some((l) => /reason=queue-full/.test(l) && !/merged/.test(l)), logs.join('\n'));
 });
+
+test('Bursts: a mentioned file and an unmentioned one never share a burst (each passes its own mention gate)', () => {
+  const runs: Inbound[] = [];
+  const b = new Bursts(() => 10_000, async (i) => { runs.push(i); });
+  void b.add('k', photo(1, 'private for the group'));
+  void b.add('k', photo(2, '@bot what is this', { mentioned: true }));
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].mentioned, false);
+  b.cutAll();
+  assert.equal(runs[1].mentioned, true);
+  assert.deepEqual(runs[1].media, ['/x/.inbox/p2.jpg']);
+});
+
+test('a mention-only group: an unmentioned photo does not ride along on a mentioned one', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: -5, profile: 'a', allow_from: ['*'] }], defaults: { max_out_per_min: 1000, burst_ms: 150 } });
+  const sent: { chat: string; text: string }[] = [];
+  const logs: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (chat: string, text: string) => { sent.push({ chat, text }); } } }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-burst-')), bins: { 'claude-code': FAKE }, log: (l: string) => logs.push(l) });
+  t.after(() => o.shutdown());
+  const g = { chat: '-5', isGroup: true };
+  await Promise.all([o.handle(photo(1, 'private for the group', g)), o.handle(photo(2, '@bot what is this', { ...g, mentioned: true }))]);
+  assert.equal(sent.length, 1, sent.map((s) => s.text).join(' | '));
+  assert.doesNotMatch(sent[0].text, /p1\.jpg|private for the group/);
+  assert.match(sent[0].text, /p2\.jpg/);
+});
+
+test('Bursts: a file still downloading holds the burst past the quiet window, then it joins', async () => {
+  const runs: Inbound[] = [];
+  const b = new Bursts(() => 40, async (i) => { runs.push(i); });
+  void b.add('k', photo(1));
+  const release = b.hold('k', 'u1');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(runs.length, 0, 'the quiet window passed while the video downloaded');
+  void b.add('k', msg('', { media: ['/x/v.mp4'] }));
+  release();
+  release(); // twice is once
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(runs.length, 1);
+  assert.deepEqual(runs[0].media, ['/x/.inbox/p1.jpg', '/x/v.mp4']);
+});
+
+test('Bursts: a hold of another sender does not keep a burst open', async () => {
+  const runs: Inbound[] = [];
+  const b = new Bursts(() => 30, async (i) => { runs.push(i); });
+  void b.add('k', photo(1));
+  const release = b.hold('k', 'u2');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(runs.length, 1);
+  release();
+});
+
+test('orchestrator: a slow download from the same sender stays in one turn', async (t) => {
+  const { o, sent } = setup(100); t.after(() => o.shutdown());
+  const p1 = o.handle(photo(1));
+  const release = o.fileComing(msg(''));
+  await new Promise((r) => setTimeout(r, 300));
+  const p2 = o.handle(msg('', { media: ['/x/.inbox/v.mp4'] }));
+  release();
+  await Promise.all([p1, p2]);
+  assert.equal(sent.length, 1, sent.map((s) => s.text).join(' | '));
+  assert.match(sent[0].text, /p1\.jpg[\s\S]*v\.mp4/);
+});
+
+test('desk app Stop and New drop an open burst, counted as waiting', async (t) => {
+  for (const name of ['stop', 'new'] as const) {
+    const { o, sent } = setup(300); t.after(() => o.shutdown());
+    const p = o.handle(photo(1));
+    void o.handle(photo(2));
+    const said = await o.appCommand('telegram:1', name);
+    assert.match(said, /1 waiting message dropped/, `${name}: ${said}`);
+    await p;
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(!sent.some((s) => /p1\.jpg/.test(s.text)), `${name}: the photos ran after ${name}`);
+  }
+});
+
+test('a file that could not be downloaded stays in the burst as a caption line', async (t) => {
+  assert.equal(burstable(msg('[the image sent could not be downloaded]', { mediaFailed: true })), true);
+  const { o, sent } = setup(); t.after(() => o.shutdown());
+  await Promise.all([o.handle(photo(1)), o.handle(msg('[the image sent could not be downloaded]', { mediaFailed: true })), o.handle(photo(3))]);
+  assert.equal(sent.length, 1, sent.map((s) => s.text).join(' | '));
+  assert.match(sent[0].text, /p1\.jpg[\s\S]*p3\.jpg/);
+});
+
+test('a full queue does not merge a quoted message or past the file cap', async (t) => {
+  const { o, sent, logs } = setup(0); t.after(() => o.shutdown());
+  const all: Promise<void>[] = [];
+  all.push(o.handle(msg('SLOW first')));
+  for (let n = 0; n < 9; n++) all.push(o.handle(msg(`waiting ${n}`)));
+  all.push(o.handle(msg('what about this one', { quoted: 'an earlier line' })));
+  all.push(o.handle(msg('', { media: Array.from({ length: BURST_MAX_FILES + 1 }, (_, n) => `/x/.inbox/q${n}.jpg`) })));
+  await Promise.all(all);
+  assert.ok(!logs.some((l) => /merged/.test(l)), logs.join('\n'));
+  assert.ok(!sent.some((s) => /what about this one|q0\.jpg/.test(s.text)));
+});
