@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Config } from '../src/instance/config/schema.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
+import type { Inbound } from '../src/core/types.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const FAKE = join(here, 'fake-claude.mjs');
+const H = 3_600_000;
+const KEY = 'telegram:1';
+const dm = (text: string): Inbound => ({ platform: 'telegram', chat: '1', sender: 'u1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [] });
+const BRIEF = /\[Angelia: this is a new session of this chat, because it was idle for 13 h\.[^\]]*\]\n> Owner, \d\d:\d\d:\n> hello\n/;
+
+function rig(state: string, defaults: Record<string, unknown> = { idle_new_hours: 12 }) {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, ...defaults } });
+  const sent: string[] = [], logs: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: state, bins: { 'claude-code': FAKE }, transcripts: mkdtempSync(join(tmpdir(), 'angelia-projects-')), log: (l) => logs.push(l) });
+  return { o, sent, logs };
+}
+type Inner = {
+  map: { getActive(k: string): { id: string; last_used_at: string } | undefined; write(): void };
+  brains: Map<string, { openTaskCount?: () => number }>;
+};
+const inner = (o: Orchestrator) => o as unknown as Inner;
+const sid = (o: Orchestrator) => inner(o).map.getActive(KEY)!.id;
+/** Make the chat's active session look idle for `h` hours, on disk too (recordTurn stamps the real time). */
+const idle = (o: Orchestrator, h: number) => { const m = inner(o).map; m.getActive(KEY)!.last_used_at = new Date(Date.now() - h * H).toISOString(); m.write(); };
+const state = () => mkdtempSync(join(tmpdir(), 'angelia-idle-'));
+const resets = (logs: string[]) => logs.filter((l) => l.startsWith('idle reset key='));
+
+test('an idle turn gets a new session whose first turn carries the chat brief; the chat sees only the answer', async (t) => {
+  const { o, sent, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  await o.handle(dm('next'));
+  assert.notEqual(sid(o), old);
+  const last = sent.at(-1)!;
+  assert.ok(last.startsWith('echo: '), last);
+  assert.match(last, BRIEF);
+  assert.match(last, /\[End of the earlier messages\.\]/);
+  assert.deepEqual(sent.slice(0, -1).filter((s) => /new session|idle/i.test(s)), []);
+  assert.equal(resets(logs).length, 1, logs.join('\n'));
+  assert.match(resets(logs)[0], /^idle reset key=telegram:1 idle=13(\.0)?h old=\w{8} new=\w{8} brief=2$/);
+  await o.handle(dm('again'));
+  assert.doesNotMatch(sent.at(-1)!, /new session of this chat/);
+  assert.equal(resets(logs).length, 1);
+});
+
+test('before the limit, and with the setting off, nothing changes', async (t) => {
+  const on = rig(state()); t.after(() => on.o.shutdown());
+  await on.o.handle(dm('hello'));
+  const a = sid(on.o);
+  idle(on.o, 11);
+  await on.o.handle(dm('next'));
+  assert.equal(sid(on.o), a);
+  assert.deepEqual(resets(on.logs), []);
+  const off = rig(state(), {}); t.after(() => off.o.shutdown());
+  await off.o.handle(dm('hello'));
+  const b = sid(off.o);
+  idle(off.o, 13);
+  await off.o.handle(dm('next'));
+  assert.equal(sid(off.o), b);
+});
+
+test('session_brief: false: the new session starts with no brief', async (t) => {
+  const { o, sent, logs } = rig(state(), { idle_new_hours: 12, session_brief: false }); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  await o.handle(dm('next'));
+  assert.notEqual(sid(o), old);
+  assert.doesNotMatch(sent.at(-1)!, /new session of this chat/);
+  assert.match(resets(logs)[0], / brief=0$/);
+});
+
+test('an open background task skips the reset', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  inner(o).brains.get(KEY)!.openTaskCount = () => 1;
+  idle(o, 13);
+  await o.handle(dm('next'));
+  assert.equal(sid(o), old);
+  assert.ok(logs.includes('idle reset skipped key=telegram:1 reason=open-task'), logs.join('\n'));
+});
+
+test('/status does not count as a turn, and shows the setting to an owner', async (t) => {
+  const { o, sent } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  await o.handle(dm('/status'));
+  assert.match(sent.at(-1)!, /Idle reset after 12 h\./);
+  await o.handle(dm('next'));
+  assert.notEqual(sid(o), old);
+});
+
+test('/resume of an old session does not idle-reset it on the next message', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const a = sid(o);
+  idle(o, 72);
+  await o.handle(dm('/new'));
+  await o.handle(dm('in b'));
+  await o.handle(dm(`/resume ${a.slice(0, 8)}`));
+  assert.equal(sid(o), a);
+  await o.handle(dm('continue'));
+  assert.equal(sid(o), a);
+  assert.deepEqual(resets(logs), []);
+});
+
+test('a restart keeps the idle measure', async () => {
+  const dir = state();
+  const one = rig(dir);
+  await one.o.handle(dm('hello'));
+  idle(one.o, 13);
+  await one.o.shutdown();
+  const two = rig(dir);
+  try {
+    await two.o.handle(dm('next'));
+    assert.equal(resets(two.logs).length, 1, two.logs.join('\n'));
+    assert.match(two.sent.at(-1)!, BRIEF);
+  } finally { await two.o.shutdown(); }
+});

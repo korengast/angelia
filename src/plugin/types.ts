@@ -276,7 +276,7 @@ export interface SessionResetContext {
   profileName: string;
   profile: Profile;
   route?: ResolvedRoute;
-  reason: 'new' | 'resume' | 'backend';
+  reason: 'new' | 'resume' | 'backend' | 'idle';
   fromBackend?: Profile['backend'];
   toBackend?: Profile['backend'];
   /** Available only on owner-initiated `/backend` switches; bound strictly to the calling plugin ID and revoked after this call settles. */

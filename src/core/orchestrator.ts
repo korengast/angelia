@@ -32,6 +32,7 @@ import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
+import { idleDue, idleHours } from './idle-reset.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
 import { remoteControlName } from '../brain/argv.js';
 import { effectiveRouterModel, isNativeRouterActive } from '../brain/native-router.js';
@@ -931,18 +932,21 @@ export class Orchestrator {
     // The plan's usage and a set resend are the owner's to see: /status is open to a group's members.
     const usage = owner ? (b?.alive ? b.usage : undefined) ?? this.usage.get(`${profileName} ${backend}`) : undefined;
     const resend = owner && this.resends.get(key)?.timer ? `\nYour message goes again at ${clockAt(this.resends.get(key)!.at)}, when the usage limit resets (/resend off cancels).` : '';
+    const hours = owner && p ? idleHours(this.cfg.defaults, p, this.resolveRoute(key)) : 0;
+    const idle = hours > 0 ? `\nIdle reset after ${hours} h.` : '';
     const pluginStatus = p
       ? (this.opts.plugins?.chatStatusLines(this.cfg, { key, profileName, profile: p, route: this.resolveRoute(key), owner }) ?? [])
       : [];
-    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
+    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + idle + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
   }
 
-  private async newSession(key: string): Promise<string> {
+  private async newSession(key: string, reason: 'new' | 'idle' = 'new'): Promise<string> {
     await this.dropBrain(key);
     this.sessionLedger.reset(key);
     // A fresh start is what /new asks for: no brief of the old conversation, and none of its messages kept.
     this.briefs.delete(key);
-    this.recent.forget(key);
+    // An idle reset keeps them: they are the brief of its new session.
+    if (reason !== 'idle') this.recent.forget(key);
     // Answers the hourly cap held back are the old conversation's: sent later, they would land in the
     // new one. A /stop keeps them (the conversation goes on at the next message).
     const held = this.held.get(key);
@@ -952,9 +956,31 @@ export class Orchestrator {
     if (this.opts.plugins) {
       const route = this.resolveRoute(key);
       const profile = this.profileFor(key) ?? (route ? this.cfg.profiles[route.profile] : undefined);
-      if (route && profile) await this.opts.plugins.runSessionReset(this.cfg, { key, profileName: route.profile, profile, route, reason: 'new' });
+      if (route && profile) await this.opts.plugins.runSessionReset(this.cfg, { key, profileName: route.profile, profile, route, reason });
     }
     return `New session ${id.slice(0, 8)} started.`;
+  }
+
+  /**
+   * idle_new_hours: a turn after that many hours with no turn starts a new session, and its first turn
+   * gets the chat's last messages as a brief (takeBrief; none with defaults.session_brief: false). No
+   * model call. Nothing is said in the chat. Open work (a background task, a waiting permission
+   * request) skips it, and the next turn checks again.
+   */
+  private async idleReset(key: string, name: string): Promise<void> {
+    const profile = this.profileFor(key) ?? this.cfg.profiles[name];
+    const row = this.map.getActive(key);
+    if (!profile || !row) return;
+    const now = this.now();
+    if (!idleDue(row, idleHours(this.cfg.defaults, profile, this.resolveRoute(key)), now)) return;
+    const b = this.brains.get(key) ?? this.pool.parked.get(key);
+    if ((b?.openTaskCount?.() ?? 0) > 0) { this.log(`idle reset skipped key=${key} reason=open-task`); return; }
+    if ((b?.pendingPermissionCount ?? 0) > 0) { this.log(`idle reset skipped key=${key} reason=permission`); return; }
+    const hours = (now - Date.parse(row.last_used_at)) / 3_600_000;
+    await this.newSession(key, 'idle');
+    this.briefs.set(key, `it was idle for ${Math.floor(hours)} h`);
+    const brief = this.cfg.defaults.session_brief ? this.recent.of(key).length : 0;
+    this.log(`idle reset key=${key} idle=${hours.toFixed(1)}h old=${row.id.slice(0, 8)} new=${this.map.getActive(key)!.id.slice(0, 8)} brief=${brief}`);
   }
 
   /**
@@ -1925,7 +1951,10 @@ export class Orchestrator {
     }
     this.emit(key, { type: 'turn', turn, text: i.text, sender: i.senderName ?? i.sender, surface: i.surface ?? 'chat', queued: this.queue.queued(key) });
     let failed: string | undefined = 'exception';
-    try { failed = await this.runTurn(i, key, name, o); }
+    try {
+      if (!o.bare && !o.follow && !o.resending) await this.idleReset(key, name);
+      failed = await this.runTurn(i, key, name, o);
+    }
     finally {
       const rec = this.origins.get(key);
       if (rec?.i === i) { this.origins.delete(key); this.grants.endTurn(key, rec.turn); }

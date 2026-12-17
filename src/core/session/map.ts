@@ -161,6 +161,8 @@ export class SessionMap {
     const row = this.find(key, selector);
     if (!row) return undefined;
     this.chat(key).active = row.id;
+    // Chosen now: an idle reset (idle_new_hours) must not take a session the owner just resumed.
+    row.last_used_at = new Date().toISOString();
     this.write();
     return row;
   }
