@@ -2185,6 +2185,8 @@ export class Orchestrator {
     // line, so progress lines are kept back. They come here only if the answer does not move.
     const moveTo = pluginTurn.answerTo ?? (o.midturnFollow && (o.items?.length ?? 1) > 1 ? undefined : i.answerTo);
     const keptProgress: string[] = [];
+    /** progress_lines: false: the last line between tool calls, not sent (review M1). */
+    let quietLast: string | undefined;
     const progress = new ProgressOutbox(this.rateFor(i.platform), moveTo ? async (t) => { keptProgress.push(t); } : (t) => this.replyFromAgent(i, t, profile, true),
       (e) => this.log(`progress failed key=${key} ${(e as Error).message}`));
     // A CLI that stops answering would hold the chat for good, typing, with every later message
@@ -2243,7 +2245,9 @@ export class Orchestrator {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's
           // lines go to the client only, so they never reach the outbox.
           this.emit(key, { type: 'progress', text: e.text });
-          if (!app) progress.push(e.text);
+          if (!app && profile.progress_lines !== false) progress.push(e.text);
+          // Kept back, not dropped: a turn that then ends with no answer of its own answers with it.
+          else if (!app) quietLast = e.text;
         }
         // A line that cannot be delivered must not end the turn: the agent works on, the answer is
         // what matters, and a permission line nobody saw times out as a no.
@@ -2526,6 +2530,11 @@ export class Orchestrator {
     if (o.mcpFirstAnswer?.trim() && o.mcpFirstAnswer.trim() !== '[SILENT]' && (!result.text?.trim() || result.text.trim() === '[SILENT]')) {
       this.log(`dead connector key=${key}: the retry said nothing; the first answer goes`);
       result = { ...result, text: o.mcpFirstAnswer };
+    }
+    // progress_lines: false and the turn ended with no text of its own: the last line the agent wrote is
+    // its answer, as the chat would have read it with progress lines on. Not for a held or denied turn.
+    if (quietLast?.trim() && !result.text?.trim() && !result.isError && !result.reason?.startsWith('held') && !this.denied.has(key)) {
+      result = { ...result, text: quietLast };
     }
     // Backends that mint their own conversation id (grok) report it after the first turn;
     // the row takes that id so the next spawn can resume it.

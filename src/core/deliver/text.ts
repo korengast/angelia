@@ -204,6 +204,8 @@ const SPENT = /usage limit|out of (usage|credits)|quota (exceeded|exhausted)|mod
 
 export function isLimitText(text: string): boolean {
   if (API_429.test(text) && !SPENT.test(text)) return false;
+  // The CLI's limit line is English: letters of another script are the agent's own reply (one that quotes a site's 429).
+  if (/(?!\p{Script=Latin})\p{L}/u.test(text)) return false;
   return text.length > 0 && text.length <= 400 && LIMIT.test(text);
 }
 

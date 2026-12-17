@@ -26,6 +26,9 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   /** Background tasks open in the child (a shell command, a subagent), by tool_use id, and when. */
   private tasks = new Map<string, number>();
   private calls = new Map<string, 'bash' | 'agent'>();
+  /** Tasks a call blocks on (task_started with is_backgrounded false: a shell call that runs for some
+   *  seconds), task id to tool_use id. Their end is that call's own result, not an input of the turn. */
+  private foreground = new Map<string, string>();
   /** Tool calls the model made that have no result yet, by tool_use id: the stall clock does not count
    *  the time one is open as quiet (openToolCount). */
   private openTools = new Set<string>();
@@ -123,6 +126,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       this.cleanupStopFiles();
       this.permissions.clear();
       this.tasks.clear(); // the child's tasks go with it
+      this.foreground.clear();
       this.openTools.clear();
       this.lines.emit('exit', { code, signal });
       this.emit('exit', { code, signal });
@@ -160,12 +164,28 @@ export class ClaudeBrain extends EventEmitter implements Brain {
    *  in `task_notification`. */
   private noteTasks(l: Line): void {
     this.noteTools(l);
-    if (l.type === 'system' && typeof l.tool_use_id === 'string') {
+    const task = l.type === 'system' ? String(l.task_id ?? l.tool_use_id) : '';
+    if (l.subtype === 'task_updated' && l.patch?.is_backgrounded === true && this.foreground.has(task)) {
+      // Moved to the background: from now on it is a background task, and its end counts.
+      this.tasks.set(this.foreground.get(task)!, Date.now());
+      this.foreground.delete(task);
+    } else if (l.type === 'system' && typeof l.tool_use_id === 'string') {
       if (l.subtype === 'task_started' && l.is_backgrounded === true) this.tasks.set(l.tool_use_id, Date.now());
-      else if (l.subtype === 'task_notification') { this.tasks.delete(l.tool_use_id); this.emit('task-ended', l.tool_use_id); }
+      else if (l.subtype === 'task_started' && l.is_backgrounded === false) this.foreground.set(task, l.tool_use_id);
+      else if (l.subtype === 'task_notification') {
+        // A foreground call's end comes back as its result in this turn: no new input (no CLI turn of
+        // its own). One not known as foreground, or that a row showed going to the background, counts.
+        const fg = this.foreground.delete(task) && !this.tasks.has(l.tool_use_id);
+        this.tasks.delete(l.tool_use_id);
+        if (!fg) this.emit('task-ended', l.tool_use_id);
+      }
     } else if (l.type === 'assistant' || l.type === 'user') {
       const { starts, ends } = backgroundOfRows([{ ...l, toolUseResult: l.toolUseResult ?? l.tool_use_result }], this.calls);
-      for (const s of starts) this.tasks.set(s.id, Date.now());
+      for (const s of starts) {
+        this.tasks.set(s.id, Date.now());
+        // A tool result showed it going to the background: no longer foreground, so its end counts (review L1).
+        for (const [task, id] of this.foreground) if (id === s.id) this.foreground.delete(task);
+      }
       for (const id of ends) this.tasks.delete(id);
     }
   }
