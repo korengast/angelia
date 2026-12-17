@@ -207,6 +207,9 @@ export const Profile = z.object({
   jobs: z.object({
     /** May the agent change the profile's jobs at all. Default no: the owner turns it on per profile. */
     agent_edit: z.boolean().optional(),
+    /** The line about a job change goes to the owner's chat and to the profile's chats it concerns.
+     *  `false`: the owner's chat only (a chat that asked is told when no owner's chat was). Default on. */
+    tell_chat: z.boolean().optional(),
     /** Each limit counts the starts in a day of all the jobs the agent wrote of that kind, together.
      *  Default 3 (one job every 8 hours, or three daily ones): each start is a model turn. */
     turn_runs_per_day: z.number().int().min(0).max(1440).optional(),

@@ -457,7 +457,8 @@ A job its agent wrote (`by: agent`) also stops when its script changed: the agen
 the profile has no `jobs.agent_edit: true` (off by default); set it to let that profile's agent
 change its own jobs. Turning it off again also stops the jobs that agent already wrote (each run
 says so); remove them with `angelia jobs rm <job> --profile <p>`. `angelia jobs show <profile> <job>`
-prints one job's whole text. The other limits are the profile's `jobs:` in the routing table
+prints one job's whole text. Each change is told in the owner's chat and in the chat that asked;
+`jobs.tell_chat: false` keeps the line out of the profile's chats (the owner's chat still gets it). The other limits are the profile's `jobs:` in the routing table
 (`turn_runs_per_day`, `send_runs_per_day`, `run_runs_per_day`, each for all the agent's jobs of that
 kind together; `agent_jobs_max`, `run_unsandboxed`), and a change to it waits for `/restart confirm`.
 A `429` means 12 changes in the last hour; a `502` means the owner's chat (`defaults.handoff`) could

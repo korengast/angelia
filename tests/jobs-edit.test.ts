@@ -41,7 +41,7 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
   const cfg = Config.parse({
     profiles: {
       a: { cwd: dirs.a, shell: true, permission_mode: 'bypassPermissions', jobs: { agent_edit: true } },
-      b: { cwd: dirs.b, jobs: { agent_edit: true } },
+      b: { cwd: dirs.b, jobs: { agent_edit: true, tell_chat: false } },
       c: { cwd: dirs.c, shell: true, jobs: { agent_edit: true } },
       d: { cwd: dirs.d, jobs: { agent_edit: true } },
       iso: { cwd: dirs.iso, isolated: true },
@@ -114,6 +114,14 @@ test('jobs edit: an agent adds a job to its own profile: written, marked, instal
   const calls: [string, boolean | undefined][] = [];
   await runJob(s.cfg, 'a', 'digest', async (kind, _k, _t, _asChat, _source, turn) => { calls.push([kind, turn?.byAgent]); }, { hash: jobPin(j, s.cfg.profiles.a) });
   assert.deepEqual(calls, [['turn', true]]);
+});
+
+test('jobs edit: tell_chat: false tells only the owner\'s chat, not the chat that asked', async (t) => {
+  const s = await setup(t);
+  const r = await s.as('telegram:2', { action: 'add', name: 'nudge', job: { at: '2099-01-01 10:00', send: 'Hi.' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.told, ['telegram:9']);
+  assert.deepEqual(s.sent.map(([c]) => c), ['9']);
 });
 
 test('jobs edit: an agent reaches only its own profile\'s jobs and chats, never the instance keeper\'s', async (t) => {
