@@ -202,6 +202,8 @@ test('limit text: short CLI lines match, a long reply that talks about rate limi
   assert.ok(isLimitText('Rate limited. Try again in 5 minutes.'));
   assert.ok(!isLimitText('Here is the plan. '.repeat(30) + 'The rate limiter caps outbound messages.'));
   assert.ok(!isLimitText('He slept two hours.'));
+  // An agent's short reply in another language that quotes a site's own 429 is the agent's answer.
+  assert.ok(!isLimitText('עוד לא הצלחתי לסמן את הנוכחות. האתר חוסם כרגע: "Rate limit exceeded, 140 requests per 60s". לנסות שוב ב־20:30?'));
 });
 
 test('envelope format', () => {
