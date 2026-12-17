@@ -9,6 +9,9 @@
 //   text contains "NOLOGIN"  -> the CLI's own row for a lost login, and an error result with its words;
 //                               "NOLOGINONCE" only on the first such message, then the echo
 //   text contains "BGSTART"  -> a shell command sent to the background; "BGDONE" is its end
+//   text contains "FGSHELL"  -> a foreground shell call Claude Code tracks as a task (task_started with
+//                               is_backgrounded false); its task_notification and tool_result when the file
+//                               FAKE_CLAUDE_QUIET_GO names exists; then nothing more (the turn stays open)
 //   text contains "APIERR"   -> the same for a server error ("API Error: 500 …")
 //   text contains "EMPTY"    -> empty result
 //   text contains "LIMITRESET" -> two rate_limit_events, then a usage limit that names its reset
@@ -100,6 +103,20 @@ rl.on('line', (line) => {
   if (text.includes('BGDONE')) {
     out({ type: 'system', subtype: 'task_notification', tool_use_id: 'toolu_bg1', status: 'completed' });
     out({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: sid });
+    return;
+  }
+  if (text.includes('FGSHELL')) {
+    // As claude 2.1.346 writes a foreground Bash call that runs for a few seconds: a task, not in the
+    // background, that ends (task_notification) as the call does. It ends when FAKE_CLAUDE_QUIET_GO exists.
+    const go = process.env.FAKE_CLAUDE_QUIET_GO ?? '';
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_fg1', name: 'Bash', input: { command: 'angelia jobs add x' } }] } });
+    out({ type: 'system', subtype: 'task_started', task_id: 'bkfg1', tool_use_id: 'toolu_fg1', is_backgrounded: false, task_type: 'local_bash' });
+    const t = setInterval(() => {
+      if (!existsSync(go)) return;
+      clearInterval(t);
+      out({ type: 'system', subtype: 'task_notification', task_id: 'bkfg1', tool_use_id: 'toolu_fg1', status: 'completed' });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_fg1', content: 'added' }] } });
+    }, 20);
     return;
   }
   if ((text.includes('NOLOGIN') && !(text.includes('NOLOGINONCE') && apiFailures > 0)) || text.includes('APIERR')) {

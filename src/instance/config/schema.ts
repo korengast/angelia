@@ -170,6 +170,9 @@ export const Profile = z.object({
    *  the chat started) ends with an answer it did not post with `angelia send`, the chat hears one short
    *  line with no content, at most once in 30 minutes. `false` turns that line off. Unset: on. */
   woken_line: z.boolean().optional(),
+  /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
+   *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */
+  progress_lines: z.boolean().optional(),
   /** CLI slash commands every member of a group may send as commands, such as `compact`. Owners may
    *  send any; from anyone else, a message that starts with a slash is text in the envelope. */
   agent_commands: z.array(z.string().regex(/^[a-z0-9:_-]+$/i).transform((s) => s.toLowerCase())).default([]),
@@ -204,6 +207,9 @@ export const Profile = z.object({
   jobs: z.object({
     /** May the agent change the profile's jobs at all. Default no: the owner turns it on per profile. */
     agent_edit: z.boolean().optional(),
+    /** The line about a job change goes to the owner's chat and to the profile's chats it concerns.
+     *  `false`: the owner's chat only (a chat that asked is told when no owner's chat was). Default on. */
+    tell_chat: z.boolean().optional(),
     /** Each limit counts the starts in a day of all the jobs the agent wrote of that kind, together.
      *  Default 3 (one job every 8 hours, or three daily ones): each start is a model turn. */
     turn_runs_per_day: z.number().int().min(0).max(1440).optional(),

@@ -53,7 +53,7 @@ const turnOf = (key: string, senders: string[], kind: OriginItem['kind'] = 'memb
   items: senders.map((sender) => ({ kind, sender, chat: key, at: '' })),
 });
 
-async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry } = {}) {
+async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry; env?: NodeJS.ProcessEnv } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobtools-'));
   const cwd = join(inst, 'a');
   mkdirSync(cwd, { recursive: true });
@@ -61,7 +61,7 @@ async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]
   const cfg = table(cwd, o);
   const sent: [string, string][] = [];
   const orch = new Orchestrator(cfg, { telegram: { send: async (chat: string, text: string) => { sent.push([chat, text]); } } },
-    { stateDir: inst, bins: { 'claude-code': FAKE }, sendRetryMs: [], sessionToken: (k) => sessionToken(token, k), ...(o.plugins ? { plugins: o.plugins } : {}) });
+    { stateDir: inst, bins: { 'claude-code': FAKE }, sendRetryMs: [], sessionToken: (k) => sessionToken(token, k), ...(o.plugins ? { plugins: o.plugins } : {}), ...(o.env ? { env: o.env } : {}) });
   const token = loadOrMintToken(join(inst, 'api.token'));
   let origin: ((key: string) => TurnOrigin) | undefined;
   const openTasks: { n: number | undefined } = { n: 0 };
@@ -410,4 +410,45 @@ test('L2: a 0.4.35 agent job with ask-level tools lists as waiting for owner, no
   const row = lines.find((l) => l.startsWith('  tidy '));
   assert.ok(row && row.includes('waiting for owner') && !row.includes(' installed ') && row.includes('--enable'), lines.join('\n'));
   assert.ok(drift > 0);
+});
+
+test('two job adds in one owner\'s turn: the end of a foreground shell call (a task to Claude Code) is not an input, so the second is taken', async (t) => {
+  const go = join(mkdtempSync(join(tmpdir(), 'angelia-fg-')), 'go');
+  const s = await rig(t, { env: { ...process.env, FAKE_CLAUDE_QUIET_GO: go } });
+  const add = (name: string) => ({ action: 'add', name, job: { at: '2099-03-14 10:00', send: 'hi', chat: GROUP } });
+  const open = () => (s.orch as unknown as { brains: Map<string, { openTools?: Set<string> }> }).brains.get(GROUP)?.openTools?.size ?? 0;
+  void s.orch.handle({ platform: 'telegram', chat: '-100', sender: '10', senderName: '10', text: 'FGSHELL add two jobs', isGroup: true, mentioned: true, media: [] });
+  // The first `angelia jobs add` runs in the foreground call, and is taken.
+  await until(() => open() === 1);
+  s.openTasks.n = s.orch.openTasks(GROUP);
+  const one = await s.agent(GROUP, undefined, add('shimi-1403'));
+  assert.equal(one.status, 200, JSON.stringify(one.body));
+  // The call ends: Claude Code says its task ended (task_notification), then gives the result.
+  writeFileSync(go, '');
+  await until(() => open() === 0);
+  s.openTasks.n = s.orch.openTasks(GROUP);
+  assert.equal(s.openTasks.n, 0, 'a foreground call is not an open background task');
+  const two = await s.agent(GROUP, undefined, add('shimi-1804'));
+  assert.equal(two.status, 200, JSON.stringify(two.body));
+  const o = s.orch.turnOrigin(GROUP);
+  assert.deepEqual(o.running && o.items.map((x) => [x.kind, x.sender]), [['member', '10']]);
+});
+
+test('task ends: only a foreground call\'s is left out; a background task\'s, one moved to the background, or one not known still join the turn', () => {
+  const b = new ClaudeBrain(table('/tmp').profiles.a, { id: 'unused', started: false });
+  const ended: string[] = [];
+  b.on('task-ended', (id: string) => ended.push(id));
+  const line = (l: Record<string, unknown>) => (b as unknown as { noteTasks(l: Record<string, unknown>): void }).noteTasks({ type: 'system', ...l });
+  line({ subtype: 'task_started', task_id: 'f', tool_use_id: 'tf', is_backgrounded: false });
+  line({ subtype: 'task_notification', task_id: 'f', tool_use_id: 'tf' });
+  line({ subtype: 'task_started', task_id: 'b', tool_use_id: 'tb', is_backgrounded: true });
+  assert.equal(b.openTaskCount(), 1);
+  line({ subtype: 'task_notification', task_id: 'b', tool_use_id: 'tb' });
+  line({ subtype: 'task_started', task_id: 'm', tool_use_id: 'tm', is_backgrounded: false });
+  line({ subtype: 'task_updated', task_id: 'm', patch: { is_backgrounded: true } });
+  assert.equal(b.openTaskCount(), 1, 'moved to the background: open');
+  line({ subtype: 'task_notification', task_id: 'm', tool_use_id: 'tm' });
+  line({ subtype: 'task_notification', task_id: 'u', tool_use_id: 'tu' });
+  assert.deepEqual(ended, ['tb', 'tm', 'tu']);
+  assert.equal(b.openTaskCount(), 0);
 });

@@ -396,7 +396,8 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   }
 
   // The profile's chats: the one that asked, and the job's own when that is another (or the owner asked).
-  const chats = [...new Set([...(agent ? [by.key] : []), chat, ...(oldChat ? [oldChat] : [])])].filter((k) => k !== owner);
+  const quiet = cfg.profiles[profile]?.jobs?.tell_chat === false && told.includes(owner!);
+  const chats = quiet ? [] : [...new Set([...(agent ? [by.key] : []), chat, ...(oldChat ? [oldChat] : [])])].filter((k) => k !== owner);
   for (const here of chats) {
     try { await w.notify(here, said); told.push(here); }
     catch (e) { warnings.push(`chat ${here} was not told: ${(e as Error).message}`); }
