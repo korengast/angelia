@@ -2214,7 +2214,7 @@ export class Orchestrator {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's
           // lines go to the client only, so they never reach the outbox.
           this.emit(key, { type: 'progress', text: e.text });
-          if (!app) progress.push(e.text);
+          if (!app && profile.progress_lines !== false) progress.push(e.text);
         }
         // A line that cannot be delivered must not end the turn: the agent works on, the answer is
         // what matters, and a permission line nobody saw times out as a no.

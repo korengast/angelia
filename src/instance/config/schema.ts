@@ -170,6 +170,9 @@ export const Profile = z.object({
    *  the chat started) ends with an answer it did not post with `angelia send`, the chat hears one short
    *  line with no content, at most once in 30 minutes. `false` turns that line off. Unset: on. */
   woken_line: z.boolean().optional(),
+  /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
+   *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */
+  progress_lines: z.boolean().optional(),
   /** CLI slash commands every member of a group may send as commands, such as `compact`. Owners may
    *  send any; from anyone else, a message that starts with a slash is text in the envelope. */
   agent_commands: z.array(z.string().regex(/^[a-z0-9:_-]+$/i).transform((s) => s.toLowerCase())).default([]),

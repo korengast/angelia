@@ -61,6 +61,16 @@ test('group without mention is silent; with mention answers; progress then resul
   assert.deepEqual(sent.map((s) => s.text), ['working on it', 'echo: [whatsapp group g@g.us · Owner (u1)]\n\nPROGRESS hi']);
 });
 
+test('progress_lines: false sends only the answer, not the text between tool calls', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here, progress_lines: false } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const sender = { send: async (_c: string, text: string) => { sent.push(text); } };
+  const o = new Orchestrator(cfg, { telegram: sender }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE } });
+  t.after(() => o.shutdown());
+  await o.handle(dm('1', 'PROGRESS hi'));
+  assert.deepEqual(sent, ['echo: [telegram dm 1 · Owner (u1)]\n\nPROGRESS hi']);
+});
+
 test('only the agent\'s answer and angelia send may tag group members: progress, permission and Angelia\'s own lines never', async (t) => {
   const { o } = setup(); t.after(() => o.shutdown());
   const calls: { text: string; mentions?: boolean }[] = [];
