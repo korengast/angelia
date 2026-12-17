@@ -110,13 +110,14 @@ export class SessionMap {
   }
 
   /** Record a completed turn; the first one marks the session as started (so later spawns use --resume). */
-  recordTurn(key: string, id: string, label = '', backend?: string): void {
+  recordTurn(key: string, id: string, label = '', backend?: string, touch = true): void {
     const row = this.chat(key).history.find((r) => r.id === id);
     if (!row) return;
     if (backend) row.backend = backend;
     row.turns += 1;
     row.started = true;
-    row.last_used_at = new Date().toISOString();
+    // `touch: false`: a CLI command typed as is, which is no use of the session for idle_new_hours.
+    if (touch) row.last_used_at = new Date().toISOString();
     if (!row.label && label) row.label = cleanLabel(label);
     this.write();
   }
@@ -139,8 +140,38 @@ export class SessionMap {
     if (o.model !== undefined) { if (o.model) row.model = o.model; else delete row.model; }
     if (o.effort !== undefined) { if (o.effort) row.effort = o.effort; else delete row.effort; }
     if (o.router !== undefined) { if (o.router === null) delete row.router; else row.router = o.router; }
+    // Set now: an idle reset (idle_new_hours) must not drop an override the owner just chose.
+    row.last_used_at = new Date().toISOString();
     this.write();
     return row;
+  }
+
+  /** The chat's active session was used now (idle_new_hours): a turn starts or ends, the agent posts. */
+  touch(key: string): void {
+    const row = this.getActive(key);
+    if (!row) return;
+    row.last_used_at = new Date().toISOString();
+    this.write();
+  }
+
+  /** Set (or with undefined clear) the brief reason kept on a session row. */
+  setBrief(key: string, id: string, why: string | undefined): void {
+    const row = this.chat(key).history.find((r) => r.id === id);
+    if (!row || row.brief === why) return;
+    if (why === undefined) delete row.brief; else row.brief = why;
+    this.write();
+  }
+
+  /** An idle reset whose turn never ran (cancelled, refused, no CLI): the old session is active again
+   *  and the unstarted row it made is removed. False when the chat moved on meanwhile. */
+  undoIdleReset(key: string, oldId: string, newId: string): boolean {
+    const c = this.chat(key);
+    const fresh = c.history.find((r) => r.id === newId);
+    if (c.active !== newId || !fresh || fresh.started || !c.history.some((r) => r.id === oldId)) return false;
+    c.history = c.history.filter((r) => r.id !== newId);
+    c.active = oldId;
+    this.write();
+    return true;
   }
 
   list(key: string, limit = LIST_LIMIT): SessionRow[] {

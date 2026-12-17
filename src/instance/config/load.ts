@@ -96,8 +96,13 @@ export function configNotes(cfg: Config): string[] {
   }
   for (const [n, p] of Object.entries(cfg.profiles)) {
     const h = idleHours(cfg.defaults, p);
-    if (h > 0) out.push(`profiles.${n}: idle_new_hours ${h}: a turn after ${h} h of idle starts a new session${cfg.defaults.session_brief ? ', whose first turn gets the chat\'s last messages as a brief' : ' with no brief (defaults.session_brief: false)'}`);
+    if (h > 0) out.push(`profiles.${n}: idle_new_hours ${h}: a turn after ${h} h of idle starts a new session${cfg.defaults.session_brief ? ', whose first turn gets the chat\'s last messages as a brief' : ' with no brief (defaults.session_brief: false)'}${cfg.routes.some((r) => r.profile === n && r.idle_new_hours !== undefined) ? ' (a route may set its own, below)' : ''}`);
   }
+  cfg.routes.forEach((r, i) => {
+    if (r.idle_new_hours === undefined || !cfg.profiles[r.profile]) return;
+    const h = idleHours(cfg.defaults, cfg.profiles[r.profile], r);
+    out.push(`routes[${i}] (${r.platform} ${r.chat}): idle_new_hours ${h}: ${h > 0 ? `a turn after ${h} h of idle starts a new session` : 'off for this chat'}`);
+  });
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
   return out;

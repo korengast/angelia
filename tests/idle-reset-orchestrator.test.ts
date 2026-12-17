@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
+import { projectFolder } from '../src/brain/transcripts.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -126,4 +127,85 @@ test('a restart keeps the idle measure', async () => {
     assert.equal(resets(two.logs).length, 1, two.logs.join('\n'));
     assert.match(two.sent.at(-1)!, BRIEF);
   } finally { await two.o.shutdown(); }
+});
+
+test('a turn that fails still counts as use, and its message is kept for the brief', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  await o.handle(dm('please CRASH'));
+  assert.notEqual(sid(o), old);
+  // The failed turn moved the clock: the next message makes no second reset.
+  await o.handle(dm('continue'));
+  assert.equal(resets(logs).length, 1, logs.join('\n'));
+  const kept = (o as unknown as { recent: { of(k: string): { text: string }[] } }).recent.of(KEY).map((x) => x.text);
+  assert.ok(kept.includes('please CRASH'), kept.join('|'));
+});
+
+test('/model and other overrides count as use: an override set after a long idle is kept', async (t) => {
+  const { o } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  (o as unknown as { map: { setOverride(k: string, x: { model: string }): void } }).map.setOverride(KEY, { model: 'opus' });
+  await o.handle(dm('next'));
+  assert.equal(sid(o), old);
+});
+
+test('the brief reason is kept on the new row: a restart before its first answer still sends the brief', async () => {
+  const dir = state();
+  const one = rig(dir);
+  await one.o.handle(dm('hello'));
+  idle(one.o, 13);
+  await (one.o as unknown as { idleReset(k: string, n: string): Promise<unknown> }).idleReset(KEY, 'a');
+  const fresh = inner(one.o).map.getActive(KEY) as { brief?: string };
+  assert.equal(fresh.brief, 'it was idle for 13 h');
+  await one.o.shutdown();
+  const two = rig(dir);
+  try {
+    await two.o.handle(dm('next'));
+    assert.match(two.sent.at(-1)!, BRIEF);
+    assert.equal((inner(two.o).map.getActive(KEY) as { brief?: string }).brief, undefined);
+  } finally { await two.o.shutdown(); }
+});
+
+test('a turn that never runs (no CLI) undoes the idle reset', async () => {
+  const dir = state();
+  const one = rig(dir);
+  await one.o.handle(dm('hello'));
+  const old = sid(one.o);
+  idle(one.o, 13);
+  await one.o.shutdown();
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, idle_new_hours: 12 } });
+  const logs: string[] = [];
+  const two = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: dir, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l) });
+  (two as unknown as { binFor(): undefined }).binFor = () => undefined;
+  try {
+    await two.handle(dm('next'));
+    assert.ok(logs.some((l) => l.startsWith('idle reset undone key=telegram:1')), logs.join('\n'));
+    assert.equal(sid(two), old);
+  } finally { await two.shutdown(); }
+});
+
+test('with no live session, a tmux pane whose transcript is at work or unreadable skips the reset', async (t) => {
+  const projects = mkdtempSync(join(tmpdir(), 'angelia-projects-'));
+  const cfg = Config.parse({ profiles: { a: { cwd: here, tui: true } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, idle_new_hours: 12 } });
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: state(), bins: { 'claude-code': FAKE }, transcripts: projects, log: () => {} });
+  t.after(() => o.shutdown());
+  type Pool = { paneWorkOpen(k: string, r: unknown, now?: number): string | undefined };
+  const m = (o as unknown as { map: { startNew(k: string, l: string, b: string): { id: string; started: boolean }; recordTurn(k: string, id: string): void } }).map;
+  const row = m.startNew(KEY, '', 'claude-code');
+  m.recordTurn(KEY, row.id);
+  const pool = (o as unknown as { pool: Pool }).pool;
+  // No transcript at all: nothing open.
+  assert.equal(pool.paneWorkOpen(KEY, row), undefined);
+  const dir = join(projects, projectFolder(here));
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${row.id}.jsonl`);
+  writeFileSync(file, '{"type":"user"}\n');
+  assert.match(pool.paneWorkOpen(KEY, row) ?? '', /written in the last minutes/);
+  const old = new Date(Date.now() - 2 * H);
+  utimesSync(file, old, old);
+  assert.equal(pool.paneWorkOpen(KEY, row), undefined);
 });

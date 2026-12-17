@@ -16,3 +16,9 @@ export function idleDue(row: { started: boolean; last_used_at: string } | undefi
   if (hours <= 0 || !row?.started) return false;
   return now - Date.parse(row.last_used_at) > hours * 3_600_000;
 }
+
+/** How long a chat was idle, for the brief's reason: hours, or minutes under one hour. */
+export function idleLength(ms: number): string {
+  const min = Math.max(0, Math.floor(ms / 60_000));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h`;
+}

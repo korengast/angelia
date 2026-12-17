@@ -2,7 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Config } from '../src/instance/config/schema.js';
 import { configNotes } from '../src/instance/config/load.js';
-import { idleHours, idleDue } from '../src/core/idle-reset.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { idleHours, idleDue, idleLength } from '../src/core/idle-reset.js';
+import { SessionMap } from '../src/core/session/map.js';
 
 const H = 3_600_000;
 const at = (ms: number) => new Date(ms).toISOString();
@@ -37,4 +41,31 @@ test('schema: idle_new_hours in defaults, profile and route; out of range refuse
   assert.ok(notes.some((n) => n.startsWith('profiles.b: idle_new_hours 12:')), notes.join('\n'));
   const off = configNotes(Config.parse({ profiles: { a: { cwd: '/tmp' } }, routes: [], defaults: { idle_new_hours: 12, session_brief: false } }));
   assert.ok(off.some((n) => n.startsWith('profiles.a: idle_new_hours 12:') && n.includes('session_brief: false')), off.join('\n'));
+});
+
+test('idleLength: minutes under an hour, else whole hours', () => {
+  assert.equal(idleLength(30 * 60_000), '30 min');
+  assert.equal(idleLength(13.7 * H), '13 h');
+});
+
+test('SessionMap: a CLI command typed as is does not move the idle clock; touch and undoIdleReset', () => {
+  const m = new SessionMap(join(mkdtempSync(join(tmpdir(), 'angelia-map-')), 'sessions.json'));
+  const a = m.startNew('k', '', 'claude-code');
+  m.recordTurn('k', a.id, 'x', 'claude-code');
+  a.last_used_at = at(0);
+  m.recordTurn('k', a.id, '/compact', 'claude-code', false);
+  assert.equal(a.last_used_at, at(0));
+  m.touch('k');
+  assert.notEqual(a.last_used_at, at(0));
+  const b = m.startNew('k', '', 'claude-code');
+  assert.equal(m.undoIdleReset('k', a.id, b.id), true);
+  assert.equal(m.getActive('k')!.id, a.id);
+  assert.equal(m.undoIdleReset('k', a.id, b.id), false);
+});
+
+test('check-config notes a route that sets its own limit, off included', () => {
+  const cfg = Config.parse({ profiles: { a: { cwd: '/tmp', idle_new_hours: 6 } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a', idle_new_hours: 0 }, { platform: 'telegram', chat: 2, profile: 'a', idle_new_hours: 2 }] });
+  const notes = configNotes(cfg).filter((n) => n.includes('idle_new_hours'));
+  assert.ok(notes.some((n) => n.startsWith('routes[0] (telegram 1): idle_new_hours 0: off')), notes.join('\n'));
+  assert.ok(notes.some((n) => n.startsWith('routes[1] (telegram 2): idle_new_hours 2: a turn after 2 h')), notes.join('\n'));
 });
