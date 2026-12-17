@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, createReadStream, readdirSync, rmSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { decide, type Decision, type ToolRequest } from './permission-rules.js';
@@ -32,7 +32,7 @@ import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
-import { idleDue, idleHours, idleLength } from './idle-reset.js';
+import { idleDue, idleHours, idleLength, idleNeutral } from './idle-reset.js';
 import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
 import { remoteControlName } from '../brain/argv.js';
 import { effectiveRouterModel, isNativeRouterActive } from '../brain/native-router.js';
@@ -459,6 +459,8 @@ export class Orchestrator {
   /** Per chat (chatKey), when its own agent last posted to it (`angelia send`, `send-media` with the
    *  chat's token): a woken turn during which it did is answered (wokenLine). */
   private agentPostedAt = new Map<string, number>();
+  /** Per chat, the agent's own posts made during its running turn, kept for the brief at the turn's end (keepPost). */
+  private postsDuringTurn = new Map<string, string[]>();
   /** Per chat, when it last heard WOKEN_LINE (WOKEN_LINE_MS). */
   private wokenToldAt = new Map<string, number>();
   /** Per chat, a woken turn that ended while a turn of the chat's ran (when it began): its line waits
@@ -942,11 +944,19 @@ export class Orchestrator {
     return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + idle + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
   }
 
-  /** `expect` (an idle reset): the session that must still be active once its CLI is stopped, and the
-   *  era before that stop (dropBrain moves it by one); if a /new, /resume or /stop moved the chat meanwhile, nothing more is done and '' comes back. */
-  private async newSession(key: string, reason: 'new' | 'idle' = 'new', expect?: { id: string; era: number }): Promise<string> {
+  private async newSession(key: string): Promise<string> {
+    const id = await this.startSession(key, 'new');
+    return `New session ${id!.slice(0, 8)} started.`;
+  }
+
+  /** The new session's id. `expect` (an idle reset): the session that must still be active once its CLI
+   *  is stopped, and the era before that stop (dropBrain moves it by one); if a /new, /resume or /stop
+   *  moved the chat meanwhile, nothing more is done and undefined comes back. An idle reset carries
+   *  the old session's /model, /effort and /router: nobody asked to drop them. */
+  private async startSession(key: string, reason: 'new' | 'idle', expect?: { id: string; era: number }): Promise<string | undefined> {
+    const before = this.map.getActive(key);
     await this.dropBrain(key);
-    if (expect && (this.map.getActive(key)?.id !== expect.id || (this.era.get(key) ?? 0) !== expect.era + 1)) return '';
+    if (expect && (this.map.getActive(key)?.id !== expect.id || (this.era.get(key) ?? 0) !== expect.era + 1)) return undefined;
     this.sessionLedger.reset(key);
     // A fresh start is what /new asks for: no brief of the old conversation, and none of its messages kept.
     this.briefs.delete(key);
@@ -959,12 +969,15 @@ export class Orchestrator {
     if (held) { this.held.delete(key); this.log(`held answers dropped key=${key} reason=new-session count=${held.list.length}`); }
     const backend = this.profileFor(key)?.backend;
     const id = this.map.startNew(key, '', backend).id;
+    if (reason === 'idle' && before && (before.model !== undefined || before.effort !== undefined || before.router !== undefined)) {
+      this.map.setOverride(key, { ...(before.model !== undefined ? { model: before.model } : {}), ...(before.effort !== undefined ? { effort: before.effort } : {}), ...(before.router !== undefined ? { router: before.router } : {}) });
+    }
     if (this.opts.plugins) {
       const route = this.resolveRoute(key);
       const profile = this.profileFor(key) ?? (route ? this.cfg.profiles[route.profile] : undefined);
       if (route && profile) await this.opts.plugins.runSessionReset(this.cfg, { key, profileName: route.profile, profile, route, reason });
     }
-    return `New session ${id.slice(0, 8)} started.`;
+    return id;
   }
 
   /**
@@ -980,19 +993,26 @@ export class Orchestrator {
     const row = this.map.getActive(key);
     if (!profile || !row) return;
     const now = this.now();
-    if (!idleDue(row, idleHours(this.cfg.defaults, profile, this.resolveRoute(key)), now)) return;
+    // A tmux session's transcript counts as use too: work typed in the Claude app or the pane.
+    const touched = Math.max(Date.parse(row.last_used_at), this.pool.transcriptTouched(key, row));
+    const lastUse = new Date(touched).toISOString();
+    if (!idleDue({ started: row.started, last_used_at: lastUse }, idleHours(this.cfg.defaults, profile, this.resolveRoute(key)), now)) return;
     const live = this.brains.get(key);
     const b = live ?? this.pool.parked.get(key);
-    if ((b?.openTaskCount?.() ?? 0) > 0) { this.log(`idle reset skipped key=${key} reason=open-task`); return; }
+    // A live CLI that cannot say what it has open (agy) is taken to have work open, as a job edit does.
+    const open = live?.alive ? jobEditOpenTasks(live) : b?.openTaskCount?.() ?? 0;
+    if (open === undefined || open > 0) { this.log(`idle reset skipped key=${key} reason=open-task${open === undefined ? ' (this CLI cannot tell)' : ''}`); return; }
     if ((b?.pendingPermissionCount ?? 0) > 0) { this.log(`idle reset skipped key=${key} reason=permission`); return; }
     if (!live?.alive) {
       const why = this.pool.paneWorkOpen(key, row);
       if (why) { this.log(`idle reset skipped key=${key} reason=pane (${why})`); return; }
     }
-    const idleMs = now - Date.parse(row.last_used_at);
-    const said = await this.newSession(key, 'idle', { id: row.id, era: this.era.get(key) ?? 0 });
+    const idleMs = now - touched;
+    const era = this.era.get(key) ?? 0;
+    const newId = await this.startSession(key, 'idle', { id: row.id, era });
+    // Checked again after the plugins' onSessionReset: a /new, /resume or /stop meanwhile keeps its own session.
     const fresh = this.map.getActive(key);
-    if (!said || !fresh) { this.log(`idle reset dropped key=${key}: the chat moved to another session meanwhile`); return; }
+    if (!newId || fresh?.id !== newId || (this.era.get(key) ?? 0) !== era + 1) { this.log(`idle reset dropped key=${key}: the chat moved to another session meanwhile`); return; }
     const why = `it was idle for ${idleLength(idleMs)}`;
     this.briefs.set(key, why);
     // On disk too: a restart before the first turn is answered keeps the brief (takeBrief).
@@ -1978,23 +1998,29 @@ export class Orchestrator {
     this.emit(key, { type: 'turn', turn, text: i.text, sender: i.senderName ?? i.sender, surface: i.surface ?? 'chat', queued: this.queue.queued(key) });
     let failed: string | undefined = 'exception';
     let reset: { oldId: string; newId: string } | undefined;
+    // A CLI command that only reads or tidies the session (/compact, /cost) is no use of it.
+    const uses = !o.bare || !idleNeutral(i.text);
     try {
       if (!o.bare && !o.follow && !o.resending) reset = await this.idleReset(key, name);
       // idle_new_hours: the session is in use from the turn's start (a turn that fails still counts).
-      if (!o.bare) this.map.touch(key);
+      if (uses) this.idleBook(() => this.map.touch(key));
       failed = await this.runTurn(i, key, name, o);
     }
     finally {
-      // The turn never ran (a plugin cancelled it, the launch was refused, no CLI): an idle reset it
-      // made is undone, so the old session stays the chat's, as if no message came.
-      if (reset && failed !== undefined && TURN_NOT_RUN.has(failed) && this.map.undoIdleReset(key, reset.oldId, reset.newId)) {
-        this.briefs.delete(key);
-        this.log(`idle reset undone key=${key} reason=${failed}`);
-      } else if (!o.bare) this.map.touch(key);
-      // A failed message is kept for a later brief too: the new session should see what was asked.
-      if (failed !== undefined && !TURN_NOT_RUN.has(failed) && failed !== 'stopped' && !o.bare && !o.follow && !o.resending && this.cfg.defaults.session_brief) {
-        this.recent.add(key, [{ role: 'user', who: this.recentWho(i), text: i.text }]);
-      }
+      // Never throws (a full disk): the turn's own cleanup below must run.
+      this.idleBook(() => {
+        // The turn never ran (a plugin cancelled it, the launch was refused, no CLI): an idle reset it
+        // made is undone, so the old session stays the chat's, as if no message came.
+        if (reset && failed !== undefined && TURN_NOT_RUN.has(failed) && this.map.undoIdleReset(key, reset.oldId, reset.newId)) {
+          this.briefs.delete(key);
+          this.log(`idle reset undone key=${key} reason=${failed}`);
+        } else if (uses) this.map.touch(key);
+        // A failed message is kept for a later brief too: the new session should see what was asked.
+        if (failed !== undefined && !TURN_NOT_RUN.has(failed) && failed !== 'stopped' && !o.bare && !o.follow && !o.resending && this.cfg.defaults.session_brief) {
+          this.recent.add(key, [{ role: 'user', who: this.recentWho(i), text: i.text }]);
+        }
+        this.flushPosts(key);
+      });
       const rec = this.origins.get(key);
       if (rec?.i === i) { this.origins.delete(key); this.grants.endTurn(key, rec.turn); }
       if (this.running.get(key) === i) {
@@ -2550,7 +2576,9 @@ export class Orchestrator {
         // the retry the same way, and an unbounded loop mints sessions and spawns processes as fast
         // as the machine allows while the chat hears nothing at all.
         await this.forget(key);
-        this.map.startNew(key, i.text);
+        const retry = this.map.startNew(key, i.text);
+        // An idle reset's brief reason goes with it (a restart before the answer still sends the brief).
+        if (row.brief) this.map.setBrief(key, retry.id, row.brief);
         this.log(`retry with fresh session key=${key}`);
         // B062: the first try's good answer goes now, once (recheck M-new-2).
         if (unsent[0] === o.mcpFirstAnswer && o.mcpFirstAnswer) await this.replyFromAgent(i, o.mcpFirstAnswer, profile).catch(() => {});
@@ -2578,12 +2606,14 @@ export class Orchestrator {
     // Backends that mint their own conversation id (grok) report it after the first turn;
     // the row takes that id so the next spawn can resume it.
     const id = b.backendSessionId && b.backendSessionId !== row.id ? this.map.rename(key, row.id, b.backendSessionId) : row.id;
-    this.map.recordTurn(key, id, i.text, profile.backend, !bare);
+    this.map.recordTurn(key, id, i.text, profile.backend, !bare || !idleNeutral(i.text));
     // The brief reached a session that answered: it is spent.
     if (o.brief) { this.briefs.delete(key); this.map.setBrief(key, id, undefined); }
     // Kept for the brief of a later new session (session/recent.ts): the message and what the agent said.
     if (this.cfg.defaults.session_brief && !bare && !follow) {
       const said = result.text?.trim() === '[SILENT]' || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
+      // Sent again after a usage limit: the failed turn kept it alone; it is kept once, with its answer.
+      if (o.resending) this.recent.dropLoneUser(key, i.text);
       this.recent.add(key, [{ role: 'user', who: this.recentWho(i), text: i.text }, { role: 'agent', text: said }]);
     }
     // Delivery can fail on its own - a platform hiccup, a chat that no longer exists. That must not
@@ -3621,7 +3651,7 @@ export class Orchestrator {
     const k = parseSessionKey(key);
     // The agent's own post: its chat's token, no label of a job or script (`source` null).
     const own = !!o.byChat && !fromKey && o.source === null;
-    if (own) this.agentPosted(key, text);
+    if (own) this.agentPosted(key);
     const said = fromKey ? `[from ${this.profileName(fromKey) ?? fromKey}] ${text}` : text;
     if (await this.opts.plugins?.onNotify(key, said, { fromKey, source: o.source, byChat: o.byChat, mentions: o.mentions }, this.cfg)) {
       // A plugin platform took the line: the agent's own send is still kept for export, with no ids
@@ -3631,19 +3661,41 @@ export class Orchestrator {
     }
     const i: Inbound = { ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] };
     // The agent's own line waits for the platform's ack and is kept, with its ids, for export (B051).
-    if (own) return this.outbound.postOwn(i, said);
+    if (own) { const sent = await this.outbound.postOwn(i, said); this.keepPost(key, text); return sent; }
     await this.reply(i, said, false, !!o.mentions);
     this.keepSent(key, said, fromKey, o.source);
     return [];
   }
 
   /** The chat's own agent posted to it (its token): a woken turn then needs no waiting line (wokenLine). */
-  private agentPosted(key: string, text?: string): void {
+  private agentPosted(key: string): void {
     const chat = this.chatKey(key) ?? key;
     this.agentPostedAt.set(chat, Date.now());
-    // idle_new_hours: the session was in use, and what it posted belongs in a later brief.
-    this.map.touch(chat);
-    if (text && this.cfg.defaults.session_brief) this.recent.add(chat, [{ role: 'agent', text }]);
+    // idle_new_hours: the session was in use.
+    this.idleBook(() => this.map.touch(chat));
+  }
+
+  /** The agent's own post, once sent, belongs in a later brief (session/recent.ts). During a turn of the
+   *  chat it waits for the turn's end, so the brief stays oldest first: the message, then the post. */
+  private keepPost(key: string, text: string): void {
+    if (!this.cfg.defaults.session_brief || !text.trim()) return;
+    const chat = this.chatKey(key) ?? key;
+    if (this.running.has(chat)) { const l = this.postsDuringTurn.get(chat) ?? []; l.push(text); this.postsDuringTurn.set(chat, l); return; }
+    this.idleBook(() => this.recent.add(chat, [{ role: 'agent', text }]));
+  }
+
+  /** The posts kept back during the chat's turn (keepPost), after its message and answer. */
+  private flushPosts(key: string): void {
+    const chat = this.chatKey(key) ?? key;
+    const l = this.postsDuringTurn.get(chat);
+    if (!l) return;
+    this.postsDuringTurn.delete(chat);
+    this.recent.add(chat, l.map((text) => ({ role: 'agent' as const, text })));
+  }
+
+  /** idle_new_hours bookkeeping (a write of sessions.json or recent.json): a failure is logged, never thrown. */
+  private idleBook(f: () => void): void {
+    try { f(); } catch (e) { this.log(`idle bookkeeping failed: ${(e as Error).message}`); }
   }
 
   /** What the chat saw, kept for its agent's next turn and for `angelia export` (session/notes.ts).
@@ -3738,7 +3790,9 @@ export class Orchestrator {
   async sendMediaTo(key: string, req: MediaRequest, byOwner = false, source: string | null = null, byChat = false): Promise<Sent> {
     const own = byChat && !byOwner && source === null;
     if (own) this.agentPosted(key);
-    return this.outbound.sendMediaTo(key, req, byOwner, source, own);
+    const sent = await this.outbound.sendMediaTo(key, req, byOwner, source, own);
+    if (own) this.keepPost(key, `[file ${basename(req.fileName ?? req.path)}]${req.caption?.trim() ? ` ${req.caption.trim()}` : ''}`);
+    return sent;
   }
 
   /** A platform reported on a message this daemon sent (WhatsApp's acks and receipts): an agent's own

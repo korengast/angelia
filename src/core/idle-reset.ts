@@ -22,3 +22,12 @@ export function idleLength(ms: number): string {
   const min = Math.max(0, Math.floor(ms / 60_000));
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h`;
 }
+
+/** CLI commands that only read or tidy the session: typed as is, they are no use of it (idle_new_hours). */
+const NEUTRAL = new Set(['compact', 'context', 'cost', 'usage', 'help', 'status', 'doctor']);
+
+/** Is this text such a command (`/compact`, `/cost …`). Any other slash command or skill counts as use. */
+export function idleNeutral(text: string): boolean {
+  const m = /^\/([a-z0-9:_-]+)/i.exec(text.trim());
+  return !!m && NEUTRAL.has(m[1].toLowerCase());
+}

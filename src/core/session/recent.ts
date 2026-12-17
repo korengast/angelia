@@ -70,6 +70,19 @@ export class RecentLog {
     try { rmSync(this.path, { force: true }); } catch (e) { this.log(`recent.json not removed: ${(e as Error).message}`); }
   }
 
+  /** A message sent again (/resend) that a failed turn already kept alone: the lone copy goes, so the
+   *  answered turn keeps it once. Never throws. */
+  dropLoneUser(key: string, text: string): void {
+    const list = this.data.chats[key];
+    if (!list) return;
+    const t = cut(text, TEXT_MAX);
+    let at = -1;
+    for (let n = list.length - 1; n >= 0 && at < 0; n--) if (list[n].role === 'user' && list[n].text === t && list[n + 1]?.role !== 'agent') at = n;
+    if (at < 0) return;
+    list.splice(at, 1);
+    try { writeKept(this.path, this.data); } catch (e) { this.log(`recent.json not written: ${(e as Error).message}`); }
+  }
+
   /** /new: the chat's messages go, so no later brief carries the old conversation. Never throws. */
   forget(key: string): void {
     if (!this.data.chats[key]) return;

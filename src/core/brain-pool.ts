@@ -178,6 +178,15 @@ export class BrainPool {
     return false;
   }
 
+  /** idle_new_hours, a tmux session's last activity: its transcript's time (epoch ms), so work typed in
+   *  the Claude app or the pane counts as use; 0 for other CLIs or no transcript. */
+  transcriptTouched(key: string, row: SessionRow): number {
+    const p = this.h.profileFor(key);
+    if (!p?.tui || p.backend !== 'claude-code') return 0;
+    const root = typeof this.h.transcripts === 'string' ? this.h.transcripts : projectsDir();
+    try { return statSync(join(root, projectFolder(p.cwd), `${row.id}.jsonl`)).mtimeMs; } catch { return 0; }
+  }
+
   /** idle_new_hours, for a chat no live brain holds (a restart, a parked pane): why its tmux pane may
    *  still have work open, or undefined. Its transcript shows an open background task, cannot be read
    *  while the file exists, or was written in the last IDLE_BUSY_MS (a turn the agent started by

@@ -5,8 +5,9 @@ import { configNotes } from '../src/instance/config/load.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { idleHours, idleDue, idleLength } from '../src/core/idle-reset.js';
+import { idleHours, idleDue, idleLength, idleNeutral } from '../src/core/idle-reset.js';
 import { SessionMap } from '../src/core/session/map.js';
+import { RecentLog } from '../src/core/session/recent.js';
 
 const H = 3_600_000;
 const at = (ms: number) => new Date(ms).toISOString();
@@ -68,4 +69,21 @@ test('check-config notes a route that sets its own limit, off included', () => {
   const notes = configNotes(cfg).filter((n) => n.includes('idle_new_hours'));
   assert.ok(notes.some((n) => n.startsWith('routes[0] (telegram 1): idle_new_hours 0: off')), notes.join('\n'));
   assert.ok(notes.some((n) => n.startsWith('routes[1] (telegram 2): idle_new_hours 2: a turn after 2 h')), notes.join('\n'));
+});
+
+test('idleNeutral: only commands that read or tidy the session', () => {
+  assert.equal(idleNeutral('/compact'), true);
+  assert.equal(idleNeutral('/cost now'), true);
+  assert.equal(idleNeutral('/deploy staging'), false);
+  assert.equal(idleNeutral('hello'), false);
+});
+
+test('RecentLog.dropLoneUser: a message a failed turn kept alone goes once it is answered again', () => {
+  const r = new RecentLog(mkdtempSync(join(tmpdir(), 'angelia-recent-')), () => {});
+  r.add('k', [{ role: 'user', who: 'A', text: 'one' }, { role: 'agent', text: 'ans' }]);
+  r.add('k', [{ role: 'user', who: 'A', text: 'two' }]);
+  r.dropLoneUser('k', 'one');
+  assert.equal(r.of('k').length, 3);
+  r.dropLoneUser('k', 'two');
+  assert.deepEqual(r.of('k').map((x) => x.text), ['one', 'ans']);
 });

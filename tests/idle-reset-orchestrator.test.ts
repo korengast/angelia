@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -208,4 +208,93 @@ test('with no live session, a tmux pane whose transcript is at work or unreadabl
   const old = new Date(Date.now() - 2 * H);
   utimesSync(file, old, old);
   assert.equal(pool.paneWorkOpen(KEY, row), undefined);
+});
+
+test('a tmux transcript written since the last chat turn counts as use (work in the Claude app)', async (t) => {
+  const projects = mkdtempSync(join(tmpdir(), 'angelia-projects-'));
+  const cfg = Config.parse({ profiles: { a: { cwd: here, tui: true } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000, idle_new_hours: 12 } });
+  const logs: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: state(), bins: { 'claude-code': FAKE }, transcripts: projects, log: (l) => logs.push(l) });
+  t.after(() => o.shutdown());
+  const m = (o as unknown as { map: { startNew(k: string, l: string, b: string): { id: string }; recordTurn(k: string, id: string): void } }).map;
+  const row = m.startNew(KEY, '', 'claude-code');
+  m.recordTurn(KEY, row.id);
+  idle(o, 13);
+  const dir = join(projects, projectFolder(here));
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${row.id}.jsonl`);
+  writeFileSync(file, '{"type":"user"}\n');
+  const hourAgo = new Date(Date.now() - H);
+  utimesSync(file, hourAgo, hourAgo);
+  const reset = (o as unknown as { idleReset(k: string, n: string): Promise<unknown> }).idleReset;
+  assert.equal(await reset.call(o, KEY, 'a'), undefined);
+  assert.equal(sid(o), row.id);
+  assert.deepEqual(resets(logs), []);
+  // Unreadable and old: kept too, as nobody can tell what is open.
+  const old = new Date(Date.now() - 13 * H);
+  utimesSync(file, old, old);
+  chmodSync(file, 0o000);
+  t.after(() => chmodSync(file, 0o600));
+  assert.equal(await reset.call(o, KEY, 'a'), undefined);
+  assert.ok(logs.some((l) => /idle reset skipped key=telegram:1 reason=pane \(its transcript could not be read\)/.test(l)), logs.join('\n'));
+});
+
+test('a /resume while the reset runs its plugin hook keeps the resumed session, with no brief', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const a = sid(o);
+  await o.handle(dm('/new'));
+  await o.handle(dm('in b'));
+  idle(o, 13);
+  const io = o as unknown as { opts: { plugins?: unknown }; map: { setActive(k: string, s: string): unknown }; idleReset(k: string, n: string): Promise<unknown>; briefs: Map<string, string> };
+  io.opts.plugins = { runSessionReset: async () => { io.map.setActive(KEY, a.slice(0, 8)); } };
+  assert.equal(await io.idleReset(KEY, 'a'), undefined);
+  assert.equal(sid(o), a);
+  assert.equal(io.briefs.has(KEY), false);
+  assert.ok(logs.some((l) => l.startsWith('idle reset dropped key=telegram:1')), logs.join('\n'));
+});
+
+test('a live CLI that cannot say what it has open, or a waiting permission request, skips the reset', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  const b = inner(o).brains.get(KEY)! as { openTaskCount?: () => number; noBackgroundWork?: boolean };
+  b.openTaskCount = undefined;
+  idle(o, 13);
+  await o.handle(dm('next'));
+  assert.equal(sid(o), old);
+  assert.ok(logs.includes('idle reset skipped key=telegram:1 reason=open-task (this CLI cannot tell)'), logs.join('\n'));
+  delete b.openTaskCount;
+  Object.defineProperty(b, 'pendingPermissionCount', { get: () => 1, configurable: true });
+  idle(o, 13);
+  await o.handle(dm('again'));
+  assert.equal(sid(o), old);
+  assert.ok(logs.includes('idle reset skipped key=telegram:1 reason=permission'), logs.join('\n'));
+});
+
+test('a route sets its own limit, and /model carries to the new session', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a', idle_new_hours: 2 }], defaults: { max_out_per_min: 1000 } });
+  const logs: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: state(), bins: { 'claude-code': FAKE }, transcripts: mkdtempSync(join(tmpdir(), 'angelia-projects-')), log: (l) => logs.push(l) });
+  t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  (o as unknown as { map: { setOverride(k: string, x: { model: string }): void } }).map.setOverride(KEY, { model: 'opus' });
+  idle(o, 3);
+  await o.handle(dm('next'));
+  assert.notEqual(sid(o), old);
+  assert.equal((inner(o).map.getActive(KEY) as { model?: string }).model, 'opus');
+  assert.equal(resets(logs).length, 1, logs.join('\n'));
+});
+
+test('a turn a plugin cancels undoes the idle reset', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  // runTurn as a plugin's beforeTurn cancel ends it (the turn reaches no CLI).
+  (o as unknown as { runTurn(): Promise<string> }).runTurn = async () => 'plugin cancelled';
+  await o.handle(dm('next'));
+  assert.equal(sid(o), old);
+  assert.ok(logs.some((l) => l === 'idle reset undone key=telegram:1 reason=plugin cancelled'), logs.join('\n'));
 });
