@@ -426,7 +426,8 @@ file by hand, with no timer, passes it, and only angelia jobs shows it as "not i
 A chat's agent cannot edit angelia-jobs.yaml (its file tools are denied it). Off by default, the
 owner may let it change its own profile's jobs (profiles.<p>.jobs.agent_edit: true); it then does so
 through the daemon, which checks the job, writes the file, installs that job's
-timer, posts one line in the owner's chat (defaults.handoff) and one in this chat, and commits.
+timer, posts one line in the owner's chat (defaults.handoff) and one in this chat (not with
+profiles.<p>.jobs.tell_chat: false: then tell the chat yourself), and commits.
 Only in a turn of this chat whose every message is from one of its owners (in a DM, its person) or
 from a sender in profiles.<p>.jobs.ask_from (platform:id); a turn a job, a watch, another profile
 or angelia turn started takes no change, nor one whose prompt is still pending or whose session
@@ -466,7 +467,8 @@ What such a job may be (the owner changes the numbers under the profile's jobs: 
   jobs.run_unsandboxed: true). The timer's pin covers the script's content: rewrite the script and
   the job stops until you edit it again (angelia jobs edit <job> with its own schedule takes the
   new script, and the change is told again);
-- in a chat of this profile only (chat:); every chat of the profile the job reaches is told;
+- in a chat of this profile only (chat:); every chat of the profile the job reaches is told,
+  unless jobs.tell_chat: false;
 - at most 12 changes an hour per profile, and an edit that changes nothing is refused.
 A profile without jobs.agent_edit: true, and the profile that keeps the instance (shared_write)
 always, take no changes this way: ask the owner. A profile's agent may edit and

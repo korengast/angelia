@@ -181,7 +181,11 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       }
     } else if (l.type === 'assistant' || l.type === 'user') {
       const { starts, ends } = backgroundOfRows([{ ...l, toolUseResult: l.toolUseResult ?? l.tool_use_result }], this.calls);
-      for (const s of starts) this.tasks.set(s.id, Date.now());
+      for (const s of starts) {
+        this.tasks.set(s.id, Date.now());
+        // A tool result showed it going to the background: no longer foreground, so its end counts (review L1).
+        for (const [task, id] of this.foreground) if (id === s.id) this.foreground.delete(task);
+      }
       for (const id of ends) this.tasks.delete(id);
     }
   }
