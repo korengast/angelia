@@ -235,7 +235,7 @@ test('a tmux transcript written since the last chat turn counts as use (work in 
   utimesSync(file, old, old);
   chmodSync(file, 0o000);
   t.after(() => chmodSync(file, 0o600));
-  assert.equal(await reset.call(o, KEY, 'a'), undefined);
+  assert.equal(await reset.call(o, KEY, 'a'), 'held');
   assert.ok(logs.some((l) => /idle reset skipped key=telegram:1 reason=pane \(its transcript could not be read\)/.test(l)), logs.join('\n'));
 });
 
@@ -248,7 +248,7 @@ test('a /resume while the reset runs its plugin hook keeps the resumed session, 
   idle(o, 13);
   const io = o as unknown as { opts: { plugins?: unknown }; map: { setActive(k: string, s: string): unknown }; idleReset(k: string, n: string): Promise<unknown>; briefs: Map<string, string> };
   io.opts.plugins = { runSessionReset: async () => { io.map.setActive(KEY, a.slice(0, 8)); } };
-  assert.equal(await io.idleReset(KEY, 'a'), undefined);
+  assert.equal(await io.idleReset(KEY, 'a'), 'moved');
   assert.equal(sid(o), a);
   assert.equal(io.briefs.has(KEY), false);
   assert.ok(logs.some((l) => l.startsWith('idle reset dropped key=telegram:1')), logs.join('\n'));
@@ -297,4 +297,73 @@ test('a turn a plugin cancels undoes the idle reset', async (t) => {
   await o.handle(dm('next'));
   assert.equal(sid(o), old);
   assert.ok(logs.some((l) => l === 'idle reset undone key=telegram:1 reason=plugin cancelled'), logs.join('\n'));
+});
+
+type Priv = {
+  idleReset(k: string, n: string): Promise<unknown>;
+  stop(k: string): Promise<boolean>;
+  newSession(k: string): Promise<string>;
+  keepPost(k: string, t: string): void;
+  flushPosts(k: string): void;
+  running: Map<string, unknown>;
+  briefs: Map<string, string>;
+  opts: { plugins?: unknown };
+  recent: { of(k: string): { text: string }[] };
+  map: { getActive(k: string): { id: string; backend?: string; model?: string } | undefined; setOverride(k: string, x: { model: string }): void; write(): void };
+};
+const priv = (o: Orchestrator) => o as unknown as Priv;
+
+test('a reset skipped for open work stays due: the first turn after the work ends resets', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  const b = inner(o).brains.get(KEY)!;
+  b.openTaskCount = () => 1;
+  idle(o, 13);
+  await o.handle(dm('next'));
+  assert.equal(sid(o), old);
+  b.openTaskCount = () => 0;
+  await o.handle(dm('again'));
+  assert.notEqual(sid(o), old);
+  assert.equal(resets(logs).length, 1, logs.join('\n'));
+});
+
+test('overrides carry only on the same CLI', async (t) => {
+  const { o } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const p = priv(o);
+  p.map.setOverride(KEY, { model: 'opus' });
+  p.map.getActive(KEY)!.backend = 'codex';
+  idle(o, 13);
+  await p.idleReset(KEY, 'a');
+  assert.equal(p.map.getActive(KEY)!.model, undefined);
+});
+
+test('/stop while the reset runs drops the waiting turn; /resume drops a brief not given', async (t) => {
+  const { o } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const a = sid(o);
+  const p = priv(o);
+  idle(o, 13);
+  p.opts.plugins = { runSessionReset: async () => { assert.equal(await p.stop(KEY), true); } };
+  assert.equal(await p.idleReset(KEY, 'a'), 'moved');
+  p.opts.plugins = undefined;
+  // The new session waits, with its brief, for the next message.
+  assert.notEqual(sid(o), a);
+  assert.ok(p.briefs.has(KEY));
+  await o.handle(dm(`/resume ${a.slice(0, 8)}`));
+  assert.equal(sid(o), a);
+  assert.equal(p.briefs.has(KEY), false);
+});
+
+test('/new during a turn drops the posts that turn made', async (t) => {
+  const { o } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const p = priv(o);
+  p.running.set(KEY, dm('x'));
+  p.keepPost(KEY, 'OLD CONVERSATION POST');
+  await p.newSession(KEY);
+  p.running.delete(KEY);
+  p.flushPosts(KEY);
+  assert.deepEqual(p.recent.of(KEY).map((x) => x.text), []);
 });
