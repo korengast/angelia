@@ -62,9 +62,10 @@ test('dream: nothing new when the inbox, the notes, and the chats are empty', as
   assert.equal(s.prompts.length, 0);
 });
 
-test('dream: too large when memory/ is over max_bytes; oneShot is not called', async () => {
+test('dream: too large when the topic files are over max_bytes; oneShot is not called', async () => {
   const s = setup({ memory: { max_bytes: 1000 } });
-  s.mem('inbox.md', 'x'.repeat(2000));
+  s.mem('inbox.md', '- new\n');
+  s.mem('big.md', 'x'.repeat(2000));
   assert.equal(await s.m.dream('a'), 'too large');
   assert.equal(s.prompts.length, 0);
   assert.ok(s.logs.some((l) => l.includes('2000')));

@@ -149,7 +149,7 @@ const mdFiles = (dir: string, skipped: string[]) => {
   return out;
 };
 
-type Said = Row & { who: Who; key: string; cut?: boolean; sid?: string };
+type Said = Row & { who: Who; key: string; cut?: boolean; sid?: string; uix?: number };
 /** The oldest rows up to max_bytes, sorted by time. The set never ends inside a group of rows with one time:
  *  the next dream reads after the last time taken, so a row with that time left out would be skipped for good.
  *  When even the first group does not fit, its rows are cut to fit: a row over max_bytes never stops the dream. */
@@ -303,7 +303,7 @@ export class Memory {
       const inboxPath = join(memDir, 'inbox.md');
       let inbox: string | undefined;
       try { inbox = readPlain(inboxPath); } catch { skipped.push('inbox.md'); }
-      const notes = mdFiles(notesDir, skipped);
+      let notes = mdFiles(notesDir, skipped);
       // The shared lessons: read only, so the dream does not repeat them and can mark one of its own as shared.
       const sharedPath = m.shared_lessons ? resolve(p.cwd, expandHome(m.shared_lessons)) : undefined;
       let shared: string | undefined;
@@ -329,11 +329,13 @@ export class Memory {
           const used = Math.max(Date.parse(s.last_used_at) || 0, touched(s.id) ?? 0);
           if (!(used > since)) continue;
           let skip = seen[s.id] ?? 0;
+          // The place of each untimed row among its session's untimed rows: the next dream skips up to the last one read.
+          let uix = 0;
           for (const x of this.h.exportRows ? this.h.exportRows(key, s.id) : exportChat(cfg, sessions, key, { session: s.id, stateDir: this.h.stateDir })) {
             // A row with no time (agy, a grok session with no rewind points) takes its session's last use;
             // the ones an earlier dream read are skipped (DreamState.untimed).
-            if (x.ts === null) { if (skip > 0) { skip--; continue; } untimed++; }
-            const base = { ...x, ts: x.ts ?? s.last_used_at, key, ...(x.ts === null ? { sid: s.id } : {}) };
+            if (x.ts === null) { uix++; if (skip > 0) { skip--; continue; } untimed++; }
+            const base = { ...x, ts: x.ts ?? s.last_used_at, key, ...(x.ts === null ? { sid: s.id, uix } : {}) };
             if (x.role !== 'user') { rows.push({ ...base, who: 'agent' }); continue; }
             for (const part of rowParts(x.text, key, owners)) rows.push({ ...base, text: part.text, who: part.who });
           }
@@ -350,17 +352,42 @@ export class Memory {
       // The untimed rows read now, added to those read before; kept only for sessions still in the map.
       const live = new Set(Object.values(sessions.chats).flatMap((c) => (c?.history ?? []).map((s) => s.id)));
       untimedNext = Object.fromEntries(Object.entries(seen).filter(([id]) => live.has(id)));
-      for (const r of said) if (r.sid) untimedNext[r.sid] = (untimedNext[r.sid] ?? 0) + 1;
-      // 4. Nothing new. 5. Too large: the same measure as check-config.
+      // Counted by row, not by part: a row split in parts (a reply quote) is one row; an empty row before the last one read counts too.
+      for (const r of said) if (r.sid && r.uix) untimedNext[r.sid] = Math.max(untimedNext[r.sid] ?? 0, r.uix);
+      // 4. Nothing new. 5. Too large: the topic files only, the same measure as check-config and the answer check.
+      // The inbox and the notes are emptied by each full dream, so they never stop one: they are fit into the room
+      // the topics leave. Whole notes, oldest name first; a note that does not fit stays for the next dream.
+      // An inbox that does not fit is cut in the prompt (archive/ still gets all of it).
       if (!inbox?.trim() && !notes.length && !said.length) return end('nothing new', '', lastRead);
-      const inputs = [...topics, ...(inbox !== undefined ? [{ name: 'inbox.md', text: inbox }] : [])];
-      const bytes = [...inputs, ...notes].reduce((n, x) => n + Buffer.byteLength(x.text), 0);
+      const bytes = topics.reduce((n, x) => n + Buffer.byteLength(x.text), 0);
       if (bytes > m.max_bytes) return end('too large', `memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}`);
+      let room = m.max_bytes - bytes;
+      let inboxIn = inbox;
+      if (inbox !== undefined && Buffer.byteLength(inbox) > room) {
+        inboxIn = `${Buffer.from(inbox).subarray(0, room).toString('utf8').replace(/\uFFFD+$/, '')}…`;
+        this.h.log(`memory: dream profile=${profile}: inbox.md over the room max_bytes ${m.max_bytes} leaves; cut to fit, all of it goes to archive/`);
+      }
+      room -= Buffer.byteLength(inboxIn ?? '');
+      const allNotes = notes.length;
+      // A note larger than all the room the topics leave can never fit whole: it is cut, as the inbox is.
+      const most = m.max_bytes - bytes;
+      // `notes` keeps the whole text (archive/ and the delete check use it); `notesIn` is what the prompt gets.
+      const notesIn: { name: string; text: string }[] = [];
+      notes = notes.filter((n) => {
+        const b = Buffer.byteLength(n.text);
+        if (b <= room) { room -= b; notesIn.push(n); return true; }
+        if (b <= most || room <= 0) return false;
+        notesIn.push({ name: n.name, text: `${Buffer.from(n.text).subarray(0, room).toString('utf8').replace(/\uFFFD+$/, '')}…` });
+        room = 0;
+        return true;
+      });
+      if (notes.length < allNotes) this.h.log(`memory: dream profile=${profile}: ${allNotes - notes.length} session note(s) over max_bytes ${m.max_bytes} wait for the next dream`);
+      const inputs = [...topics, ...(inboxIn !== undefined ? [{ name: 'inbox.md', text: inboxIn }] : [])];
       // 6. The run. Every input is escaped and every chat line quoted, so no text can pose as a header.
       const marker = runMarker();
       const out = await this.run(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt).replaceAll('{{max_bytes}}', String(m.max_bytes)).replaceAll('{{index}}', index).replaceAll('{{mark}}', marker) + [
         ...inputs.map((x) => `--- ${x.name}\n${escapeInput(x.text)}`),
-        ...notes.map((x) => `--- sessions/${x.name}\n${escapeInput(x.text)}`),
+        ...notesIn.map((x) => `--- sessions/${x.name}\n${escapeInput(x.text)}`),
         ...(shared !== undefined ? [`--- shared lessons (read only)\n${escapeInput(shared)}`] : []),
         `--- chats\n${said.map((r) => chatLine(`${r.key} ${r.who} ${r.ts}:`, r.text)).join('\n')}\n`,
       ].join('\n'), { model: m.model || undefined, timeoutMs: ONE_SHOT_MS });
@@ -411,6 +438,14 @@ export class Memory {
       for (const b of late) changed(b);
       for (const f of res.failed) { this.h.log(`memory: dream profile=${profile}: ${f.block.name} not written: ${f.why}; that block is left out`); left.push(f.block.name); late.add(f.block); }
       const wrote = blocks.filter((b) => !late.has(b));
+      // `clears` was decided before the write: a late or failed block can make this a partial apply that keeps
+      // the inbox and the notes. Measure again and say so; the next dream still runs (step 5 counts topics only).
+      if (late.size && clears) {
+        const keeps = (state.partials ?? 0) + 1 < MAX_PARTIALS;
+        const now = mdFiles(memDir, []).filter((f) => !sameName(f.name, 'inbox.md')).reduce((n, f) => n + Buffer.byteLength(f.text), 0)
+          + (keeps ? Buffer.byteLength(inbox ?? '') + notes.reduce((n, x) => n + Buffer.byteLength(x.text), 0) : 0);
+        if (now > m.max_bytes) this.h.log(`memory: dream profile=${profile}: after the blocks left out, memory/ holds ${now} bytes with the inbox and the notes, over max_bytes ${m.max_bytes}; the next dream fits them into the room the topics leave`);
+      }
       ownDir(memDir, p.cwd, 'memory');
       const lessons = wrote.some((b) => sameName(b.name, 'lessons.md'));
       if (lessons) try { archiveLessons(memDir, plan.archived, day); } catch (e) { this.h.log(`memory: dream profile=${profile}: archive not written: ${(e as Error).message}`); }

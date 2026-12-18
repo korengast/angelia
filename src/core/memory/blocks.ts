@@ -39,7 +39,11 @@ const MENTION_OUT = /(^|[^\p{L}\p{N}])@\u200b*(\S*)/gu;
 /** The zero-width space breakMentions puts in the inputs, set right in code on the way out, so the model's
  *  handling of it does not matter: a path-like token (`/`, `.`, `~` or `\`) gets it, so no session imports
  *  that file; any other token (`@dana_k`, a bare `@name`) loses it, so the stored handle is the real one. */
-export const fixMentions = (text: string) => text.replace(MENTION_OUT, (_m, pre: string, tok: string) => `${pre}@${/[/.~\\]/.test(tok) ? '\u200b' : ''}${tok}`);
+export const fixMentions = (text: string) => text.replace(MENTION_OUT, (_m, pre: string, tok: string) => `${pre}@${pathLike(tok) ? '\u200b' : ''}${tok}`);
+/** Punctuation that ends a sentence or a clause after a handle (`ask @dana.`): not part of the token. */
+const TRAIL = /[.,;:!?)\]}'"\u2019\u201d]+$/u;
+/** A token with a `/`, `.`, `~` or `\` once the punctuation at its end is taken off: a file path. */
+const pathLike = (tok: string) => /[/.~\\]/.test(tok.replace(TRAIL, '') || tok);
 
 const badName = (name: string) => !NAME.test(name) || sameName(name, 'inbox.md');
 const bad = (why: string) => ({ ok: false as const, why });
@@ -47,8 +51,8 @@ const bad = (why: string) => ({ ok: false as const, why });
  *  would load that file into each session. Any `@` token with a `/`, `.`, `~` or `\` in it is refused, in a
  *  code span or not (markdown's span rules have edge cases a line check gets wrong); a bare `@name`, an email,
  *  and a token broken by breakMentions (`@` then a zero-width space) are fine. */
-const IMPORT = /(^|[^\p{L}\p{N}])@(?!\u200b)\S*[/.~\\]/u;
-const hasImport = (line: string) => IMPORT.test(line);
+const IMPORT = /(^|[^\p{L}\p{N}])@(?!\u200b)(\S*)/gu;
+const hasImport = (line: string) => [...line.matchAll(IMPORT)].some((m) => pathLike(m[2]!));
 
 /** A block left out by a check of its text: the other blocks still land (partial apply). */
 export interface Dropped { name: string; why: string }

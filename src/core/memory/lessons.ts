@@ -17,6 +17,8 @@ export const MAX_LESSON_CHANGES = 5;
  *  every session, so it is where an injected rule would do the most harm. Over either, lessons.md stays as it was. */
 export const MAX_LESSON_ADDS = 10;
 export const MAX_LESSON_LINES = 200;
+/** The lines of a lessons.md text that count against MAX_LESSON_LINES (check-config warns over it). */
+export const lessonLines = (text: string) => text.split('\n').filter((l) => /\S/.test(l)).length;
 export const SHARED_TAG = /\s+#shared\s*$/;
 /** A lesson: any line with text that is not a heading. A hand-kept file may number its lines, or not mark them. */
 const ENTRY = /^(?!\s*#)\s*\S/;
@@ -36,6 +38,8 @@ export function indexName(memDir: string): IndexName {
 }
 
 const entries = (text: string) => text.split('\n').filter((l) => ENTRY.test(l)).map((l) => l.trimEnd());
+/** Every line with text, headings too: what a session loads, so what the add and size caps count. */
+const lineKeys = (text: string) => text.split('\n').filter((l) => /\S/.test(l)).map(lessonKey);
 /** A lesson's text without its date, its marks, its case, its punctuation and a "(replaces the rule of …)"
  *  tail: two lines that say the same rule in nearly the same words match. */
 export const lessonKey = (l: string) => l.normalize('NFKC').replace(SHARED_TAG, '').replace(/^\s*(?:[-*]|\d+[.)])\s+/, '')
@@ -69,14 +73,17 @@ export function planLessons(blocks: Block[], before: string | undefined, shared:
   if (gone.length > MAX_LESSON_CHANGES) {
     return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md drops or rewrites ${gone.length} lines; at most ${MAX_LESSON_CHANGES} a dream, so it stays as it was` };
   }
-  const was = new Set(entries(before ?? '').map(lessonKey));
-  const added = entries(text).filter((l) => !was.has(lessonKey(l))).length;
+  // Headings count too: a `# Always do X` line loads in every session like any lesson.
+  const was = new Set(lineKeys(before ?? ''));
+  const added = lineKeys(text).filter((k) => !was.has(k)).length;
   if (added > MAX_LESSON_ADDS) {
     return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md adds ${added} lines; at most ${MAX_LESSON_ADDS} a dream, so it stays as it was` };
   }
-  const total = entries(text).length;
-  if (total > MAX_LESSON_LINES) {
-    return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md would hold ${total} lessons; at most ${MAX_LESSON_LINES}, so it stays as it was: merge or archive old ones` };
+  // A file already over the cap (kept by hand) may still change, as long as it does not grow.
+  const total = lineKeys(text).length;
+  const had = lineKeys(before ?? '').length;
+  if (total > MAX_LESSON_LINES && total > had) {
+    return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md would hold ${total} lines; at most ${MAX_LESSON_LINES}, so it stays as it was: merge or archive old ones` };
   }
   const have = new Set(entries(shared ?? '').map(lessonKey));
   const candidates = shared === undefined ? [] : tagged.map((l) => l.replace(SHARED_TAG, '').trimEnd()).filter((l) => !have.has(lessonKey(l)));

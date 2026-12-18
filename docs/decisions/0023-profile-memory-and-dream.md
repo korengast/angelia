@@ -89,8 +89,13 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
    Lessons come from owner lines only (8), so a member cannot vote a rule through two profiles.
    The shared file is written before the votes are saved: should the append fail, the votes on disk stay
    and the next vote reaches the quorum again (fourth review L4). One dream adds at most 10 new
-   `lessons.md` lines, and the file holds 200 lessons at most; over either, `lessons.md` stays as it was
+   `lessons.md` lines, and the file holds 200 lines at most; over either, `lessons.md` stays as it was
    (fourth review L5): it loads in every session, so it is where an injected rule would do most harm.
+   Both caps count every line with text, headings too, since a session loads a `# Always do X` line
+   like any lesson (fifth review L4). A hand-kept file already over 200 lines may still change, as long
+   as it does not grow, and `check-config` warns about it (fifth review M3). The prompt says an `agent`
+   line that agrees with a `member`, `quoted` or `injected` line is no lesson: only a mistake an
+   `owner` line confirms is (fifth review M4; a prompt rule).
 7. **Lint, zero LLM.** After each dream (log lines) and in `check-config`: a `.md` file the index does not
    name, and an index link to a file that is not there.
 8. **Chat text is quoted and labelled** (review of 2026-12-18, H1). Each chat message reaches the dream
@@ -142,7 +147,13 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
     line) still fails the whole answer. An answer that would make `memory/` larger than `max_bytes`
     writes nothing (third recheck L3), so one answer cannot stop every later dream with `too large`.
     The inbox and the notes count in that measure only when they stay: a full apply, or the partial
-    dream that reaches the limit of 3, clears them (fourth review M1).
+    dream that reaches the limit of 3, clears them (fourth review M1). The `too large` stop before the
+    run (and `check-config`) counts the topic files only, the same measure: the inbox and the notes
+    are fit into the room the topics leave, whole notes oldest first, and a note that does not fit
+    waits for the next dream; an inbox, or a single note, larger than all that room is cut in the prompt
+    and archived whole. So a passing answer never stops the next dream with `too large` (fifth review
+    M2). When a block turns out late or failed after the check, the size is measured again and logged
+    (fifth review L2).
     Failed dreams are counted on disk (`kept/memory-dreams.json`): one try an hour, at most 3 a local
     day, across restarts. A dream the shutdown stops is no failed try (recheck L2).
 11. **Guards on what is written** (M1, M2, M8, L4, L6). **Names are compared without case** (third
@@ -183,10 +194,17 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
     `/resume`) loses its queued note. The inbox is emptied by write-aside-and-rename. A chat row with no
     time takes its session's last use, and the count is logged. How many such rows of each session the
     dreams have read is kept (`untimed` in `kept/memory-dreams.json`), and the next dream skips them, so
-    they are not read again after each new turn (fourth review L2).
+    they are not read again after each new turn (fourth review L2). The count is by row, not by part
+    (a row with a reply quote is one row), and runs to the last such row read, empty rows before it
+    included (fifth review L1).
 15. **Off means off** (third recheck L7). `angelia memory dream` on a profile with `dream: false` writes
     nothing and returns `failed` with a log line. `check-config` measures `memory/` as the dream does:
-    plain files with a memory name only, no link and no hard link (third recheck L5).
+    plain files with a memory name only, no link and no hard link (third recheck L5). It opens a
+    `dream_prompt` as the runtime does, so a linked folder on its path is warned about too (fifth
+    review L6).
+16. **Handles at the end of a sentence** (fifth review L3). `fixMentions` and the `@` path check take
+    the punctuation at a token's end off before they look for `/`, `.`, `~` or `\`: `ask @dana.` is
+    stored as a plain handle.
 
 Left out of core: job and watch proposals and retirement, git commits, weekly cadences, near-duplicate
 scoring. An instance can still run its own scripts for those.
@@ -198,16 +216,17 @@ scoring. An instance can still run its own scripts for those.
 - A bad dream can make a file worse, but never loses text: the old text of each file before its first
   change of the day, every delete and large shrink, and every inbox and note text it clears are in
   `archive/`.
-- Open: over `max_bytes` the dream still stops until a person shrinks `memory/` (the PR's choice; a
-  graceful batching mode is possible later).
+- Open: when the topic files alone pass `max_bytes`, the dream still stops until a person shrinks
+  `memory/` (the PR's choice; a graceful batching mode is possible later).
 - Accepted: an append to `inbox.md` in the moment between the dream's last look and its rename can be
   lost; sessions write the inbox in whole-file edits, and rarely at the dream's minute. The same small
   window exists between the last compare and the rename of each memory file.
 - Accepted, with a warning (fourth review M3): memory is one store for each profile. What the owner says
   in a DM can reach the topic files, `lessons.md` and `active.md`, which every chat of that profile
   loads, an open group included. The dream prompt keeps private matters out, but that is a prompt
-  rule. `check-config` warns when a memory profile serves a private chat and a group with
-  `allow_from: ["*"]`; the fix is a profile for each, or memory off. A per-route `memory: false` or
+  rule. `check-config` warns when a memory profile serves more than one chat and in any of them people
+  who are not owners talk (`allow_from: ["*"]`, an `allow_from` id not in `owners`, or a DM whose user
+  is not an owner; fifth review L5); the fix is a profile for each, or memory off. A per-route `memory: false` or
   chat-tagged facts are possible later.
 - `check-config` warns when a memory profile has no verifiable owner id (no route `owners`, no
   `onboard.owners`, no `turn_origin.owners`): every line then reads as `member` and the dream writes no

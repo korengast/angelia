@@ -107,8 +107,8 @@ test('R4 M3 + L7: check-config warns on a memory profile with a DM and an open g
   const w = (routes: object[], extra: object = {}) => configWarnings(Config.parse({ profiles: { x: { cwd, memory: { dream: true } } }, routes, ...extra })).filter((l) => l.startsWith('profiles.x: memory'));
   const dm = { platform: 'telegram', chat: 5, profile: 'x', owners: ['5'] };
   const open = { platform: 'telegram', chat: -100, profile: 'x', owners: ['5'], allow_from: ['*'] };
-  assert.ok(w([dm, open]).some((l) => l.includes('a private chat and a group open to everyone')));
-  assert.ok(!w([dm, { ...open, allow_from: [] }]).some((l) => l.includes('open to everyone')));
+  assert.ok(w([dm, open]).some((l) => l.includes('people who are not owners talk')));
+  assert.ok(!w([dm, { ...open, allow_from: [] }]).some((l) => l.includes('not owners talk')));
   assert.ok(w([{ ...dm, owners: [] }]).some((l) => l.includes('no route of this profile lists owners')));
   assert.ok(!w([{ ...dm, owners: [] }], { turn_origin: { owners: ['telegram:5'] } }).some((l) => l.includes('lists owners')));
   assert.ok(!w([dm]).some((l) => l.includes('lists owners')));
