@@ -94,6 +94,9 @@ interface Built { argv: string[]; read: AskReader | undefined; prompt: string; w
 export class Questions {
   /** Every question being answered, to stop at shutdown. */
   private readonly running = new Set<AbortController>();
+  /** Every one-shot run (oneShot), to stop at shutdown. Apart from `running`: a memory run takes no
+   *  question's place in ASK_TOTAL. */
+  private readonly oneShots = new Set<AbortController>();
   /** Questions being answered per chat (`ask`), each in its own read-only copy. */
   private readonly asking = new Map<string, number>();
   /** The questions being answered per chat, for GET /turn-origin (kind ask). */
@@ -222,16 +225,17 @@ export class Questions {
     const env = this.h.childEnv().env;
     const state = this.h.opts.stateDir ?? join(homedir(), '.angelia');
     const fail = (e: unknown) => { if (e instanceof AskError && e.detail) this.h.log(`oneshot failed profile=${profileName} ${e.message}: ${e.detail}`); return e; };
-    let built: Built;
-    try { built = await this.build(profileName, base, effective, undefined, undefined, '', prompt, env, state); } catch (e) { throw fail(e); }
+    // Held before the build (grok's awaits), so a shutdown meanwhile reaches it: runAsk then refuses.
     const stop = new AbortController();
-    this.running.add(stop);
+    this.oneShots.add(stop);
+    let built: Built;
+    try { built = await this.build(profileName, base, effective, undefined, undefined, '', prompt, env, state); } catch (e) { this.oneShots.delete(stop); throw fail(e); }
     try {
       return await runAsk(built.argv, base.cwd, env, built.prompt, o.timeoutMs, stop.signal, built.read);
     } catch (e) {
       throw fail(e);
     } finally {
-      this.running.delete(stop);
+      this.oneShots.delete(stop);
       this.cleanup(built);
     }
   }
@@ -383,6 +387,6 @@ export class Questions {
 
   /** Stop every question being answered (shutdown). */
   abortAll(): void {
-    for (const a of this.running) a.abort();
+    for (const a of [...this.running, ...this.oneShots]) a.abort();
   }
 }

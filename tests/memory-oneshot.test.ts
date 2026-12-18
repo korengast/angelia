@@ -112,7 +112,43 @@ test('oneShot: fresh, in the profile folder, no tools, no self prompt or note, t
   assert.equal(a.argv[a.argv.indexOf('--model') + 1], 'haiku');
   assert.equal(a.prompt, 'write the note');
   assert.equal(a.cwd, here);
-  // No model given: the profile's own.
+  // No model given: the profile's own, as the builder resolves it (model and router).
   const b = JSON.parse(await q.oneShot('home', 'x', { model: '' })) as { argv: string[] };
-  assert.notEqual(b.argv[b.argv.indexOf('--model') + 1], 'haiku');
+  const own = claudeAskArgv(profile, undefined, 'claude', undefined, '');
+  assert.ok(own.includes('--model'));
+  assert.equal(b.argv[b.argv.indexOf('--model') + 1], own[own.indexOf('--model') + 1]);
+});
+
+test('oneShot on pi: no gate policy in its env, so the gate blocks every tool call', async () => {
+  const q = new Questions(host({
+    binFor: () => join(here, 'fake-pi.mjs'),
+    childEnv: () => ({ env: { ...process.env, ANGELIA_PI_POLICY: '{"mode":"plan"}' }, granted: [] }) as unknown as ReturnType<QuestionHost['childEnv']>,
+  }));
+  const a = JSON.parse(await q.oneShot('pp', 'x')) as { argv: string[]; policy: unknown };
+  assert.equal(a.policy, null);
+  assert.ok(a.argv.includes('--no-tools'));
+});
+
+/** A host where ask() reaches profile home for any key, with no session. */
+const askHost = () => host({
+  chatKey: (k: string) => k,
+  routeOf: () => ({ profile: 'home', owners: [] }) as unknown as ReturnType<QuestionHost['routeOf']>,
+  map: { getActive: () => undefined } as unknown as QuestionHost['map'],
+});
+
+test('an in-flight oneShot takes no question slot', async () => {
+  const q = new Questions(askHost());
+  const slow = q.oneShot('home', 'ASKSLOW');
+  // ASK_TOTAL (4) questions, on chats of ASK_MAX (2) each, all beside the memory run; a 5th is refused.
+  const asks = ['telegram:1', 'telegram:1', 'telegram:2', 'telegram:2'].map((k) => q.ask(k, 'ASKSLOW'));
+  await assert.rejects(q.ask('telegram:3', 'x'), (e) => e instanceof AskError && e.status === 429);
+  await Promise.all([...asks, slow]);
+});
+
+test('abortAll stops a running oneShot', async () => {
+  const q = new Questions(host());
+  const slow = q.oneShot('home', 'ASKSLOW');
+  await new Promise((r) => setTimeout(r, 100));
+  q.abortAll();
+  await assert.rejects(slow, (e) => e instanceof AskError && e.status === 499);
 });
