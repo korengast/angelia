@@ -175,6 +175,11 @@ try {
       for (const row of exportChat(cfg, sessions, chat, { all, session, tools, agy, stateDir: STATE_DIR })) process.stdout.write(JSON.stringify(row) + '\n');
       break;
     }
+    case 'memory': {
+      const { memoryCall } = await import('../daemon/api/client.js');
+      await memoryCall(rest);
+      break;
+    }
     case 'jobs': {
       const { jobsCommand } = await import('../jobs/jobs-cli.js');
       await jobsCommand(rest);

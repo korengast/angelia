@@ -110,6 +110,15 @@ export async function jobCall(body: Record<string, unknown>): Promise<Record<str
   return post('/job', { token: token(), ...body, ...(key ? { key } : {}) });
 }
 
+/** `angelia memory dream <profile>`: that profile's dream now, through the running daemon (POST /memory/dream). */
+export async function memoryCall(argv: string[]): Promise<void> {
+  const [sub, profile] = argv;
+  if (sub !== 'dream' || !profile) throw new Error('usage: angelia memory dream <profile>');
+  const r = await post('/memory/dream', { token: token(), profile });
+  console.log(`dream ${profile}: ${r.result}`);
+  if (r.result === 'failed') process.exitCode = 1;
+}
+
 /** `angelia send-media <platform:chat> <absolute path> [caption]`, with `--name` and `--no-voice`. */
 export async function sendMediaCall(argv: string[]): Promise<void> {
   const flags: Record<string, string | boolean> = {};

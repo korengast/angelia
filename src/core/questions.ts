@@ -7,6 +7,7 @@ import type { Inbound, Platform } from './types.js';
 import { cleanText, isGroupChat, parseSessionKey, rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
 import { AskError, ASK_KILL_MS, ASK_NOTE, claudeAskArgv, codexAskArgv, fileAnswer, grokAnswer, grokAskArgv, grokAskSandbox, grokHome, grokSessionFolder, piAskArgv, piSessionFile, runAsk, sandboxedArgv, textAnswer, type AskReader } from '../brain/ask.js';
+import { memoryRuns } from './memory/settings.js';
 import { sandboxProblemAsync } from '../brain/pi-gate.js';
 import { tmuxSocketPath } from '../brain/tmux.js';
 import { gatePath, piPolicy, piSandboxed } from '../brain/pi.js';
@@ -87,10 +88,16 @@ function forkMark(stateDir: string, fork: string): () => void {
   return () => rmSync(mark, { force: true });
 }
 
+/** One run's argv and what it leaves (Questions.build). `prompt`: what goes on stdin. */
+interface Built { argv: string[]; read: AskReader | undefined; prompt: string; work: string; leftover?: string; unmark?: () => void }
+
 /** Read-only questions (`angelia ask`): forked one-shot copies that never touch the chat's queue. */
 export class Questions {
   /** Every question being answered, to stop at shutdown. */
   private readonly running = new Set<AbortController>();
+  /** Every one-shot run (oneShot), to stop at shutdown. Apart from `running`: a memory run takes no
+   *  question's place in ASK_TOTAL. */
+  private readonly oneShots = new Set<AbortController>();
   /** Questions being answered per chat (`ask`), each in its own read-only copy. */
   private readonly asking = new Map<string, number>();
   /** The questions being answered per chat, for GET /turn-origin (kind ask). */
@@ -151,81 +158,26 @@ export class Questions {
     // Work files of a copy (Codex's answer, pi's fork of the session) go in the state folder, which
     // every agent's rules close: never temp, where any sandboxed agent may read a transcript copy.
     const state = this.h.opts.stateDir ?? join(homedir(), '.angelia');
-    let argv: string[], read: AskReader | undefined, prompt = agentText(i, false);
-    /** What the copy leaves behind that is not in `work`: grok's fork of the session. */
-    let leftover: string | undefined, unmark: (() => void) | undefined;
-    const work = mkdtempSync(join(askRoot(state), 'q-'));
-    try {
-      if (profile.backend === 'codex') {
-        // A project .codex/config.toml merges with these overrides (measured: it can open a writable
-        // folder) and its MCP servers are not switched off here; the chat itself checks it at start.
-        if (existsSync(join(profile.cwd, '.codex', 'config.toml'))) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'a project .codex/config.toml');
-        // Other profiles' cache folders stay closed, as for the chat's own agent (codex.ts start()).
-        const cache = dirname(profileCacheDir(state, 'codex', route.profile));
-        const out = join(work, 'answer.txt');
-        try { argv = codexAskArgv(effective, session, bin, system, [...placedPermissions(profile.cwd).deny, `Read(${cache})`, `Edit(${cache})`], out); }
-        catch (e) { throw e instanceof AskError ? e : new AskError(`profile ${route.profile} cannot answer here now`, 502, (e as Error).message); }
-        read = fileAnswer(out);
-      } else if (profile.backend === 'pi') {
-        const file = session ? piSessionFile(session) : undefined;
-        // A chat with a session whose file cannot be found would be answered blind: say so instead.
-        if (session && !file) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'its pi session file was not found');
-        argv = piAskArgv(effective, file ? { file, into: join(work, 'fork') } : undefined, bin, system, gatePath());
-        // The gate in plan mode: reads only, held to the profile's deny rules (in its sandbox, if any),
-        // and, as for the chat's own agent, the other profiles' caches closed.
-        const policy = piPolicy({ ...profile, permission_mode: 'plan' }, piSandboxed(profile) ? profileCacheDir(state, 'pi', route.profile) : undefined);
-        Object.assign(env, { ANGELIA_PI_POLICY: JSON.stringify(policy) });
-        if (policy.sandbox) delete env.SSH_AUTH_SOCK;
-        read = textAnswer;
-      } else if (profile.backend === 'grok') {
-        // Its flags do not hold it read-only (measured 2026-10-04: plan mode wrote a file, and the
-        // shell, subagents and X search stayed), so the whole process runs in macOS's sandbox.
-        if (process.platform !== 'darwin') throw new AskError(`profile ${route.profile} cannot answer here now`, 501, 'a grok copy runs only in macOS\'s sandbox');
-        const grok = grokHome(env);
-        // grok may key the folder by the resolved path when cwd is a link: the one that has the session.
-        let keyed = profile.cwd;
-        // A fresh copy: the OS gives grok the resolved path, so its fork goes under that key.
-        if (!session) { try { keyed = realpathSync(profile.cwd); } catch { /* as written */ } }
-        else if (!existsSync(join(grokSessionFolder(grok, keyed), session))) {
-          try { const real = realpathSync(profile.cwd); if (existsSync(join(grokSessionFolder(grok, real), session))) keyed = real; } catch { /* as written */ }
-        }
-        const folder = grokSessionFolder(grok, keyed);
-        if (session && !existsSync(join(folder, session))) throw new AskError(`profile ${route.profile} cannot answer here now`, 409, 'its grok session folder was not found');
-        const fork = randomUUID();
-        // A fresh copy's session folder is made here: inside, only the fork's own folder is writable.
-        mkdirSync(folder, { recursive: true, mode: 0o700 });
-        leftover = join(folder, fork);
-        unmark = forkMark(state, leftover);
-        // The other profiles' caches closed, as for their own agents (grok has none of its own).
-        const deny = [...agentDenyRules(this.h.cfg, route.profile, state), `Read(${join(state, 'cache')}/**)`, `Edit(${join(state, 'cache')}/**)`];
-        const sb = grokAskSandbox(deny, { grok, cwd: keyed, session, fork, work, sockets: [tmuxSocketPath()], tmuxDirs: [...new Set([dirname(tmuxSocketPath()), `/private/tmp/tmux-${process.getuid?.() ?? 0}`])], closed: { dir: state, open: [...stateOpenPaths(this.h.cfg, route.profile, state), profile.cwd, ...profile.add_dirs] } });
-        const problem = await sandboxProblemAsync(sb);
-        if (problem) throw new AskError(`profile ${route.profile} cannot answer here now`, 502, problem);
-        // The question goes in a file, not on argv, where any process on the machine could read it.
-        // grok reads its self prompt from the profile's CLAUDE.md; the note comes first in the prompt.
-        const file = join(work, 'prompt.txt');
-        writeFileSync(file, `${ASK_NOTE}\n\n${prompt}`, { mode: 0o600 });
-        prompt = '';
-        argv = sandboxedArgv(sb, grokAskArgv(effective, session, fork, bin, file, grok));
-        delete env.SSH_AUTH_SOCK;
-        const tmp = join(work, 'tmp');
-        mkdirSync(tmp, { mode: 0o700 });
-        Object.assign(env, { TMPDIR: tmp });
-        read = grokAnswer;
-      } else {
-        argv = claudeAskArgv(effective, session, bin, system);
-      }
-    } catch (e) {
-      rmSync(work, { recursive: true, force: true });
-      unmark?.();
+    // Counted before the argv is built: building may wait (grok's sandbox check), and a question
+    // started meanwhile must see this one in the limits.
+    const stop = new AbortController();
+    this.running.add(stop);
+    this.asking.set(canon, (this.asking.get(canon) ?? 0) + 1);
+    const release = () => {
+      this.running.delete(stop);
+      const n = (this.asking.get(canon) ?? 1) - 1;
+      if (n > 0) this.asking.set(canon, n); else this.asking.delete(canon);
+    };
+    let built: Built;
+    try { built = await this.build(route.profile, profile, effective, session, system, undefined, agentText(i, false), env, state); }
+    catch (e) {
+      release();
       if (e instanceof AskError && e.detail) this.h.log(`ask failed key=${canon} ${e.message}: ${e.detail}`);
       throw e;
     }
-    const stop = new AbortController();
+    const { argv, read, prompt } = built;
     const onAbort = () => stop.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
-    this.running.add(stop);
-    this.asking.set(canon, (this.asking.get(canon) ?? 0) + 1);
     const entry = { id: randomUUID(), kind: 'ask' as const, sender: fromKey ? `profile ${this.h.profileName(fromKey) ?? '?'}` : 'owner (this machine)', chat: fromKey ?? canon, at: new Date().toISOString() };
     let list = this.asked.get(canon);
     if (!list) this.asked.set(canon, list = []);
@@ -248,22 +200,143 @@ export class Questions {
     } finally {
       // Bookkeeping first: a failed remove below must not keep the question counted (a 429 for good).
       signal?.removeEventListener('abort', onAbort);
-      this.running.delete(stop);
-      const n = (this.asking.get(canon) ?? 1) - 1;
-      if (n > 0) this.asking.set(canon, n); else this.asking.delete(canon);
+      release();
       const left = (this.asked.get(canon) ?? []).filter((x) => x !== entry);
       if (left.length) this.asked.set(canon, left); else this.asked.delete(canon);
-      // A process of the copy's group can still write here: a failed remove is logged, never thrown
-      // over the answer. The work folder is under compiled/ and emptied at the next start.
-      try { rmSync(work, { recursive: true, force: true }); } catch (e) { this.h.log(`ask work not removed: ${(e as Error).message}`); }
-      if (leftover) {
-        // A process of the copy's group may outlive it until the SIGKILL (runAsk) and write the fork
-        // again: removed once more after that, and only then unmarked.
-        const fork = leftover, done = unmark;
-        try { rmSync(fork, { recursive: true, force: true }); } catch (e) { this.h.log(`ask fork not removed yet: ${(e as Error).message}`); }
-        // Not unmarked on a failure: the next start tries again. A throw here would end the daemon.
-        setTimeout(() => { try { rmSync(fork, { recursive: true, force: true }); done?.(); } catch (e) { this.h.log(`ask fork not removed: ${(e as Error).message}`); } }, ASK_KILL_MS + 1000).unref();
+      this.cleanup(built);
+    }
+  }
+
+  /**
+   * One fresh run of a profile's own CLI in its folder, with no tools at all, for Angelia's memory
+   * (notes and dreams): no session, no fork, no self prompt, no note, no chat told. The answer is
+   * plain text; Angelia checks and writes the files itself. `o.model`, when set, in place of the
+   * profile's model (and router). agy cannot run one: it has no session-less copy.
+   */
+  async oneShot(profileName: string, prompt: string, o: { model?: string; timeoutMs?: number } = {}): Promise<string> {
+    const base = this.h.cfg.profiles[profileName];
+    if (!base) throw new AskError(`no profile ${profileName}`, 404);
+    if (base.backend === 'agy') throw new AskError(`profile ${profileName} cannot run a one-shot copy`, 501, 'agy has no run without tools');
+    // Only a CLI whose run with no tools was measured (MEMORY_BACKENDS): chat text in the prompt must not reach a shell.
+    if (!memoryRuns(base.backend)) throw new AskError(`profile ${profileName} cannot run a one-shot copy`, 501, `a ${base.backend} run is not proven to have no tools`);
+    if (!this.h.binFor(base)) throw new AskError(`profile ${profileName} cannot run now`, 502, `${profileBin(base)} not installed`);
+    // A real start of the CLI, as for a question (launchGuard).
+    const refused = this.h.opts.launchGuard?.(profileName, true) ?? [];
+    if (refused.length) throw new AskError(`profile ${profileName} cannot run now`, 409, refused.join('; '));
+    const effective = o.model ? { ...base, model: o.model, router: undefined } : base;
+    // No capability secrets: the run has no tools to use them with.
+    const env = this.h.childEnv().env;
+    const state = this.h.opts.stateDir ?? join(homedir(), '.angelia');
+    const fail = (e: unknown) => { if (e instanceof AskError && e.detail) this.h.log(`oneshot failed profile=${profileName} ${e.message}: ${e.detail}`); return e; };
+    // Held before the build (grok's awaits), so a shutdown meanwhile reaches it: runAsk then refuses.
+    const stop = new AbortController();
+    this.oneShots.add(stop);
+    let built: Built;
+    try { built = await this.build(profileName, base, effective, undefined, undefined, '', prompt, env, state); } catch (e) { this.oneShots.delete(stop); throw fail(e); }
+    try {
+      return await runAsk(built.argv, base.cwd, env, built.prompt, o.timeoutMs, stop.signal, built.read);
+    } catch (e) {
+      throw fail(e);
+    } finally {
+      this.oneShots.delete(stop);
+      this.cleanup(built);
+    }
+  }
+
+  /**
+   * The argv of one run for a profile's CLI, and what it leaves to remove: the per-backend part of
+   * ask() and oneShot(). `profile` holds the backend, folder and rules; `effective` the model and
+   * effort the argv carries. `tools` '': no tools at all (oneShot), and no ASK_NOTE. On a throw the
+   * work folder and any fork marker are already removed.
+   */
+  private async build(name: string, profile: Profile, effective: Profile, session: string | undefined, system: string | undefined, tools: string | undefined, prompt: string, env: NodeJS.ProcessEnv, state: string): Promise<Built> {
+    let argv: string[], read: AskReader | undefined;
+    /** What the copy leaves behind that is not in `work`: grok's fork of the session. */
+    let leftover: string | undefined, unmark: (() => void) | undefined;
+    const bin = this.h.binFor(profile)!;
+    const work = mkdtempSync(join(askRoot(state), 'q-'));
+    try {
+      // A run with no tools (oneShot, Memory) is measured on Claude Code only (memoryRuns): never built for another CLI.
+      if (tools === '' && profile.backend !== 'claude-code') throw new AskError(`profile ${name} cannot run a one-shot copy`, 501, `a ${profile.backend} run is not proven to have no tools`);
+      if (profile.backend === 'codex') {
+        // A project .codex/config.toml merges with these overrides (measured: it can open a writable
+        // folder) and its MCP servers are not switched off here; the chat itself checks it at start.
+        if (existsSync(join(profile.cwd, '.codex', 'config.toml'))) throw new AskError(`profile ${name} cannot answer here now`, 409, 'a project .codex/config.toml');
+        // Other profiles' cache folders stay closed, as for the chat's own agent (codex.ts start()).
+        const cache = dirname(profileCacheDir(state, 'codex', name));
+        const out = join(work, 'answer.txt');
+        try { argv = codexAskArgv(effective, session, bin, system, [...placedPermissions(profile.cwd).deny, `Read(${cache})`, `Edit(${cache})`], out); }
+        catch (e) { throw e instanceof AskError ? e : new AskError(`profile ${name} cannot answer here now`, 502, (e as Error).message); }
+        read = fileAnswer(out);
+      } else if (profile.backend === 'pi') {
+        const file = session ? piSessionFile(session) : undefined;
+        // A chat with a session whose file cannot be found would be answered blind: say so instead.
+        if (session && !file) throw new AskError(`profile ${name} cannot answer here now`, 409, 'its pi session file was not found');
+        argv = piAskArgv(effective, file ? { file, into: join(work, 'fork') } : undefined, bin, system, gatePath());
+        // The gate in plan mode: reads only, held to the profile's deny rules (in its sandbox, if any),
+        // and, as for the chat's own agent, the other profiles' caches closed.
+        const policy = piPolicy({ ...profile, permission_mode: 'plan' }, piSandboxed(profile) ? profileCacheDir(state, 'pi', name) : undefined);
+        Object.assign(env, { ANGELIA_PI_POLICY: JSON.stringify(policy) });
+        if (policy.sandbox) delete env.SSH_AUTH_SOCK;
+        read = textAnswer;
+      } else if (profile.backend === 'grok') {
+        // Its flags do not hold it read-only (measured 2026-10-04: plan mode wrote a file, and the
+        // shell, subagents and X search stayed), so the whole process runs in macOS's sandbox.
+        if (process.platform !== 'darwin') throw new AskError(`profile ${name} cannot answer here now`, 501, 'a grok copy runs only in macOS\'s sandbox');
+        const grok = grokHome(env);
+        // grok may key the folder by the resolved path when cwd is a link: the one that has the session.
+        let keyed = profile.cwd;
+        // A fresh copy: the OS gives grok the resolved path, so its fork goes under that key.
+        if (!session) { try { keyed = realpathSync(profile.cwd); } catch { /* as written */ } }
+        else if (!existsSync(join(grokSessionFolder(grok, keyed), session))) {
+          try { const real = realpathSync(profile.cwd); if (existsSync(join(grokSessionFolder(grok, real), session))) keyed = real; } catch { /* as written */ }
+        }
+        const folder = grokSessionFolder(grok, keyed);
+        if (session && !existsSync(join(folder, session))) throw new AskError(`profile ${name} cannot answer here now`, 409, 'its grok session folder was not found');
+        const fork = randomUUID();
+        // A fresh copy's session folder is made here: inside, only the fork's own folder is writable.
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        leftover = join(folder, fork);
+        unmark = forkMark(state, leftover);
+        // The other profiles' caches closed, as for their own agents (grok has none of its own).
+        const deny = [...agentDenyRules(this.h.cfg, name, state), `Read(${join(state, 'cache')}/**)`, `Edit(${join(state, 'cache')}/**)`];
+        const sb = grokAskSandbox(deny, { grok, cwd: keyed, session, fork, work, sockets: [tmuxSocketPath()], tmuxDirs: [...new Set([dirname(tmuxSocketPath()), `/private/tmp/tmux-${process.getuid?.() ?? 0}`])], closed: { dir: state, open: [...stateOpenPaths(this.h.cfg, name, state), profile.cwd, ...profile.add_dirs] } });
+        const problem = await sandboxProblemAsync(sb);
+        if (problem) throw new AskError(`profile ${name} cannot answer here now`, 502, problem);
+        // The question goes in a file, not on argv, where any process on the machine could read it.
+        // grok reads its self prompt from the profile's CLAUDE.md; the note comes first in the prompt.
+        const file = join(work, 'prompt.txt');
+        writeFileSync(file, `${ASK_NOTE}\n\n${prompt}`, { mode: 0o600 });
+        prompt = '';
+        argv = sandboxedArgv(sb, grokAskArgv(effective, session, fork, bin, file, grok));
+        delete env.SSH_AUTH_SOCK;
+        const tmp = join(work, 'tmp');
+        mkdirSync(tmp, { mode: 0o700 });
+        Object.assign(env, { TMPDIR: tmp });
+        read = grokAnswer;
+      } else {
+        argv = claudeAskArgv(effective, session, bin, system, tools);
       }
+    } catch (e) {
+      rmSync(work, { recursive: true, force: true });
+      unmark?.();
+      throw e;
+    }
+    return { argv, read, prompt, work, leftover, unmark };
+  }
+
+  /** Remove what a run left: its work folder and grok's fork. Never throws. */
+  private cleanup(b: Built): void {
+    // A process of the copy's group can still write here: a failed remove is logged, never thrown
+    // over the answer. The work folder is under compiled/ and emptied at the next start.
+    try { rmSync(b.work, { recursive: true, force: true }); } catch (e) { this.h.log(`ask work not removed: ${(e as Error).message}`); }
+    if (b.leftover) {
+      // A process of the copy's group may outlive it until the SIGKILL (runAsk) and write the fork
+      // again: removed once more after that, and only then unmarked.
+      const fork = b.leftover, done = b.unmark;
+      try { rmSync(fork, { recursive: true, force: true }); } catch (e) { this.h.log(`ask fork not removed yet: ${(e as Error).message}`); }
+      // Not unmarked on a failure: the next start tries again. A throw here would end the daemon.
+      setTimeout(() => { try { rmSync(fork, { recursive: true, force: true }); done?.(); } catch (e) { this.h.log(`ask fork not removed: ${(e as Error).message}`); } }, ASK_KILL_MS + 1000).unref();
     }
   }
 
@@ -313,6 +386,6 @@ export class Questions {
 
   /** Stop every question being answered (shutdown). */
   abortAll(): void {
-    for (const a of this.running) a.abort();
+    for (const a of [...this.running, ...this.oneShots]) a.abort();
   }
 }

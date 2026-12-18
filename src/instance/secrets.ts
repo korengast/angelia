@@ -21,7 +21,7 @@ export const SECRET_SHAPES: [string, RegExp][] = [
  * not taken for one: a card needs an issuer's prefix and the Luhn digit, an IBAN its mod-97 check.
  * Digits after a decimal point are a number, not a card.
  */
-const CHECKED_SHAPES: [string, RegExp, (s: string) => boolean][] = [
+export const CHECKED_SHAPES: [string, RegExp, (s: string) => boolean][] = [
   ['a card number', /(?<![\d.,-])(?:\d{4}[ -]){3}\d{1,7}(?![\d-]|[.,]\d)|(?<![\d.,])\d{13,19}(?![\d]|[.,]\d)/g, (s) => {
     const d = s.replace(/\D/g, '');
     return d.length >= 13 && d.length <= 19 && /^(4|5[1-5]|2[2-7]|3[47]|35|6011|65)/.test(d) && luhn(d);

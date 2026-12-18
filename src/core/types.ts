@@ -13,9 +13,10 @@ export function cleanText(s: string): string {
   return s.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 }
 /** A name someone else chose (a sender's display name, a group's subject), made safe to put in a
- *  line the agent reads as Angelia's: one line, no brackets, no braces, bounded. */
+ *  line the agent reads as Angelia's: one line, no brackets, no braces, no ` · ` (the envelope's field
+ *  separator: memory's rowWho reads the sender id from the envelope), bounded. */
 export function cleanName(name: string, max = 40): string {
-  return name.replace(/[[\]{}\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  return name.replace(/[[\]{}\r\n\u00b7]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 export interface Inbound {

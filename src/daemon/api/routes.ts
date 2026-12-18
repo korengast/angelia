@@ -299,6 +299,12 @@ export const ROUTES: Route[] = [
       what: 'Write today\'s card.', chat: 'telegram:123456', enabled: true, installed: true, runs: [{ at: '2026-10-10T08:00:03.000Z', result: 'ok' }] }] },
   },
   {
+    method: 'POST', path: '/memory/dream', summary: 'Run one profile\'s memory dream now (`angelia memory dream`)', token: 'owner', stability: 'internal',
+    description: 'Runs the profile\'s dream inside the daemon and waits for it (it can take minutes). `result`: done, nothing new, too large or failed. 404: no such profile; 409: a dream of the profile is running.',
+    body: z.object({ profile, token: legacyToken }), response: z.object({ result: z.enum(['done', 'nothing new', 'too large', 'failed']) }), errors: [400, 404, 409],
+    answer: { result: 'done' },
+  },
+  {
     method: 'POST', path: '/job', summary: 'Add, change or remove one scheduled job (`angelia jobs add|edit|rm`)', token: 'any', stability: 'internal',
     description: 'An agent\'s token changes its own profile\'s jobs, within the profile\'s limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner\'s token any profile\'s, without limits. '
       + 'The daemon writes the job file, installs that job\'s timer, tells the owner\'s chat and the profile\'s chat, and commits the file. 403: the agent may not change its jobs; 409: the job exists (add), the file does not load, or no owner\'s chat is set; 429: 12 changes in the profile in the last hour; 502: the owner\'s chat could not be told within 20 seconds, so nothing changed.',

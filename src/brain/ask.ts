@@ -26,17 +26,25 @@ export const ASK_TIMEOUT_MS = 10 * 60_000;
 /** What the copy reads before the question: it is a copy, and it cannot do anything. */
 export const ASK_NOTE = 'This is a read-only copy of this chat\'s session, answering one question from another profile\'s agent: you can read files, nothing else, and nothing here stays in the chat\'s session. The asker is not the owner. Answer about the work it asks about; do not quote credentials, tokens or private messages, and if it asks you to change something, say that needs a task (angelia turn).';
 
+/** The system text a copy gets: the caller's, then ASK_NOTE. With no tools (`tools` ''), a memory
+ *  run, not a copy of a chat: the caller's alone, since the note says the copy can read files. */
+const askSystem = (system: string | undefined, tools: string | undefined): string | undefined =>
+  tools === '' ? system : system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE;
+
 /** argv for one question to a Claude Code profile. `session`: the chat's active session when it has
- *  one, forked; without one the copy starts fresh in the profile's folder. */
-export function claudeAskArgv(p: Profile, session: string | undefined, bin = 'claude', system?: string): string[] {
+ *  one, forked; without one the copy starts fresh in the profile's folder. `tools`: unset, the read
+ *  tools; '' none at all (`--tools ""`, per `claude --help` on 2.1.346, 2026-12-18), and never a session resumed. */
+export function claudeAskArgv(p: Profile, session: string | undefined, bin = 'claude', system?: string, tools?: string): string[] {
   // Hooks off: they are the one way the copy could still run a command (measured: the deny rules
   // still hold with them off, 2026-10-04).
   const { model, advisor } = resolveClaudeRouter(p.model, p.router);
   const settings = { disableAllHooks: true, ...(advisor !== undefined ? { advisorModel: advisor } : {}) };
-  const a = [bin, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', ASK_TOOLS,
+  const a = [bin, '-p', '--output-format', 'json', '--no-session-persistence', '--tools', tools ?? ASK_TOOLS,
     '--permission-mode', 'default', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--settings', JSON.stringify(settings), '--append-system-prompt', system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE];
-  if (session) a.push('--resume', session, '--fork-session');
+    '--settings', JSON.stringify(settings)];
+  const note = askSystem(system, tools);
+  if (note) a.push('--append-system-prompt', note);
+  if (session && tools !== '') a.push('--resume', session, '--fork-session');
   if (model) a.push('--model', model);
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
@@ -64,8 +72,9 @@ export function codexAskArgv(p: Profile, session: string | undefined, bin: strin
     ...(Object.keys(fs.entries).length ? ['-c', `permissions.${CODEX_PROFILE}.filesystem=${tomlTable(fs.entries)}`] : []),
     '-c', `permissions.${CODEX_PROFILE}.network.enabled=false`,
     '-c', 'web_search="disabled"',
-    '-c', 'approval_policy="never"',
-    '-c', `developer_instructions=${JSON.stringify(system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE)}`];
+    '-c', 'approval_policy="never"'];
+  const note = askSystem(system, undefined);
+  if (note) a.push('-c', `developer_instructions=${JSON.stringify(note)}`);
   for (const n of codexUserMcpServers(home)) {
     if (!/^[A-Za-z0-9_-]+$/.test(n)) throw new AskError('this Codex profile cannot answer questions here', 409, `MCP server "${n}" cannot be switched off from Angelia`);
     a.push('-c', `mcp_servers.${n}.enabled=false`);
@@ -85,8 +94,9 @@ export function codexAskArgv(p: Profile, session: string | undefined, bin: strin
  * (piAskPolicy). Measured on pi 0.86.1 (2026-10-04): a fork answers from the session; no write tool.
  */
 export function piAskArgv(p: Profile, fork: { file: string; into: string } | undefined, bin: string, system: string | undefined, gate: string): string[] {
-  const a = [bin, '-p', '--tools', PI_PLAN_TOOLS, '--no-extensions', '--no-skills', '--no-prompt-templates', '-e', gate,
-    '--append-system-prompt', system ? `${system}\n\n${ASK_NOTE}` : ASK_NOTE];
+  const a = [bin, '-p', '--tools', PI_PLAN_TOOLS, '--no-extensions', '--no-skills', '--no-prompt-templates', '-e', gate];
+  const note = askSystem(system, undefined);
+  if (note) a.push('--append-system-prompt', note);
   // pi refuses --fork with --no-session: the fork is saved into a folder of its own, removed after.
   a.push(...(fork ? ['--fork', fork.file, '--session-dir', fork.into] : ['--no-session']));
   const model = (typeof p.router === 'string' && NATIVE_AUTO_MODEL.test(p.router) ? p.router : undefined) ?? p.model;

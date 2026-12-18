@@ -74,6 +74,8 @@ export interface ApiDeps {
   history?(key: string, session?: string, limit?: number, before?: string): unknown;
   /** The permission requests waiting now, every chat. */
   permissions?(): unknown[];
+  /** One profile's memory dream now (`angelia memory dream`); undefined for a profile that does not exist. */
+  dream?(profile: string): Promise<string> | undefined;
   /** A profile's jobs and their last runs; undefined for a profile that does not exist. */
   jobs?(profile: string): unknown;
   /** Add, change or remove one job (jobs/jobs-edit.ts). Rejects with a JobEditError, safe to show. */
@@ -261,6 +263,14 @@ export class ApiServer {
       return json(res, { deferred: this.d.restartAfterTurn(rk) });
     }
     if (route === '/turn-origin/grant' || route === '/turn-origin/check') return this.originPost(route, body, given, res);
+    if (route === '/memory/dream') {
+      if (!same(this.token, given)) return json(res, { error: 'bad token: only the owner runs a memory dream' }, 403);
+      if (!this.d.dream) return json(res, { error: 'not found' }, 404);
+      const run = this.d.dream(typeof body.profile === 'string' ? body.profile : '');
+      if (!run) return json(res, { error: 'no such profile' }, 404);
+      const result = await run;
+      return result === 'running' ? json(res, { error: 'a dream of this profile is running already' }, 409) : json(res, { result });
+    }
     if (route === '/job') {
       // The owner's token for any profile, or a chat's own token for its own profile's jobs. Never a
       // peer's (from) nor a person's: a job runs later with nobody there, so only its profile sets it.

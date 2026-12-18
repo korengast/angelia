@@ -50,6 +50,25 @@ export class SessionMap {
     chmodSync(this.path, 0o600);
   }
 
+  /** Told when a chat's active session changes away from a started one (/new, idle reset, /resume,
+   *  /backend): the session that ended. Memory queues its note here. */
+  onLeave?: (key: string, row: SessionRow) => void;
+  /** Told when a session becomes the chat's active one again (an undone change, /resume): Memory drops
+   *  the note it queued for that session, which is in use again. */
+  onEnter?: (key: string, id: string) => void;
+
+  /** Every change of a chat's active session goes through here, so onLeave and onEnter see each one. */
+  private activate(key: string, id: string | null): void {
+    const c = this.chat(key);
+    const prev = c.active ? c.history.find((r) => r.id === c.active) : undefined;
+    c.active = id;
+    if (prev?.started && prev.id !== id) this.onLeave?.(key, prev);
+    if (id && prev?.id !== id) this.onEnter?.(key, id);
+  }
+
+  /** The whole map, read only: what exportChat reads. */
+  file(): SessionMapFile { return this.data; }
+
   private chat(key: string): ChatSessions {
     return (this.data.chats[key] ??= { active: null, history: [] });
   }
@@ -71,7 +90,7 @@ export class SessionMap {
     const row: SessionRow = { id: randomUUID(), created_at: now, last_used_at: now, turns: 0, started: false, label: cleanLabel(label), ...(backend ? { backend } : {}) };
     c.history.push(row);
     this.made.add(row);
-    c.active = row.id;
+    this.activate(key, row.id);
     if (c.history.length > HISTORY_MAX) {
       const keep = new Set([c.active, ...c.history.filter((r) => r.background_since).map((r) => r.id)]);
       // The least recently used go, not the oldest made: /resume brings an old session back to use.
@@ -95,7 +114,7 @@ export class SessionMap {
     // A /new (or /resume) meanwhile made another row active: that one stays.
     if (!c || !this.made.has(row) || row.started || row.turns > 0 || row.id === before.active || c.active !== row.id) return false;
     c.history = c.history.filter((r) => r !== row);
-    c.active = before.active;
+    this.activate(key, before.active);
     if (!before.had && !c.history.length) delete this.data.chats[key];
     this.write();
     return true;
@@ -128,7 +147,7 @@ export class SessionMap {
     const row = c.history.find((r) => r.id === oldId);
     if (!row || oldId === newId) return oldId;
     row.id = newId;
-    if (c.active === oldId) c.active = newId;
+    if (c.active === oldId) this.activate(key, newId);
     this.write();
     return newId;
   }
@@ -178,7 +197,7 @@ export class SessionMap {
     const fresh = c.history.find((r) => r.id === newId);
     if (c.active !== newId || !fresh || fresh.started || !c.history.some((r) => r.id === oldId)) return false;
     c.history = c.history.filter((r) => r.id !== newId);
-    c.active = oldId;
+    this.activate(key, oldId);
     this.write();
     return true;
   }
@@ -200,7 +219,7 @@ export class SessionMap {
   setActive(key: string, selector: string): SessionRow | undefined {
     const row = this.find(key, selector);
     if (!row) return undefined;
-    this.chat(key).active = row.id;
+    this.activate(key, row.id);
     // Chosen now: an idle reset (idle_new_hours) must not take a session the owner just resumed.
     row.last_used_at = new Date().toISOString();
     this.write();
@@ -215,7 +234,7 @@ export class SessionMap {
     let row = c.history.find((r) => r.id === id);
     if (row) { row.last_used_at = now; if (label) row.label = cleanLabel(label); }
     else c.history.push(row = { id, created_at: now, last_used_at: now, turns: 0, started: true, label: cleanLabel(label), backend });
-    c.active = id;
+    this.activate(key, id);
     this.write();
     return row;
   }

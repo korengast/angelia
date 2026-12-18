@@ -1,16 +1,18 @@
-import { readFileSync, statSync, existsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, readFileSync, readdirSync, realpathSync, statSync, existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, resolve, join } from 'node:path';
+import { dirname, relative, resolve, join } from 'node:path';
 import { parse } from 'yaml';
 import { connectorMode, droppedConnectorNote, droppedConnectors } from '../../capabilities/resolve.js';
 import type { z } from 'zod';
 import { Config, Profile, effectiveProfile, hasBackend, permissionPolicy } from './schema.js';
 import { checkable } from '../../core/permission-rules.js';
-import { expandHome, isInside } from '../../core/paths.js';
+import { expandHome, isInside, openNoFollow } from '../../core/paths.js';
 import { isGroupChat } from '../../core/types.js';
 import { EVERYONE } from '../../core/router/gate.js';
 import { handoffDefault } from '../../core/handoff.js';
 import { idleHours } from '../../core/idle-reset.js';
+import { memoryFor, memoryOn, memoryRuns } from '../../core/memory/settings.js';
+import { MAX_LESSON_LINES, lessonLines, lintMemory } from '../../core/memory/lessons.js';
 import { routerConfigWarning } from '../../brain/native-router.js';
 
 export class ConfigError extends Error {}
@@ -78,6 +80,65 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     // A skill is instance knowledge and belongs in the repo. A directory is usually data, which stays out.
     if (c.kind === 'skill' && workspace && !isInside(c.path, workspace)) out.push(`capabilities.${name}: the skill lives outside the workspace (${c.path}), so it is not in git and does not move with the instance; move it to _capabilities/skills/${name}/ and write path: _capabilities/skills/${name} (angelia guide capabilities)`);
   }
+  let memoryOnAny = false;
+  for (const [name, p] of Object.entries(cfg.profiles)) {
+    const m = memoryFor(cfg.defaults, p);
+    if (!memoryOn(m)) continue;
+    memoryOnAny = true;
+    // Memory skips an agy profile (it cannot run a one-shot copy); a config error would block the daemon start.
+    // The profile's own backend, as at runtime: a route on agy does not stop the profile's memory.
+    if (p.backend === 'agy') out.push(`profiles.${name}: memory: agy cannot run a one-shot copy of a session, so Memory skips this profile; turn memory off for it`);
+    else if (!memoryRuns(p.backend)) out.push(`profiles.${name}: memory: a ${p.backend} run is not proven to have no tools, so Memory skips this profile (Claude Code only); turn memory off for it`);
+    const mine = cfg.routes.filter((r) => r.profile === name);
+    // No owner id can be verified: every chat line reads as `member`, and the dream never writes a lesson.
+    if (!mine.some((r) => r.owners.length) && !cfg.onboard?.owners.length && !cfg.turn_origin?.owners.length) {
+      out.push(`profiles.${name}: memory: no route of this profile lists owners, and onboard.owners and turn_origin.owners are empty, so no chat line counts as the owner's and the dream writes no lesson; add the owner's id to the route's owners`);
+    }
+    // Memory is one store per profile: what the owner says in a DM reaches files a group open to everyone loads.
+    // Any chat where someone who is not an owner talks (as the approve check judges a route), next to any other chat.
+    const open = mine.filter((r) => r.allow_from.includes(EVERYONE) || r.allow_from.some((x) => !r.owners.includes(x)) || (!isGroupChat(r.platform, r.chat) && r.owners.length > 0 && !r.owners.includes(String(r.chat))));
+    if (mine.length > 1 && open.length) {
+      out.push(`profiles.${name}: memory: this profile serves more than one chat, and in ${open.map((r) => `${r.platform} ${r.chat}`).join(', ')} people who are not owners talk to it; its memory files load in every chat, so they can ask for what was said in the others; give that chat a profile of its own, or turn memory off`);
+    }
+    if (m.dream_prompt) {
+      const file = resolve(p.cwd, m.dream_prompt);
+      if (!isInside(file, p.cwd)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is outside the profile folder; Memory will not read it`);
+      else {
+        // The same open as the runtime (Memory.dreamPrompt): no link on any part below the profile folder, a plain file with one name.
+        let why: string | undefined;
+        try {
+          const fd = openNoFollow(join(realpathSync(p.cwd), relative(p.cwd, file)), constants.O_RDONLY);
+          try { const st = fstatSync(fd); if (!st.isFile() || st.nlink > 1) why = 'not'; } finally { closeSync(fd); }
+        } catch (e) { why = (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'not'; }
+        if (why === 'missing') out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} does not exist in the profile folder`);
+        else if (why) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is not a plain file (a link, a linked folder on its path, or a folder); Memory will not read it`);
+      }
+    }
+    if (m.shared_lessons) {
+      const f = resolve(p.cwd, expandHome(m.shared_lessons));
+      if (!existsSync(dirname(f))) out.push(`profiles.${name}: memory.shared_lessons ${m.shared_lessons}: its folder does not exist; the dream cannot move lessons there`);
+    }
+    if (m.dream) for (const w of lintMemory(join(p.cwd, 'memory'))) out.push(`profiles.${name}: memory: ${w}`);
+    if (m.dream) {
+      let names: string[] = [];
+      try { names = readdirSync(join(p.cwd, 'memory')); } catch { /* none */ }
+      if (names.includes('MEMORY.md') && names.includes('index.md')) out.push(`profiles.${name}: memory/ has both MEMORY.md and index.md; MEMORY.md is the index, and the dream leaves out each block for index.md: merge them into one`);
+    }
+    try {
+      const st = lstatSync(join(p.cwd, 'memory', 'lessons.md'));
+      const n = st.isFile() ? lessonLines(readFileSync(join(p.cwd, 'memory', 'lessons.md'), 'utf8')) : 0;
+      if (n > MAX_LESSON_LINES) out.push(`profiles.${name}: memory/lessons.md has ${n} lines, over ${MAX_LESSON_LINES}; the dream may change it but not add to it: merge or archive old lessons by hand`);
+    } catch { /* none */ }
+    const bytes = memoryBytes(p.cwd);
+    if (bytes > m.max_bytes) out.push(`profiles.${name}: memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}; the dream stops: shrink memory/ by hand or raise max_bytes`);
+  }
+  if (memoryOnAny) {
+    const home = homedir();
+    const agents = join(home, 'Library', 'LaunchAgents');
+    const old = [join(home, '.config', 'systemd', 'user', 'angelia-dream.timer')];
+    try { for (const f of readdirSync(agents)) if (f.includes('angelia-dream')) old.push(join(agents, f)); } catch { /* no folder */ }
+    for (const f of old) if (existsSync(f)) out.push(`${f}: an old angelia-dream timer is still installed; with Memory on it dreams twice, so remove it`);
+  }
   for (const [name, p] of Object.entries(cfg.profiles)) for (const w of selfDenyWarnings(name, p.cwd)) out.push(w);
   for (const k of removed.get(cfg) ?? []) out.push(`${k}: ${REMOVED_NOTE}`);
   if (cfg.defaults.unmatched === 'reply') out.push('defaults.unmatched: reply answers strangers and confirms the bot is alive; drop is the quiet default');
@@ -103,9 +164,29 @@ export function configNotes(cfg: Config): string[] {
     const h = idleHours(cfg.defaults, cfg.profiles[r.profile], r);
     out.push(`routes[${i}] (${r.platform} ${r.chat}): idle_new_hours ${h}: ${h > 0 ? `a turn after ${h} h of idle starts a new session` : 'off for this chat'}`);
   });
+  for (const [n, p] of Object.entries(cfg.profiles)) {
+    const m = memoryFor(cfg.defaults, p);
+    if (memoryOn(m)) out.push(`profiles.${n}: memory: notes ${m.session_notes ? 'on' : 'off'}, dream ${m.dream ? m.dream_at : 'off'}, model ${m.model || "the profile's"}`);
+  }
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
   return out;
+}
+
+/** The bytes of the .md files directly in memory/ and in memory/sessions/ of a profile folder, measured as the
+ *  dream measures them: names that match `^[A-Za-z0-9._-]+\.md$`, plain files only (no link, no hard link). */
+export function memoryBytes(cwd: string): number {
+  let sum = 0;
+  // The topic files only, as the dream measures them: the inbox and the session notes are emptied by each dream.
+  for (const dir of [join(cwd, 'memory')]) {
+    try {
+      for (const f of readdirSync(dir)) {
+        if (!/^[A-Za-z0-9._-]+\.md$/.test(f) || f.toLowerCase() === 'inbox.md') continue;
+        try { const st = lstatSync(join(dir, f)); if (st.isFile() && st.nlink === 1) sum += st.size; } catch { /* gone */ }
+      }
+    } catch { /* no folder */ }
+  }
+  return sum;
 }
 
 /**
