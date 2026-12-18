@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveProfile, type Config } from './config/schema.js';
 import type { SessionMapFile } from '../core/types.js';
-import { rowBackend, sessionKey } from '../core/types.js';
+import { parseSessionKey, rowBackend } from '../core/types.js';
+import { matchRoute } from '../core/router/match.js';
 import { ChatNotes, type SentNote } from '../core/session/notes.js';
 import { transcriptPath } from '../brain/tui.js';
 import { agyReplay } from '../brain/agy-history.js';
@@ -193,7 +194,7 @@ function exportIds(sessions: SessionMapFile, chat: string, o: Pick<ExportOpts, '
 /** The rows of a chat's agy sessions, each replayed by agy (agy-history.ts), for exportChat's `agy`.
  *  One session at a time; a session agy does not replay gives no rows, and says so on `warn`. */
 export async function agyExportRows(cfg: Config, sessions: SessionMapFile, chat: string, o: Pick<ExportOpts, 'all' | 'session'> & { stateDir: string; bin?: string; replay?: typeof agyReplay; warn?: (line: string) => void }): Promise<Map<string, Row[]>> {
-  const route = cfg.routes.find((r) => sessionKey(r) === chat);
+  const route = matchRoute(cfg, parseSessionKey(chat));
   const out = new Map<string, Row[]>();
   if (!route) return out;
   const baseP = cfg.profiles[route.profile];
@@ -215,7 +216,8 @@ export async function agyExportRows(cfg: Config, sessions: SessionMapFile, chat:
 
 /** The rows of one chat: its active session, one named session, or every session it has had. */
 export function exportChat(cfg: Config, sessions: SessionMapFile, chat: string, o: ExportOpts = {}): Row[] {
-  const route = cfg.routes.find((r) => sessionKey(r) === chat);
+  // The route that serves the chat, as for a message: a route with no thread serves each Telegram topic.
+  const route = matchRoute(cfg, parseSessionKey(chat));
   if (!route) throw new Error(`no route for ${chat}; angelia profiles lists the chats`);
   const p = effectiveProfile(cfg.profiles[route.profile], route);
   const c = sessions.chats[chat];

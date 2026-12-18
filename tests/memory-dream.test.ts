@@ -270,12 +270,12 @@ test('dream: reads only the sessions used in the last 24 hours, one at a time', 
   assert.deepEqual(s.exported, ['new1', 'new2']);
 });
 
-test('dream: the chats keep only the newest messages up to max_bytes of text, and the cut is logged', async () => {
+test('dream: the chats take the oldest messages up to max_bytes of text; the cut is logged and the rest waits for the next dream', async () => {
   const s = setup({ memory: { max_bytes: 1000 }, rows: [chat('O'.repeat(600), new Date(T - 2 * HOUR).toISOString()), chat('N'.repeat(600))] });
   assert.equal(await s.m.dream('a'), 'done');
-  assert.match(s.prompts[0]!, /N{600}/);
-  assert.doesNotMatch(s.prompts[0]!, /O{600}/);
-  assert.ok(s.logs.some((l) => l.includes('1 older message(s) left out')));
+  assert.match(s.prompts[0]!, /O{600}/);
+  assert.doesNotMatch(s.prompts[0]!, /N{600}/);
+  assert.ok(s.logs.some((l) => l.includes('1 newer message(s) wait for the next dream')));
 });
 
 test('dream: a note rewritten during the run is not deleted', async () => {

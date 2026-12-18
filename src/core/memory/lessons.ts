@@ -20,9 +20,12 @@ const LINK = /\]\(([^)\s#]+\.md)\)/g;
 /** Files the index never has to name: the inbox, which the dream empties. */
 const NO_INDEX = new Set(['inbox.md']);
 
-/** The index this profile uses: MEMORY.md when it is there, else index.md when that is there, else MEMORY.md (new). */
+/** The index this profile uses: MEMORY.md when it is there, else index.md when that is there, else MEMORY.md (new).
+ *  Names come from the folder listing, case and all: on a case-insensitive disk (macOS) `memory.md` is not MEMORY.md. */
 export function indexName(memDir: string): IndexName {
-  for (const n of INDEX_NAMES) if (existsSync(join(memDir, n))) return n;
+  let names: string[] = [];
+  try { names = readdirSync(memDir); } catch { /* none */ }
+  for (const n of INDEX_NAMES) if (names.includes(n)) return n;
   return 'MEMORY.md';
 }
 
@@ -74,18 +77,15 @@ export function expireVotes(c: Candidates, now: number): void {
   for (const [k, e] of Object.entries(c)) if (now - (e.at ?? now) >= VOTE_TTL_MS) delete c[k];
 }
 
-/** The open candidates other profiles marked, for the dream to read: it marks the same line to confirm one. */
-export function openCandidates(c: Candidates, profile: string, now: number): string[] {
-  return Object.values(c).filter((e) => now - (e.at ?? now) < VOTE_TTL_MS && !e.profiles.includes(profile)).map((e) => e.line);
-}
-
 /** Record one profile's candidates; returns the lines that now reach the quorum (and drops them from the record). */
 export function voteShared(c: Candidates, profile: string, lines: string[], now = Date.now()): string[] {
   expireVotes(c, now);
   const out: string[] = [];
   for (const line of lines) {
     const k = lessonKey(line);
-    const e = (c[k] ??= { line, profiles: [], at: now });
+    // An own property only: a key such as `constructor` or `__proto__` is a lesson, not a member of Object.
+    if (!Object.hasOwn(c, k)) Object.defineProperty(c, k, { value: { line, profiles: [], at: now }, enumerable: true, writable: true, configurable: true });
+    const e = c[k]!;
     e.at ??= now;
     if (!e.profiles.includes(profile)) e.profiles.push(profile);
     if (e.profiles.length >= SHARED_QUORUM) { out.push(e.line); delete c[k]; }
@@ -93,20 +93,29 @@ export function voteShared(c: Candidates, profile: string, lines: string[], now 
   return out;
 }
 
+/** memory/archive/, made when missing; never a link. */
+export function archiveDir(memDir: string): string {
+  const dir = join(memDir, 'archive');
+  mkdirSync(dir, { recursive: true });
+  if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+  return dir;
+}
+
 /**
- * Non-lossy writes: before a block deletes a file, or shrinks it to less than half, the old text is kept
- * in memory/archive/<day>-<name>. A model pass that collapses a file (ACE's "context collapse") loses nothing.
+ * Non-lossy writes: the old text of a file a block replaces is kept in memory/archive/<day>-<name>: on its
+ * first change of the day always, and again on a later change that day when the block deletes the file or
+ * shrinks it to less than half. A model pass that rewrites or collapses a file (ACE's "context collapse")
+ * loses nothing: the text of each day before its first dream stays in archive/.
  */
 export function snapshotBefore(memDir: string, blocks: Block[], read: Map<string, string>, day: string): string[] {
   const kept: string[] = [];
   for (const b of blocks) {
     const old = read.get(b.name);
     if (old === undefined || !old.trim()) continue;
-    if (b.kind === 'file' && Buffer.byteLength(b.text) * 2 >= Buffer.byteLength(old)) continue;
-    const dir = join(memDir, 'archive');
-    mkdirSync(dir, { recursive: true });
-    if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
-    appendFile(join(dir, `${day}-${b.name}`), old);
+    if (b.kind === 'file' && b.text === old) continue;
+    const first = !existsSync(join(memDir, 'archive', `${day}-${b.name}`));
+    if (!first && b.kind === 'file' && Buffer.byteLength(b.text) * 2 >= Buffer.byteLength(old)) continue;
+    appendFile(join(archiveDir(memDir), `${day}-${b.name}`), old);
     kept.push(b.name);
   }
   return kept;
@@ -131,10 +140,7 @@ export function appendFile(path: string, add: string, head = ''): void {
 /** Keep each line the dream took out of lessons.md in memory/archive/lessons.md: nothing a person taught is lost. */
 export function archiveLessons(memDir: string, lines: string[], day: string): void {
   if (!lines.length) return;
-  const dir = join(memDir, 'archive');
-  mkdirSync(dir, { recursive: true });
-  if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
-  appendFile(join(dir, 'lessons.md'), lines.map((l) => `${l} (archived ${day})\n`).join(''), '# Archived lessons\n\nTaken out of lessons.md by the dream. Not loaded; kept for undo.\n\n');
+  appendFile(join(archiveDir(memDir), 'lessons.md'), lines.map((l) => `${l} (archived ${day})\n`).join(''), '# Archived lessons\n\nTaken out of lessons.md by the dream. Not loaded; kept for undo.\n\n');
 }
 
 /**

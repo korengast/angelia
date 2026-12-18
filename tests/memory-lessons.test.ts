@@ -56,10 +56,13 @@ test('parseBlocks: index.md is the index when named; lessons.md cannot be delete
   assert.ok(fits.ok && !fits.dropped.length);
 });
 
-test('parseBlocks: a block for the other index name is refused (the index never switches)', () => {
-  assert.equal(pb('=== file: MEMORY.md\n# M\n', 'dream', 'index.md').ok, false);
-  assert.equal(pb('=== delete: MEMORY.md\n', 'dream', 'index.md').ok, false);
-  assert.equal(pb('=== file: index.md\n# I\n', 'dream', 'MEMORY.md').ok, false);
+test('parseBlocks: a block for the other index name is left out, the rest lands (the index never switches)', () => {
+  for (const [out, index, name] of [['=== file: MEMORY.md\n# M\n', 'index.md', 'MEMORY.md'], ['=== delete: MEMORY.md\n', 'index.md', 'MEMORY.md'], ['=== file: index.md\n# I\n', 'MEMORY.md', 'index.md']] as const) {
+    const r = pb(`${out}=== file: a.md\nx\n`, 'dream', index);
+    assert.ok(r.ok);
+    assert.deepEqual(r.blocks.map((b) => b.name), ['a.md']);
+    assert.equal(r.dropped[0]!.name, name);
+  }
 });
 
 test('lessonKey: the date and the #shared mark do not count', () => {
@@ -93,12 +96,16 @@ test('voteShared: a lesson moves only when a second profile marks it', () => {
   assert.deepEqual(c, {});
 });
 
-test('snapshotBefore: a delete or a shrink under half keeps the old text in archive/', () => {
+test('snapshotBefore: the first change of the day always keeps the old text; later that day only a delete or a shrink under half', () => {
   const d = tmp();
-  const read = new Map([['a.md', 'x'.repeat(100)], ['b.md', 'y'.repeat(100)], ['c.md', 'z'.repeat(100)]]);
-  const kept = snapshotBefore(d, [{ kind: 'delete', name: 'a.md' }, file('b.md', 'y'.repeat(10)), file('c.md', 'z'.repeat(60)), file('new.md', 'n')], read, '2026-12-18');
-  assert.deepEqual(kept, ['a.md', 'b.md']);
+  const read = new Map([['a.md', 'x'.repeat(100)], ['b.md', 'y'.repeat(100)], ['c.md', 'z'.repeat(100)], ['same.md', 's']]);
+  const kept = snapshotBefore(d, [{ kind: 'delete', name: 'a.md' }, file('b.md', 'y'.repeat(10)), file('c.md', 'w'.repeat(100)), file('new.md', 'n'), file('same.md', 's')], read, '2026-12-18');
+  assert.deepEqual(kept, ['a.md', 'b.md', 'c.md'], 'a rewrite of similar size is kept on the first change of the day');
   assert.equal(readFileSync(join(d, 'archive', '2026-12-18-a.md'), 'utf8'), 'x'.repeat(100));
+  assert.equal(readFileSync(join(d, 'archive', '2026-12-18-c.md'), 'utf8'), 'z'.repeat(100));
+  const again = new Map([['c.md', 'w'.repeat(100)]]);
+  assert.deepEqual(snapshotBefore(d, [file('c.md', 'v'.repeat(60))], again, '2026-12-18'), [], 'a second change that day under the shrink rule is not kept again');
+  assert.deepEqual(snapshotBefore(d, [file('c.md', 'v'.repeat(10))], again, '2026-12-18'), ['c.md']);
 });
 
 test('archiveLessons appends with a header once', () => {

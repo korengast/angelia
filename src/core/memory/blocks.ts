@@ -20,9 +20,31 @@ export type IndexName = typeof INDEX_NAMES[number];
 const badName = (name: string) => !NAME.test(name) || name === 'inbox.md';
 const bad = (why: string) => ({ ok: false as const, why });
 /** An `@path` token outside a code span: Claude Code follows `@` imports in a file CLAUDE.md imports, so a
- *  memory line `@.env` would load that file into each session. A bare `@name` (no `/`, `.` or `~`) is fine. */
-const IMPORT = /(^|\s)@(~|\.{1,2}\/|\/|[\w.-]*[/.]\w)/;
-const hasImport = (line: string) => IMPORT.test(line.replace(/`[^`]*`/g, '``'));
+ *  memory line `@.env` would load that file into each session. Any `@` token with a `/`, `.`, `~` or `\` in it
+ *  is refused; a bare `@name` is fine. */
+const IMPORT = /(^|\s)@\S*[/.~\\]/;
+/** The line with its code spans blanked, as markdown reads them: a run of N backticks opens a span that only
+ *  a run of exactly N closes; an escaped backtick (`\``) opens none. An unclosed run is plain text. */
+export function withoutCodeSpans(line: string): string {
+  const s = line.replace(/\\`/g, '\\x');
+  let out = '', i = 0;
+  while (i < s.length) {
+    if (s[i] !== '`') { out += s[i++]; continue; }
+    let n = 0;
+    while (s[i + n] === '`') n++;
+    const run = '`'.repeat(n);
+    let j = i + n, close = -1;
+    while ((j = s.indexOf(run, j)) >= 0) {
+      if (s[j - 1] !== '`' && s[j + n] !== '`') { close = j; break; }
+      while (s[j] === '`') j++;
+    }
+    if (close < 0) { out += s.slice(i, i + n); i += n; continue; }
+    out += ' ';
+    i = close + n;
+  }
+  return out;
+}
+const hasImport = (line: string) => IMPORT.test(withoutCodeSpans(line));
 
 /** A block left out by a check of its text: the other blocks still land (partial apply). */
 export interface Dropped { name: string; why: string }
@@ -55,7 +77,8 @@ export function parseBlocks(out: string, mode: 'note' | 'dream', index: IndexNam
       if (err) return bad(err);
       cur = { kind: h[1] as 'file' | 'delete', name: h[2]! };
       body = [];
-    } else if (cur) body.push(line);
+    // A stored line that starts like a header is shown with a `\` (and written back with it): taken off here.
+    } else if (cur) body.push(line.replace(/^\\(---|===) /, '$1 '));
     else if (line.trim()) return bad('text before the first block');
   }
   const err = close();
@@ -68,8 +91,6 @@ export function parseBlocks(out: string, mode: 'note' | 'dream', index: IndexNam
     if (badName(b.name)) return bad('bad file name');
     if (seen.has(b.name)) return bad(`duplicate block ${b.name}`);
     seen.add(b.name);
-    // The profile's index stays the one it has: a block for the other name would switch it.
-    if (b.name === other) return bad(`${other} is not this profile's index (${index})`);
     if (b.kind === 'delete') {
       if (b.name === index) return bad(`${index} cannot be deleted`);
       if (b.name === 'lessons.md') return bad('lessons.md cannot be deleted');
@@ -80,7 +101,9 @@ export function parseBlocks(out: string, mode: 'note' | 'dream', index: IndexNam
   }
   const dropped: Dropped[] = [];
   const kept = blocks.filter((b) => {
-    const why = b.kind === 'file' ? textProblem(b.name, b.text, mode, index) : undefined;
+    // The profile's index stays the one it has: a block for the other name would switch it. Only that
+    // block is left out: a profile with both files sees the other as a topic file and may answer for it.
+    const why = b.name === other ? `${other} is not this profile's index (${index})` : b.kind === 'file' ? textProblem(b.name, b.text, mode, index) : undefined;
     if (why) dropped.push({ name: b.name, why });
     return !why;
   });

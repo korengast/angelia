@@ -105,6 +105,11 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
       if (!existsSync(dirname(f))) out.push(`profiles.${name}: memory.shared_lessons ${m.shared_lessons}: its folder does not exist; the dream cannot move lessons there`);
     }
     if (m.dream) for (const w of lintMemory(join(p.cwd, 'memory'))) out.push(`profiles.${name}: memory: ${w}`);
+    if (m.dream) {
+      let names: string[] = [];
+      try { names = readdirSync(join(p.cwd, 'memory')); } catch { /* none */ }
+      if (names.includes('MEMORY.md') && names.includes('index.md')) out.push(`profiles.${name}: memory/ has both MEMORY.md and index.md; MEMORY.md is the index, and the dream leaves out each block for index.md: merge them into one`);
+    }
     const bytes = memoryBytes(p.cwd);
     if (bytes > m.max_bytes) out.push(`profiles.${name}: memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}; the dream stops: shrink memory/ by hand or raise max_bytes`);
   }
