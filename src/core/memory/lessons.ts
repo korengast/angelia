@@ -1,0 +1,142 @@
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { INDEX_NAMES, type Block, type IndexName } from './blocks.js';
+
+/**
+ * The parts of the memory layout that code, not the model, keeps (ADR 0023):
+ * - the index: MEMORY.md, or index.md for a profile that kept memory/ by hand before;
+ * - lessons.md: one dated line for each correction; the dream may change only a few lines a night,
+ *   and every line it takes out is kept in memory/archive/lessons.md;
+ * - lines marked `#shared` move to the instance's shared lessons file;
+ * - a lint of the index: files it does not name, links to files that are not there.
+ */
+
+/** At most this many lessons.md lines dropped or rewritten in one dream: many rewrites at once is how a memory drifts. */
+export const MAX_LESSON_CHANGES = 5;
+export const SHARED_TAG = /\s+#shared\s*$/;
+const ENTRY = /^\s*[-*]\s+\S/;
+const LINK = /\]\(([^)\s#]+\.md)\)/g;
+/** Files the index never has to name: the inbox, which the dream empties. */
+const NO_INDEX = new Set(['inbox.md']);
+
+/** The index this profile uses: MEMORY.md when it is there, else index.md when that is there, else MEMORY.md (new). */
+export function indexName(memDir: string): IndexName {
+  for (const n of INDEX_NAMES) if (existsSync(join(memDir, n))) return n;
+  return 'MEMORY.md';
+}
+
+const entries = (text: string) => text.split('\n').filter((l) => ENTRY.test(l)).map((l) => l.trimEnd());
+/** A lesson's text without its date and its marks: two lines that say the same rule match. */
+export const lessonKey = (l: string) => l.replace(SHARED_TAG, '').replace(/^\s*[-*]\s+/, '').replace(/^\d{4}-\d{2}-\d{2}\s*[·:-]?\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+export interface LessonPlan {
+  /** The blocks to write: lessons.md with its #shared tags taken off, or without lessons.md when it was refused. */
+  blocks: Block[];
+  /** Lines taken out of lessons.md, for the archive. */
+  archived: string[];
+  /** Lines the dream marked #shared (tag off), not yet in the shared file: candidates, not promoted yet. */
+  candidates: string[];
+  /** Why lessons.md was left as it was; the other blocks are still written. */
+  refused?: string;
+}
+
+/**
+ * Check the dream's lessons.md against the one it read. When it drops or rewrites more than MAX_LESSON_CHANGES
+ * lines, only the lessons.md block is left out (partial apply): the rest of the dream still lands.
+ * A #shared line stays in lessons.md, its tag taken off; it becomes a candidate for the shared file.
+ */
+export function planLessons(blocks: Block[], before: string | undefined, shared: string | undefined): LessonPlan {
+  const b = blocks.find((x) => x.name === 'lessons.md' && x.kind === 'file');
+  if (!b || b.kind !== 'file') return { blocks, archived: [], candidates: [] };
+  const lines = b.text.split('\n');
+  const tagged = lines.filter((l) => ENTRY.test(l) && SHARED_TAG.test(l));
+  const text = lines.map((l) => (ENTRY.test(l) ? l.replace(SHARED_TAG, '') : l)).join('\n');
+  const now = new Set(entries(text).map(lessonKey));
+  const gone = entries(before ?? '').filter((l) => !now.has(lessonKey(l)));
+  if (gone.length > MAX_LESSON_CHANGES) {
+    return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md drops or rewrites ${gone.length} lines; at most ${MAX_LESSON_CHANGES} a dream, so it stays as it was` };
+  }
+  const have = new Set(entries(shared ?? '').map(lessonKey));
+  const candidates = shared === undefined ? [] : tagged.map((l) => l.replace(SHARED_TAG, '').trimEnd()).filter((l) => !have.has(lessonKey(l)));
+  return { blocks: blocks.map((x) => (x === b ? { ...b, text } : x)), archived: gone, candidates };
+}
+
+/** A lesson moves to the shared file only when this many profiles marked it #shared on their own. */
+export const SHARED_QUORUM = 2;
+export type Candidates = Record<string, { line: string; profiles: string[] }>;
+
+/** Record one profile's candidates; returns the lines that now reach the quorum (and drops them from the record). */
+export function voteShared(c: Candidates, profile: string, lines: string[]): string[] {
+  const out: string[] = [];
+  for (const line of lines) {
+    const k = lessonKey(line);
+    const e = (c[k] ??= { line, profiles: [] });
+    if (!e.profiles.includes(profile)) e.profiles.push(profile);
+    if (e.profiles.length >= SHARED_QUORUM) { out.push(e.line); delete c[k]; }
+  }
+  return out;
+}
+
+/**
+ * Non-lossy writes: before a block deletes a file, or shrinks it to less than half, the old text is kept
+ * in memory/archive/<day>-<name>. A model pass that collapses a file (ACE's "context collapse") loses nothing.
+ */
+export function snapshotBefore(memDir: string, blocks: Block[], read: Map<string, string>, day: string): string[] {
+  const kept: string[] = [];
+  for (const b of blocks) {
+    const old = read.get(b.name);
+    if (old === undefined || !old.trim()) continue;
+    if (b.kind === 'file' && Buffer.byteLength(b.text) * 2 >= Buffer.byteLength(old)) continue;
+    const dir = join(memDir, 'archive');
+    mkdirSync(dir, { recursive: true });
+    if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+    appendFile(join(dir, `${day}-${b.name}`), old);
+    kept.push(b.name);
+  }
+  return kept;
+}
+
+/** Append text to a file, atomically: read, add, write aside, rename. Never through a link. */
+export function appendFile(path: string, add: string, head = ''): void {
+  let old = '';
+  try {
+    if (!lstatSync(path).isFile()) throw new Error(`${path} is not a plain file`);
+    old = readFileSync(path, 'utf8');
+  } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; old = head; }
+  const tmp = `${path}.tmp`;
+  rmSync(tmp, { force: true });
+  try {
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { writeFileSync(fd, (old && !old.endsWith('\n') ? `${old}\n` : old) + add); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+
+/** Keep each line the dream took out of lessons.md in memory/archive/lessons.md: nothing a person taught is lost. */
+export function archiveLessons(memDir: string, lines: string[], day: string): void {
+  if (!lines.length) return;
+  const dir = join(memDir, 'archive');
+  mkdirSync(dir, { recursive: true });
+  if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+  appendFile(join(dir, 'lessons.md'), lines.map((l) => `${l} (archived ${day})\n`).join(''), '# Archived lessons\n\nTaken out of lessons.md by the dream. Not loaded; kept for undo.\n\n');
+}
+
+/**
+ * Problems in the index, zero LLM: a .md file in memory/ the index does not name (a file no one finds),
+ * and a markdown link to a .md file that is not there. Paths in links are relative to memory/.
+ */
+export function lintMemory(memDir: string): string[] {
+  const index = indexName(memDir);
+  let text: string;
+  try { text = readFileSync(join(memDir, index), 'utf8'); } catch { return []; }
+  const out: string[] = [];
+  let names: string[] = [];
+  try { names = readdirSync(memDir).filter((f) => /^[A-Za-z0-9._-]+\.md$/.test(f)); } catch { /* none */ }
+  for (const f of names) if (f !== index && !NO_INDEX.has(f) && !text.includes(f)) out.push(`${f} is not named in ${index}`);
+  for (const m of text.matchAll(LINK)) {
+    const target = m[1]!;
+    if (/^[a-z]+:/i.test(target) || target.startsWith('/')) continue;
+    if (!existsSync(join(memDir, target))) out.push(`${index} links ${target}, which is not there`);
+  }
+  return out;
+}

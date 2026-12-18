@@ -110,6 +110,7 @@ const MemoryPartial = z.object({
   model: z.string().optional(),
   dream_prompt: z.string().optional(),
   max_bytes: z.number().int().min(1000).max(10_000_000).optional(),
+  shared_lessons: z.string().optional(),
 }).strict();
 
 export const Profile = z.object({

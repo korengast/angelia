@@ -12,6 +12,7 @@ import { EVERYONE } from '../../core/router/gate.js';
 import { handoffDefault } from '../../core/handoff.js';
 import { idleHours } from '../../core/idle-reset.js';
 import { memoryFor, memoryOn } from '../../core/memory/settings.js';
+import { lintMemory } from '../../core/memory/lessons.js';
 import { routerConfigWarning } from '../../brain/native-router.js';
 
 export class ConfigError extends Error {}
@@ -98,6 +99,11 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
         else if (!st.isFile()) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is not a plain file (a link or a folder); Memory will not read it`);
       }
     }
+    if (m.shared_lessons) {
+      const f = resolve(p.cwd, expandHome(m.shared_lessons));
+      if (!existsSync(dirname(f))) out.push(`profiles.${name}: memory.shared_lessons ${m.shared_lessons}: its folder does not exist; the dream cannot move lessons there`);
+    }
+    if (m.dream) for (const w of lintMemory(join(p.cwd, 'memory'))) out.push(`profiles.${name}: memory: ${w}`);
     const bytes = memoryBytes(p.cwd);
     if (bytes > m.max_bytes) out.push(`profiles.${name}: memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}; the dream stops: shrink memory/ by hand or raise max_bytes`);
   }

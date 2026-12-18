@@ -10,9 +10,12 @@ export interface MemorySettings {
   dream_prompt: string;
   /** Warn when the profile's memory/ holds more than this many bytes of markdown. */
   max_bytes: number;
+  /** A lessons file several profiles share (absolute, ~, or relative to the profile folder); "" is none.
+   *  The dream reads it, and moves a lesson it marks `#shared` there. */
+  shared_lessons: string;
 }
 
-export const MEMORY_DEFAULTS: MemorySettings = { session_notes: false, dream: false, dream_at: '03:30', model: '', dream_prompt: '', max_bytes: 200_000 };
+export const MEMORY_DEFAULTS: MemorySettings = { session_notes: false, dream: false, dream_at: '03:30', model: '', dream_prompt: '', max_bytes: 200_000, shared_lessons: '' };
 
 export function memoryFor(defaults: { memory?: Partial<MemorySettings> }, profile: { memory?: Partial<MemorySettings> }): MemorySettings {
   return { ...MEMORY_DEFAULTS, ...defaults.memory, ...profile.memory };

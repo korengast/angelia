@@ -5,12 +5,13 @@ import type { Config } from '../../instance/config/schema.js';
 import { AskError } from '../../brain/ask.js';
 import { exportChat, type Row } from '../../instance/export.js';
 import type { Questions } from '../questions.js';
-import { isInside } from '../paths.js';
+import { expandHome, isInside } from '../paths.js';
 import { KEPT_DIR, readKept, writeKept } from '../session/kept-file.js';
 import { sessionKey, type SessionMapFile, type SessionRow } from '../types.js';
 import { parseBlocks, writeBlocks } from './blocks.js';
 import { MemoryQueue, type NoteJob } from './queue.js';
 import { memoryFor } from './settings.js';
+import { appendFile, archiveLessons, indexName, lintMemory, planLessons, snapshotBefore, voteShared, type Candidates } from './lessons.js';
 
 /** The note prompt shipped with Angelia. */
 export const NOTE_PROMPT = fileURLToPath(new URL('../../../prompts/memory-note.md', import.meta.url));
@@ -24,6 +25,7 @@ const DAY_MS = 24 * 3600_000;
 /** A failed dream tries again at a tick, at most once in this time. */
 const DREAM_RETRY_MS = 3600_000;
 const DREAMS_FILE = 'memory-dreams.json';
+const SHARED_FILE = 'memory-shared-candidates.json';
 const MD = /^[A-Za-z0-9._-]+\.md$/;
 
 export type DreamResult = 'done' | 'nothing new' | 'too large' | 'running' | 'failed';
@@ -173,11 +175,16 @@ export class Memory {
       const skipped: string[] = [];
       ownDir(memDir, p.cwd, 'memory');
       ownDir(notesDir, p.cwd, 'memory', 'sessions');
-      const topics = mdFiles(memDir, skipped).filter((f) => f.name !== 'inbox.md').sort((x, y) => Number(y.name === 'MEMORY.md') - Number(x.name === 'MEMORY.md'));
+      const index = indexName(memDir);
+      const topics = mdFiles(memDir, skipped).filter((f) => f.name !== 'inbox.md').sort((x, y) => Number(y.name === index) - Number(x.name === index));
       const inboxPath = join(memDir, 'inbox.md');
       let inbox: string | undefined;
       try { inbox = readPlain(inboxPath); } catch { skipped.push('inbox.md'); }
       const notes = mdFiles(notesDir, skipped);
+      // The shared lessons: read only, so the dream does not repeat them and can mark one of its own as shared.
+      const sharedPath = m.shared_lessons ? resolve(p.cwd, expandHome(m.shared_lessons)) : undefined;
+      let shared: string | undefined;
+      if (sharedPath) { try { shared = readPlain(sharedPath) ?? ''; } catch (e) { this.h.log(`memory: dream profile=${profile}: shared_lessons not read: ${(e as Error).message}`); } }
       if (skipped.length) this.h.log(`memory: dream profile=${profile}: not a plain file, not read: ${skipped.join(', ')}`);
       // 3. The chats of the last 24 hours, text turns only: only the sessions used in that time are read,
       // one at a time. Then the newest rows, up to max_bytes of chat text.
@@ -204,19 +211,37 @@ export class Memory {
       const bytes = [...inputs, ...notes].reduce((n, x) => n + Buffer.byteLength(x.text), 0);
       if (bytes > m.max_bytes) return end('too large', `memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}`);
       // 6. The run.
-      const out = await this.run(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt).replace('{{max_bytes}}', String(m.max_bytes)) + [
+      const out = await this.run(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt).replaceAll('{{max_bytes}}', String(m.max_bytes)).replaceAll('{{index}}', index) + [
         ...inputs.map((x) => `--- ${x.name}\n${x.text}`),
         ...notes.map((x) => `--- sessions/${x.name}\n${x.text}`),
+        ...(shared !== undefined ? [`--- shared lessons (read only)\n${shared}`] : []),
         `--- chats\n${said.map((r) => `${r.chat} ${r.role} ${r.ts}: ${r.text}`).join('\n')}\n`,
       ].join('\n'), { model: m.model || undefined, timeoutMs: ONE_SHOT_MS });
       // 7. Check and write. 8. Only then empty the inbox and delete the notes read; a later note stays.
-      const got = parseBlocks(out, 'dream');
+      const got = parseBlocks(out, 'dream', index);
       if (!got.ok) return end('failed', got.why);
+      const plan = planLessons(got.blocks, topics.find((f) => f.name === 'lessons.md')?.text, shared);
+      if (plan.refused) this.h.log(`memory: dream profile=${profile}: ${plan.refused}`);
+      // A file a live session changed during the run keeps the session's text: that block is left out.
+      const read = new Map(topics.map((f) => [f.name, f.text]));
+      const blocks = plan.blocks.filter((b) => {
+        let cur: string | undefined;
+        try { cur = readPlain(join(memDir, b.name)); } catch { cur = undefined; }
+        if (cur === read.get(b.name)) return true;
+        this.h.log(`memory: dream profile=${profile}: ${b.name} changed during the run; left as it is`);
+        return false;
+      });
       // The run took minutes: memory/ may have been swapped for a link meanwhile. Check again before each write.
       mkdirSync(memDir, { recursive: true });
       ownDir(memDir, p.cwd, 'memory');
-      writeBlocks(memDir, got.blocks);
+      const day = localDay(started);
+      const snap = snapshotBefore(memDir, blocks, read, day);
+      if (snap.length) this.h.log(`memory: dream profile=${profile}: old text kept in archive/ for ${snap.join(', ')}`);
+      writeBlocks(memDir, blocks, index);
       ownDir(memDir, p.cwd, 'memory');
+      if (blocks.some((b) => b.name === 'lessons.md')) try { archiveLessons(memDir, plan.archived, day); } catch (e) { this.h.log(`memory: dream profile=${profile}: archive not written: ${(e as Error).message}`); }
+      if (sharedPath && plan.candidates.length) this.promote(profile, sharedPath, plan.candidates);
+      for (const w of lintMemory(memDir)) this.h.log(`memory: lint profile=${profile}: ${w}`);
       ownDir(notesDir, p.cwd, 'memory', 'sessions');
       if (inbox !== undefined) this.emptyInbox(profile, inboxPath, inbox);
       // A note rewritten during the run (the same session left again) stays for the next dream.
@@ -225,7 +250,7 @@ export class Memory {
         try { now = readPlain(join(notesDir, n.name)); } catch { continue; }
         if (now === n.text) rmSync(join(notesDir, n.name), { force: true });
       }
-      return end('done', `${got.blocks.length} file(s)`);
+      return end('done', `${blocks.length} file(s)${plan.archived.length ? `, ${plan.archived.length} lesson(s) archived` : ''}`);
     } catch (e) {
       return end('failed', (e as Error).message);
     } finally { this.dreaming.delete(profile); }
@@ -259,6 +284,20 @@ export class Memory {
       this.h.log(`memory: dream_prompt ${own} not used profile=${profile}: ${(e as Error).message}; the built-in prompt runs`);
       return DREAM_TEXT;
     }
+  }
+
+  /** A lesson reaches the shared file only when SHARED_QUORUM profiles marked it on their own: one chat
+   *  cannot put a rule into every profile. The votes are kept per shared file in the state folder. */
+  private promote(profile: string, sharedPath: string, lines: string[]): void {
+    const path = join(this.h.stateDir, KEPT_DIR, SHARED_FILE);
+    try {
+      const all = (readKept(path, 1024 * 1024, (x) => !!x && typeof x === 'object' && !Array.isArray(x), this.h.log) as Record<string, Candidates> | undefined) ?? {};
+      const up = voteShared(all[sharedPath] ??= {}, profile, lines);
+      writeKept(path, all);
+      if (!up.length) { this.h.log(`memory: dream profile=${profile}: ${lines.length} shared lesson candidate(s) recorded`); return; }
+      appendFile(sharedPath, up.map((l) => `${l}\n`).join(''), '# Shared lessons\n\n');
+      this.h.log(`memory: dream profile=${profile}: ${up.length} lesson(s) added to shared_lessons`);
+    } catch (e) { this.h.log(`memory: dream profile=${profile}: shared_lessons not written: ${(e as Error).message}`); }
   }
 
   private dreams(): Record<string, string> {

@@ -9,13 +9,18 @@ const HEADER = /^=== (file|delete): (.*)$/;
 const NAME = /^[A-Za-z0-9._-]+\.md$/;
 const MAX_BYTES = 65_536;
 const MAX_INDEX_LINES = 150;
+/** active.md is short-term memory, loaded each turn: kept short so the dream prunes what is done. */
+const MAX_ACTIVE_LINES = 100;
+/** The index names Angelia knows: MEMORY.md (the default) or index.md (profiles that kept memory/ by hand before). */
+export const INDEX_NAMES = ['MEMORY.md', 'index.md'] as const;
+export type IndexName = typeof INDEX_NAMES[number];
 
 const badName = (name: string) => !NAME.test(name) || name === 'inbox.md';
 const bad = (why: string) => ({ ok: false as const, why });
 
 /** Model output to checked blocks. The model has no tools, so these checks are the only guard on what gets written.
  *  `why` names the failed check, never the text that failed it. */
-export function parseBlocks(out: string, mode: 'note' | 'dream'): { ok: true; blocks: Block[] } | { ok: false; why: string } {
+export function parseBlocks(out: string, mode: 'note' | 'dream', index: IndexName = 'MEMORY.md'): { ok: true; blocks: Block[] } | { ok: false; why: string } {
   const lines = out.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   const blocks: Block[] = [];
@@ -50,7 +55,8 @@ export function parseBlocks(out: string, mode: 'note' | 'dream'): { ok: true; bl
     if (seen.has(b.name)) return bad(`duplicate block ${b.name}`);
     seen.add(b.name);
     if (b.kind === 'delete') {
-      if (b.name === 'MEMORY.md') return bad('MEMORY.md cannot be deleted');
+      if (b.name === index) return bad(`${index} cannot be deleted`);
+      if (b.name === 'lessons.md') return bad('lessons.md cannot be deleted');
       continue;
     }
     if (Buffer.byteLength(b.text) > MAX_BYTES) return bad(`${b.name} is over 64 KB`);
@@ -58,10 +64,11 @@ export function parseBlocks(out: string, mode: 'note' | 'dream'): { ok: true; bl
       for (const [what, re] of SECRET_SHAPES) if (re.test(line)) return bad(`${b.name} holds ${what}`);
       for (const [what, re, ok] of CHECKED_SHAPES) if ([...line.matchAll(re)].some((m) => ok(m[0]))) return bad(`${b.name} holds ${what}`);
     }
-    if (b.name === 'MEMORY.md') {
-      if (b.text.split('\n').length - 1 > MAX_INDEX_LINES) return bad('MEMORY.md is over 150 lines');
-      if (mode === 'dream' && !b.text.trim()) return bad('MEMORY.md is empty');
+    if (b.name === index) {
+      if (b.text.split('\n').length - 1 > MAX_INDEX_LINES) return bad(`${index} is over ${MAX_INDEX_LINES} lines`);
+      if (mode === 'dream' && !b.text.trim()) return bad(`${index} is empty`);
     }
+    if (b.name === 'active.md' && b.text.split('\n').length - 1 > MAX_ACTIVE_LINES) return bad(`active.md is over ${MAX_ACTIVE_LINES} lines`);
   }
   if (mode === 'note' && !(blocks.length === 1 && blocks[0]!.kind === 'file' && blocks[0]!.name === 'note.md')) {
     return bad('a note is exactly one file block named note.md');
@@ -70,12 +77,12 @@ export function parseBlocks(out: string, mode: 'note' | 'dream'): { ok: true; bl
 }
 
 /** Write each block: a file is written aside, flushed, then renamed into place; a delete ignores a missing file.
- *  MEMORY.md goes last of the files, so the index is never ahead of its files; the deletes follow every write,
+ *  The index goes last of the files, so the index is never ahead of its files; the deletes follow every write,
  *  so a failed write deletes nothing. The temporary file is made with O_EXCL | O_NOFOLLOW: a link planted at its
  *  name is never followed. Each file is atomic; the set is not. */
-export function writeBlocks(memDir: string, blocks: Block[]): void {
+export function writeBlocks(memDir: string, blocks: Block[], index: IndexName = 'MEMORY.md'): void {
   if (blocks.some((b) => badName(b.name))) throw new Error('bad memory file name');
-  const rank = (b: Block) => (b.kind === 'delete' ? 2 : b.name === 'MEMORY.md' ? 1 : 0);
+  const rank = (b: Block) => (b.kind === 'delete' ? 2 : b.name === index ? 1 : 0);
   for (const b of [...blocks].sort((x, y) => rank(x) - rank(y))) {
     const path = join(memDir, b.name);
     if (b.kind === 'delete') { rmSync(path, { force: true }); continue; }
