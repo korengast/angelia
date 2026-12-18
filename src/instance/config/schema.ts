@@ -170,6 +170,8 @@ export const Profile = z.object({
    *  the chat started) ends with an answer it did not post with `angelia send`, the chat hears one short
    *  line with no content, at most once in 30 minutes. `false` turns that line off. Unset: on. */
   woken_line: z.boolean().optional(),
+  /** New session after this many hours of idle; its first turn gets the chat's last messages as a brief (0: off). Route over profile over defaults. */
+  idle_new_hours: z.number().min(0).max(8_760).optional(),
   /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
    *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */
   progress_lines: z.boolean().optional(),
@@ -262,6 +264,8 @@ export const Route = z.object({
   backends: z.partialRecord(z.enum(BACKENDS), SavedBackend).optional(),
   /** Optional per-route plugin overrides (`<id>: true | false | { ... }`). Covered by the accepted table guard. */
   plugins: z.record(PluginId, ProfilePluginEntry).optional(),
+  /** New session after this many hours of idle; its first turn gets the chat's last messages as a brief (0: off). Route over profile over defaults. */
+  idle_new_hours: z.number().min(0).max(8_760).optional(),
 }).strict();
 
 export const Config = z.object({
@@ -339,6 +343,8 @@ export const Config = z.object({
        *  message resumes its session. A pane on an older Claude Code build than the one installed is
        *  ended as soon as it is idle. */
       pane_idle_hours: z.number().positive().max(8_760).default(12),
+      /** New session after this many hours of idle; its first turn gets the chat's last messages as a brief (0: off). Route over profile over defaults. */
+      idle_new_hours: z.number().min(0).max(8_760).optional(),
       /** A turn in print mode with no output from its CLI this long is stuck: the chat is told at half
        *  of it, and at the full time the CLI is stopped and the chat told so. 0: never. tmux turns
        *  have their own hourly line and are not stopped. */

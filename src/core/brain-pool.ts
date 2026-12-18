@@ -1,4 +1,7 @@
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
+/** idle_new_hours: a transcript written this recently means the session is at work (paneWorkOpen). */
+export const IDLE_BUSY_MS = 5 * 60_000;
 import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
 import type { Inbound, SessionRow } from './types.js';
 import type { SessionMap } from './session/map.js';
@@ -7,7 +10,7 @@ import type { Brain } from '../brain/index.js';
 import type { BrainCustomization, BrainLaunchPatch } from '../plugin/types.js';
 import { type IdlePane, openTasksInTranscript, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { remoteControlName } from '../brain/argv.js';
-import { projectFolder, projectsDir } from '../brain/transcripts.js';
+import { findTranscripts, projectFolder, projectsDir } from '../brain/transcripts.js';
 
 export interface PreparedBrain {
   customPatches: BrainCustomization[];
@@ -173,6 +176,50 @@ export class BrainPool {
     if (this.keptPanes.get(p.name) !== why) { this.keptPanes.set(p.name, why); this.h.log(`tmux: pane ${p.name} key=${p.key} kept: ${why}`); }
     if (this.keptPanes.size > 200) this.keptPanes.delete(this.keptPanes.keys().next().value!);
     return false;
+  }
+
+  /** idle_new_hours, a tmux session's last activity: its transcript's time (epoch ms), so work typed in
+   *  the Claude app or the pane counts as use; 0 for other CLIs or no transcript. */
+  transcriptTouched(key: string, row: SessionRow): number {
+    const p = this.h.profileFor(key);
+    if (!p?.tui || p.backend !== 'claude-code') return 0;
+    const file = this.transcriptOf(p, row);
+    if (!file) return 0;
+    try { return statSync(file).mtimeMs; } catch { return 0; }
+  }
+
+  /** A tmux session's transcript: in the profile's project folder, else wherever Claude Code put it. */
+  private transcriptOf(p: { cwd: string }, row: SessionRow): string | undefined {
+    const root = typeof this.h.transcripts === 'string' ? this.h.transcripts : projectsDir();
+    const own = join(root, projectFolder(p.cwd), `${row.id}.jsonl`);
+    try { statSync(own); return own; } catch { return findTranscripts(row.id, root)[0]; }
+  }
+
+  /** idle_new_hours, for a chat a live brain holds: its tmux transcript was written in the last
+   *  IDLE_BUSY_MS, so a turn may run in the pane (one the agent started, or one typed in the app). */
+  paneWritingNow(key: string, row: SessionRow, now = Date.now()): string | undefined {
+    const at = this.transcriptTouched(key, row);
+    return at && now - at < IDLE_BUSY_MS ? 'its transcript was written in the last minutes' : undefined;
+  }
+
+  /** idle_new_hours, for a chat no live brain holds (a restart, a parked pane): why its tmux pane may
+   *  still have work open, or undefined. Its transcript shows an open background task, cannot be read
+   *  while the file exists, or was written in the last IDLE_BUSY_MS (a turn the agent started by
+   *  itself runs there); a pane let go of with a task open, or read in the background, counts too. */
+  paneWorkOpen(key: string, row: SessionRow, now = Date.now()): string | undefined {
+    const p = this.h.profileFor(key);
+    if (!p?.tui || p.backend !== 'claude-code') return undefined;
+    const name = remoteControlName(p, { id: row.id, started: row.started });
+    if (now - (this.busyPanes.get(name) ?? -Infinity) < TEAMMATE_MAX_MS) return 'a task was open when its pane was let go';
+    if ([...this.background.values()].some((e) => (e.brain as { name?: unknown }).name === name)) return 'its pane is read in the background';
+    const file = this.transcriptOf(p, row);
+    if (!file) return undefined;
+    let mtime: number;
+    try { mtime = statSync(file).mtimeMs; } catch { return undefined; }
+    if (now - mtime < IDLE_BUSY_MS) return 'its transcript was written in the last minutes';
+    const open = openTasksInTranscript(file, now);
+    if (open === null) return 'its transcript could not be read';
+    return open > 0 ? `${open} background task(s) open in its transcript` : undefined;
   }
 
   /** The pane reap ended this pane: its parked brain goes too, so the next message starts a new one,

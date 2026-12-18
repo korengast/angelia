@@ -10,6 +10,7 @@ import { expandHome, isInside } from '../../core/paths.js';
 import { isGroupChat } from '../../core/types.js';
 import { EVERYONE } from '../../core/router/gate.js';
 import { handoffDefault } from '../../core/handoff.js';
+import { idleHours } from '../../core/idle-reset.js';
 import { routerConfigWarning } from '../../brain/native-router.js';
 
 export class ConfigError extends Error {}
@@ -93,6 +94,15 @@ export function configNotes(cfg: Config): string[] {
     out.push(`profiles.${n}: connectors: all: every Claude app connector of your claude.ai account, including ones you add later in the Claude app, reaches it at its next start${dropped.length ? `; it drops ${dropped.join(', ')}` : ''}`);
     for (const [c] of droppedConnectors(cfg, n)) out.push(`profiles.${n}: ${droppedConnectorNote(c)}`);
   }
+  for (const [n, p] of Object.entries(cfg.profiles)) {
+    const h = idleHours(cfg.defaults, p);
+    if (h > 0) out.push(`profiles.${n}: idle_new_hours ${h}: a turn after ${h} h of idle starts a new session${cfg.defaults.session_brief ? ', whose first turn gets the chat\'s last messages as a brief' : ' with no brief (defaults.session_brief: false)'}${cfg.routes.some((r) => r.profile === n && r.idle_new_hours !== undefined) ? ' (a route may set its own, below)' : ''}`);
+  }
+  cfg.routes.forEach((r, i) => {
+    if (r.idle_new_hours === undefined || !cfg.profiles[r.profile]) return;
+    const h = idleHours(cfg.defaults, cfg.profiles[r.profile], r);
+    out.push(`routes[${i}] (${r.platform} ${r.chat}): idle_new_hours ${h}: ${h > 0 ? `a turn after ${h} h of idle starts a new session` : 'off for this chat'}`);
+  });
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
   return out;

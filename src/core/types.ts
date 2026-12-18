@@ -83,6 +83,9 @@ export interface SessionRow {
   /** A handoff moved the chat on while this session's turn was running (ISO time the turn was typed in).
    *  Its pane keeps working with nobody reading it; cleared when the turn is over or /resume takes it back. */
   background_since?: string;
+  /** Why this new session's first turn gets the chat's last messages as a brief (an idle reset); kept
+   *  on disk so a restart before that turn is answered does not lose it. Cleared when it is answered. */
+  brief?: string;
 }
 
 /** The CLI a session row belongs to, read one way everywhere (ADR 0019): its own stamp; a started row

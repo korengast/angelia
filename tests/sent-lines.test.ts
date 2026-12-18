@@ -343,6 +343,10 @@ test('a retry of the turn carries the same block: under a fresh id, and after an
   const kept = JSON.parse(readFileSync(join(dir, 'posted-lines.json'), 'utf8')).chats['telegram:1'] as { text: string; seen?: true; source: string }[];
   assert.ok(!kept.find((n) => n.text === 'before the error')?.seen, 'the agent never got it: kept for the next turn');
   assert.ok(kept.some((n) => n.source === 'angelia' && /API|error|wrong|again/i.test(n.text)), `the failure line is recorded: ${kept.map((n) => n.text).join(' | ')}`);
+  // The failed message is kept for a later brief (idle_new_hours keeps failed turns); its trigger word
+  // would make the fake CLI fail the next turn too, so it leaves the kept messages here.
+  const rec = (o as unknown as { recent: { data: { chats: Record<string, { text: string }[]> } } }).recent.data.chats;
+  rec['telegram:1'] = rec['telegram:1'].filter((x) => x.text !== 'APIERR');
   await o.handle(dm('1', 'after'));
   // The failed turn let its session go, and the fake writes no transcript: the new start has the brief first.
   assert.match(sent.at(-1)!, /^echo: (?:\[Angelia: this is a new session[\s\S]*\n\[End of the earlier messages\.\]\n\n)?\[Posted[^\n]*\]\n\[[^\n]* · owner\] before the error\n/, 'the next turn reads the kept line and the failure line');
