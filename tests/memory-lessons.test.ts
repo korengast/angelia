@@ -9,6 +9,10 @@ import type { SessionMapFile } from '../src/core/types.js';
 import { Memory, type MemoryHost } from '../src/core/memory/memory.js';
 import { parseBlocks, type Block } from '../src/core/memory/blocks.js';
 import { archiveLessons, indexName, lessonKey, lintMemory, MAX_LESSON_CHANGES, planLessons, snapshotBefore, voteShared, type Candidates } from '../src/core/memory/lessons.js';
+
+/** The answers in these tests leave out the closing line; a real answer ends with it (END). */
+const withEnd = (x: string) => (x.includes('===') && !x.includes('=== end') ? `${x}=== end\n` : x);
+const pb = (x: string, ...a: [Parameters<typeof parseBlocks>[1], Parameters<typeof parseBlocks>[2]?]) => parseBlocks(withEnd(x), ...a);
 import type { Row } from '../src/instance/export.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'mem-lessons-'));
@@ -23,7 +27,7 @@ function setup(answer: string | (() => string), memory: Record<string, unknown> 
   const logs: string[] = [], prompts: string[] = [];
   const host: MemoryHost = {
     cfg: () => cfg, stateDir: dir, log: (l) => logs.push(l), profileOf: () => 'a',
-    oneShot: async (_p, prompt) => { prompts.push(prompt); return typeof answer === 'string' ? answer : answer(); },
+    oneShot: async (_p, prompt) => { prompts.push(prompt); return withEnd(typeof answer === 'string' ? answer : answer()); },
     sessions: () => sessions, now: () => T, exportRows: () => [] as Row[],
   };
   const mem = (p: string, text: string) => { const f = join(cwd, 'memory', p); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, text); };
@@ -42,12 +46,20 @@ test('indexName: MEMORY.md, else an index.md kept from before, else MEMORY.md', 
 });
 
 test('parseBlocks: index.md is the index when named; lessons.md cannot be deleted; active.md is capped', () => {
-  assert.equal(parseBlocks('=== delete: index.md\n', 'dream', 'index.md').ok, false);
-  assert.equal(parseBlocks('=== file: index.md\n\n', 'dream', 'index.md').ok, false);
-  assert.ok(parseBlocks('=== delete: MEMORY.md\n', 'dream', 'index.md').ok);
-  assert.equal(parseBlocks('=== delete: lessons.md\n', 'dream').ok, false);
-  assert.equal(parseBlocks(`=== file: active.md\n${'- x\n'.repeat(101)}`, 'dream').ok, false);
-  assert.ok(parseBlocks(`=== file: active.md\n${'- x\n'.repeat(100)}`, 'dream').ok);
+  assert.equal(pb('=== delete: index.md\n', 'dream', 'index.md').ok, false);
+  const empty = pb('=== file: index.md\n\n', 'dream', 'index.md');
+  assert.ok(empty.ok && empty.dropped.length === 1 && !empty.blocks.length);
+  assert.equal(pb('=== delete: lessons.md\n', 'dream').ok, false);
+  const long = pb(`=== file: active.md\n${'- x\n'.repeat(101)}`, 'dream');
+  assert.ok(long.ok && long.dropped.length === 1);
+  const fits = pb(`=== file: active.md\n${'- x\n'.repeat(100)}`, 'dream');
+  assert.ok(fits.ok && !fits.dropped.length);
+});
+
+test('parseBlocks: a block for the other index name is refused (the index never switches)', () => {
+  assert.equal(pb('=== file: MEMORY.md\n# M\n', 'dream', 'index.md').ok, false);
+  assert.equal(pb('=== delete: MEMORY.md\n', 'dream', 'index.md').ok, false);
+  assert.equal(pb('=== file: index.md\n# I\n', 'dream', 'MEMORY.md').ok, false);
 });
 
 test('lessonKey: the date and the #shared mark do not count', () => {

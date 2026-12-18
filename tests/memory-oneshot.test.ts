@@ -119,14 +119,10 @@ test('oneShot: fresh, in the profile folder, no tools, no self prompt or note, t
   assert.equal(b.argv[b.argv.indexOf('--model') + 1], own[own.indexOf('--model') + 1]);
 });
 
-test('oneShot on pi: no gate policy in its env, so the gate blocks every tool call', async () => {
-  const q = new Questions(host({
-    binFor: () => join(here, 'fake-pi.mjs'),
-    childEnv: () => ({ env: { ...process.env, ANGELIA_PI_POLICY: '{"mode":"plan"}' }, granted: [] }) as unknown as ReturnType<QuestionHost['childEnv']>,
-  }));
-  const a = JSON.parse(await q.oneShot('pp', 'x')) as { argv: string[]; policy: unknown };
-  assert.equal(a.policy, null);
-  assert.ok(a.argv.includes('--no-tools'));
+test('oneShot refuses pi, grok and codex: a run with no tools is measured for Claude Code only', async () => {
+  const q = new Questions(host({ binFor: () => join(here, 'fake-pi.mjs') }));
+  await assert.rejects(q.oneShot('pp', 'x'), (e) => e instanceof AskError && e.status === 501 && /not proven to have no tools/.test(e.detail ?? ''));
+  for (const name of ['gg', 'cx']) await assert.rejects(new Questions(host()).oneShot(name, 'x'), (e) => e instanceof AskError && e.status === 501, name);
 });
 
 /** A host where ask() reaches profile home for any key, with no session. */

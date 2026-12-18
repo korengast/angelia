@@ -647,6 +647,7 @@ export class Orchestrator {
       now: () => this.now(),
     });
     this.map.onLeave = (k, row) => memory.sessionLeft(k, row);
+    this.map.onEnter = (k, id) => memory.sessionBack(k, id);
     this.memoryTick = setInterval(() => { void memory.tick(this.now()); }, 60_000);
     this.memoryTick.unref();
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });

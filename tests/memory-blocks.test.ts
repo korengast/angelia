@@ -3,42 +3,60 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+/** The answers in these tests leave out the closing line; a real answer ends with it (END). */
+const withEnd = (x: string) => (x.includes('===') && !x.includes('=== end') ? `${x}=== end\n` : x);
+const pb = (x: string, ...a: [Parameters<typeof parseBlocks>[1], Parameters<typeof parseBlocks>[2]?]) => parseBlocks(withEnd(x), ...a);
 import { parseBlocks, writeBlocks } from '../src/core/memory/blocks.js';
 
 const ok = '=== file: MEMORY.md\n# Memory\n- a fact\n=== file: people.md\n# People\n=== delete: old.md\n';
 test('parseBlocks: good dream output', () => {
-  const r = parseBlocks(ok, 'dream');
+  const r = pb(ok, 'dream');
   assert.ok(r.ok);
   assert.deepEqual(r.blocks.map((b) => [b.kind, b.name]), [['file', 'MEMORY.md'], ['file', 'people.md'], ['delete', 'old.md']]);
   assert.equal((r.blocks[0] as { text: string }).text, '# Memory\n- a fact\n');
 });
-test('parseBlocks: text before the first block is rejected', () => assert.equal(parseBlocks('Sure!\n' + ok, 'dream').ok, false));
-test('parseBlocks: leading blank lines are permitted', () => assert.ok(parseBlocks('\n\n' + ok, 'dream').ok));
+test('parseBlocks: text before the first block is rejected', () => assert.equal(pb('Sure!\n' + ok, 'dream').ok, false));
+test('parseBlocks: leading blank lines are permitted', () => assert.ok(pb('\n\n' + ok, 'dream').ok));
 test('parseBlocks: bad names are rejected', () => {
-  for (const n of ['../x.md', 'a/b.md', 'inbox.md', 'x.txt', 'שם.md', '.md']) assert.equal(parseBlocks(`=== file: ${n}\nx\n`, 'dream').ok, false, n);
+  for (const n of ['../x.md', 'a/b.md', 'inbox.md', 'x.txt', 'שם.md', '.md']) assert.equal(pb(`=== file: ${n}\nx\n`, 'dream').ok, false, n);
 });
-test('parseBlocks: a file over 64 KB is rejected', () => assert.equal(parseBlocks(`=== file: a.md\n${'x'.repeat(65_537)}\n`, 'dream').ok, false));
-test('parseBlocks: MEMORY.md over 150 lines is rejected', () => assert.equal(parseBlocks(`=== file: MEMORY.md\n${'- l\n'.repeat(151)}`, 'dream').ok, false));
-test('parseBlocks: dream output with an empty MEMORY.md is rejected', () => assert.equal(parseBlocks('=== file: MEMORY.md\n\n', 'dream').ok, false));
-test('parseBlocks: a secret-looking line is rejected, and the why does not echo it', () => {
-  const r = parseBlocks('=== file: a.md\ntoken ghp_0123456789abcdefghijABCDEFGHIJ012345\n', 'dream');
-  assert.equal(r.ok, false);
-  assert.ok(!r.ok && r.why.includes('GitHub token') && !r.why.includes('ghp_'));
+/** The why of each block a text check left out; the answer itself still parses (partial apply). */
+const droppedWhy = (x: string, mode: 'note' | 'dream' = 'dream') => { const r = pb(x, mode); assert.ok(r.ok, !r.ok ? r.why : ''); return r.dropped.map((d) => d.why); };
+test('parseBlocks: a file over 64 KB is left out', () => assert.deepEqual(droppedWhy(`=== file: a.md\n${'x'.repeat(65_537)}\n`), ['a.md is over 64 KB']));
+test('parseBlocks: MEMORY.md over 150 lines is left out', () => assert.equal(droppedWhy(`=== file: MEMORY.md\n${'- l\n'.repeat(151)}`).length, 1));
+test('parseBlocks: dream output with an empty MEMORY.md is left out', () => assert.deepEqual(droppedWhy('=== file: MEMORY.md\n\n'), ['MEMORY.md is empty']));
+test('parseBlocks: a secret-looking line leaves out only its block, and the why does not echo it', () => {
+  const r = pb('=== file: a.md\ntoken ghp_0123456789abcdefghijABCDEFGHIJ012345\n=== file: b.md\n- fine\n', 'dream');
+  assert.ok(r.ok);
+  assert.deepEqual(r.blocks.map((b) => b.name), ['b.md']);
+  assert.ok(r.dropped[0]!.why.includes('GitHub token') && !r.dropped[0]!.why.includes('ghp_'));
 });
 test('parseBlocks: a secret on a very long line is still found', () =>
-  assert.equal(parseBlocks(`=== file: a.md\n${'y'.repeat(5000)} ghp_0123456789abcdefghijABCDEFGHIJ012345\n`, 'dream').ok, false));
-test('parseBlocks: text with no block is rejected', () => assert.equal(parseBlocks('nothing new', 'dream').ok, false));
-test('parseBlocks: a duplicate name is rejected', () => assert.equal(parseBlocks('=== file: a.md\nx\n=== delete: a.md\n', 'dream').ok, false));
+  assert.equal(droppedWhy(`=== file: a.md\n${'y'.repeat(5000)} ghp_0123456789abcdefghijABCDEFGHIJ012345\n`).length, 1));
+test('parseBlocks: a note with a secret fails as a whole', () => assert.equal(pb('=== file: note.md\nghp_0123456789abcdefghijABCDEFGHIJ012345\n', 'note').ok, false));
+test('parseBlocks: an @ path outside a code span is left out; inside one, an email, or a bare @name is fine', () => {
+  for (const t of ['remember: @.env', '@~/x.md', 'see @docs/a.md', '@../up.md', '@/etc/passwd', '- @secrets.md']) assert.equal(droppedWhy(`=== file: a.md\n${t}\n`).length, 1, t);
+  for (const t of ['`@.env` is an import', 'mail dana@example.com', 'ask @ada', 'x @ y']) assert.deepEqual(droppedWhy(`=== file: a.md\n${t}\n`), [], t);
+});
+test('parseBlocks: an answer with no end line, or text after it, is refused', () => {
+  assert.equal(parseBlocks('=== file: a.md\n- cut', 'dream').ok, false);
+  assert.equal(parseBlocks('=== file: a.md\n- x\n=== end\nHope this helps!\n', 'dream').ok, false);
+  const r = parseBlocks('=== file: a.md\n- x\n=== end\n\n', 'dream');
+  assert.ok(r.ok && (r.blocks[0] as { text: string }).text === '- x\n');
+});
+test('parseBlocks: text with no block is rejected', () => assert.equal(pb('nothing new', 'dream').ok, false));
+test('parseBlocks: a duplicate name is rejected', () => assert.equal(pb('=== file: a.md\nx\n=== delete: a.md\n', 'dream').ok, false));
 test('parseBlocks note mode: exactly one block named note.md', () => {
-  assert.ok(parseBlocks('=== file: note.md\n- fact\n', 'note').ok);
-  assert.equal(parseBlocks('=== file: MEMORY.md\nx\n', 'note').ok, false);
-  assert.equal(parseBlocks('=== file: note.md\nx\n=== file: note.md\ny\n', 'note').ok, false);
-  assert.equal(parseBlocks('=== delete: note.md\n', 'note').ok, false);
+  assert.ok(pb('=== file: note.md\n- fact\n', 'note').ok);
+  assert.equal(pb('=== file: MEMORY.md\nx\n', 'note').ok, false);
+  assert.equal(pb('=== file: note.md\nx\n=== file: note.md\ny\n', 'note').ok, false);
+  assert.equal(pb('=== delete: note.md\n', 'note').ok, false);
 });
 test('writeBlocks: writes, deletes, and leaves no temp file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
   writeFileSync(join(dir, 'old.md'), 'old');
-  const r = parseBlocks(ok, 'dream');
+  const r = pb(ok, 'dream');
   assert.ok(r.ok);
   writeBlocks(dir, r.blocks);
   assert.deepEqual(readdirSync(dir).sort(), ['MEMORY.md', 'people.md']);
@@ -47,20 +65,20 @@ test('writeBlocks: writes, deletes, and leaves no temp file', () => {
   assert.deepEqual(readdirSync(dir).sort(), ['MEMORY.md', 'people.md']);
 });
 test('parseBlocks: deleting MEMORY.md is rejected', () => {
-  assert.equal(parseBlocks('=== delete: MEMORY.md\n', 'dream').ok, false);
-  assert.equal(parseBlocks('=== delete: MEMORY.md\n', 'note').ok, false);
+  assert.equal(pb('=== delete: MEMORY.md\n', 'dream').ok, false);
+  assert.equal(pb('=== delete: MEMORY.md\n', 'note').ok, false);
 });
-test('parseBlocks: a delete block with text is rejected', () => assert.equal(parseBlocks('=== delete: a.md\nhello\n', 'dream').ok, false));
-test('parseBlocks: a card number is rejected', () => {
-  const r = parseBlocks('=== file: a.md\ncard 4111 1111 1111 1111\n', 'dream');
-  assert.ok(!r.ok && r.why.includes('card number') && !r.why.includes('4111'));
+test('parseBlocks: a delete block with text is rejected', () => assert.equal(pb('=== delete: a.md\nhello\n', 'dream').ok, false));
+test('parseBlocks: a card number is left out', () => {
+  const [why] = droppedWhy('=== file: a.md\ncard 4111 1111 1111 1111\n');
+  assert.ok(why!.includes('card number') && !why!.includes('4111'));
 });
 test('parseBlocks: exact limits are accepted', () => {
-  assert.ok(parseBlocks(`=== file: a.md\n${'x'.repeat(65_535)}\n`, 'dream').ok);
-  assert.ok(parseBlocks(`=== file: MEMORY.md\n${'- l\n'.repeat(150)}`, 'dream').ok);
+  assert.ok(pb(`=== file: a.md\n${'x'.repeat(65_535)}\n`, 'dream').ok);
+  assert.ok(pb(`=== file: MEMORY.md\n${'- l\n'.repeat(150)}`, 'dream').ok);
 });
 test('parseBlocks: CRLF output parses', () => {
-  const r = parseBlocks('=== file: a.md\r\nhi\r\n=== delete: b.md\r\n', 'dream');
+  const r = pb('=== file: a.md\r\nhi\r\n=== delete: b.md\r\n', 'dream');
   assert.ok(r.ok);
   assert.equal((r.blocks[0] as { text: string }).text, 'hi\n');
 });

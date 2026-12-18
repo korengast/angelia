@@ -14,7 +14,8 @@ import { INDEX_NAMES, type Block, type IndexName } from './blocks.js';
 /** At most this many lessons.md lines dropped or rewritten in one dream: many rewrites at once is how a memory drifts. */
 export const MAX_LESSON_CHANGES = 5;
 export const SHARED_TAG = /\s+#shared\s*$/;
-const ENTRY = /^\s*[-*]\s+\S/;
+/** A lesson: any line with text that is not a heading. A hand-kept file may number its lines, or not mark them. */
+const ENTRY = /^(?!\s*#)\s*\S/;
 const LINK = /\]\(([^)\s#]+\.md)\)/g;
 /** Files the index never has to name: the inbox, which the dream empties. */
 const NO_INDEX = new Set(['inbox.md']);
@@ -27,7 +28,7 @@ export function indexName(memDir: string): IndexName {
 
 const entries = (text: string) => text.split('\n').filter((l) => ENTRY.test(l)).map((l) => l.trimEnd());
 /** A lesson's text without its date and its marks: two lines that say the same rule match. */
-export const lessonKey = (l: string) => l.replace(SHARED_TAG, '').replace(/^\s*[-*]\s+/, '').replace(/^\d{4}-\d{2}-\d{2}\s*[·:-]?\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+export const lessonKey = (l: string) => l.replace(SHARED_TAG, '').replace(/^\s*(?:[-*]|\d+[.)])\s+/, '').replace(/^\d{4}-\d{2}-\d{2}\s*[·:-]?\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 export interface LessonPlan {
   /** The blocks to write: lessons.md with its #shared tags taken off, or without lessons.md when it was refused. */
@@ -63,14 +64,29 @@ export function planLessons(blocks: Block[], before: string | undefined, shared:
 
 /** A lesson moves to the shared file only when this many profiles marked it #shared on their own. */
 export const SHARED_QUORUM = 2;
-export type Candidates = Record<string, { line: string; profiles: string[] }>;
+/** A candidate no second profile confirmed in this time is dropped. */
+export const VOTE_TTL_MS = 30 * 24 * 3600_000;
+/** `at`: the time of the first vote (ms). A record from before `at` was kept counts as voted now. */
+export type Candidates = Record<string, { line: string; profiles: string[]; at?: number }>;
+
+/** Drop the candidates older than VOTE_TTL_MS. */
+export function expireVotes(c: Candidates, now: number): void {
+  for (const [k, e] of Object.entries(c)) if (now - (e.at ?? now) >= VOTE_TTL_MS) delete c[k];
+}
+
+/** The open candidates other profiles marked, for the dream to read: it marks the same line to confirm one. */
+export function openCandidates(c: Candidates, profile: string, now: number): string[] {
+  return Object.values(c).filter((e) => now - (e.at ?? now) < VOTE_TTL_MS && !e.profiles.includes(profile)).map((e) => e.line);
+}
 
 /** Record one profile's candidates; returns the lines that now reach the quorum (and drops them from the record). */
-export function voteShared(c: Candidates, profile: string, lines: string[]): string[] {
+export function voteShared(c: Candidates, profile: string, lines: string[], now = Date.now()): string[] {
+  expireVotes(c, now);
   const out: string[] = [];
   for (const line of lines) {
     const k = lessonKey(line);
-    const e = (c[k] ??= { line, profiles: [] });
+    const e = (c[k] ??= { line, profiles: [], at: now });
+    e.at ??= now;
     if (!e.profiles.includes(profile)) e.profiles.push(profile);
     if (e.profiles.length >= SHARED_QUORUM) { out.push(e.line); delete c[k]; }
   }

@@ -8,7 +8,9 @@ const FILE = 'memory-queue.json';
 const MAX_BYTES = 4 * 1024 * 1024;
 const RETRY_MS = 15 * 60_000;
 /** Past this many tries a job is left for the dream. */
-const MAX_TRIES = 3;
+export const MAX_TRIES = 3;
+/** Past this many tries in all (ticks and dreams) a job is removed: it never makes a note. */
+export const DROP_TRIES = MAX_TRIES + 2;
 
 type Data = { jobs: NoteJob[] };
 type Job = Pick<NoteJob, 'session' | 'ended_at'>;
@@ -45,12 +47,27 @@ export class MemoryQueue {
     this.save();
   }
 
-  failed(job: Job, now: number): void {
+  /** One more failed try. True when the job reached DROP_TRIES and was removed. */
+  failed(job: Job, now: number): boolean {
     const j = this.data.jobs.find((x) => same(x, job));
-    if (!j) return;
+    if (!j) return false;
     j.tries += 1;
     j.next_at = new Date(now + RETRY_MS).toISOString();
+    if (j.tries >= DROP_TRIES) this.data.jobs = this.data.jobs.filter((x) => x !== j);
     this.save();
+    return j.tries >= DROP_TRIES;
+  }
+
+  /** The jobs past their tick tries (left for a dream). */
+  stale(): NoteJob[] { return this.data.jobs.filter((j) => j.tries >= MAX_TRIES); }
+
+  /** Remove every job of the session (it is in use again). */
+  dropSession(session: string): boolean {
+    const n = this.data.jobs.length;
+    this.data.jobs = this.data.jobs.filter((x) => x.session !== session);
+    if (this.data.jobs.length === n) return false;
+    this.save();
+    return true;
   }
 
   private save(): void {

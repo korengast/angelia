@@ -24,3 +24,9 @@ export function memoryFor(defaults: { memory?: Partial<MemorySettings> }, profil
 export function memoryOn(m: MemorySettings): boolean {
   return m.session_notes || m.dream;
 }
+
+/** The CLIs Memory runs on. A one-shot run must have no tools at all, and that was measured only for
+ *  Claude Code (`--tools ""`). Codex keeps its shell in a read-only sandbox, and the pi and grok flags are
+ *  not measured, so chat text could make such a run read a file into memory. agy has no one-shot run. */
+export const MEMORY_BACKENDS: readonly string[] = ['claude-code'];
+export const memoryRuns = (backend: string): boolean => MEMORY_BACKENDS.includes(backend);

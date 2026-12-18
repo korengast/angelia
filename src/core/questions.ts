@@ -7,6 +7,7 @@ import type { Inbound, Platform } from './types.js';
 import { cleanText, isGroupChat, parseSessionKey, rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
 import { AskError, ASK_KILL_MS, ASK_NOTE, claudeAskArgv, codexAskArgv, fileAnswer, grokAnswer, grokAskArgv, grokAskSandbox, grokHome, grokSessionFolder, piAskArgv, piSessionFile, runAsk, sandboxedArgv, textAnswer, type AskReader } from '../brain/ask.js';
+import { memoryRuns } from './memory/settings.js';
 import { sandboxProblemAsync } from '../brain/pi-gate.js';
 import { tmuxSocketPath } from '../brain/tmux.js';
 import { gatePath, piPolicy, piSandboxed } from '../brain/pi.js';
@@ -216,6 +217,8 @@ export class Questions {
     const base = this.h.cfg.profiles[profileName];
     if (!base) throw new AskError(`no profile ${profileName}`, 404);
     if (base.backend === 'agy') throw new AskError(`profile ${profileName} cannot run a one-shot copy`, 501, 'agy has no run without tools');
+    // Only a CLI whose run with no tools was measured (MEMORY_BACKENDS): chat text in the prompt must not reach a shell.
+    if (!memoryRuns(base.backend)) throw new AskError(`profile ${profileName} cannot run a one-shot copy`, 501, `a ${base.backend} run is not proven to have no tools`);
     if (!this.h.binFor(base)) throw new AskError(`profile ${profileName} cannot run now`, 502, `${profileBin(base)} not installed`);
     // A real start of the CLI, as for a question (launchGuard).
     const refused = this.h.opts.launchGuard?.(profileName, true) ?? [];

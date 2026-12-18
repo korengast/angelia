@@ -53,13 +53,17 @@ export class SessionMap {
   /** Told when a chat's active session changes away from a started one (/new, idle reset, /resume,
    *  /backend): the session that ended. Memory queues its note here. */
   onLeave?: (key: string, row: SessionRow) => void;
+  /** Told when a session becomes the chat's active one again (an undone change, /resume): Memory drops
+   *  the note it queued for that session, which is in use again. */
+  onEnter?: (key: string, id: string) => void;
 
-  /** Every change of a chat's active session goes through here, so onLeave sees each one. */
+  /** Every change of a chat's active session goes through here, so onLeave and onEnter see each one. */
   private activate(key: string, id: string | null): void {
     const c = this.chat(key);
     const prev = c.active ? c.history.find((r) => r.id === c.active) : undefined;
     c.active = id;
     if (prev?.started && prev.id !== id) this.onLeave?.(key, prev);
+    if (id && prev?.id !== id) this.onEnter?.(key, id);
   }
 
   /** The whole map, read only: what exportChat reads. */

@@ -10,6 +10,9 @@ import { SessionMap } from '../src/core/session/map.js';
 import { MemoryQueue } from '../src/core/memory/queue.js';
 import { Memory, type MemoryHost } from '../src/core/memory/memory.js';
 import type { Inbound, SessionRow } from '../src/core/types.js';
+
+/** The answers in these tests leave out the closing line; a real answer ends with it (END). */
+const withEnd = (x: string) => (x.includes('===') && !x.includes('=== end') ? `${x}=== end\n` : x);
 import type { Row } from '../src/instance/export.js';
 
 const MIN = 60_000;
@@ -30,7 +33,7 @@ function setup(o: { notes?: boolean; answer?: string | (() => Promise<string>); 
     stateDir: dir,
     log: (l) => logs.push(l),
     profileOf: (k) => (k.startsWith('telegram:') ? 'a' : undefined),
-    oneShot: async (_p, prompt) => { prompts.push(prompt); const a = o.answer ?? '=== file: note.md\n- Dana likes mornings\n'; return typeof a === 'string' ? a : a(); },
+    oneShot: async (_p, prompt) => { prompts.push(prompt); const a = o.answer ?? '=== file: note.md\n- Dana likes mornings\n'; return withEnd(typeof a === 'string' ? a : await a()); },
     sessions: () => map.file(),
     now: () => now,
     exportRows: () => (o.rows ?? [{ ts: '2026-12-18T09:00:00Z', role: 'user', text: 'I like mornings' }]) as Row[],
@@ -75,7 +78,7 @@ test('writeNote: writes memory/sessions/<YYYY-MM-DD>-<id8>.md from the oneShot a
   assert.equal(await s.mem.writeNote(job!), true);
   const file = join(s.cwd, 'memory', 'sessions', '2026-12-18-12345678.md');
   assert.equal(readFileSync(file, 'utf8'), '- Dana likes mornings\n');
-  assert.match(s.prompts[0]!, /user 2026-12-18T09:00:00Z: I like mornings/);
+  assert.match(s.prompts[0]!, /member 2026-12-18T09:00:00Z:\n> I like mornings/);
   assert.equal(new MemoryQueue(s.dir, () => {}).ofProfile('a').length, 0);
 });
 

@@ -11,7 +11,7 @@ import { isGroupChat } from '../../core/types.js';
 import { EVERYONE } from '../../core/router/gate.js';
 import { handoffDefault } from '../../core/handoff.js';
 import { idleHours } from '../../core/idle-reset.js';
-import { memoryFor, memoryOn } from '../../core/memory/settings.js';
+import { memoryFor, memoryOn, memoryRuns } from '../../core/memory/settings.js';
 import { lintMemory } from '../../core/memory/lessons.js';
 import { routerConfigWarning } from '../../brain/native-router.js';
 
@@ -88,6 +88,7 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     // Memory skips an agy profile (it cannot run a one-shot copy); a config error would block the daemon start.
     // The profile's own backend, as at runtime: a route on agy does not stop the profile's memory.
     if (p.backend === 'agy') out.push(`profiles.${name}: memory: agy cannot run a one-shot copy of a session, so Memory skips this profile; turn memory off for it`);
+    else if (!memoryRuns(p.backend)) out.push(`profiles.${name}: memory: a ${p.backend} run is not proven to have no tools, so Memory skips this profile (Claude Code only); turn memory off for it`);
     if (m.dream_prompt) {
       const file = resolve(p.cwd, m.dream_prompt);
       if (!isInside(file, p.cwd)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is outside the profile folder; Memory will not read it`);

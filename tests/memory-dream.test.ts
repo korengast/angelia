@@ -8,6 +8,9 @@ import { AskError } from '../src/brain/ask.js';
 import type { SessionMapFile } from '../src/core/types.js';
 import { MemoryQueue } from '../src/core/memory/queue.js';
 import { DREAM_PROMPT, Memory, NOTE_PROMPT, type MemoryHost } from '../src/core/memory/memory.js';
+
+/** The answers in these tests leave out the closing line; a real answer ends with it (END). */
+const withEnd = (x: string) => (x.includes('===') && !x.includes('=== end') ? `${x}=== end\n` : x);
 import type { Row } from '../src/instance/export.js';
 
 const HOUR = 3600_000;
@@ -39,7 +42,7 @@ function setup(o: { answer?: Answer; rows?: Partial<Row>[]; memory?: Record<stri
     oneShot: async (_p, prompt) => {
       prompts.push(prompt);
       const a = o.answer ?? GOOD;
-      return typeof a === 'string' ? a : a(prompt);
+      return withEnd(typeof a === 'string' ? a : await a(prompt));
     },
     sessions: () => file,
     now: () => now,
@@ -120,7 +123,7 @@ test('first dream creates memory/ and MEMORY.md', async () => {
   assert.equal(existsSync(join(s.cwd, 'memory')), false);
   assert.equal(await s.m.dream('a'), 'done');
   assert.equal(read(s.cwd, 'MEMORY.md'), '# Memory\n- Dana likes mornings\n');
-  assert.match(s.prompts[0]!, /user .*: I like mornings/);
+  assert.match(s.prompts[0]!, /telegram:1 member .*:\n> I like mornings/);
 });
 
 test('a second dream of a profile while one runs is refused', async () => {

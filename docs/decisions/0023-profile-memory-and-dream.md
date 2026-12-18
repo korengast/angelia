@@ -9,7 +9,7 @@ Two memory designs met in PR #115.
 **The PR (core TypeScript).** Per-profile `memory:` settings over `defaults` (`session_notes`, `dream`,
 `dream_at`, `model`, `dream_prompt`, `max_bytes`). A session that ends is queued (kept on disk, 3 tries)
 and a one-shot run with no tools writes `memory/sessions/<date>-<id8>.md`. Once a day, in the daemon, a
-one-shot run reads `memory/*.md`, `inbox.md`, the notes and the last 24 hours of chat, and returns whole
+one-shot run reads `memory/*.md`, `inbox.md`, the notes and the recent chats, and returns whole
 files (`=== file:` / `=== delete:`). Code checks names, sizes and secret shapes and writes each file
 atomically, never through a link. Lessons are a section of `MEMORY.md`.
 
@@ -73,9 +73,43 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
 6. **Shared lessons, opt-in** (`memory.shared_lessons`: a file path). The dream gets it read only, so it
    does not repeat it. A lesson it ends with `#shared` stays in the profile and is a candidate; it is
    added to the shared file only when a second profile marks the same lesson (votes in
-   `kept/memory-shared-candidates.json`). One chat cannot write a rule into every profile.
+   `kept/memory-shared-candidates.json`). The dream reads the open candidates of other profiles, so it
+   can mark the same line word for word; a vote no second profile confirms in 30 days is dropped; a
+   vote counts only from a `lessons.md` block that was written. Lessons come from owner lines only (8),
+   so a member cannot vote a rule through two profiles.
 7. **Lint, zero LLM.** After each dream (log lines) and in `check-config`: a `.md` file the index does not
    name, and an index link to a file that is not there.
+8. **Chat text is quoted and labelled** (review of 2026-12-18, H1). Each chat message reaches the dream
+   and the note run as a header line `<chat> <who> <time>:` and every line of its text behind `> `, as
+   the session brief does. `<who>` is `owner`, `member` or `agent`, taken from the envelope the daemon
+   wrote (the route's `owners`, the person of a DM, `turn_origin.owners`, the desk app, a plugin that
+   says the owner wrote it), never from the text. In the memory files, the inbox and the notes, a line
+   that starts with `--- ` or `=== ` gets a `\`. The prompts take a correction or a rule only from an
+   `owner` line. A `member` line can still add facts.
+9. **Partial apply keeps the input** (H2). When any block is left out (lessons over the cap, a secret, a
+   live edit, a file that was not read), the rest lands, but `inbox.md` and the notes stay and the
+   chats are read again by the next dream. Nothing meant for the block left out is lost.
+10. **One bad block, not the whole dream** (M5). A check of a block's text (a secret shape, an `@` path
+    outside a code span, size, line limits) leaves out that block only. The answer's shape (headers,
+    names, a block for the other index name, a missing `=== end` line) still fails the whole answer.
+    Failed dreams are counted on disk (`kept/memory-dreams.json`): one try an hour, at most 3 a local
+    day, across restarts.
+11. **Guards on what is written** (M1, M2, M8, L4, L6). A block named after a file the dream did not
+    read (a link, not a plain file) is left out. A block for the other index name (`MEMORY.md` in an
+    `index.md` profile, or the reverse) fails the answer, so the index never switches. A line with `@`
+    and a path outside a code span is refused: `CLAUDE.md` imports memory, and Claude Code follows
+    imports. Each file is compared with what the dream read again right before its rename. An answer
+    must end with `=== end`: a cut-off answer or a remark after the last block writes nothing.
+12. **The chats since the last good dream** (M4), not a fixed 24 hours: the start of each good dream is
+    kept, and the next reads from there, 7 days back at most. A partial or a `too large` dream does not
+    move it.
+13. **Claude Code only** (M7). A one-shot run must have no tools. That was measured for Claude Code
+    (`--tools ""`). Codex keeps its shell in a read-only sandbox, and the pi and grok flags are not
+    measured, so Memory skips those profiles (and `oneShot` refuses them) until each is measured.
+14. **Queue hygiene** (L1, L2, L3, L5). A note job is removed after 5 failed tries in all, and at once
+    past 3 when the profile has no dream. A session that becomes active again (an undone change,
+    `/resume`) loses its queued note. The inbox is emptied by write-aside-and-rename. A chat row with no
+    time takes its session's last use, and the count is logged.
 
 Left out of core: job and watch proposals and retirement, git commits, weekly cadences, near-duplicate
 scoring. An instance can still run its own scripts for those.
@@ -86,5 +120,9 @@ scoring. An instance can still run its own scripts for those.
   renaming anything.
 - A bad dream can make a file worse, but never loses text: the old text is in `archive/`.
 - Open: over `max_bytes` the dream still stops until a person shrinks `memory/` (the PR's choice; a
-  graceful batching mode is possible later). The dream's output is not checked for truncation beyond the
-  block checks; a cut-off file is caught only when it shrinks below half.
+  graceful batching mode is possible later).
+- Accepted: an append to `inbox.md` in the moment between the dream's last look and its rename can be
+  lost; sessions write the inbox in whole-file edits, and rarely at the dream's minute. The same small
+  window exists between the last compare and the rename of each memory file.
+- Accepted: the owner label trusts the envelope's first line. A transcript row a CLI stored without the
+  envelope (a bare `/command`) reads as `member`, which can only make the dream more careful.
