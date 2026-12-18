@@ -13,7 +13,7 @@ Rules:
 
 - Write 40 lines or fewer. Use short bullet lines.
 - Do not repeat the conversation. Do not write what was only said once and does not matter later.
-- Never write a secret: no password, token, key, or code.
+- Never write a secret: no password, token, key, or code. Never write a card number, a bank account number, or an IBAN.
 - If nothing is worth remembering, write one line: `- Nothing to remember.`
 
 Output rule: answer with exactly one block and nothing else. The block starts with this line:

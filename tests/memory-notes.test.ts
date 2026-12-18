@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Orchestrator } from '../src/core/orchestrator.js';
 import { Config } from '../src/instance/config/schema.js';
 import { SessionMap } from '../src/core/session/map.js';
 import { MemoryQueue } from '../src/core/memory/queue.js';
 import { Memory, type MemoryHost } from '../src/core/memory/memory.js';
-import type { SessionRow } from '../src/core/types.js';
+import type { Inbound, SessionRow } from '../src/core/types.js';
 import type { Row } from '../src/instance/export.js';
 
 const MIN = 60_000;
@@ -119,4 +121,23 @@ test('the queue survives a restart', () => {
   const jobs = new MemoryQueue(dir, () => {}).ofProfile('a');
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0]!.tries, 0);
+});
+
+test('orchestrator: /new after a turn queues a note job when session_notes is on', async (t) => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const stateDir = tmp(), cwd = tmp();
+  const cfg = Config.parse({
+    profiles: { a: { cwd, memory: { session_notes: true } } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'a' }],
+    defaults: { max_out_per_min: 1000 },
+  });
+  const sender = { send: async () => {} };
+  const o = new Orchestrator(cfg, { telegram: sender }, { stateDir, bins: { 'claude-code': join(here, 'fake-claude.mjs') } });
+  t.after(() => o.shutdown());
+  const dm = (text: string): Inbound => ({ platform: 'telegram', chat: '1', sender: 'u1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [] });
+  await o.handle(dm('hello'));
+  const first = o.map.getActive('telegram:1')!.id;
+  await o.handle(dm('/new'));
+  const jobs = new MemoryQueue(stateDir, () => {}).ofProfile('a');
+  assert.deepEqual(jobs.map((j) => [j.key, j.session, j.tries]), [['telegram:1', first, 0]]);
 });

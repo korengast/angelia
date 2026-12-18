@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, o
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '../../instance/config/schema.js';
+import { AskError } from '../../brain/ask.js';
 import { exportChat, type Row } from '../../instance/export.js';
 import type { Questions } from '../questions.js';
 import { isInside } from '../paths.js';
@@ -69,8 +70,8 @@ export interface MemoryHost {
   oneShot: Questions['oneShot'];
   sessions: () => SessionMapFile;
   now: () => number;
-  /** The rows of one session, or of all the chat's sessions with no session; exportChat by default (tests). */
-  exportRows?: (key: string, session?: string) => Row[];
+  /** The rows of one session of a chat; exportChat by default (tests). */
+  exportRows?: (key: string, session: string) => Row[];
 }
 
 /**
@@ -92,6 +93,8 @@ export class Memory {
   private readonly dreamsPath: string;
   /** Sessions whose note is being written: a dream's step 1 and a tick never write the same job twice. */
   private readonly writing = new Set<string>();
+  /** Set by stop() (shutdown): no new run starts; a tick in progress ends after its current item. */
+  private stopped = false;
 
   constructor(private readonly h: MemoryHost) {
     this.queue = new MemoryQueue(h.stateDir, h.log);
@@ -108,14 +111,23 @@ export class Memory {
     } catch (e) { this.h.log(`memory: note not queued key=${key}: ${(e as Error).message}`); }
   }
 
+  /** Shutdown: no one-shot run starts after this. The caller aborts the runs in progress (abortAll). */
+  stop(): void { this.stopped = true; }
+
   /** Run each due job, then each due dream, one after the other. A tick still running makes the next one a no-op. */
   async tick(now: number): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (const j of this.queue.due(now)) await this.writeNote(j);
-      for (const p of this.dueDreams(now)) await this.dream(p);
+      for (const j of this.queue.due(now)) { if (this.stopped) return; await this.writeNote(j); }
+      for (const p of this.dueDreams(now)) { if (this.stopped) return; await this.dream(p); }
     } finally { this.busy = false; }
+  }
+
+  /** Each one-shot run goes through here: after stop() none starts, so none outlives the daemon. */
+  private run(...a: Parameters<Questions['oneShot']>): Promise<string> {
+    if (this.stopped) return Promise.reject(new AskError('the daemon stops', 499));
+    return this.h.oneShot(...a);
   }
 
   /** The profiles with `dream: true` whose dream_at has passed today (local time), with no run today,
@@ -155,7 +167,7 @@ export class Memory {
       }
       const m = memoryFor(cfg.defaults, p);
       // 1. The open note jobs first, those past their 3 tries too.
-      for (const j of this.queue.ofProfile(profile)) await this.writeNote(j);
+      for (const j of this.queue.ofProfile(profile)) { if (this.stopped) return end('failed', 'the daemon stops'); await this.writeNote(j); }
       // 2. The memory files, inbox.md, and the notes.
       const memDir = join(p.cwd, 'memory'), notesDir = join(memDir, 'sessions');
       const skipped: string[] = [];
@@ -167,20 +179,32 @@ export class Memory {
       try { inbox = readPlain(inboxPath); } catch { skipped.push('inbox.md'); }
       const notes = mdFiles(notesDir, skipped);
       if (skipped.length) this.h.log(`memory: dream profile=${profile}: not a plain file, not read: ${skipped.join(', ')}`);
-      // 3. The chats of the last 24 hours, text turns only.
+      // 3. The chats of the last 24 hours, text turns only: only the sessions used in that time are read,
+      // one at a time. Then the newest rows, up to max_bytes of chat text.
       const rows: Row[] = [];
+      const sessions = this.h.sessions();
       for (const r of cfg.routes.filter((x) => x.profile === profile)) {
         const key = sessionKey(r);
-        rows.push(...(this.h.exportRows ? this.h.exportRows(key) : exportChat(cfg, this.h.sessions(), key, { all: true, stateDir: this.h.stateDir })));
+        for (const s of sessions.chats[key]?.history ?? []) {
+          if (!(Date.parse(s.last_used_at) > started - DAY_MS)) continue;
+          rows.push(...(this.h.exportRows ? this.h.exportRows(key, s.id) : exportChat(cfg, sessions, key, { session: s.id, stateDir: this.h.stateDir })));
+        }
       }
-      const said = rows.filter((r) => (r.role === 'user' || r.role === 'assistant') && r.text.trim() && r.ts !== null && Date.parse(r.ts) > started - DAY_MS);
+      const recent = rows.filter((r) => (r.role === 'user' || r.role === 'assistant') && r.text.trim() && r.ts !== null && Date.parse(r.ts) > started - DAY_MS)
+        .sort((x, y) => Date.parse(x.ts!) - Date.parse(y.ts!));
+      let said = recent, chatBytes = 0;
+      for (let i = recent.length - 1; i >= 0; i--) {
+        chatBytes += Buffer.byteLength(recent[i]!.text);
+        if (chatBytes > m.max_bytes) { said = recent.slice(i + 1); break; }
+      }
+      if (said.length < recent.length) this.h.log(`memory: dream profile=${profile}: chats over max_bytes ${m.max_bytes}; ${recent.length - said.length} older message(s) left out`);
       // 4. Nothing new. 5. Too large: the same measure as check-config.
       if (!inbox?.trim() && !notes.length && !said.length) return end('nothing new');
       const inputs = [...topics, ...(inbox !== undefined ? [{ name: 'inbox.md', text: inbox }] : [])];
       const bytes = [...inputs, ...notes].reduce((n, x) => n + Buffer.byteLength(x.text), 0);
       if (bytes > m.max_bytes) return end('too large', `memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}`);
       // 6. The run.
-      const out = await this.h.oneShot(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt) + [
+      const out = await this.run(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt).replace('{{max_bytes}}', String(m.max_bytes)) + [
         ...inputs.map((x) => `--- ${x.name}\n${x.text}`),
         ...notes.map((x) => `--- sessions/${x.name}\n${x.text}`),
         `--- chats\n${said.map((r) => `${r.chat} ${r.role} ${r.ts}: ${r.text}`).join('\n')}\n`,
@@ -195,7 +219,12 @@ export class Memory {
       ownDir(memDir, p.cwd, 'memory');
       ownDir(notesDir, p.cwd, 'memory', 'sessions');
       if (inbox !== undefined) this.emptyInbox(profile, inboxPath, inbox);
-      for (const n of notes) rmSync(join(notesDir, n.name), { force: true });
+      // A note rewritten during the run (the same session left again) stays for the next dream.
+      for (const n of notes) {
+        let now: string | undefined;
+        try { now = readPlain(join(notesDir, n.name)); } catch { continue; }
+        if (now === n.text) rmSync(join(notesDir, n.name), { force: true });
+      }
       return end('done', `${got.blocks.length} file(s)`);
     } catch (e) {
       return end('failed', (e as Error).message);
@@ -242,14 +271,15 @@ export class Memory {
 
   /** True when the note was written. A job that can never make a note is removed; a failed run tries again later. */
   async writeNote(j: NoteJob): Promise<boolean> {
-    if (this.writing.has(j.session)) return false;
+    // A tick's due() list can hold a job a dream's step 1 has finished meanwhile.
+    if (this.writing.has(j.session) || !this.queue.has(j)) return false;
     this.writing.add(j.session);
     try { return await this.note(j); } finally { this.writing.delete(j.session); }
   }
 
   private async note(j: NoteJob): Promise<boolean> {
     const tag = `profile=${j.profile} key=${j.key} session=${j.session.slice(0, 8)}`;
-    const skip = (why: string) => { this.h.log(`memory: note skipped ${tag}: ${why}`); this.queue.done(j.session); return false; };
+    const skip = (why: string) => { this.h.log(`memory: note skipped ${tag}: ${why}`); this.queue.done(j); return false; };
     const cfg = this.h.cfg();
     const p = cfg.profiles[j.profile];
     if (!p) return skip('no such profile');
@@ -262,7 +292,7 @@ export class Memory {
     if (!said.some((r) => r.role === 'user')) return skip('no user text');
     const prompt = `${readFileSync(NOTE_PROMPT, 'utf8')}\n${said.map((r) => `${r.role} ${r.ts ?? ''}: ${r.text}`).join('\n')}\n`;
     try {
-      const out = await this.h.oneShot(j.profile, prompt, { model: memoryFor(cfg.defaults, p).model || undefined, timeoutMs: ONE_SHOT_MS });
+      const out = await this.run(j.profile, prompt, { model: memoryFor(cfg.defaults, p).model || undefined, timeoutMs: ONE_SHOT_MS });
       const got = parseBlocks(out, 'note');
       if (!got.ok) throw new Error(got.why);
       // parseBlocks in note mode: exactly one file block, note.md. Renamed to the session's own file.
@@ -272,11 +302,13 @@ export class Memory {
       ownDir(join(p.cwd, 'memory'), p.cwd, 'memory');
       ownDir(dir, p.cwd, 'memory', 'sessions');
       writeBlocks(dir, [{ ...got.blocks[0]!, name: `${j.ended_at.slice(0, 10)}-${j.session.slice(0, 8)}.md` }]);
-      this.queue.done(j.session);
+      this.queue.done(j);
       this.h.log(`memory: note written ${tag}`);
       return true;
     } catch (e) {
-      this.queue.failed(j.session, this.h.now());
+      // A run stopped by the shutdown is no failed try: the job stays as it is.
+      if (e instanceof AskError && e.status === 499) { this.h.log(`memory: note stopped ${tag}: ${e.message}`); return false; }
+      this.queue.failed(j, this.h.now());
       this.h.log(`memory: note failed ${tag}: ${(e as Error).message}`);
       return false;
     }

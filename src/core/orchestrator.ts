@@ -4321,6 +4321,7 @@ export class Orchestrator {
     await this.beforeStop();
     this.queue.dropAll();
     clearInterval(this.memoryTick);
+    this.memory.stop();
     this.questioner.abortAll();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
     await Promise.allSettled(this.pendingDrops);

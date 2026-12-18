@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
 import type { ApiDeps } from '../src/daemon/api/server.js';
 
@@ -51,4 +51,27 @@ test('angelia memory with no subcommand prints the usage', () => {
   const r = spawnSync(process.execPath, ['--import', 'tsx', join(import.meta.dirname, '..', 'src', 'cli', 'cli.ts'), 'memory'], { encoding: 'utf8' });
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /usage: angelia memory dream <profile>/);
+});
+
+test('angelia memory dream exits 1 when the dream failed, 0 when done', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-memcli-'));
+  const token = loadOrMintToken(join(dir, 'api.token'));
+  const api = new ApiServer({ dream: (p: string) => Promise.resolve(p === 'bad' ? 'failed' : 'done') } as ApiDeps, token);
+  const socket = join(dir, API_SOCKET);
+  await claimSocket(socket);
+  await api.listen(socket);
+  t.after(() => api.close());
+  // Not spawnSync: the server answers on this process's event loop.
+  const run = (p: string) => new Promise<{ code: number | null; out: string }>((resolve) => {
+    const c = spawn(process.execPath, ['--import', 'tsx', join(import.meta.dirname, '..', 'src', 'cli', 'cli.ts'), 'memory', 'dream', p], { env: { ...process.env, ANGELIA_STATE_DIR: dir, ANGELIA_API_TOKEN: '' } });
+    let out = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.stderr.on('data', (d) => { out += d; });
+    c.on('close', (code) => resolve({ code, out }));
+  });
+  const bad = await run('bad');
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /dream bad: failed/);
+  const good = await run('a');
+  assert.equal(good.code, 0, good.out);
 });

@@ -116,6 +116,7 @@ export async function memoryCall(argv: string[]): Promise<void> {
   if (sub !== 'dream' || !profile) throw new Error('usage: angelia memory dream <profile>');
   const r = await post('/memory/dream', { token: token(), profile });
   console.log(`dream ${profile}: ${r.result}`);
+  if (r.result === 'failed') process.exitCode = 1;
 }
 
 /** `angelia send-media <platform:chat> <absolute path> [caption]`, with `--name` and `--no-voice`. */

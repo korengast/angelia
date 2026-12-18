@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
@@ -63,4 +63,26 @@ test('warnings: memory/ over max_bytes, and an old angelia-dream timer file', ()
     writeFileSync(join(home, '.config', 'systemd', 'user', 'angelia-dream.timer'), '');
     assert.ok(configWarnings(cfg).some((l) => l.includes('angelia-dream')));
   } finally { process.env.HOME = old; }
+});
+
+test('warnings: agy is judged on the profile\'s own backend, as Memory does at runtime', () => {
+  const cwd = tmp();
+  const cfg = Config.parse({ profiles: { x: { cwd, memory: { dream: true } } }, routes: [route('x'), { platform: 'telegram', chat: 2, profile: 'x', backend: 'agy' }] });
+  assert.ok(!configWarnings(cfg).some((l) => l.includes('agy cannot run')));
+});
+
+test('warnings: a dream_prompt that is a link is not a plain file', () => {
+  const cwd = tmp();
+  writeFileSync(join(cwd, 'real.md'), 'x');
+  symlinkSync(join(cwd, 'real.md'), join(cwd, 'link.md'));
+  const w = configWarnings(Config.parse({ profiles: { x: { cwd, memory: { dream: true, dream_prompt: 'link.md' } } }, routes: [route('x')] }));
+  assert.ok(w.some((l) => l.includes('dream_prompt link.md is not a plain file')), w.join('\n'));
+});
+
+test('warnings: memory/ over max_bytes says the dream stops', () => {
+  const cwd = tmp();
+  mkdirSync(join(cwd, 'memory'));
+  writeFileSync(join(cwd, 'memory', 'MEMORY.md'), 'x'.repeat(2000));
+  const w = configWarnings(Config.parse({ profiles: { x: { cwd, memory: { dream: true, max_bytes: 1000 } } }, routes: [route('x')] }));
+  assert.ok(w.some((l) => l.includes('the dream stops: shrink memory/ by hand or raise max_bytes')), w.join('\n'));
 });

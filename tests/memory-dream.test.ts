@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
-import { SessionMap } from '../src/core/session/map.js';
+import { AskError } from '../src/brain/ask.js';
+import type { SessionMapFile } from '../src/core/types.js';
 import { MemoryQueue } from '../src/core/memory/queue.js';
-import { Memory, type MemoryHost } from '../src/core/memory/memory.js';
+import { DREAM_PROMPT, Memory, NOTE_PROMPT, type MemoryHost } from '../src/core/memory/memory.js';
 import type { Row } from '../src/instance/export.js';
 
 const HOUR = 3600_000;
@@ -16,15 +17,19 @@ const T = new Date(2026, 11, 18, 10, 0).getTime();
 const GOOD = '=== file: MEMORY.md\n# Memory\n- Dana likes mornings\n';
 
 type Answer = string | ((prompt: string) => Promise<string>);
-function setup(o: { answer?: Answer; rows?: Partial<Row>[]; memory?: Record<string, unknown>; dir?: string; cwd?: string } = {}) {
+type Used = { id: string; at: number };
+const used = (id: string, at: number) => ({ id, created_at: '', last_used_at: new Date(at).toISOString(), turns: 1, started: true, label: '' });
+function setup(o: { answer?: Answer; rows?: Partial<Row>[]; memory?: Record<string, unknown>; dir?: string; cwd?: string; sessions?: Used[] } = {}) {
   const dir = o.dir ?? tmp(), cwd = o.cwd ?? tmp();
   const cfg = Config.parse({
     profiles: { a: { cwd, memory: { dream: true, session_notes: true, ...o.memory } } },
     routes: [{ platform: 'telegram', chat: 1, profile: 'a' }],
   });
-  const map = new SessionMap(join(dir, 'sessions.json'));
+  // The chat's sessions: by default one used an hour before T, so the dream reads its rows.
+  const file: SessionMapFile = { version: 1, chats: { 'telegram:1': { active: null, history: (o.sessions ?? [{ id: 's1', at: T - HOUR }]).map((x) => used(x.id, x.at)) } } };
   const logs: string[] = [];
   const prompts: string[] = [];
+  const exported: string[] = [];
   let now = T;
   const host: MemoryHost = {
     cfg: () => cfg,
@@ -36,12 +41,12 @@ function setup(o: { answer?: Answer; rows?: Partial<Row>[]; memory?: Record<stri
       const a = o.answer ?? GOOD;
       return typeof a === 'string' ? a : a(prompt);
     },
-    sessions: () => map.file(),
+    sessions: () => file,
     now: () => now,
-    exportRows: () => (o.rows ?? []) as Row[],
+    exportRows: (_k, id) => { exported.push(id); return (o.rows ?? []) as Row[]; },
   };
   const mem = (p: string, text: string) => { const f = join(cwd, 'memory', p); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, text); };
-  return { dir, cwd, logs, prompts, host, mem, m: new Memory(host), setNow: (n: number) => { now = n; } };
+  return { dir, cwd, logs, prompts, exported, host, mem, m: new Memory(host), setNow: (n: number) => { now = n; } };
 }
 const chat = (text: string, ts = new Date(T - HOUR).toISOString()): Partial<Row> => ({ ts, role: 'user', text });
 const read = (cwd: string, p: string) => readFileSync(join(cwd, 'memory', p), 'utf8');
@@ -102,7 +107,7 @@ test('dream: writes the open note jobs of the profile first, also those with tri
   });
   const q = new MemoryQueue(s.dir, () => {});
   q.add({ profile: 'a', key: 'telegram:1', session: '12345678-aaaa', ended_at: '2026-12-18T08:00:00Z' });
-  for (let n = 0; n < 3; n++) q.failed('12345678-aaaa', T);
+  for (let n = 0; n < 3; n++) q.failed({ session: '12345678-aaaa', ended_at: '2026-12-18T08:00:00Z' }, T);
   s.m = new Memory(s.host);
   assert.equal(await s.m.dream('a'), 'done');
   assert.equal(s.prompts.length, 2);
@@ -254,4 +259,87 @@ test('writeNote: a memory/ that is a link fails and writes nothing through it', 
   s.m.queue.add({ profile: 'a', key: 'telegram:1', session: 'abcdefgh-2', ended_at: '2026-12-18T08:00:00Z' });
   assert.equal(await s.m.writeNote(s.m.queue.ofProfile('a')[0]!), false);
   assert.equal(existsSync(join(outside, 'sessions')), false);
+});
+
+test('dream: reads only the sessions used in the last 24 hours, one at a time', async () => {
+  const s = setup({ rows: [chat('hi')], sessions: [{ id: 'old', at: T - 25 * HOUR }, { id: 'new1', at: T - HOUR }, { id: 'new2', at: T - 2 * HOUR }] });
+  assert.equal(await s.m.dream('a'), 'done');
+  assert.deepEqual(s.exported, ['new1', 'new2']);
+});
+
+test('dream: the chats keep only the newest messages up to max_bytes of text, and the cut is logged', async () => {
+  const s = setup({ memory: { max_bytes: 1000 }, rows: [chat('O'.repeat(600), new Date(T - 2 * HOUR).toISOString()), chat('N'.repeat(600))] });
+  assert.equal(await s.m.dream('a'), 'done');
+  assert.match(s.prompts[0]!, /N{600}/);
+  assert.doesNotMatch(s.prompts[0]!, /O{600}/);
+  assert.ok(s.logs.some((l) => l.includes('1 older message(s) left out')));
+});
+
+test('dream: a note rewritten during the run is not deleted', async () => {
+  const s = setup({ answer: async () => { s.mem('sessions/a.md', '- a, again\n'); return GOOD; } });
+  s.mem('sessions/a.md', '- a\n');
+  s.mem('sessions/b.md', '- b\n');
+  assert.equal(await s.m.dream('a'), 'done');
+  assert.equal(read(s.cwd, 'sessions/a.md'), '- a, again\n');
+  assert.equal(existsSync(join(s.cwd, 'memory', 'sessions', 'b.md')), false);
+});
+
+test('dream prompt: states the max_bytes budget, with the built-in and an own dream_prompt', async () => {
+  const s = setup({ rows: [chat('hi')], memory: { max_bytes: 54321 } });
+  assert.equal(await s.m.dream('a'), 'done');
+  assert.match(s.prompts[0]!, /under 54321 bytes/);
+  assert.doesNotMatch(s.prompts[0]!, /\{\{max_bytes\}\}/);
+  const own = setup({ rows: [chat('hi')], memory: { dream_prompt: 'my.md' } });
+  writeFileSync(join(own.cwd, 'my.md'), 'MINE\n');
+  assert.equal(await own.m.dream('a'), 'done');
+  assert.match(own.prompts[0]!, /under 200000 bytes/);
+});
+
+test('prompts: the note and the dream prompts forbid card numbers and IBANs', () => {
+  for (const f of [NOTE_PROMPT, DREAM_PROMPT]) assert.match(readFileSync(f, 'utf8'), /IBAN/, f);
+});
+
+test('stop: a tick stops after the item in progress, and no run starts after stop', async () => {
+  const s = setup({ rows: [chat('hi')], answer: async () => { s.m.stop(); return '=== file: note.md\n- n\n'; } });
+  s.m.queue.add({ profile: 'a', key: 'telegram:1', session: 'aaaaaaaa-1', ended_at: '2026-12-18T08:00:00Z' });
+  s.m.queue.add({ profile: 'a', key: 'telegram:1', session: 'bbbbbbbb-1', ended_at: '2026-12-18T08:00:00Z' });
+  await s.m.tick(T);
+  assert.equal(s.prompts.length, 1, 'the second job and the due dream do not start');
+  const left = s.m.queue.ofProfile('a');
+  assert.deepEqual(left.map((j) => [j.session, j.tries]), [['bbbbbbbb-1', 0]]);
+  assert.equal(await s.m.dream('a'), 'failed');
+  assert.equal(await s.m.writeNote(left[0]!), false);
+  assert.equal(s.prompts.length, 1);
+  assert.equal(s.m.queue.ofProfile('a')[0]!.tries, 0, 'a stopped run is no failed try');
+});
+
+test('writeNote: a run aborted at shutdown (499) is no failed try', async () => {
+  const s = setup({ rows: [chat('hi')], answer: async () => { throw new AskError('the question was withdrawn', 499); } });
+  s.m.queue.add({ profile: 'a', key: 'telegram:1', session: 'cccccccc-1', ended_at: '2026-12-18T08:00:00Z' });
+  assert.equal(await s.m.writeNote(s.m.queue.ofProfile('a')[0]!), false);
+  const [j] = s.m.queue.ofProfile('a');
+  assert.equal(j!.tries, 0);
+  assert.equal(j!.next_at, '2026-12-18T08:00:00Z');
+});
+
+test('writeNote: a job no longer queued (a dream finished it) does not run', async () => {
+  const s = setup({ rows: [chat('hi')], answer: '=== file: note.md\n- n\n' });
+  s.m.queue.add({ profile: 'a', key: 'telegram:1', session: 'dddddddd-1', ended_at: '2026-12-18T08:00:00Z' });
+  const [job] = s.m.queue.due(T);
+  s.m.queue.done(job!);
+  assert.equal(await s.m.writeNote(job!), false);
+  assert.equal(s.prompts.length, 0);
+});
+
+test('queue: done and failed match the session and its end, not the session alone', () => {
+  const q = new MemoryQueue(tmp(), () => {});
+  q.add({ profile: 'a', key: 'k', session: 's', ended_at: '2026-12-18T08:00:00Z' });
+  const stale = { session: 's', ended_at: '2026-12-18T07:00:00Z' };
+  q.failed(stale, T);
+  assert.equal(q.ofProfile('a')[0]!.tries, 0);
+  q.done(stale);
+  assert.equal(q.ofProfile('a').length, 1);
+  assert.equal(q.has(stale), false);
+  q.done({ session: 's', ended_at: '2026-12-18T08:00:00Z' });
+  assert.equal(q.ofProfile('a').length, 0);
 });

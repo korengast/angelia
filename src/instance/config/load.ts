@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, lstatSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve, join } from 'node:path';
 import { parse } from 'yaml';
@@ -85,14 +85,21 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     if (!memoryOn(m)) continue;
     memoryOnAny = true;
     // Memory skips an agy profile (it cannot run a one-shot copy); a config error would block the daemon start.
-    if (hasBackend(cfg, name, 'agy')) out.push(`profiles.${name}: memory: agy cannot run a one-shot copy of a session, so Memory skips this profile; turn memory off for it`);
+    // The profile's own backend, as at runtime: a route on agy does not stop the profile's memory.
+    if (p.backend === 'agy') out.push(`profiles.${name}: memory: agy cannot run a one-shot copy of a session, so Memory skips this profile; turn memory off for it`);
     if (m.dream_prompt) {
       const file = resolve(p.cwd, m.dream_prompt);
       if (!isInside(file, p.cwd)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is outside the profile folder; Memory will not read it`);
-      else if (!existsSync(file)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} does not exist in the profile folder`);
+      else {
+        // lstat, as the runtime opens it with O_NOFOLLOW: a link is not read.
+        let st: Stats | undefined;
+        try { st = lstatSync(file); } catch { /* missing */ }
+        if (!st) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} does not exist in the profile folder`);
+        else if (!st.isFile()) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is not a plain file (a link or a folder); Memory will not read it`);
+      }
     }
     const bytes = memoryBytes(p.cwd);
-    if (bytes > m.max_bytes) out.push(`profiles.${name}: memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}; the next dream should shrink it`);
+    if (bytes > m.max_bytes) out.push(`profiles.${name}: memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}; the dream stops: shrink memory/ by hand or raise max_bytes`);
   }
   if (memoryOnAny) {
     const home = homedir();
