@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseBlocks, writeBlocks } from '../src/core/memory/blocks.js';
@@ -44,4 +44,34 @@ test('writeBlocks: writes, deletes, and leaves no temp file', () => {
   assert.deepEqual(readdirSync(dir).sort(), ['MEMORY.md', 'people.md']);
   assert.equal(readFileSync(join(dir, 'people.md'), 'utf8'), '# People\n');
   writeBlocks(dir, [{ kind: 'delete', name: 'old.md' }]);
+  assert.deepEqual(readdirSync(dir).sort(), ['MEMORY.md', 'people.md']);
+});
+test('parseBlocks: deleting MEMORY.md is rejected', () => {
+  assert.equal(parseBlocks('=== delete: MEMORY.md\n', 'dream').ok, false);
+  assert.equal(parseBlocks('=== delete: MEMORY.md\n', 'note').ok, false);
+});
+test('parseBlocks: a delete block with text is rejected', () => assert.equal(parseBlocks('=== delete: a.md\nhello\n', 'dream').ok, false));
+test('parseBlocks: a card number is rejected', () => {
+  const r = parseBlocks('=== file: a.md\ncard 4111 1111 1111 1111\n', 'dream');
+  assert.ok(!r.ok && r.why.includes('card number') && !r.why.includes('4111'));
+});
+test('parseBlocks: exact limits are accepted', () => {
+  assert.ok(parseBlocks(`=== file: a.md\n${'x'.repeat(65_535)}\n`, 'dream').ok);
+  assert.ok(parseBlocks(`=== file: MEMORY.md\n${'- l\n'.repeat(150)}`, 'dream').ok);
+});
+test('parseBlocks: CRLF output parses', () => {
+  const r = parseBlocks('=== file: a.md\r\nhi\r\n=== delete: b.md\r\n', 'dream');
+  assert.ok(r.ok);
+  assert.equal((r.blocks[0] as { text: string }).text, 'hi\n');
+});
+test('writeBlocks: a failed write leaves no temp file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
+  mkdirSync(join(dir, 'a.md'));
+  assert.throws(() => writeBlocks(dir, [{ kind: 'file', name: 'a.md', text: 'x' }]));
+  assert.deepEqual(readdirSync(dir), ['a.md']);
+});
+test('writeBlocks: a bad name throws and writes nothing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
+  for (const n of ['../x.md', 'inbox.md', 'x.txt']) assert.throws(() => writeBlocks(dir, [{ kind: 'file', name: n, text: 'x' }]), n);
+  assert.deepEqual(readdirSync(dir), []);
 });
