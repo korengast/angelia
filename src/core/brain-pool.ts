@@ -10,7 +10,7 @@ import type { Brain } from '../brain/index.js';
 import type { BrainCustomization, BrainLaunchPatch } from '../plugin/types.js';
 import { type IdlePane, openTasksInTranscript, TEAMMATE_MAX_MS } from '../brain/tui.js';
 import { remoteControlName } from '../brain/argv.js';
-import { projectFolder, projectsDir } from '../brain/transcripts.js';
+import { findTranscripts, projectFolder, projectsDir } from '../brain/transcripts.js';
 
 export interface PreparedBrain {
   customPatches: BrainCustomization[];
@@ -183,8 +183,23 @@ export class BrainPool {
   transcriptTouched(key: string, row: SessionRow): number {
     const p = this.h.profileFor(key);
     if (!p?.tui || p.backend !== 'claude-code') return 0;
+    const file = this.transcriptOf(p, row);
+    if (!file) return 0;
+    try { return statSync(file).mtimeMs; } catch { return 0; }
+  }
+
+  /** A tmux session's transcript: in the profile's project folder, else wherever Claude Code put it. */
+  private transcriptOf(p: { cwd: string }, row: SessionRow): string | undefined {
     const root = typeof this.h.transcripts === 'string' ? this.h.transcripts : projectsDir();
-    try { return statSync(join(root, projectFolder(p.cwd), `${row.id}.jsonl`)).mtimeMs; } catch { return 0; }
+    const own = join(root, projectFolder(p.cwd), `${row.id}.jsonl`);
+    try { statSync(own); return own; } catch { return findTranscripts(row.id, root)[0]; }
+  }
+
+  /** idle_new_hours, for a chat a live brain holds: its tmux transcript was written in the last
+   *  IDLE_BUSY_MS, so a turn may run in the pane (one the agent started, or one typed in the app). */
+  paneWritingNow(key: string, row: SessionRow, now = Date.now()): string | undefined {
+    const at = this.transcriptTouched(key, row);
+    return at && now - at < IDLE_BUSY_MS ? 'its transcript was written in the last minutes' : undefined;
   }
 
   /** idle_new_hours, for a chat no live brain holds (a restart, a parked pane): why its tmux pane may
@@ -197,8 +212,8 @@ export class BrainPool {
     const name = remoteControlName(p, { id: row.id, started: row.started });
     if (now - (this.busyPanes.get(name) ?? -Infinity) < TEAMMATE_MAX_MS) return 'a task was open when its pane was let go';
     if ([...this.background.values()].some((e) => (e.brain as { name?: unknown }).name === name)) return 'its pane is read in the background';
-    const root = typeof this.h.transcripts === 'string' ? this.h.transcripts : projectsDir();
-    const file = join(root, projectFolder(p.cwd), `${row.id}.jsonl`);
+    const file = this.transcriptOf(p, row);
+    if (!file) return undefined;
     let mtime: number;
     try { mtime = statSync(file).mtimeMs; } catch { return undefined; }
     if (now - mtime < IDLE_BUSY_MS) return 'its transcript was written in the last minutes';

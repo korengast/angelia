@@ -162,6 +162,15 @@ export class SessionMap {
     this.write();
   }
 
+  /** Remove an unstarted row that is not active (an idle reset's row a /new or /resume left behind). */
+  dropUnstarted(key: string, id: string): void {
+    const c = this.chat(key);
+    const row = c.history.find((r) => r.id === id);
+    if (!row || row.started || c.active === id) return;
+    c.history = c.history.filter((r) => r.id !== id);
+    this.write();
+  }
+
   /** An idle reset whose turn never ran (cancelled, refused, no CLI): the old session is active again
    *  and the unstarted row it made is removed. False when the chat moved on meanwhile. */
   undoIdleReset(key: string, oldId: string, newId: string): boolean {

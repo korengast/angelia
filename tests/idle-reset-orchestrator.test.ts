@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -170,7 +170,7 @@ test('the brief reason is kept on the new row: a restart before its first answer
   } finally { await two.o.shutdown(); }
 });
 
-test('a turn that never runs (no CLI) undoes the idle reset', async () => {
+test('a chat whose CLI is missing is not reset', async () => {
   const dir = state();
   const one = rig(dir);
   await one.o.handle(dm('hello'));
@@ -183,7 +183,7 @@ test('a turn that never runs (no CLI) undoes the idle reset', async () => {
   (two as unknown as { binFor(): undefined }).binFor = () => undefined;
   try {
     await two.handle(dm('next'));
-    assert.ok(logs.some((l) => l.startsWith('idle reset undone key=telegram:1')), logs.join('\n'));
+    assert.deepEqual(resets(logs), [], logs.join('\n'));
     assert.equal(sid(two), old);
   } finally { await two.shutdown(); }
 });
@@ -205,9 +205,18 @@ test('with no live session, a tmux pane whose transcript is at work or unreadabl
   const file = join(dir, `${row.id}.jsonl`);
   writeFileSync(file, '{"type":"user"}\n');
   assert.match(pool.paneWorkOpen(KEY, row) ?? '', /written in the last minutes/);
+  const live = pool as unknown as { paneWritingNow(k: string, r: unknown): string | undefined };
+  assert.match(live.paneWritingNow(KEY, row) ?? '', /written in the last minutes/);
   const old = new Date(Date.now() - 2 * H);
   utimesSync(file, old, old);
   assert.equal(pool.paneWorkOpen(KEY, row), undefined);
+  assert.equal(live.paneWritingNow(KEY, row), undefined);
+  // A transcript in another project folder is found too.
+  rmSync(file);
+  const other = join(projects, '-some-other-folder');
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, `${row.id}.jsonl`), '{"type":"user"}\n');
+  assert.match(live.paneWritingNow(KEY, row) ?? '', /written in the last minutes/);
 });
 
 test('a tmux transcript written since the last chat turn counts as use (work in the Claude app)', async (t) => {
@@ -235,7 +244,7 @@ test('a tmux transcript written since the last chat turn counts as use (work in 
   utimesSync(file, old, old);
   chmodSync(file, 0o000);
   t.after(() => chmodSync(file, 0o600));
-  assert.equal(await reset.call(o, KEY, 'a'), 'held');
+  assert.equal(await reset.call(o, KEY, 'a'), undefined);
   assert.ok(logs.some((l) => /idle reset skipped key=telegram:1 reason=pane \(its transcript could not be read\)/.test(l)), logs.join('\n'));
 });
 
@@ -313,7 +322,7 @@ type Priv = {
 };
 const priv = (o: Orchestrator) => o as unknown as Priv;
 
-test('a reset skipped for open work stays due: the first turn after the work ends resets', async (t) => {
+test('a reset skipped for open work: that turn counts as use, so the next waits a full period', async (t) => {
   const { o, logs } = rig(state()); t.after(() => o.shutdown());
   await o.handle(dm('hello'));
   const old = sid(o);
@@ -323,9 +332,10 @@ test('a reset skipped for open work stays due: the first turn after the work end
   await o.handle(dm('next'));
   assert.equal(sid(o), old);
   b.openTaskCount = () => 0;
+  // The held turn counted as use: the next reset waits for a full idle period again.
   await o.handle(dm('again'));
-  assert.notEqual(sid(o), old);
-  assert.equal(resets(logs).length, 1, logs.join('\n'));
+  assert.equal(sid(o), old);
+  assert.deepEqual(resets(logs), []);
 });
 
 test('overrides carry only on the same CLI', async (t) => {
@@ -366,4 +376,48 @@ test('/new during a turn drops the posts that turn made', async (t) => {
   p.running.delete(KEY);
   p.flushPosts(KEY);
   assert.deepEqual(p.recent.of(KEY).map((x) => x.text), []);
+});
+
+test('a job turn neither resets nor counts as use; session_brief false keeps no posts', async (t) => {
+  const { o, logs } = rig(state(), { idle_new_hours: 12, session_brief: false }); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  await o.handle({ ...dm('nightly job'), sender: 'local' });
+  assert.equal(sid(o), old);
+  assert.deepEqual(resets(logs), []);
+  priv(o).keepPost(KEY, 'a post');
+  assert.deepEqual(priv(o).recent.of(KEY), []);
+  await o.handle(dm('owner'));
+  assert.notEqual(sid(o), old);
+});
+
+test('an undone reset puts back the brief the old session waited for', async (t) => {
+  const { o, logs } = rig(state()); t.after(() => o.shutdown());
+  await o.handle(dm('hello'));
+  const old = sid(o);
+  idle(o, 13);
+  priv(o).briefs.set(KEY, 'the earlier conversation was not found on disk');
+  (o as unknown as { runTurn(): Promise<string> }).runTurn = async () => 'plugin cancelled';
+  await o.handle(dm('next'));
+  assert.equal(sid(o), old);
+  assert.equal(priv(o).briefs.get(KEY), 'the earlier conversation was not found on disk');
+  assert.ok(logs.some((l) => l.startsWith('idle reset undone')), logs.join('\n'));
+});
+
+test('a brief behind a first slash command survives a restart', async () => {
+  const dir = state();
+  const one = rig(dir);
+  await one.o.handle(dm('hello'));
+  idle(one.o, 13);
+  await priv(one.o).idleReset(KEY, 'a');
+  const row = inner(one.o).map.getActive(KEY) as { started: boolean; brief?: string };
+  row.started = true;
+  inner(one.o).map.write();
+  await one.o.shutdown();
+  const two = rig(dir);
+  try {
+    await two.o.handle(dm('next'));
+    assert.match(two.sent.at(-1)!, /new session of this chat, because it was idle for 13 h/);
+  } finally { await two.o.shutdown(); }
 });
