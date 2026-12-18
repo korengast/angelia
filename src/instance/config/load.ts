@@ -1,4 +1,4 @@
-import { readFileSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve, join } from 'node:path';
 import { parse } from 'yaml';
@@ -11,6 +11,7 @@ import { isGroupChat } from '../../core/types.js';
 import { EVERYONE } from '../../core/router/gate.js';
 import { handoffDefault } from '../../core/handoff.js';
 import { idleHours } from '../../core/idle-reset.js';
+import { memoryFor, memoryOn } from '../../core/memory/settings.js';
 import { routerConfigWarning } from '../../brain/native-router.js';
 
 export class ConfigError extends Error {}
@@ -78,6 +79,28 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     // A skill is instance knowledge and belongs in the repo. A directory is usually data, which stays out.
     if (c.kind === 'skill' && workspace && !isInside(c.path, workspace)) out.push(`capabilities.${name}: the skill lives outside the workspace (${c.path}), so it is not in git and does not move with the instance; move it to _capabilities/skills/${name}/ and write path: _capabilities/skills/${name} (angelia guide capabilities)`);
   }
+  let memoryOnAny = false;
+  for (const [name, p] of Object.entries(cfg.profiles)) {
+    const m = memoryFor(cfg.defaults, p);
+    if (!memoryOn(m)) continue;
+    memoryOnAny = true;
+    // Memory skips an agy profile (it cannot run a one-shot copy); a config error would block the daemon start.
+    if (hasBackend(cfg, name, 'agy')) out.push(`profiles.${name}: memory: agy cannot run a one-shot copy of a session, so Memory skips this profile; turn memory off for it`);
+    if (m.dream_prompt) {
+      const file = resolve(p.cwd, m.dream_prompt);
+      if (!isInside(file, p.cwd)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is outside the profile folder; Memory will not read it`);
+      else if (!existsSync(file)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} does not exist in the profile folder`);
+    }
+    const bytes = memoryBytes(p.cwd);
+    if (bytes > m.max_bytes) out.push(`profiles.${name}: memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}; the next dream should shrink it`);
+  }
+  if (memoryOnAny) {
+    const home = homedir();
+    const agents = join(home, 'Library', 'LaunchAgents');
+    const old = [join(home, '.config', 'systemd', 'user', 'angelia-dream.timer')];
+    try { for (const f of readdirSync(agents)) if (f.includes('angelia-dream')) old.push(join(agents, f)); } catch { /* no folder */ }
+    for (const f of old) if (existsSync(f)) out.push(`${f}: an old angelia-dream timer is still installed; with Memory on it dreams twice, so remove it`);
+  }
   for (const [name, p] of Object.entries(cfg.profiles)) for (const w of selfDenyWarnings(name, p.cwd)) out.push(w);
   for (const k of removed.get(cfg) ?? []) out.push(`${k}: ${REMOVED_NOTE}`);
   if (cfg.defaults.unmatched === 'reply') out.push('defaults.unmatched: reply answers strangers and confirms the bot is alive; drop is the quiet default');
@@ -103,9 +126,22 @@ export function configNotes(cfg: Config): string[] {
     const h = idleHours(cfg.defaults, cfg.profiles[r.profile], r);
     out.push(`routes[${i}] (${r.platform} ${r.chat}): idle_new_hours ${h}: ${h > 0 ? `a turn after ${h} h of idle starts a new session` : 'off for this chat'}`);
   });
+  for (const [n, p] of Object.entries(cfg.profiles)) {
+    const m = memoryFor(cfg.defaults, p);
+    if (memoryOn(m)) out.push(`profiles.${n}: memory: notes ${m.session_notes ? 'on' : 'off'}, dream ${m.dream ? m.dream_at : 'off'}, model ${m.model || "the profile's"}`);
+  }
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
   return out;
+}
+
+/** The bytes of the *.md files directly in memory/ and in memory/sessions/ of a profile folder. */
+function memoryBytes(cwd: string): number {
+  let sum = 0;
+  for (const dir of [join(cwd, 'memory'), join(cwd, 'memory', 'sessions')]) {
+    try { for (const f of readdirSync(dir)) if (f.endsWith('.md')) { try { sum += statSync(join(dir, f)).size; } catch { /* gone */ } } } catch { /* no folder */ }
+  }
+  return sum;
 }
 
 /**

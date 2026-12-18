@@ -102,6 +102,16 @@ const SavedBackend = z.object({ model: Model.optional(), effort: Effort.optional
 const SessionPrefix = z.string().regex(/^angelia(-[A-Za-z0-9]+)*$/, 'session_prefix: angelia, or angelia- and letters, digits and dashes (angelia-vps): Angelia finds its own panes by that start')
   .refine((s) => !/^angelia-canary(-|$)/i.test(s), 'session_prefix: angelia-canary is the self-test\'s own');
 
+/** Memory settings (core/memory/settings.ts): each key optional, so a profile replaces only the keys it names. */
+const MemoryPartial = z.object({
+  session_notes: z.boolean().optional(),
+  dream: z.boolean().optional(),
+  dream_at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'memory.dream_at: HH:MM, like 03:30').optional(),
+  model: z.string().optional(),
+  dream_prompt: z.string().optional(),
+  max_bytes: z.number().int().min(1000).max(10_000_000).optional(),
+}).strict();
+
 export const Profile = z.object({
   cwd: z.string(),
   /** Capabilities this profile gets on top of defaults.capabilities; they also lift a default deny. */
@@ -172,6 +182,8 @@ export const Profile = z.object({
   woken_line: z.boolean().optional(),
   /** New session after this many hours of idle; its first turn gets the chat's last messages as a brief (0: off). Route over profile over defaults. */
   idle_new_hours: z.number().min(0).max(8_760).optional(),
+  /** Memory: session notes and a daily dream, per profile over defaults (core/memory). */
+  memory: MemoryPartial.optional(),
   /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
    *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */
   progress_lines: z.boolean().optional(),
@@ -266,6 +278,8 @@ export const Route = z.object({
   plugins: z.record(PluginId, ProfilePluginEntry).optional(),
   /** New session after this many hours of idle; its first turn gets the chat's last messages as a brief (0: off). Route over profile over defaults. */
   idle_new_hours: z.number().min(0).max(8_760).optional(),
+  /** Memory is set on the profile, never on a route. */
+  memory: z.never().optional(),
 }).strict();
 
 export const Config = z.object({
@@ -345,6 +359,8 @@ export const Config = z.object({
       pane_idle_hours: z.number().positive().max(8_760).default(12),
       /** New session after this many hours of idle; its first turn gets the chat's last messages as a brief (0: off). Route over profile over defaults. */
       idle_new_hours: z.number().min(0).max(8_760).optional(),
+      /** Memory defaults for every profile; a profile key replaces the matching key. */
+      memory: MemoryPartial.optional(),
       /** A turn in print mode with no output from its CLI this long is stuck: the chat is told at half
        *  of it, and at the full time the CLI is stopped and the chat told so. 0: never. tmux turns
        *  have their own hourly line and are not stopped. */

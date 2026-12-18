@@ -1,0 +1,23 @@
+/** Per-profile memory settings (session notes and the daily dream). Profile key over defaults key over MEMORY_DEFAULTS. */
+export interface MemorySettings {
+  session_notes: boolean;
+  dream: boolean;
+  /** Local time of the daily dream, HH:MM. */
+  dream_at: string;
+  /** Model of the one-shot runs; "" is the profile's own. */
+  model: string;
+  /** Own dream prompt, a path inside the profile folder; "" is the shipped one. */
+  dream_prompt: string;
+  /** Warn when the profile's memory/ holds more than this many bytes of markdown. */
+  max_bytes: number;
+}
+
+export const MEMORY_DEFAULTS: MemorySettings = { session_notes: false, dream: false, dream_at: '03:30', model: '', dream_prompt: '', max_bytes: 200_000 };
+
+export function memoryFor(defaults: { memory?: Partial<MemorySettings> }, profile: { memory?: Partial<MemorySettings> }): MemorySettings {
+  return { ...MEMORY_DEFAULTS, ...defaults.memory, ...profile.memory };
+}
+
+export function memoryOn(m: MemorySettings): boolean {
+  return m.session_notes || m.dream;
+}
