@@ -35,9 +35,9 @@ test('parseBlocks: a secret-looking line leaves out only its block, and the why 
 test('parseBlocks: a secret on a very long line is still found', () =>
   assert.equal(droppedWhy(`=== file: a.md\n${'y'.repeat(5000)} ghp_0123456789abcdefghijABCDEFGHIJ012345\n`).length, 1));
 test('parseBlocks: a note with a secret fails as a whole', () => assert.equal(pb('=== file: note.md\nghp_0123456789abcdefghijABCDEFGHIJ012345\n', 'note').ok, false));
-test('parseBlocks: an @ path outside a code span is left out; inside one, an email, or a bare @name is fine', () => {
-  for (const t of ['remember: @.env', '@~/x.md', 'see @docs/a.md', '@../up.md', '@/etc/passwd', '- @secrets.md']) assert.equal(droppedWhy(`=== file: a.md\n${t}\n`).length, 1, t);
-  for (const t of ['`@.env` is an import', 'mail dana@example.com', 'ask @ada', 'x @ y']) assert.deepEqual(droppedWhy(`=== file: a.md\n${t}\n`), [], t);
+test('parseBlocks: an @ path is left out, in a code span too; an email, a bare @name or a broken mention is fine', () => {
+  for (const t of ['remember: @.env', '@~/x.md', 'see @docs/a.md', '@../up.md', '@/etc/passwd', '- @secrets.md', '`@.env` is an import', '(@.env)']) assert.equal(droppedWhy(`=== file: a.md\n${t}\n`).length, 1, t);
+  for (const t of ['mail dana@example.com', 'ask @ada', 'x @ y', 'see @\u200b.env']) assert.deepEqual(droppedWhy(`=== file: a.md\n${t}\n`), [], t);
 });
 test('parseBlocks: an answer with no end line, or text after it, is refused', () => {
   assert.equal(parseBlocks('=== file: a.md\n- cut', 'dream').ok, false);
@@ -85,7 +85,8 @@ test('parseBlocks: CRLF output parses', () => {
 test('writeBlocks: a failed write leaves no temp file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
   mkdirSync(join(dir, 'a.md'));
-  assert.throws(() => writeBlocks(dir, [{ kind: 'file', name: 'a.md', text: 'x' }]));
+  const r = writeBlocks(dir, [{ kind: 'file', name: 'a.md', text: 'x' }]);
+  assert.equal(r.failed.length, 1);
   assert.deepEqual(readdirSync(dir), ['a.md']);
 });
 test('writeBlocks: a bad name throws and writes nothing', () => {
@@ -97,8 +98,10 @@ test('writeBlocks: no delete happens before every write succeeded', () => {
   const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
   writeFileSync(join(dir, 'old.md'), 'old');
   mkdirSync(join(dir, 'bad.md')); // a folder: the write of bad.md fails
-  assert.throws(() => writeBlocks(dir, [{ kind: 'delete', name: 'old.md' }, { kind: 'file', name: 'bad.md', text: 'x' }]));
-  assert.equal(readFileSync(join(dir, 'old.md'), 'utf8'), 'old');
+  const r = writeBlocks(dir, [{ kind: 'delete', name: 'old.md' }, { kind: 'file', name: 'bad.md', text: 'x' }, { kind: 'file', name: 'good.md', text: 'g' }]);
+  assert.deepEqual(r.failed.map((f) => f.block.name), ['bad.md']);
+  // The deletes run after the writes; a failed write is left out, the other blocks still land (L4).
+  assert.equal(readFileSync(join(dir, 'good.md'), 'utf8'), 'g');
 });
 test('writeBlocks: a link planted at the temporary name is not followed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'memblocks-')), out = join(mkdtempSync(join(tmpdir(), 'memout-')), 'target');

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { marked } from './memory-mark.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +34,7 @@ function setup(o: { notes?: boolean; answer?: string | (() => Promise<string>); 
     stateDir: dir,
     log: (l) => logs.push(l),
     profileOf: (k) => (k.startsWith('telegram:') ? 'a' : undefined),
-    oneShot: async (_p, prompt) => { prompts.push(prompt); const a = o.answer ?? '=== file: note.md\n- Dana likes mornings\n'; return withEnd(typeof a === 'string' ? a : await a()); },
+    oneShot: async (_p, prompt) => { prompts.push(prompt); const a = o.answer ?? '=== file: note.md\n- Dana likes mornings\n'; return marked(prompt, withEnd(typeof a === 'string' ? a : await a())); },
     sessions: () => map.file(),
     now: () => now,
     exportRows: () => (o.rows ?? [{ ts: '2026-12-18T09:00:00Z', role: 'user', text: 'I like mornings' }]) as Row[],

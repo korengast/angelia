@@ -10,7 +10,7 @@ Two memory designs met in PR #115.
 `dream_at`, `model`, `dream_prompt`, `max_bytes`). A session that ends is queued (kept on disk, 3 tries)
 and a one-shot run with no tools writes `memory/sessions/<date>-<id8>.md`. Once a day, in the daemon, a
 one-shot run reads `memory/*.md`, `inbox.md`, the notes and the recent chats, and returns whole
-files (`=== file:` / `=== delete:`). Code checks names, sizes and secret shapes and writes each file
+files (`=== <marker> file:` / `=== <marker> delete:`). Code checks names, sizes and secret shapes and writes each file
 atomically, never through a link. Lessons are a section of `MEMORY.md`.
 
 **An existing instance's mechanism (Python scripts, one owner's setup).** A lazy `index.md` (one line a
@@ -61,7 +61,8 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
 1. **Two index names.** `MEMORY.md`, or `index.md` when the profile already has one and no `MEMORY.md`
    (profiles that kept `memory/` by hand keep working). The checks (never empty, never deleted, 150
    lines) follow the index the profile uses; the prompt names it. The name comes from the folder
-   listing, case and all: on a case-insensitive disk `memory.md` is not `MEMORY.md` (recheck L5).
+   listing: an exact name first, then one in another case (`memory.md`), which on a case-insensitive
+   disk is the same file (third recheck H1).
    A profile with both files: `MEMORY.md` is the index, a block for `index.md` is left out alone, and
    `check-config` warns (recheck L4).
 2. **`lessons.md`, a file of its own.** One dated line for each correction, newest first, calm wording,
@@ -80,7 +81,9 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
    does not repeat it. A lesson it ends with `#shared` stays in the profile and is a candidate; it is
    added to the shared file only when a second profile marks the same lesson (votes in
    `kept/memory-shared-candidates.json`). No dream sees the candidates of other profiles: votes match by
-   `lessonKey` (the text without date and marks) in code only, so a line planted in one profile is
+   `lessonKey` in code only (the text without its date, marks, case, punctuation and a
+   `(replaces the rule of …)` tail: two dreams that write a rule in nearly the same words match; third
+   recheck M5, which keeps the quorum text-based and normalises harder instead of asking the owner), so a line planted in one profile is
    never copied by another, and the second vote is independent (recheck M5). A vote no second profile
    confirms in 30 days is dropped; a vote counts only from a `lessons.md` block that was written.
    Lessons come from owner lines only (8), so a member cannot vote a rule through two profiles.
@@ -92,34 +95,59 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
    wrote, never from the text, and `owner` only from a verified id (recheck H1, H2): the sender id is
    the last `(id)` of the envelope after the known held-message suffix, never a field of the display
    name (`cleanName` also takes ` · ` out of names). It is `owner` when that id is in the route's
-   `owners` or `turn_origin.owners`, or, in a DM, is the chat's own user; also for the desk app and a
+   `owners`, `onboard.owners` or `turn_origin.owners`; also for the desk app and a
    plugin that says the owner wrote it. A turn Angelia injected (sender `profile` or `local`: another
    profile, a job, a scheduled or `angelia turn` prompt) is `agent`: no person of the chat wrote it.
-   In the memory files, the inbox and the notes, a line that starts with `--- ` or `=== ` gets a `\`;
-   the model keeps it in its blocks and the parser takes it off, so a stored line never becomes a block
-   header (recheck L3). The prompts take a correction or a rule only from an `owner` line. A `member`
+   A DM's own user is not `owner` for that alone: a route can give a private chat to a guest (third
+   recheck M3). A fact from a `member` line goes into memory with who said it, the chat and the date,
+   and a person's private matters from a DM stay out unless the owner said them (prompt rule, third
+   recheck M4: a prompt rule, not a code guard).
+   In the memory files, the inbox and the notes, a line that starts with `--- ` or `=== `, after any
+   `\`, gets one more `\`; the model keeps it in its blocks and the parser takes one off, so a stored
+   line never becomes a block header and a stored `\=== ` keeps its own `\` (recheck L3, third recheck
+   L6). Block headers and the end line also carry a random marker made for each run
+   (`=== <marker> file: <name>`): a chat line the model copies unquoted is text, never a header (third
+   recheck L1).
+   **`@` mentions are broken in every input** (third recheck H2). Measured 2026-12-18 with
+   `claude -p --tools ""` in a folder with `.env` and `notes.md`: a prompt line `@.env` or
+   `see @notes.md` put that file's text into the run; `` `@notes.md` `` did not. So an `@` with no letter
+   or digit before it and a non-space after it gets a zero-width space after it (`@\u200b.env`) in the
+   chats, the inbox, the notes, the topic files and the shared lessons, before the dream and the note
+   runs. An email (`a@b.com`) stays as it is. The prompts take a correction or a rule only from an `owner` line. A `member`
    line can still add facts.
 9. **Partial apply keeps the input** (H2). When any block is left out (lessons over the cap, a secret, a
    live edit, a file that was not read), the rest lands, but `inbox.md` and the notes stay and the
    chats are read again by the next dream. Nothing meant for the block left out is lost. After 3
    partial dreams in a row, the inbox and the notes go to `archive/` and are cleared all the same, so a
    block that fails each night cannot grow them until the dream stops (recheck L1).
-10. **One bad block, not the whole dream** (M5). A check of a block's text (a secret shape, an `@` path
-    outside a code span, size, line limits) leaves out that block only. The answer's shape (headers,
-    names, a missing `=== end` line) still fails the whole answer.
+10. **One bad block, not the whole dream** (M5). A check of a block's text (a secret shape, an `@` path,
+    size, line limits) leaves out that block only, and so does a block whose write throws (a folder at
+    its temporary name, a full disk; third recheck L4). The answer's shape (headers, names, a missing end
+    line) still fails the whole answer. An answer that would make `memory/` larger than `max_bytes`
+    writes nothing (third recheck L3), so one answer cannot stop every later dream with `too large`.
     Failed dreams are counted on disk (`kept/memory-dreams.json`): one try an hour, at most 3 a local
     day, across restarts. A dream the shutdown stops is no failed try (recheck L2).
-11. **Guards on what is written** (M1, M2, M8, L4, L6). A block named after a file the dream did not
+11. **Guards on what is written** (M1, M2, M8, L4, L6). **Names are compared without case** (third
+    recheck H1): on a case-insensitive disk (the macOS default) `LESSONS.md` opens `lessons.md`. Before
+    any check, a block name is mapped to the file on disk that differs only in case, or to the reserved
+    spelling (`lessons.md`, `active.md`, the index) when there is none; a name that matches two files
+    (a case-sensitive disk) is left out. So `delete: LESSONS.md` fails like `delete: lessons.md`, the
+    5-line cap and the archive hold for `LESSONS.md` and a hand-kept `Lessons.md`, `Inbox.md` is
+    refused, and the change check and the archive look up the same name. A block named after a file the dream did not
     read (a link, a hard link, not a plain file) is left out (recheck L6). A block for the other index
     name (`MEMORY.md` in an `index.md` profile, or the reverse) is left out, so the index never
-    switches. A line with an `@` token that holds `/`, `.`, `~` or `\` outside a code span is refused:
-    `CLAUDE.md` imports memory, and Claude Code follows imports. Code spans are read as markdown reads
-    them (a run of N backticks closes only on a run of N; an escaped backtick opens none) (recheck M2). Each file is compared with what the dream read again right before its rename. An answer
-    must end with `=== end`: a cut-off answer or a remark after the last block writes nothing.
+    switches. A line with an `@` token that holds `/`, `.`, `~` or `\` is refused, in a code span or not:
+    `CLAUDE.md` imports memory, and Claude Code follows imports. A line check cannot read markdown's
+    code spans safely (an escaped backtick at a span's end, a span over two lines), so there is no
+    code-span exception (third recheck M2). A token broken with a zero-width space is not refused. Each
+    file is compared with what the dream read again right before its rename. An answer must end with
+    the run's end line: a cut-off answer or a remark after the last block writes nothing.
 12. **The chats since the last good dream** (M4), not a fixed 24 hours: the time of the newest chat row
     a good dream read is kept, and the next reads after it, 7 days back at most. Over `max_bytes`, the
     dream takes the oldest rows and the rest waits for the next dream, so no row is skipped and none is
-    read twice (recheck L7). A partial or a `too large` dream does not move it. Every chat of the
+    read twice (recheck L7). The cut never falls inside a group of rows with one time, since the next
+    dream reads after that time (third recheck L2). When even the first group does not fit, its rows are
+    cut to fit and read: a row larger than `max_bytes` never stops the dream (third recheck M1). A partial or a `too large` dream does not move it. Every chat of the
     profile's routes is read, Telegram topics included: a route with no thread serves all topics, and
     the dream, the notes and `export` find the route as a message does (`matchRoute`) (recheck M1). A
     note run gets the newest messages up to `max_bytes`, so a long session still fits (recheck M3).
@@ -130,6 +158,9 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
     past 3 when the profile has no dream. A session that becomes active again (an undone change,
     `/resume`) loses its queued note. The inbox is emptied by write-aside-and-rename. A chat row with no
     time takes its session's last use, and the count is logged.
+15. **Off means off** (third recheck L7). `angelia memory dream` on a profile with `dream: false` writes
+    nothing and returns `failed` with a log line. `check-config` measures `memory/` as the dream does:
+    plain files with a memory name only, no link and no hard link (third recheck L5).
 
 Left out of core: job and watch proposals and retirement, git commits, weekly cadences, near-duplicate
 scoring. An instance can still run its own scripts for those.

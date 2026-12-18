@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { marked } from './memory-mark.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,7 @@ function setup(answer: string | (() => string), memory: Record<string, unknown> 
   const logs: string[] = [], prompts: string[] = [];
   const host: MemoryHost = {
     cfg: () => cfg, stateDir: dir, log: (l) => logs.push(l), profileOf: () => 'a',
-    oneShot: async (_p, prompt) => { prompts.push(prompt); return withEnd(typeof answer === 'string' ? answer : answer()); },
+    oneShot: async (_p, prompt) => { prompts.push(prompt); return marked(prompt, withEnd(typeof answer === 'string' ? answer : answer())); },
     sessions: () => sessions, now: () => T, exportRows: () => [] as Row[],
   };
   const mem = (p: string, text: string) => { const f = join(cwd, 'memory', p); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, text); };

@@ -154,11 +154,17 @@ export function configNotes(cfg: Config): string[] {
   return out;
 }
 
-/** The bytes of the *.md files directly in memory/ and in memory/sessions/ of a profile folder. */
-function memoryBytes(cwd: string): number {
+/** The bytes of the .md files directly in memory/ and in memory/sessions/ of a profile folder, measured as the
+ *  dream measures them: names that match `^[A-Za-z0-9._-]+\.md$`, plain files only (no link, no hard link). */
+export function memoryBytes(cwd: string): number {
   let sum = 0;
   for (const dir of [join(cwd, 'memory'), join(cwd, 'memory', 'sessions')]) {
-    try { for (const f of readdirSync(dir)) if (f.endsWith('.md')) { try { sum += statSync(join(dir, f)).size; } catch { /* gone */ } } } catch { /* no folder */ }
+    try {
+      for (const f of readdirSync(dir)) {
+        if (!/^[A-Za-z0-9._-]+\.md$/.test(f)) continue;
+        try { const st = lstatSync(join(dir, f)); if (st.isFile() && st.nlink === 1) sum += st.size; } catch { /* gone */ }
+      }
+    } catch { /* no folder */ }
   }
   return sum;
 }

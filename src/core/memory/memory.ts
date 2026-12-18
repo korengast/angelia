@@ -7,10 +7,10 @@ import { exportChat, type Row } from '../../instance/export.js';
 import type { Questions } from '../questions.js';
 import { expandHome, isInside } from '../paths.js';
 import { KEPT_DIR, readKept, writeKept } from '../session/kept-file.js';
-import { isGroupChat, parseSessionKey, type SessionMapFile, type SessionRow } from '../types.js';
+import { parseSessionKey, type SessionMapFile, type SessionRow } from '../types.js';
 import { listedOwner } from '../turn-origin.js';
 import { matchRoute } from '../router/match.js';
-import { parseBlocks, writeBlocks, type Block } from './blocks.js';
+import { breakMentions, parseBlocks, runMarker, sameName, writeBlocks, type Block } from './blocks.js';
 import { MAX_TRIES, MemoryQueue, type NoteJob } from './queue.js';
 import { memoryFor, memoryRuns } from './settings.js';
 import { appendFile, archiveDir, archiveLessons, expireVotes, indexName, lintMemory, planLessons, snapshotBefore, voteShared, type Candidates } from './lessons.js';
@@ -45,26 +45,26 @@ export type DreamResult = 'done' | 'nothing new' | 'too large' | 'running' | 'fa
  *  An older file holds the day alone. */
 interface DreamState { ran?: string; done_at?: number; fail_day?: string; fails?: number; failed_at?: number; partials?: number }
 
-/** One line of input: a line that starts like an input header (`--- `) or a block header (`=== `) gets a `\`. */
-const escapeInput = (text: string) => text.replace(/^(---|===) /gm, '\\$1 ');
+/** One input: a line that starts like an input header (`--- `) or a block header (`=== `), after any `\`, gets
+ *  one more `\` (parseBlocks takes one off, so a stored `\=== ` keeps its own); every `@` mention is broken. */
+export const escapeInput = (text: string) => breakMentions(text.replace(/^(\\*)(---|===) /gm, '\\$1$2 '));
 /** Every line break a chat text can carry. */
 const LINE_BREAK = /\r\n?|\n|\u2028|\u2029|[\v\f\u0085]/;
 /** One message, its header then every line of its text behind `> `: no text can pose as a header or a row. */
-const chatLine = (head: string, text: string) => [head, ...text.split(LINE_BREAK).map((l) => `> ${l}`)].join('\n');
+const chatLine = (head: string, text: string) => [head, ...text.split(LINE_BREAK).map((l) => `> ${breakMentions(l)}`)].join('\n');
 
 /** The suffix envelope.ts adds to a message held while the chat was offline. */
 const HELD = / \u00b7 sent [^\u00b7\]]*, held until the chat was connected$/;
-/** The bare user id of a WhatsApp jid or a Telegram id: `972…@s.whatsapp.net` and `972…` are one person. */
-const bareId = (id: string) => id.split('@', 1)[0]!.split(':', 1)[0]!;
 
 /** Who wrote a user row, from the first line of its text: the envelope the daemon wrote, never the member's own
  *  text (envelope.ts quotes a lookalike line). The sender id is the last `(id)` of the envelope, after the
  *  known held-message suffix: a display name can hold `(id)` too, but never as the last field (cleanName
  *  takes ` · ` out of names). `owner` only from a verified id: the desk app, a plugin that says the owner
- *  wrote it, a sender in the route's `owners` or in turn_origin.owners, or, in a DM, the chat's own user.
+ *  wrote it, a sender in the route's `owners`, in onboard.owners or in turn_origin.owners. A DM's own user is
+ *  not an owner for that alone: a route can give a private chat to a guest.
  *  `agent`: a turn Angelia injected (another profile, a job, a scheduled or `angelia turn` prompt: sender
  *  `profile` or `local`): no person of the chat wrote it, so it is never an owner's rule. */
-export function rowWho(text: string, key: string, owners: { route: readonly string[] | undefined; instance: readonly string[] | undefined }): 'owner' | 'member' | 'agent' {
+export function rowWho(text: string, key: string, owners: { route: readonly string[] | undefined; instance: readonly string[] | undefined; onboard?: readonly string[] | undefined }): 'owner' | 'member' | 'agent' {
   const first = text.split(LINE_BREAK, 1)[0]!.trim();
   if (first.startsWith('[desk app \u00b7 the owner (local)')) return 'owner';
   const m = /^\[(whatsapp|telegram) (dm|group) \S+(?: thread \S+)? \u00b7 (.+)\]$/.exec(first);
@@ -76,8 +76,7 @@ export function rowWho(text: string, key: string, owners: { route: readonly stri
   const sender = /\(([^()\s]+)\)$/.exec(rest)?.[1] ?? rest;
   if (!sender || /\s/.test(sender)) return 'member';
   if (sender === 'profile' || sender === 'local') return 'agent';
-  if (owners.route?.includes(sender)) return 'owner';
-  if (!isGroupChat(k.platform, k.chat) && bareId(sender) === bareId(k.chat)) return 'owner';
+  if (owners.route?.includes(sender) || owners.onboard?.includes(sender)) return 'owner';
   return listedOwner(owners.instance, k.platform, sender) ? 'owner' : 'member';
 }
 
@@ -116,6 +115,22 @@ const mdFiles = (dir: string, skipped: string[]) => {
   }
   return out;
 };
+
+type Said = Row & { who: 'owner' | 'member' | 'agent'; key: string; cut?: boolean };
+/** The oldest rows up to max_bytes, sorted by time. The set never ends inside a group of rows with one time:
+ *  the next dream reads after the last time taken, so a row with that time left out would be skipped for good.
+ *  When even the first group does not fit, its rows are cut to fit: a row over max_bytes never stops the dream. */
+export function takeRows<T extends { ts: string | null; text: string; cut?: boolean }>(recent: T[], max: number): T[] {
+  let n = 0, bytes = 0;
+  while (n < recent.length && bytes + Buffer.byteLength(recent[n]!.text) <= max) bytes += Buffer.byteLength(recent[n++]!.text);
+  if (n === recent.length) return recent;
+  const next = recent[n]!.ts;
+  while (n > 0 && recent[n - 1]!.ts === next) n--;
+  if (n > 0) return recent.slice(0, n);
+  const first = recent.filter((r) => r.ts === recent[0]!.ts);
+  const each = Math.max(1, Math.floor(max / first.length));
+  return first.map((r) => (Buffer.byteLength(r.text) <= each ? r : { ...r, text: `${Buffer.from(r.text).subarray(0, each).toString('utf8').replace(/\uFFFD+$/, '')}…`, cut: true }));
+}
 
 export interface MemoryHost {
   cfg: () => Config;
@@ -237,6 +252,8 @@ export class Memory {
         return 'failed';
       }
       const m = memoryFor(cfg.defaults, p);
+      // `angelia memory dream` on a profile with dream off: refused, memory/ is not written.
+      if (!m.dream) { this.h.log(`memory: dream refused profile=${profile}: dream is off for this profile`); return 'failed'; }
       // 1. The open note jobs first, those past their 3 tries too.
       for (const j of this.queue.ofProfile(profile)) { if (this.stopped) return stopped('the daemon stops'); await this.writeNote(j); }
       // 2. The memory files, inbox.md, and the notes.
@@ -245,7 +262,7 @@ export class Memory {
       ownDir(memDir, p.cwd, 'memory');
       ownDir(notesDir, p.cwd, 'memory', 'sessions');
       const index = indexName(memDir);
-      const topics = mdFiles(memDir, skipped).filter((f) => f.name !== 'inbox.md').sort((x, y) => Number(y.name === index) - Number(x.name === index));
+      const topics = mdFiles(memDir, skipped).filter((f) => !sameName(f.name, 'inbox.md')).sort((x, y) => Number(sameName(y.name, index)) - Number(sameName(x.name, index)));
       const inboxPath = join(memDir, 'inbox.md');
       let inbox: string | undefined;
       try { inbox = readPlain(inboxPath); } catch { skipped.push('inbox.md'); }
@@ -261,13 +278,13 @@ export class Memory {
       // max_bytes: the next dream reads on from the last row taken, so no row is skipped.
       const done = this.dreams()[profile]?.done_at;
       const since = Math.max(started - MAX_WINDOW_MS, done !== undefined && done < started ? done : started - DAY_MS);
-      const rows: (Row & { who: 'owner' | 'member' | 'agent'; key: string })[] = [];
+      const rows: Said[] = [];
       const sessions = this.h.sessions();
       let untimed = 0;
       for (const key of Object.keys(sessions.chats).sort()) {
         const r = matchRoute(cfg, parseSessionKey(key));
         if (r?.profile !== profile) continue;
-        const owners = { route: r.owners, instance: cfg.turn_origin?.owners };
+        const owners = { route: r.owners, instance: cfg.turn_origin?.owners, onboard: cfg.onboard?.owners };
         for (const s of sessions.chats[key]?.history ?? []) {
           if (!(Date.parse(s.last_used_at) > since)) continue;
           for (const x of this.h.exportRows ? this.h.exportRows(key, s.id) : exportChat(cfg, sessions, key, { session: s.id, stateDir: this.h.stateDir })) {
@@ -280,12 +297,10 @@ export class Memory {
       if (untimed) this.h.log(`memory: dream profile=${profile}: ${untimed} message(s) with no time took their session's last use`);
       const recent = rows.filter((r) => (r.role === 'user' || r.role === 'assistant') && r.text.trim() && Date.parse(r.ts!) > since)
         .sort((x, y) => Date.parse(x.ts!) - Date.parse(y.ts!));
-      let said = recent, chatBytes = 0;
-      for (let i = 0; i < recent.length; i++) {
-        chatBytes += Buffer.byteLength(recent[i]!.text);
-        if (chatBytes > m.max_bytes) { said = recent.slice(0, i); break; }
-      }
+      const said = takeRows(recent, m.max_bytes);
       if (said.length < recent.length) this.h.log(`memory: dream profile=${profile}: chats over max_bytes ${m.max_bytes}; ${recent.length - said.length} newer message(s) wait for the next dream`);
+      const cut = said.filter((r) => r.cut).length;
+      if (cut) this.h.log(`memory: dream profile=${profile}: ${cut} message(s) over max_bytes ${m.max_bytes} cut to fit`);
       const lastRead = said.length ? Date.parse(said[said.length - 1]!.ts!) : started;
       // 4. Nothing new. 5. Too large: the same measure as check-config.
       if (!inbox?.trim() && !notes.length && !said.length) return end('nothing new', '', lastRead);
@@ -293,14 +308,18 @@ export class Memory {
       const bytes = [...inputs, ...notes].reduce((n, x) => n + Buffer.byteLength(x.text), 0);
       if (bytes > m.max_bytes) return end('too large', `memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}`);
       // 6. The run. Every input is escaped and every chat line quoted, so no text can pose as a header.
-      const out = await this.run(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt).replaceAll('{{max_bytes}}', String(m.max_bytes)).replaceAll('{{index}}', index) + [
+      const marker = runMarker();
+      const out = await this.run(profile, this.dreamPrompt(profile, p.cwd, m.dream_prompt).replaceAll('{{max_bytes}}', String(m.max_bytes)).replaceAll('{{index}}', index).replaceAll('{{mark}}', marker) + [
         ...inputs.map((x) => `--- ${x.name}\n${escapeInput(x.text)}`),
         ...notes.map((x) => `--- sessions/${x.name}\n${escapeInput(x.text)}`),
         ...(shared !== undefined ? [`--- shared lessons (read only)\n${escapeInput(shared)}`] : []),
         `--- chats\n${said.map((r) => chatLine(`${r.key} ${r.who} ${r.ts}:`, r.text)).join('\n')}\n`,
       ].join('\n'), { model: m.model || undefined, timeoutMs: ONE_SHOT_MS });
       // 7. Check and write. 8. Only when every block landed, empty the inbox and delete the notes read.
-      const got = parseBlocks(out, 'dream', index);
+      // The names on disk now: a block name in another case is mapped to the file it would touch.
+      let disk: string[] = [];
+      try { disk = readdirSync(memDir).filter((f) => MD.test(f)); } catch { /* none */ }
+      const got = parseBlocks(out, 'dream', index, { marker, disk });
       if (!got.ok) return end('failed', got.why);
       const left: string[] = [];
       for (const d of got.dropped) { this.h.log(`memory: dream profile=${profile}: ${d.why}; that block is left out`); left.push(d.name); }
@@ -312,32 +331,37 @@ export class Memory {
         left.push(b.name);
         return false;
       });
-      const plan = planLessons(parsed, topics.find((f) => f.name === 'lessons.md')?.text, shared);
+      const plan = planLessons(parsed, topics.find((f) => sameName(f.name, 'lessons.md'))?.text, shared);
       if (plan.refused) { this.h.log(`memory: dream profile=${profile}: ${plan.refused}`); left.push('lessons.md'); }
       // A file a live session changed during the run keeps the session's text: that block is left out.
       // Checked now and again right before each rename (writeBlocks); a read error counts as a change.
+      // Block names are already the names on disk (parseBlocks maps the case), so one exact lookup is right.
       const read = new Map(topics.map((f) => [f.name, f.text]));
-      // On a case-insensitive disk (macOS) `memory.md` answers to MEMORY.md: a file that is there under
-      // another case is the text that was read, not a change.
-      const readAs = (name: string) => read.get(name) ?? topics.find((f) => f.name.toLowerCase() === name.toLowerCase())?.text;
       const unchanged = (b: Block) => {
         let cur: string | undefined;
         try { cur = readPlain(join(memDir, b.name)); } catch { return false; }
-        return cur === read.get(b.name) || (cur !== undefined && cur === readAs(b.name));
+        return cur === read.get(b.name);
       };
       const changed = (b: Block) => { this.h.log(`memory: dream profile=${profile}: ${b.name} changed during the run; left as it is`); left.push(b.name); };
       const blocks = plan.blocks.filter((b) => (unchanged(b) ? true : (changed(b), false)));
+      // memory/ after the write must stay under max_bytes, or every later dream ends `too large`.
+      const after = new Map(read);
+      for (const b of blocks) if (b.kind === 'delete') after.delete(b.name); else after.set(b.name, b.text);
+      const total = [...after.values(), inbox ?? '', ...notes.map((n) => n.text)].reduce((n, t) => n + Buffer.byteLength(t), 0);
+      if (total > m.max_bytes) return end('failed', `the answer makes memory/ ${total} bytes, over max_bytes ${m.max_bytes}; nothing written`);
       // The run took minutes: memory/ may have been swapped for a link meanwhile. Check again before each write.
       mkdirSync(memDir, { recursive: true });
       ownDir(memDir, p.cwd, 'memory');
       const day = localDay(started);
       const snap = snapshotBefore(memDir, blocks, read, day);
       if (snap.length) this.h.log(`memory: dream profile=${profile}: old text kept in archive/ for ${snap.join(', ')}`);
-      const late = new Set(writeBlocks(memDir, blocks, index, unchanged));
+      const res = writeBlocks(memDir, blocks, index, unchanged);
+      const late = new Set(res.late);
       for (const b of late) changed(b);
+      for (const f of res.failed) { this.h.log(`memory: dream profile=${profile}: ${f.block.name} not written: ${f.why}; that block is left out`); left.push(f.block.name); late.add(f.block); }
       const wrote = blocks.filter((b) => !late.has(b));
       ownDir(memDir, p.cwd, 'memory');
-      const lessons = wrote.some((b) => b.name === 'lessons.md');
+      const lessons = wrote.some((b) => sameName(b.name, 'lessons.md'));
       if (lessons) try { archiveLessons(memDir, plan.archived, day); } catch (e) { this.h.log(`memory: dream profile=${profile}: archive not written: ${(e as Error).message}`); }
       // Votes only from a lessons.md that landed.
       if (sharedPath && lessons && plan.candidates.length) this.promote(profile, sharedPath, plan.candidates, started);
@@ -483,7 +507,7 @@ export class Memory {
     const said = rows.filter((r) => (r.role === 'user' || r.role === 'assistant') && r.text.trim());
     if (!said.some((r) => r.role === 'user')) return skip('no user text');
     const route = matchRoute(cfg, parseSessionKey(j.key));
-    const owners = { route: route?.owners, instance: cfg.turn_origin?.owners };
+    const owners = { route: route?.owners, instance: cfg.turn_origin?.owners, onboard: cfg.onboard?.owners };
     // The newest messages up to max_bytes, as the dream does: a long session still fits the context window.
     const max = memoryFor(cfg.defaults, p).max_bytes;
     let kept = said, bytes = 0;
@@ -492,10 +516,11 @@ export class Memory {
       if (bytes > max) { kept = said.slice(i + 1); break; }
     }
     if (kept.length < said.length) this.h.log(`memory: note ${tag}: transcript over max_bytes ${max}; ${said.length - kept.length} older message(s) left out`);
-    const prompt = `${readFileSync(NOTE_PROMPT, 'utf8')}\n${kept.map((r) => chatLine(`${r.role === 'assistant' ? 'agent' : rowWho(r.text, j.key, owners)} ${r.ts ?? ''}:`, r.text)).join('\n')}\n`;
+    const marker = runMarker();
+    const prompt = `${readFileSync(NOTE_PROMPT, 'utf8').replaceAll('{{mark}}', marker)}\n${kept.map((r) => chatLine(`${r.role === 'assistant' ? 'agent' : rowWho(r.text, j.key, owners)} ${r.ts ?? ''}:`, r.text)).join('\n')}\n`;
     try {
       const out = await this.run(j.profile, prompt, { model: memoryFor(cfg.defaults, p).model || undefined, timeoutMs: ONE_SHOT_MS });
-      const got = parseBlocks(out, 'note');
+      const got = parseBlocks(out, 'note', 'MEMORY.md', { marker });
       if (!got.ok) throw new Error(got.why);
       // parseBlocks in note mode: exactly one file block, note.md. Renamed to the session's own file.
       const dir = join(p.cwd, 'memory', 'sessions');
@@ -503,7 +528,8 @@ export class Memory {
       mkdirSync(dir, { recursive: true });
       ownDir(join(p.cwd, 'memory'), p.cwd, 'memory');
       ownDir(dir, p.cwd, 'memory', 'sessions');
-      writeBlocks(dir, [{ ...got.blocks[0]!, name: `${j.ended_at.slice(0, 10)}-${j.session.slice(0, 8)}.md` }]);
+      const w = writeBlocks(dir, [{ ...got.blocks[0]!, name: `${j.ended_at.slice(0, 10)}-${j.session.slice(0, 8)}.md` }]);
+      if (w.failed.length) throw new Error(w.failed[0]!.why);
       this.queue.done(j);
       this.h.log(`memory: note written ${tag}`);
       return true;

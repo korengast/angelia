@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { marked } from './memory-mark.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +43,7 @@ function setup(o: { answer?: Answer; rows?: Partial<Row>[]; memory?: Record<stri
     oneShot: async (_p, prompt) => {
       prompts.push(prompt);
       const a = o.answer ?? GOOD;
-      return withEnd(typeof a === 'string' ? a : await a(prompt));
+      return marked(prompt, withEnd(typeof a === 'string' ? a : await a(prompt)));
     },
     sessions: () => file,
     now: () => now,
@@ -168,7 +169,7 @@ test('dream_prompt replaces the built-in prompt, and the output rules still foll
   writeFileSync(join(s.cwd, 'my-dream.md'), 'CUSTOM DREAM TEXT\n');
   assert.equal(await s.m.dream('a'), 'done');
   assert.ok(s.prompts[0]!.startsWith('CUSTOM DREAM TEXT'));
-  assert.match(s.prompts[0]!, /=== file:/);
+  assert.match(s.prompts[0]!, /=== [0-9a-f]{8} file:/);
   assert.doesNotMatch(s.prompts[0]!, /nightly dream/);
 
   const out = setup({ rows: [chat('hi')], memory: { dream_prompt: '../outside.md' } });

@@ -1,6 +1,6 @@
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { INDEX_NAMES, type Block, type IndexName } from './blocks.js';
+import { INDEX_NAMES, sameName, type Block, type IndexName } from './blocks.js';
 
 /**
  * The parts of the memory layout that code, not the model, keeps (ADR 0023):
@@ -21,17 +21,22 @@ const LINK = /\]\(([^)\s#]+\.md)\)/g;
 const NO_INDEX = new Set(['inbox.md']);
 
 /** The index this profile uses: MEMORY.md when it is there, else index.md when that is there, else MEMORY.md (new).
- *  Names come from the folder listing, case and all: on a case-insensitive disk (macOS) `memory.md` is not MEMORY.md. */
+ *  An exact name first, then one in another case (`memory.md`): on a case-insensitive disk (macOS) that file is
+ *  the index, and a block for it is mapped to its name on disk (parseBlocks). */
 export function indexName(memDir: string): IndexName {
   let names: string[] = [];
   try { names = readdirSync(memDir); } catch { /* none */ }
   for (const n of INDEX_NAMES) if (names.includes(n)) return n;
+  for (const n of INDEX_NAMES) if (names.some((x) => sameName(x, n))) return n;
   return 'MEMORY.md';
 }
 
 const entries = (text: string) => text.split('\n').filter((l) => ENTRY.test(l)).map((l) => l.trimEnd());
-/** A lesson's text without its date and its marks: two lines that say the same rule match. */
-export const lessonKey = (l: string) => l.replace(SHARED_TAG, '').replace(/^\s*(?:[-*]|\d+[.)])\s+/, '').replace(/^\d{4}-\d{2}-\d{2}\s*[·:-]?\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A lesson's text without its date, its marks, its case, its punctuation and a "(replaces the rule of …)"
+ *  tail: two lines that say the same rule in nearly the same words match. */
+export const lessonKey = (l: string) => l.normalize('NFKC').replace(SHARED_TAG, '').replace(/^\s*(?:[-*]|\d+[.)])\s+/, '')
+  .replace(/^\d{4}-\d{2}-\d{2}\s*[·:-]?\s*/, '').replace(/\(replaces the rule of [^)]*\)\s*$/i, '')
+  .toLowerCase().replace(/[^\p{L}\p{N}_\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
 
 export interface LessonPlan {
   /** The blocks to write: lessons.md with its #shared tags taken off, or without lessons.md when it was refused. */
@@ -50,7 +55,7 @@ export interface LessonPlan {
  * A #shared line stays in lessons.md, its tag taken off; it becomes a candidate for the shared file.
  */
 export function planLessons(blocks: Block[], before: string | undefined, shared: string | undefined): LessonPlan {
-  const b = blocks.find((x) => x.name === 'lessons.md' && x.kind === 'file');
+  const b = blocks.find((x) => sameName(x.name, 'lessons.md') && x.kind === 'file');
   if (!b || b.kind !== 'file') return { blocks, archived: [], candidates: [] };
   const lines = b.text.split('\n');
   const tagged = lines.filter((l) => ENTRY.test(l) && SHARED_TAG.test(l));
@@ -110,7 +115,8 @@ export function archiveDir(memDir: string): string {
 export function snapshotBefore(memDir: string, blocks: Block[], read: Map<string, string>, day: string): string[] {
   const kept: string[] = [];
   for (const b of blocks) {
-    const old = read.get(b.name);
+    // The same lookup as the dream's change check: a name in another case is the same file.
+    const old = read.get(b.name) ?? [...read].find(([n]) => sameName(n, b.name))?.[1];
     if (old === undefined || !old.trim()) continue;
     if (b.kind === 'file' && b.text === old) continue;
     const first = !existsSync(join(memDir, 'archive', `${day}-${b.name}`));
@@ -154,7 +160,7 @@ export function lintMemory(memDir: string): string[] {
   const out: string[] = [];
   let names: string[] = [];
   try { names = readdirSync(memDir).filter((f) => /^[A-Za-z0-9._-]+\.md$/.test(f)); } catch { /* none */ }
-  for (const f of names) if (f !== index && !NO_INDEX.has(f) && !text.includes(f)) out.push(`${f} is not named in ${index}`);
+  for (const f of names) if (!sameName(f, index) && !NO_INDEX.has(f.toLowerCase()) && !text.includes(f)) out.push(`${f} is not named in ${index}`);
   for (const m of text.matchAll(LINK)) {
     const target = m[1]!;
     if (/^[a-z]+:/i.test(target) || target.startsWith('/')) continue;
