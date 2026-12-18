@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseBlocks, writeBlocks } from '../src/core/memory/blocks.js';
@@ -74,4 +74,19 @@ test('writeBlocks: a bad name throws and writes nothing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
   for (const n of ['../x.md', 'inbox.md', 'x.txt']) assert.throws(() => writeBlocks(dir, [{ kind: 'file', name: n, text: 'x' }]), n);
   assert.deepEqual(readdirSync(dir), []);
+});
+test('writeBlocks: no delete happens before every write succeeded', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memblocks-'));
+  writeFileSync(join(dir, 'old.md'), 'old');
+  mkdirSync(join(dir, 'bad.md')); // a folder: the write of bad.md fails
+  assert.throws(() => writeBlocks(dir, [{ kind: 'delete', name: 'old.md' }, { kind: 'file', name: 'bad.md', text: 'x' }]));
+  assert.equal(readFileSync(join(dir, 'old.md'), 'utf8'), 'old');
+});
+test('writeBlocks: a link planted at the temporary name is not followed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memblocks-')), out = join(mkdtempSync(join(tmpdir(), 'memout-')), 'target');
+  writeFileSync(out, 'keep');
+  symlinkSync(out, join(dir, 'a.md.tmp'));
+  writeBlocks(dir, [{ kind: 'file', name: 'a.md', text: 'new\n' }]);
+  assert.equal(readFileSync(out, 'utf8'), 'keep');
+  assert.equal(readFileSync(join(dir, 'a.md'), 'utf8'), 'new\n');
 });

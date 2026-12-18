@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHECKED_SHAPES, SECRET_SHAPES } from '../../instance/secrets.js';
 
@@ -70,15 +70,19 @@ export function parseBlocks(out: string, mode: 'note' | 'dream'): { ok: true; bl
 }
 
 /** Write each block: a file is written aside, flushed, then renamed into place; a delete ignores a missing file.
- *  MEMORY.md goes last, so the index is never ahead of its files. Each file is atomic; the set is not. */
+ *  MEMORY.md goes last of the files, so the index is never ahead of its files; the deletes follow every write,
+ *  so a failed write deletes nothing. The temporary file is made with O_EXCL | O_NOFOLLOW: a link planted at its
+ *  name is never followed. Each file is atomic; the set is not. */
 export function writeBlocks(memDir: string, blocks: Block[]): void {
   if (blocks.some((b) => badName(b.name))) throw new Error('bad memory file name');
-  for (const b of [...blocks].sort((x, y) => Number(x.name === 'MEMORY.md') - Number(y.name === 'MEMORY.md'))) {
+  const rank = (b: Block) => (b.kind === 'delete' ? 2 : b.name === 'MEMORY.md' ? 1 : 0);
+  for (const b of [...blocks].sort((x, y) => rank(x) - rank(y))) {
     const path = join(memDir, b.name);
     if (b.kind === 'delete') { rmSync(path, { force: true }); continue; }
     const tmp = `${path}.tmp`;
+    rmSync(tmp, { force: true });
     try {
-      const fd = openSync(tmp, 'w', 0o600);
+      const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       try { writeFileSync(fd, b.text); fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(tmp, path);
     } catch (e) {

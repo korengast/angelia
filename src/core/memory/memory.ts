@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '../../instance/config/schema.js';
@@ -15,6 +15,9 @@ import { memoryFor } from './settings.js';
 export const NOTE_PROMPT = fileURLToPath(new URL('../../../prompts/memory-note.md', import.meta.url));
 /** The dream prompt shipped with Angelia. Its "Output rules:" part follows an own dream_prompt too. */
 export const DREAM_PROMPT = fileURLToPath(new URL('../../../prompts/memory-dream.md', import.meta.url));
+const DREAM_TEXT = readFileSync(DREAM_PROMPT, 'utf8');
+if (!DREAM_TEXT.includes('Output rules:')) throw new Error(`${DREAM_PROMPT} has no "Output rules:" part`);
+const DREAM_RULES = DREAM_TEXT.slice(DREAM_TEXT.indexOf('Output rules:'));
 const ONE_SHOT_MS = 10 * 60_000;
 const DAY_MS = 24 * 3600_000;
 /** A failed dream tries again at a tick, at most once in this time. */
@@ -26,7 +29,18 @@ export type DreamResult = 'done' | 'nothing new' | 'too large' | 'running' | 'fa
 
 /** The server's local date, YYYY-MM-DD: dream_at and the once-a-day state use the local clock. */
 const localDay = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const mdFiles = (dir: string) => { try { return readdirSync(dir).filter((f) => MD.test(f) && statSync(join(dir, f)).isFile()).sort(); } catch { return []; } };
+/** A plain file (not a link), so a profile cannot point the daemon at a file outside memory/. */
+const plain = (f: string) => { try { return lstatSync(f).isFile(); } catch { return false; } };
+/** Throws when the folder is there but is a link or not a folder: memory writes never go through a link. */
+const ownDir = (d: string) => {
+  try { if (!lstatSync(d).isDirectory()) throw new Error(`${d} is not a plain folder`); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+};
+/** The plain .md files of a folder; `skipped` gets each name passed over for not being a plain file. */
+const mdFiles = (dir: string, skipped: string[]) => {
+  let names: string[];
+  try { names = readdirSync(dir).filter((f) => MD.test(f)).sort(); } catch { return []; }
+  return names.filter((f) => plain(join(dir, f)) || (skipped.push(f), false));
+};
 
 export interface MemoryHost {
   cfg: () => Config;
@@ -57,6 +71,8 @@ export class Memory {
   /** The time of each profile's last failed dream; not kept: a restart may try again at once. */
   private readonly failedAt = new Map<string, number>();
   private readonly dreamsPath: string;
+  /** Sessions whose note is being written: a dream's step 1 and a tick never write the same job twice. */
+  private readonly writing = new Set<string>();
 
   constructor(private readonly h: MemoryHost) {
     this.queue = new MemoryQueue(h.stateDir, h.log);
@@ -112,16 +128,26 @@ export class Memory {
       const cfg = this.h.cfg();
       const p = cfg.profiles[profile];
       if (!p) return end('failed', 'no such profile');
+      if (p.backend === 'agy') {
+        // Ruling 1: check-config warns; the day is marked so the skip logs once a day, not each hour.
+        this.h.log(`memory: dream skipped profile=${profile}: agy cannot run a one-shot copy`);
+        this.ranToday(profile, started);
+        return 'failed';
+      }
       const m = memoryFor(cfg.defaults, p);
       // 1. The open note jobs first, those past their 3 tries too.
       for (const j of this.queue.ofProfile(profile)) await this.writeNote(j);
       // 2. The memory files, inbox.md, and the notes.
       const memDir = join(p.cwd, 'memory'), notesDir = join(memDir, 'sessions');
       const read = (f: string) => readFileSync(f, 'utf8');
-      const topics = mdFiles(memDir).filter((f) => f !== 'inbox.md').sort((x, y) => Number(y === 'MEMORY.md') - Number(x === 'MEMORY.md'));
+      const skipped: string[] = [];
+      ownDir(memDir);
+      ownDir(notesDir);
+      const topics = mdFiles(memDir, skipped).filter((f) => f !== 'inbox.md').sort((x, y) => Number(y === 'MEMORY.md') - Number(x === 'MEMORY.md'));
       const inboxPath = join(memDir, 'inbox.md');
-      const inbox = existsSync(inboxPath) ? read(inboxPath) : undefined;
-      const notes = mdFiles(notesDir).map((f) => ({ name: f, text: read(join(notesDir, f)) }));
+      const inbox = plain(inboxPath) ? read(inboxPath) : undefined;
+      const notes = mdFiles(notesDir, skipped).map((f) => ({ name: f, text: read(join(notesDir, f)) }));
+      if (skipped.length) this.h.log(`memory: dream profile=${profile}: not a plain file, not read: ${skipped.join(', ')}`);
       // 3. The chats of the last 24 hours, text turns only.
       const rows: Row[] = [];
       for (const r of cfg.routes.filter((x) => x.profile === profile)) {
@@ -145,12 +171,7 @@ export class Memory {
       if (!got.ok) return end('failed', got.why);
       mkdirSync(memDir, { recursive: true });
       writeBlocks(memDir, got.blocks);
-      if (inbox !== undefined) {
-        // What the profile added to the inbox during the run stays.
-        let now = '';
-        try { now = read(inboxPath); } catch { /* deleted during the run */ }
-        writeFileSync(inboxPath, now.startsWith(inbox) ? now.slice(inbox.length) : '');
-      }
+      if (inbox !== undefined) this.emptyInbox(profile, inboxPath, inbox);
       for (const n of notes) rmSync(join(notesDir, n.name), { force: true });
       return end('done', `${got.blocks.length} file(s)`);
     } catch (e) {
@@ -158,17 +179,32 @@ export class Memory {
     } finally { this.dreaming.delete(profile); }
   }
 
+  /** Take what was read out of inbox.md, never through a link. What was added during the run stays; an inbox
+   *  changed in another way stays whole: the next dream sees duplicates, nothing is lost. */
+  private emptyInbox(profile: string, path: string, read: string): void {
+    let fd: number | undefined;
+    try {
+      fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW);
+      const now = readFileSync(fd, 'utf8');
+      if (!now.startsWith(read)) { this.h.log(`memory: dream profile=${profile}: inbox.md changed during the run; kept as it is`); return; }
+      ftruncateSync(fd, 0);
+      writeSync(fd, now.slice(read.length), 0);
+    } catch (e) {
+      this.h.log(`memory: dream profile=${profile}: inbox.md not emptied: ${(e as Error).message}`);
+    } finally { if (fd !== undefined) closeSync(fd); }
+  }
+
   /** The built-in prompt, or the profile's own dream_prompt (inside its folder only); the output rules follow either. */
   private dreamPrompt(profile: string, cwd: string, own: string): string {
-    const text = readFileSync(DREAM_PROMPT, 'utf8');
-    if (!own) return text;
+    if (!own) return DREAM_TEXT;
     const file = resolve(cwd, own);
     try {
       if (!isInside(file, cwd)) throw new Error('outside the profile folder');
-      return `${readFileSync(file, 'utf8')}\n${text.slice(text.indexOf('Output rules:'))}`;
+      if (!plain(file)) throw new Error('not a plain file');
+      return `${readFileSync(file, 'utf8')}\n${DREAM_RULES}`;
     } catch (e) {
       this.h.log(`memory: dream_prompt ${own} not used profile=${profile}: ${(e as Error).message}; the built-in prompt runs`);
-      return text;
+      return DREAM_TEXT;
     }
   }
 
@@ -182,6 +218,12 @@ export class Memory {
 
   /** True when the note was written. A job that can never make a note is removed; a failed run tries again later. */
   async writeNote(j: NoteJob): Promise<boolean> {
+    if (this.writing.has(j.session)) return false;
+    this.writing.add(j.session);
+    try { return await this.note(j); } finally { this.writing.delete(j.session); }
+  }
+
+  private async note(j: NoteJob): Promise<boolean> {
     const tag = `profile=${j.profile} key=${j.key} session=${j.session.slice(0, 8)}`;
     const skip = (why: string) => { this.h.log(`memory: note skipped ${tag}: ${why}`); this.queue.done(j.session); return false; };
     const cfg = this.h.cfg();
@@ -201,6 +243,8 @@ export class Memory {
       if (!got.ok) throw new Error(got.why);
       // parseBlocks in note mode: exactly one file block, note.md. Renamed to the session's own file.
       const dir = join(p.cwd, 'memory', 'sessions');
+      ownDir(join(p.cwd, 'memory'));
+      ownDir(dir);
       mkdirSync(dir, { recursive: true });
       writeBlocks(dir, [{ ...got.blocks[0]!, name: `${j.ended_at.slice(0, 10)}-${j.session.slice(0, 8)}.md` }]);
       this.queue.done(j.session);

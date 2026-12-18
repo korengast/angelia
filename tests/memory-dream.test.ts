@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
@@ -167,4 +167,65 @@ test('dream_prompt replaces the built-in prompt, and the output rules still foll
   assert.equal(await out.m.dream('a'), 'done');
   assert.match(out.prompts[0]!, /nightly dream/);
   assert.ok(out.logs.some((l) => l.includes('dream_prompt')));
+});
+
+test('dream: a linked topic file, note, or inbox.md is not read, and the inbox target is not written', async () => {
+  const outside = tmp();
+  writeFileSync(join(outside, 'secret'), 'OUTSIDE TEXT\n');
+  const s = setup({ rows: [chat('hi')] });
+  s.mem('inbox.md', 'x'); // makes memory/ and memory/sessions/ parents
+  s.mem('sessions/a.md', '- a\n');
+  const link = (p: string) => { const f = join(s.cwd, 'memory', p); rmSync(f, { force: true }); symlinkSync(join(outside, 'secret'), f); };
+  link('inbox.md');
+  link('topic.md');
+  link('sessions/b.md');
+  assert.equal(await s.m.dream('a'), 'done');
+  assert.doesNotMatch(s.prompts[0]!, /OUTSIDE TEXT/);
+  assert.equal(readFileSync(join(outside, 'secret'), 'utf8'), 'OUTSIDE TEXT\n');
+  assert.ok(s.logs.some((l) => l.includes('not a plain file')));
+});
+
+test('dream: an inbox changed during the run other than by an append stays as it is now', async () => {
+  const s = setup({ answer: async () => { s.mem('inbox.md', '- rewritten\n'); return GOOD; } });
+  s.mem('inbox.md', '- first\n');
+  assert.equal(await s.m.dream('a'), 'done');
+  assert.equal(read(s.cwd, 'inbox.md'), '- rewritten\n');
+  const app = setup({ answer: async () => { app.mem('inbox.md', '- first\n- added\n'); return GOOD; } });
+  app.mem('inbox.md', '- first\n');
+  assert.equal(await app.m.dream('a'), 'done');
+  assert.equal(read(app.cwd, 'inbox.md'), '- added\n');
+});
+
+test('dream: an agy profile is skipped with one log line a day, and not tried each hour', async () => {
+  const s = setup({ rows: [chat('hi')], memory: {} });
+  s.host.cfg().profiles.a!.backend = 'agy';
+  const t = new Date(2026, 11, 18, 4, 0).getTime();
+  s.setNow(t);
+  await s.m.tick(t);
+  assert.equal(s.prompts.length, 0);
+  assert.equal(s.logs.filter((l) => l.includes('agy')).length, 1);
+  assert.deepEqual(s.m.dueDreams(t + 2 * HOUR), []);
+});
+
+test('writeNote: two calls for one job at the same time run oneShot once', async () => {
+  let release!: () => void;
+  const s = setup({ rows: [chat('hi')], answer: () => new Promise((r) => { release = () => r('=== file: note.md\n- n\n'); }) });
+  const q = new MemoryQueue(s.dir, () => {});
+  q.add({ profile: 'a', key: 'telegram:1', session: 'abcdefgh-1', ended_at: '2026-12-18T08:00:00Z' });
+  const m = new Memory(s.host);
+  const [job] = m.queue.ofProfile('a');
+  const first = m.writeNote(job!);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(await m.writeNote(job!), false);
+  release();
+  assert.equal(await first, true);
+  assert.equal(s.prompts.length, 1);
+});
+
+test('dream: a memory/ that is a link fails and writes nothing through it', async () => {
+  const outside = tmp();
+  const s = setup({ rows: [chat('hi')] });
+  symlinkSync(outside, join(s.cwd, 'memory'));
+  assert.equal(await s.m.dream('a'), 'failed');
+  assert.equal(existsSync(join(outside, 'MEMORY.md')), false);
 });
