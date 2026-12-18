@@ -14,6 +14,7 @@ import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
 import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
+import { Memory } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, type OwnSend } from './deliver/outbound.js';
@@ -534,6 +535,8 @@ export class Orchestrator {
   private readonly heldUnmatched: HeldUnmatched;
   private readonly histories: ChatHistories;
   private readonly questioner: Questions;
+  /** Session notes (core/memory): its tick runs each minute until shutdown. */
+  private readonly memoryTick: NodeJS.Timeout;
   private readonly pool: BrainPool;
   private readonly outbound: Outbound;
   private readonly chatCommands: ChatCommands;
@@ -628,6 +631,18 @@ export class Orchestrator {
       people: (p, chat) => this.senders[p]?.people?.(chat),
       log: (line) => this.log(line),
     });
+    const memory = new Memory({
+      cfg: () => this.cfg,
+      stateDir: dir,
+      log: (line) => this.log(line),
+      profileOf: (key) => this.profileName(key),
+      oneShot: (p, prompt, o) => this.questioner.oneShot(p, prompt, o),
+      sessions: () => this.map.file(),
+      now: () => this.now(),
+    });
+    this.map.onLeave = (k, row) => memory.sessionLeft(k, row);
+    this.memoryTick = setInterval(() => { void memory.tick(this.now()); }, 60_000);
+    this.memoryTick.unref();
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
     this.offered = new OfferedFile(dir, (line) => this.log(line));
     this.asksFile = new AsksFile(dir, (line) => this.log(line));
@@ -4299,6 +4314,7 @@ export class Orchestrator {
     // from here on, never typed (intoTurn, injectTurn).
     await this.beforeStop();
     this.queue.dropAll();
+    clearInterval(this.memoryTick);
     this.questioner.abortAll();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
     await Promise.allSettled(this.pendingDrops);
