@@ -34,6 +34,13 @@ const MENTION = /(^|[^\p{L}\p{N}])@(?=[^\s\u200b])/gu;
 /** Each `@` mention in an input gets a zero-width space after the `@`: the run never opens that file. */
 export const breakMentions = (text: string) => text.replace(MENTION, '$1@\u200b');
 
+/** An `@` token in the model's answer, with any zero-width space the model kept or dropped after the `@`. */
+const MENTION_OUT = /(^|[^\p{L}\p{N}])@\u200b*(\S*)/gu;
+/** The zero-width space breakMentions puts in the inputs, set right in code on the way out, so the model's
+ *  handling of it does not matter: a path-like token (`/`, `.`, `~` or `\`) gets it, so no session imports
+ *  that file; any other token (`@dana_k`, a bare `@name`) loses it, so the stored handle is the real one. */
+export const fixMentions = (text: string) => text.replace(MENTION_OUT, (_m, pre: string, tok: string) => `${pre}@${/[/.~\\]/.test(tok) ? '\u200b' : ''}${tok}`);
+
 const badName = (name: string) => !NAME.test(name) || sameName(name, 'inbox.md');
 const bad = (why: string) => ({ ok: false as const, why });
 /** An `@path` token: Claude Code follows `@` imports in a file CLAUDE.md imports, so a memory line `@.env`
@@ -70,7 +77,7 @@ export function parseBlocks(out: string, mode: 'note' | 'dream', index: IndexNam
     if (cur.kind === 'delete') {
       if (text.trim()) return `delete block ${cur.name} has text`;
       blocks.push({ kind: 'delete', name: cur.name });
-    } else blocks.push({ kind: 'file', name: cur.name, text });
+    } else blocks.push({ kind: 'file', name: cur.name, text: fixMentions(text) });
   };
   for (let line of lines) {
     line = line.replace(/\r$/, '');

@@ -13,6 +13,10 @@ import { INDEX_NAMES, sameName, type Block, type IndexName } from './blocks.js';
 
 /** At most this many lessons.md lines dropped or rewritten in one dream: many rewrites at once is how a memory drifts. */
 export const MAX_LESSON_CHANGES = 5;
+/** At most this many new lessons.md lines in one dream, and this many lines in all: lessons.md is loaded in
+ *  every session, so it is where an injected rule would do the most harm. Over either, lessons.md stays as it was. */
+export const MAX_LESSON_ADDS = 10;
+export const MAX_LESSON_LINES = 200;
 export const SHARED_TAG = /\s+#shared\s*$/;
 /** A lesson: any line with text that is not a heading. A hand-kept file may number its lines, or not mark them. */
 const ENTRY = /^(?!\s*#)\s*\S/;
@@ -64,6 +68,15 @@ export function planLessons(blocks: Block[], before: string | undefined, shared:
   const gone = entries(before ?? '').filter((l) => !now.has(lessonKey(l)));
   if (gone.length > MAX_LESSON_CHANGES) {
     return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md drops or rewrites ${gone.length} lines; at most ${MAX_LESSON_CHANGES} a dream, so it stays as it was` };
+  }
+  const was = new Set(entries(before ?? '').map(lessonKey));
+  const added = entries(text).filter((l) => !was.has(lessonKey(l))).length;
+  if (added > MAX_LESSON_ADDS) {
+    return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md adds ${added} lines; at most ${MAX_LESSON_ADDS} a dream, so it stays as it was` };
+  }
+  const total = entries(text).length;
+  if (total > MAX_LESSON_LINES) {
+    return { blocks: blocks.filter((x) => x !== b), archived: [], candidates: [], refused: `lessons.md would hold ${total} lessons; at most ${MAX_LESSON_LINES}, so it stays as it was: merge or archive old ones` };
   }
   const have = new Set(entries(shared ?? '').map(lessonKey));
   const candidates = shared === undefined ? [] : tagged.map((l) => l.replace(SHARED_TAG, '').trimEnd()).filter((l) => !have.has(lessonKey(l)));

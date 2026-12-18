@@ -58,10 +58,8 @@ export function claudeAskArgv(p: Profile, session: string | undefined, bin = 'cl
  * Measured on codex 0.157 (2026-10-04): a fork of a session answers from it; "this environment only
  * allows reading files". The options go before `fork`; the prompt is read from stdin (`-`); the answer
  * is the last message, written to `out`. Throws an AskError when an MCP server cannot be switched off.
- * `tools` '': Codex has no tool list; the read-only sandbox above is what holds it (it cannot write),
- * and ASK_NOTE is left out.
  */
-export function codexAskArgv(p: Profile, session: string | undefined, bin: string, system: string | undefined, deny: string[], out: string, home = homedir(), tools?: string): string[] {
+export function codexAskArgv(p: Profile, session: string | undefined, bin: string, system: string | undefined, deny: string[], out: string, home = homedir()): string[] {
   const fs = codexFilesystem(deny, [], home);
   // Plugins and connectors act on the account server-side, past the sandbox and network switch;
   // rules files, hooks and notify can run programs outside the sandbox (measured or documented,
@@ -75,7 +73,7 @@ export function codexAskArgv(p: Profile, session: string | undefined, bin: strin
     '-c', `permissions.${CODEX_PROFILE}.network.enabled=false`,
     '-c', 'web_search="disabled"',
     '-c', 'approval_policy="never"'];
-  const note = askSystem(system, tools);
+  const note = askSystem(system, undefined);
   if (note) a.push('-c', `developer_instructions=${JSON.stringify(note)}`);
   for (const n of codexUserMcpServers(home)) {
     if (!/^[A-Za-z0-9_-]+$/.test(n)) throw new AskError('this Codex profile cannot answer questions here', 409, `MCP server "${n}" cannot be switched off from Angelia`);
@@ -94,13 +92,10 @@ export function codexAskArgv(p: Profile, session: string | undefined, bin: strin
  * extensions, skills or prompt templates but Angelia's gate, which holds reads to the profile's deny
  * rules (in its sandbox when the profile has one). Run with the gate's policy in plan mode
  * (piAskPolicy). Measured on pi 0.86.1 (2026-10-04): a fork answers from the session; no write tool.
- * `tools` '': `--no-tools` in place of the read tools. NOT measured: pi was not installed where this
- * was written (2026-12-18), so the flag is pi-coding-agent's documented one, unchecked on 0.86.1.
- * Should it not hold, the gate still does: run with no policy (oneShot), it blocks every tool call.
  */
-export function piAskArgv(p: Profile, fork: { file: string; into: string } | undefined, bin: string, system: string | undefined, gate: string, tools?: string): string[] {
-  const a = [bin, '-p', ...(tools === '' ? ['--no-tools'] : ['--tools', tools ?? PI_PLAN_TOOLS]), '--no-extensions', '--no-skills', '--no-prompt-templates', '-e', gate];
-  const note = askSystem(system, tools);
+export function piAskArgv(p: Profile, fork: { file: string; into: string } | undefined, bin: string, system: string | undefined, gate: string): string[] {
+  const a = [bin, '-p', '--tools', PI_PLAN_TOOLS, '--no-extensions', '--no-skills', '--no-prompt-templates', '-e', gate];
+  const note = askSystem(system, undefined);
   if (note) a.push('--append-system-prompt', note);
   // pi refuses --fork with --no-session: the fork is saved into a folder of its own, removed after.
   a.push(...(fork ? ['--fork', fork.file, '--session-dir', fork.into] : ['--no-session']));
@@ -131,12 +126,9 @@ export const GROK_ASK_NO_TOOLS = 'grep,run_terminal_cmd,run_terminal_command,sea
  * are not what holds it: run inside grokAskSandbox, under sandbox-exec. grok has no session-less
  * mode, so the fork's folder is removed after the answer.
  */
-export function grokAskArgv(p: Profile, session: string | undefined, fork: string, bin: string, promptFile: string, grok: string, tools?: string): string[] {
-  // `tools` '': an empty list, and the read tools refused as well, should grok read '' as its default
-  // set. NOT measured: grok was not installed where this was written (2026-12-18). The sandbox
-  // (grokAskSandbox) holds the copy either way: it writes only its own work folder.
+export function grokAskArgv(p: Profile, session: string | undefined, fork: string, bin: string, promptFile: string, grok: string): string[] {
   const a = [bin, '--prompt-file', promptFile, '--output-format', 'json', '--permission-mode', 'default',
-    '--tools', tools ?? GROK_ASK_TOOLS, `--disallowed-tools=${tools === '' ? `${GROK_ASK_TOOLS},${GROK_ASK_NO_TOOLS}` : GROK_ASK_NO_TOOLS}`, '--disable-web-search', '--no-subagents', '--deny', 'MCPTool',
+    '--tools', GROK_ASK_TOOLS, `--disallowed-tools=${GROK_ASK_NO_TOOLS}`, '--disable-web-search', '--no-subagents', '--deny', 'MCPTool',
     '--deny', `Read(${grok}/**)`, '--deny', `Read(${grok})`];
   if (session) a.push('--resume', session, '--fork-session');
   a.push('--session-id', fork);

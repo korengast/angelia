@@ -8,7 +8,7 @@ import { configNotes, configWarnings } from '../src/instance/config/load.js';
 import { memoryFor, memoryOn, MEMORY_DEFAULTS } from '../src/core/memory/settings.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'angelia-mem-'));
-const route = (profile: string) => ({ platform: 'telegram', chat: 1, profile });
+const route = (profile: string) => ({ platform: 'telegram', chat: 1, profile, owners: ['1'] });
 
 test('memoryFor: a profile key replaces only that default key', () => {
   assert.deepEqual(memoryFor({}, {}), MEMORY_DEFAULTS);

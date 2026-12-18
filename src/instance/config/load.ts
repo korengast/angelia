@@ -89,6 +89,15 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     // The profile's own backend, as at runtime: a route on agy does not stop the profile's memory.
     if (p.backend === 'agy') out.push(`profiles.${name}: memory: agy cannot run a one-shot copy of a session, so Memory skips this profile; turn memory off for it`);
     else if (!memoryRuns(p.backend)) out.push(`profiles.${name}: memory: a ${p.backend} run is not proven to have no tools, so Memory skips this profile (Claude Code only); turn memory off for it`);
+    const mine = cfg.routes.filter((r) => r.profile === name);
+    // No owner id can be verified: every chat line reads as `member`, and the dream never writes a lesson.
+    if (!mine.some((r) => r.owners.length) && !cfg.onboard?.owners.length && !cfg.turn_origin?.owners.length) {
+      out.push(`profiles.${name}: memory: no route of this profile lists owners, and onboard.owners and turn_origin.owners are empty, so no chat line counts as the owner's and the dream writes no lesson; add the owner's id to the route's owners`);
+    }
+    // Memory is one store per profile: what the owner says in a DM reaches files a group open to everyone loads.
+    if (mine.some((r) => !isGroupChat(r.platform, r.chat)) && mine.some((r) => isGroupChat(r.platform, r.chat) && r.allow_from.includes('*'))) {
+      out.push(`profiles.${name}: memory: this profile serves a private chat and a group open to everyone (allow_from "*"); its memory files load in both, so a member can ask for what was said in the private chat; give the group a profile of its own, or turn memory off`);
+    }
     if (m.dream_prompt) {
       const file = resolve(p.cwd, m.dream_prompt);
       if (!isInside(file, p.cwd)) out.push(`profiles.${name}: memory.dream_prompt ${m.dream_prompt} is outside the profile folder; Memory will not read it`);

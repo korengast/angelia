@@ -256,6 +256,8 @@ export class Questions {
     const bin = this.h.binFor(profile)!;
     const work = mkdtempSync(join(askRoot(state), 'q-'));
     try {
+      // A run with no tools (oneShot, Memory) is measured on Claude Code only (memoryRuns): never built for another CLI.
+      if (tools === '' && profile.backend !== 'claude-code') throw new AskError(`profile ${name} cannot run a one-shot copy`, 501, `a ${profile.backend} run is not proven to have no tools`);
       if (profile.backend === 'codex') {
         // A project .codex/config.toml merges with these overrides (measured: it can open a writable
         // folder) and its MCP servers are not switched off here; the chat itself checks it at start.
@@ -263,24 +265,19 @@ export class Questions {
         // Other profiles' cache folders stay closed, as for the chat's own agent (codex.ts start()).
         const cache = dirname(profileCacheDir(state, 'codex', name));
         const out = join(work, 'answer.txt');
-        try { argv = codexAskArgv(effective, session, bin, system, [...placedPermissions(profile.cwd).deny, `Read(${cache})`, `Edit(${cache})`], out, undefined, tools); }
+        try { argv = codexAskArgv(effective, session, bin, system, [...placedPermissions(profile.cwd).deny, `Read(${cache})`, `Edit(${cache})`], out); }
         catch (e) { throw e instanceof AskError ? e : new AskError(`profile ${name} cannot answer here now`, 502, (e as Error).message); }
         read = fileAnswer(out);
       } else if (profile.backend === 'pi') {
         const file = session ? piSessionFile(session) : undefined;
         // A chat with a session whose file cannot be found would be answered blind: say so instead.
         if (session && !file) throw new AskError(`profile ${name} cannot answer here now`, 409, 'its pi session file was not found');
-        argv = piAskArgv(effective, file ? { file, into: join(work, 'fork') } : undefined, bin, system, gatePath(), tools);
+        argv = piAskArgv(effective, file ? { file, into: join(work, 'fork') } : undefined, bin, system, gatePath());
         // The gate in plan mode: reads only, held to the profile's deny rules (in its sandbox, if any),
         // and, as for the chat's own agent, the other profiles' caches closed.
-        // With no tools (oneShot), no policy at all: the gate then blocks every tool call, should
-        // --no-tools not hold (unmeasured, piAskArgv).
-        if (tools === '') delete env.ANGELIA_PI_POLICY;
-        else {
-          const policy = piPolicy({ ...profile, permission_mode: 'plan' }, piSandboxed(profile) ? profileCacheDir(state, 'pi', name) : undefined);
-          Object.assign(env, { ANGELIA_PI_POLICY: JSON.stringify(policy) });
-          if (policy.sandbox) delete env.SSH_AUTH_SOCK;
-        }
+        const policy = piPolicy({ ...profile, permission_mode: 'plan' }, piSandboxed(profile) ? profileCacheDir(state, 'pi', name) : undefined);
+        Object.assign(env, { ANGELIA_PI_POLICY: JSON.stringify(policy) });
+        if (policy.sandbox) delete env.SSH_AUTH_SOCK;
         read = textAnswer;
       } else if (profile.backend === 'grok') {
         // Its flags do not hold it read-only (measured 2026-10-04: plan mode wrote a file, and the
@@ -309,10 +306,9 @@ export class Questions {
         // The question goes in a file, not on argv, where any process on the machine could read it.
         // grok reads its self prompt from the profile's CLAUDE.md; the note comes first in the prompt.
         const file = join(work, 'prompt.txt');
-        // A run with no tools (oneShot) is no copy of a chat: no note.
-        writeFileSync(file, tools === '' ? prompt : `${ASK_NOTE}\n\n${prompt}`, { mode: 0o600 });
+        writeFileSync(file, `${ASK_NOTE}\n\n${prompt}`, { mode: 0o600 });
         prompt = '';
-        argv = sandboxedArgv(sb, grokAskArgv(effective, session, fork, bin, file, grok, tools));
+        argv = sandboxedArgv(sb, grokAskArgv(effective, session, fork, bin, file, grok));
         delete env.SSH_AUTH_SOCK;
         const tmp = join(work, 'tmp');
         mkdirSync(tmp, { mode: 0o700 });

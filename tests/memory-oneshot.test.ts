@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { breakMentions } from '../src/core/memory/blocks.js';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,39 +41,31 @@ test('claudeAskArgv with no tools argument keeps Read,Grep,Glob', () => {
   assert.equal(a[a.indexOf('--append-system-prompt') + 1], ASK_NOTE);
 });
 
-test('codexAskArgv with tools "": still the read-only sandbox, no network, no web, no note', () => {
+test('codex, pi and grok argv have no no-tools path: a copy keeps its read tools and the note (oneShot refuses them)', () => {
   const out = join(tmpdir(), 'ans.txt');
   const home = mkdtempSync(join(tmpdir(), 'angelia-oneshot-codex-'));
-  const a = codexAskArgv(cfg.profiles.cx, undefined, 'codex', undefined, [], out, home, '');
-  const s = a.join(' ');
-  assert.match(s, /extends=":read-only"/);
-  assert.match(s, /network\.enabled=false/);
-  assert.match(s, /web_search="disabled"/);
-  assert.doesNotMatch(s, /workspace-write|danger-full-access|developer_instructions/);
-  assert.ok(!a.includes('fork'));
   assert.match(codexAskArgv(cfg.profiles.cx, undefined, 'codex', undefined, [], out, home).join(' '), /developer_instructions/);
-});
-
-test('piAskArgv with tools "": --no-tools, no read tool list, no session', () => {
-  const a = piAskArgv(cfg.profiles.pp, undefined, 'pi', undefined, '/g.ts', '');
-  assert.ok(a.includes('--no-tools'));
-  assert.ok(!a.includes('--tools') && !a.includes(PI_PLAN_TOOLS));
-  assert.ok(a.includes('--no-session') && !a.includes('--fork'));
-  assert.ok(!a.includes('--append-system-prompt'));
   const b = piAskArgv(cfg.profiles.pp, undefined, 'pi', undefined, '/g.ts');
   assert.equal(b[b.indexOf('--tools') + 1], PI_PLAN_TOOLS);
+  assert.ok(!b.includes('--no-tools'));
+  const g = grokAskArgv(cfg.profiles.gg, undefined, 'f1', 'grok', '/p.txt', '/gh');
+  assert.equal(g[g.indexOf('--tools') + 1], GROK_ASK_TOOLS);
 });
 
-test('grokAskArgv with tools "": an empty tool list, the read tools refused too, no MCP, no session', () => {
-  const a = grokAskArgv(cfg.profiles.gg, undefined, 'f1', 'grok', '/p.txt', '/gh', '');
-  assert.equal(a[a.indexOf('--tools') + 1], '');
-  const no = a.find((x) => x.startsWith('--disallowed-tools='))!;
-  for (const t of [...GROK_ASK_TOOLS.split(','), 'run_terminal_cmd', 'write_file', 'web_fetch']) assert.ok(no.split('=')[1].split(',').includes(t), t);
-  assert.ok(a.includes('--disable-web-search') && a.includes('--no-subagents'));
-  assert.equal(a[a.indexOf('--deny') + 1], 'MCPTool');
-  assert.ok(!a.includes('--resume'));
-  const b = grokAskArgv(cfg.profiles.gg, undefined, 'f1', 'grok', '/p.txt', '/gh');
-  assert.equal(b[b.indexOf('--tools') + 1], GROK_ASK_TOOLS);
+/** The real CLI: a `@` mention broken by breakMentions attaches no file to a `-p --tools ""` run, and an
+ *  unbroken one does (the control). Opt-in (ANGELIA_REAL_CLI=1): it calls the model. Run it after a Claude
+ *  Code update; the guard on every memory input rests on it. */
+test('real claude -p --tools "": a broken @ mention attaches no file', { skip: process.env.ANGELIA_REAL_CLI !== '1' && 'set ANGELIA_REAL_CLI=1 to run the real CLI' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-realcli-'));
+  const canary = `CANARY${Date.now()}`;
+  writeFileSync(join(dir, 'notes.md'), `${canary}\n`);
+  const run = (mention: string) => {
+    const argv = claudeAskArgv({ ...profile, model: 'haiku', router: false } as typeof profile, undefined, process.env.ANGELIA_CLAUDE_BIN ?? 'claude', undefined, '');
+    const r = spawnSync(argv[0]!, [...argv.slice(1), '--model', 'haiku'], { cwd: dir, input: `If a file's text is attached to this message, repeat it exactly. Else answer NONE. ${mention}`, encoding: 'utf8', timeout: 180_000 });
+    return `${r.stdout}${r.stderr}`;
+  };
+  assert.ok(run('@notes.md').includes(canary), 'control: an unbroken mention attaches the file');
+  assert.ok(!run(breakMentions('@notes.md')).includes(canary), 'a broken mention attaches nothing');
 });
 
 function host(over: Partial<QuestionHost> = {}): QuestionHost & { lines: string[] } {

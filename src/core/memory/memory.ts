@@ -1,11 +1,12 @@
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '../../instance/config/schema.js';
 import { AskError } from '../../brain/ask.js';
-import { exportChat, type Row } from '../../instance/export.js';
+import { claudeTranscript, exportChat, type Row } from '../../instance/export.js';
+import { QUOTE_LABEL } from '../envelope.js';
 import type { Questions } from '../questions.js';
-import { expandHome, isInside } from '../paths.js';
+import { expandHome, isInside, openNoFollow } from '../paths.js';
 import { KEPT_DIR, readKept, writeKept } from '../session/kept-file.js';
 import { parseSessionKey, type SessionMapFile, type SessionRow } from '../types.js';
 import { listedOwner } from '../turn-origin.js';
@@ -43,7 +44,9 @@ export type DreamResult = 'done' | 'nothing new' | 'too large' | 'running' | 'fa
  *  `done_at`: the time (ms) of the newest chat row the last good dream read; the next one reads after it; `fails` on
  *  `fail_day`, and `failed_at` (ms): failed tries, kept across a restart; `partials`: partial dreams in a row.
  *  An older file holds the day alone. */
-interface DreamState { ran?: string; done_at?: number; fail_day?: string; fails?: number; failed_at?: number; partials?: number }
+interface DreamState { ran?: string; done_at?: number; fail_day?: string; fails?: number; failed_at?: number; partials?: number; untimed?: Record<string, number> }
+/** `untimed`: per session id, how many of its rows with no time (agy, grok) the dreams have read. Such rows all
+ *  take the session's last use, so after each new turn they look new again: the first `untimed[id]` are skipped. */
 
 /** One input: a line that starts like an input header (`--- `) or a block header (`=== `), after any `\`, gets
  *  one more `\` (parseBlocks takes one off, so a stored `\=== ` keeps its own); every `@` mention is broken. */
@@ -62,9 +65,11 @@ const HELD = / \u00b7 sent [^\u00b7\]]*, held until the chat was connected$/;
  *  takes ` · ` out of names). `owner` only from a verified id: the desk app, a plugin that says the owner
  *  wrote it, a sender in the route's `owners`, in onboard.owners or in turn_origin.owners. A DM's own user is
  *  not an owner for that alone: a route can give a private chat to a guest.
- *  `agent`: a turn Angelia injected (another profile, a job, a scheduled or `angelia turn` prompt: sender
- *  `profile` or `local`): no person of the chat wrote it, so it is never an owner's rule. */
-export function rowWho(text: string, key: string, owners: { route: readonly string[] | undefined; instance: readonly string[] | undefined; onboard?: readonly string[] | undefined }): 'owner' | 'member' | 'agent' {
+ *  `injected`: a turn Angelia injected (another profile, a job, a scheduled or `angelia turn` prompt: sender
+ *  `profile` or `local`): no person of the chat and not the agent itself wrote it, so it is never a rule. */
+export type Who = 'owner' | 'member' | 'agent' | 'injected' | 'quoted';
+type Owners = { route: readonly string[] | undefined; instance: readonly string[] | undefined; onboard?: readonly string[] | undefined };
+export function rowWho(text: string, key: string, owners: Owners): 'owner' | 'member' | 'injected' {
   const first = text.split(LINE_BREAK, 1)[0]!.trim();
   if (first.startsWith('[desk app \u00b7 the owner (local)')) return 'owner';
   const m = /^\[(whatsapp|telegram) (dm|group) \S+(?: thread \S+)? \u00b7 (.+)\]$/.exec(first);
@@ -75,9 +80,31 @@ export function rowWho(text: string, key: string, owners: { route: readonly stri
   if (rest.startsWith('plugin ') && !/\(([^()\s]+)\)$/.test(rest)) return rest.endsWith('\u00b7 written by the owner') ? 'owner' : 'member';
   const sender = /\(([^()\s]+)\)$/.exec(rest)?.[1] ?? rest;
   if (!sender || /\s/.test(sender)) return 'member';
-  if (sender === 'profile' || sender === 'local') return 'agent';
+  if (sender === 'profile' || sender === 'local') return 'injected';
   if (owners.route?.includes(sender) || owners.onboard?.includes(sender)) return 'owner';
   return listedOwner(owners.instance, k.platform, sender) ? 'owner' : 'member';
+}
+
+/** A line Angelia writes at the top of a turn: a chat envelope or the desk app's. A member's lookalike is
+ *  quoted with `> ` (quoteLookalikes), so an unquoted one is the daemon's own. */
+const ENVELOPE = /^\[(?:(?:whatsapp|telegram) (?:dm|group) |desk app \u00b7 )/;
+
+/** A user row split into the parts each author wrote. A row can hold more than one envelope (messages typed
+ *  while a turn ran), and an envelope can carry a reply quote (QUOTE_LABEL, then `> ` lines) whose text and
+ *  author come from the sender's app: that part is `quoted`, never the owner's. Each part is labelled by its
+ *  own envelope (rowWho); text before the first envelope reads as `member`. */
+export function rowParts(text: string, key: string, owners: Owners): { who: Who; text: string }[] {
+  const parts: { who: Who; lines: string[] }[] = [];
+  let author: Who = 'member', quote = false;
+  for (const l of text.split(LINE_BREAK)) {
+    const t = l.trim();
+    if (ENVELOPE.test(t)) { author = rowWho(t, key, owners); quote = false; parts.push({ who: author, lines: [l] }); continue; }
+    if (t === QUOTE_LABEL) { quote = true; parts.push({ who: 'quoted', lines: [l] }); continue; }
+    if (quote && !l.startsWith('>')) { quote = false; parts.push({ who: author, lines: [] }); }
+    if (!parts.length) parts.push({ who: author, lines: [] });
+    parts[parts.length - 1]!.lines.push(l);
+  }
+  return parts.map((x) => ({ who: x.who, text: x.lines.join('\n') })).filter((x) => x.text.trim());
 }
 
 /** The server's local date, YYYY-MM-DD: dream_at and the once-a-day state use the local clock. */
@@ -116,7 +143,7 @@ const mdFiles = (dir: string, skipped: string[]) => {
   return out;
 };
 
-type Said = Row & { who: 'owner' | 'member' | 'agent'; key: string; cut?: boolean };
+type Said = Row & { who: Who; key: string; cut?: boolean; sid?: string };
 /** The oldest rows up to max_bytes, sorted by time. The set never ends inside a group of rows with one time:
  *  the next dream reads after the last time taken, so a row with that time left out would be skipped for good.
  *  When even the first group does not fit, its rows are cut to fit: a row over max_bytes never stops the dream. */
@@ -142,6 +169,9 @@ export interface MemoryHost {
   now: () => number;
   /** The rows of one session of a chat; exportChat by default (tests). */
   exportRows?: (key: string, session: string) => Row[];
+  /** When a session's transcript last changed (ms), or undefined; the Claude Code transcript's mtime by default.
+   *  The owner can go on with a session outside the chat (the Claude app, tmux), which moves no last_used_at. */
+  touchedAt?: (cwd: string, session: string) => number | undefined;
 }
 
 /**
@@ -233,10 +263,11 @@ export class Memory {
     this.dreaming.add(profile);
     const started = this.h.now();
     /** `read`: the time of the newest chat row now in memory, so the next dream reads after it. */
+    let untimedNext: Record<string, number> | undefined;
     const end = (r: DreamResult, why = '', read?: number) => {
       this.h.log(`memory: dream ${r} profile=${profile}${why ? `: ${why}` : ''}`);
       if (r === 'failed') this.failedTry(profile, started);
-      else this.ranToday(profile, started, read);
+      else this.ranToday(profile, started, read, read !== undefined ? untimedNext : undefined);
       return r;
     };
     /** A shutdown stopped the dream: no failed try, so restarts near dream_at do not use up the day. */
@@ -276,7 +307,10 @@ export class Memory {
       // only the sessions used in that time are read, one at a time. Every chat of the profile's routes is
       // read, Telegram topics too (a route with no thread serves them all). Then the oldest rows, up to
       // max_bytes: the next dream reads on from the last row taken, so no row is skipped.
-      const done = this.dreams()[profile]?.done_at;
+      const state = this.dreams()[profile] ?? {};
+      const done = state.done_at;
+      const seen = state.untimed ?? {};
+      const touched = (id: string) => { try { return this.h.touchedAt ? this.h.touchedAt(p.cwd, id) : statSync(claudeTranscript(p.cwd, id)).mtimeMs; } catch { return undefined; } };
       const since = Math.max(started - MAX_WINDOW_MS, done !== undefined && done < started ? done : started - DAY_MS);
       const rows: Said[] = [];
       const sessions = this.h.sessions();
@@ -286,11 +320,16 @@ export class Memory {
         if (r?.profile !== profile) continue;
         const owners = { route: r.owners, instance: cfg.turn_origin?.owners, onboard: cfg.onboard?.owners };
         for (const s of sessions.chats[key]?.history ?? []) {
-          if (!(Date.parse(s.last_used_at) > since)) continue;
+          const used = Math.max(Date.parse(s.last_used_at) || 0, touched(s.id) ?? 0);
+          if (!(used > since)) continue;
+          let skip = seen[s.id] ?? 0;
           for (const x of this.h.exportRows ? this.h.exportRows(key, s.id) : exportChat(cfg, sessions, key, { session: s.id, stateDir: this.h.stateDir })) {
-            // A row with no time (agy, a grok session with no rewind points) takes its session's last use.
-            if (x.ts === null) untimed++;
-            rows.push({ ...x, ts: x.ts ?? s.last_used_at, key, who: x.role === 'assistant' ? 'agent' : rowWho(x.text, key, owners) });
+            // A row with no time (agy, a grok session with no rewind points) takes its session's last use;
+            // the ones an earlier dream read are skipped (DreamState.untimed).
+            if (x.ts === null) { if (skip > 0) { skip--; continue; } untimed++; }
+            const base = { ...x, ts: x.ts ?? s.last_used_at, key, ...(x.ts === null ? { sid: s.id } : {}) };
+            if (x.role !== 'user') { rows.push({ ...base, who: 'agent' }); continue; }
+            for (const part of rowParts(x.text, key, owners)) rows.push({ ...base, text: part.text, who: part.who });
           }
         }
       }
@@ -302,6 +341,10 @@ export class Memory {
       const cut = said.filter((r) => r.cut).length;
       if (cut) this.h.log(`memory: dream profile=${profile}: ${cut} message(s) over max_bytes ${m.max_bytes} cut to fit`);
       const lastRead = said.length ? Date.parse(said[said.length - 1]!.ts!) : started;
+      // The untimed rows read now, added to those read before; kept only for sessions still in the map.
+      const live = new Set(Object.values(sessions.chats).flatMap((c) => (c?.history ?? []).map((s) => s.id)));
+      untimedNext = Object.fromEntries(Object.entries(seen).filter(([id]) => live.has(id)));
+      for (const r of said) if (r.sid) untimedNext[r.sid] = (untimedNext[r.sid] ?? 0) + 1;
       // 4. Nothing new. 5. Too large: the same measure as check-config.
       if (!inbox?.trim() && !notes.length && !said.length) return end('nothing new', '', lastRead);
       const inputs = [...topics, ...(inbox !== undefined ? [{ name: 'inbox.md', text: inbox }] : [])];
@@ -345,9 +388,11 @@ export class Memory {
       const changed = (b: Block) => { this.h.log(`memory: dream profile=${profile}: ${b.name} changed during the run; left as it is`); left.push(b.name); };
       const blocks = plan.blocks.filter((b) => (unchanged(b) ? true : (changed(b), false)));
       // memory/ after the write must stay under max_bytes, or every later dream ends `too large`.
+      // The inbox and the notes count only when they stay: a full apply (or the last partial allowed) clears them.
       const after = new Map(read);
       for (const b of blocks) if (b.kind === 'delete') after.delete(b.name); else after.set(b.name, b.text);
-      const total = [...after.values(), inbox ?? '', ...notes.map((n) => n.text)].reduce((n, t) => n + Buffer.byteLength(t), 0);
+      const clears = !left.length || (state.partials ?? 0) + 1 >= MAX_PARTIALS;
+      const total = [...after.values(), ...(clears ? [] : [inbox ?? '', ...notes.map((n) => n.text)])].reduce((n, t) => n + Buffer.byteLength(t), 0);
       if (total > m.max_bytes) return end('failed', `the answer makes memory/ ${total} bytes, over max_bytes ${m.max_bytes}; nothing written`);
       // The run took minutes: memory/ may have been swapped for a link meanwhile. Check again before each write.
       mkdirSync(memDir, { recursive: true });
@@ -428,9 +473,20 @@ export class Memory {
     const file = resolve(cwd, own);
     try {
       if (!isInside(file, cwd)) throw new Error('outside the profile folder');
-      const text = readPlain(file);
-      if (text === undefined) throw new Error('missing');
-      return `${text}\n${DREAM_RULES}`;
+      // Opened with no link on any part below the profile folder (a linked prompts/ folder is refused), and
+      // every `@` mention broken: the agent can write this file, and a run must not attach `@.env` from it.
+      let fd: number;
+      try { fd = openNoFollow(join(realpathSync(cwd), relative(cwd, file)), constants.O_RDONLY); } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        throw new Error(code === 'ENOENT' ? 'missing' : code === 'ELOOP' ? 'not a plain file' : (e as Error).message);
+      }
+      let text: string;
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile() || st.nlink > 1) throw new Error('not a plain file');
+        text = readFileSync(fd, 'utf8');
+      } finally { closeSync(fd); }
+      return `${breakMentions(text)}\n${DREAM_RULES}`;
     } catch (e) {
       this.h.log(`memory: dream_prompt ${own} not used profile=${profile}: ${(e as Error).message}; the built-in prompt runs`);
       return DREAM_TEXT;
@@ -452,9 +508,11 @@ export class Memory {
       const all = this.votes();
       for (const c of Object.values(all)) expireVotes(c, now);
       const up = voteShared(all[sharedPath] ??= {}, profile, lines, now);
+      // The shared file first: should the append fail, the votes on disk stay as they were, so a lesson at
+      // the quorum is not lost; the next dream that marks it votes again.
+      if (up.length) appendFile(sharedPath, up.map((l) => `${l}\n`).join(''), '# Shared lessons\n\n');
       writeKept(path, all);
       if (!up.length) { this.h.log(`memory: dream profile=${profile}: ${lines.length} shared lesson candidate(s) recorded`); return; }
-      appendFile(sharedPath, up.map((l) => `${l}\n`).join(''), '# Shared lessons\n\n');
       this.h.log(`memory: dream profile=${profile}: ${up.length} lesson(s) added to shared_lessons`);
     } catch (e) { this.h.log(`memory: dream profile=${profile}: shared_lessons not written: ${(e as Error).message}`); }
   }
@@ -471,8 +529,8 @@ export class Memory {
   }
 
   /** `read`: the time of the newest chat row the dream took in; the next one reads after it. */
-  private ranToday(profile: string, t: number, read?: number): void {
-    this.setDream(profile, (s) => ({ ...s, ran: localDay(t), ...(read !== undefined ? { done_at: read } : {}) }));
+  private ranToday(profile: string, t: number, read?: number, untimed?: Record<string, number>): void {
+    this.setDream(profile, (s) => ({ ...s, ran: localDay(t), ...(read !== undefined ? { done_at: read } : {}), ...(untimed ? { untimed } : {}) }));
   }
 
   /** A failed try, kept on disk: the next waits DREAM_RETRY_MS, and after MAX_DREAM_FAILS in a day the profile waits for the next day. */
@@ -517,7 +575,8 @@ export class Memory {
     }
     if (kept.length < said.length) this.h.log(`memory: note ${tag}: transcript over max_bytes ${max}; ${said.length - kept.length} older message(s) left out`);
     const marker = runMarker();
-    const prompt = `${readFileSync(NOTE_PROMPT, 'utf8').replaceAll('{{mark}}', marker)}\n${kept.map((r) => chatLine(`${r.role === 'assistant' ? 'agent' : rowWho(r.text, j.key, owners)} ${r.ts ?? ''}:`, r.text)).join('\n')}\n`;
+    const lines = kept.flatMap((r) => (r.role === 'assistant' ? [{ who: 'agent', text: r.text }] : rowParts(r.text, j.key, owners)).map((x) => chatLine(`${x.who} ${r.ts ?? ''}:`, x.text)));
+    const prompt = `${readFileSync(NOTE_PROMPT, 'utf8').replaceAll('{{mark}}', marker)}\n${lines.join('\n')}\n`;
     try {
       const out = await this.run(j.profile, prompt, { model: memoryFor(cfg.defaults, p).model || undefined, timeoutMs: ONE_SHOT_MS });
       const got = parseBlocks(out, 'note', 'MEMORY.md', { marker });

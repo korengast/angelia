@@ -87,17 +87,27 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
    never copied by another, and the second vote is independent (recheck M5). A vote no second profile
    confirms in 30 days is dropped; a vote counts only from a `lessons.md` block that was written.
    Lessons come from owner lines only (8), so a member cannot vote a rule through two profiles.
+   The shared file is written before the votes are saved: should the append fail, the votes on disk stay
+   and the next vote reaches the quorum again (fourth review L4). One dream adds at most 10 new
+   `lessons.md` lines, and the file holds 200 lessons at most; over either, `lessons.md` stays as it was
+   (fourth review L5): it loads in every session, so it is where an injected rule would do most harm.
 7. **Lint, zero LLM.** After each dream (log lines) and in `check-config`: a `.md` file the index does not
    name, and an index link to a file that is not there.
 8. **Chat text is quoted and labelled** (review of 2026-12-18, H1). Each chat message reaches the dream
    and the note run as a header line `<chat> <who> <time>:` and every line of its text behind `> `, as
-   the session brief does. `<who>` is `owner`, `member` or `agent`, taken from the envelope the daemon
+   the session brief does. `<who>` is `owner`, `member`, `quoted`, `injected` or `agent`, taken from the envelope the daemon
    wrote, never from the text, and `owner` only from a verified id (recheck H1, H2): the sender id is
    the last `(id)` of the envelope after the known held-message suffix, never a field of the display
    name (`cleanName` also takes ` · ` out of names). It is `owner` when that id is in the route's
    `owners`, `onboard.owners` or `turn_origin.owners`; also for the desk app and a
    plugin that says the owner wrote it. A turn Angelia injected (sender `profile` or `local`: another
-   profile, a job, a scheduled or `angelia turn` prompt) is `agent`: no person of the chat wrote it.
+   profile, a job, a scheduled or `angelia turn` prompt) is `injected`: no person of the chat wrote it,
+   and it is not the agent's own words, so step 5 never reads it as "what you got wrong" (fourth review
+   L6). `agent` is the agent's own answers only. A row is split at each unquoted envelope line and at
+   the reply-quote label (`QUOTE_LABEL`): each part gets the label of its own envelope, and a reply
+   quote (text and author from the sender's app) is `quoted`, never the owner's, so a member's rule
+   quoted in an owner's reply cannot reach `lessons.md` (fourth review M2). A member's lookalike line
+   is quoted with `> ` by `quoteLookalikes`, so it never starts a part.
    A DM's own user is not `owner` for that alone: a route can give a private chat to a guest (third
    recheck M3). A fact from a `member` line goes into memory with who said it, the chat and the date,
    and a person's private matters from a DM stay out unless the owner said them (prompt rule, third
@@ -113,7 +123,13 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
    `see @notes.md` put that file's text into the run; `` `@notes.md` `` did not. So an `@` with no letter
    or digit before it and a non-space after it gets a zero-width space after it (`@\u200b.env`) in the
    chats, the inbox, the notes, the topic files and the shared lessons, before the dream and the note
-   runs. An email (`a@b.com`) stays as it is. The prompts take a correction or a rule only from an `owner` line. A `member`
+   runs. An email (`a@b.com`) stays as it is. On the way out, code sets the zero-width space right in
+   every block (`fixMentions`), whatever the model did with it: a path-like token (`/`, `.`, `~`, `\`)
+   gets it, so no session imports that file; any other token (`@dana_k`, `@ada`) loses it, so a stored
+   handle is the real one (fourth review M4). Measured again 2026-12-18 with the real CLI (opt-in test,
+   `ANGELIA_REAL_CLI=1`): an unbroken `@notes.md` attaches the file, a broken one does not (fourth
+   review L8). A profile's own `dream_prompt` is opened with no link on any part below the profile
+   folder (`openNoFollow`), and its `@` mentions are broken too (fourth review L3). The prompts take a correction or a rule only from an `owner` line. A `member`
    line can still add facts.
 9. **Partial apply keeps the input** (H2). When any block is left out (lessons over the cap, a secret, a
    live edit, a file that was not read), the rest lands, but `inbox.md` and the notes stay and the
@@ -125,6 +141,8 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
     its temporary name, a full disk; third recheck L4). The answer's shape (headers, names, a missing end
     line) still fails the whole answer. An answer that would make `memory/` larger than `max_bytes`
     writes nothing (third recheck L3), so one answer cannot stop every later dream with `too large`.
+    The inbox and the notes count in that measure only when they stay: a full apply, or the partial
+    dream that reaches the limit of 3, clears them (fourth review M1).
     Failed dreams are counted on disk (`kept/memory-dreams.json`): one try an hour, at most 3 a local
     day, across restarts. A dream the shutdown stops is no failed try (recheck L2).
 11. **Guards on what is written** (M1, M2, M8, L4, L6). **Names are compared without case** (third
@@ -136,7 +154,8 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
     refused, and the change check and the archive look up the same name. A block named after a file the dream did not
     read (a link, a hard link, not a plain file) is left out (recheck L6). A block for the other index
     name (`MEMORY.md` in an `index.md` profile, or the reverse) is left out, so the index never
-    switches. A line with an `@` token that holds `/`, `.`, `~` or `\` is refused, in a code span or not:
+    switches. A line with an `@` token that holds `/`, `.`, `~` or `\` and no zero-width space is refused
+    (after `fixMentions` this holds only for a token that has a second `@` in it), in a code span or not:
     `CLAUDE.md` imports memory, and Claude Code follows imports. A line check cannot read markdown's
     code spans safely (an escaped backtick at a span's end, a span over two lines), so there is no
     code-span exception (third recheck M2). A token broken with a zero-width space is not refused. Each
@@ -151,13 +170,20 @@ daemon, no-tool one-shot runs, whole-file blocks checked before writing. Add, al
     profile's routes is read, Telegram topics included: a route with no thread serves all topics, and
     the dream, the notes and `export` find the route as a message does (`matchRoute`) (recheck M1). A
     note run gets the newest messages up to `max_bytes`, so a long session still fits (recheck M3).
+    A session counts as used at the later of its `last_used_at` and its Claude Code transcript's mtime:
+    the owner can go on with a session in the Claude app or tmux, which moves no `last_used_at` (fourth
+    review L1).
 13. **Claude Code only** (M7). A one-shot run must have no tools. That was measured for Claude Code
     (`--tools ""`). Codex keeps its shell in a read-only sandbox, and the pi and grok flags are not
-    measured, so Memory skips those profiles (and `oneShot` refuses them) until each is measured.
+    measured, so Memory skips those profiles (and `oneShot` refuses them) until each is measured. The
+    unmeasured no-tools argv for pi, grok and codex is removed; the run builder refuses a no-tools run on
+    any CLI but Claude Code (fourth review L8).
 14. **Queue hygiene** (L1, L2, L3, L5). A note job is removed after 5 failed tries in all, and at once
     past 3 when the profile has no dream. A session that becomes active again (an undone change,
     `/resume`) loses its queued note. The inbox is emptied by write-aside-and-rename. A chat row with no
-    time takes its session's last use, and the count is logged.
+    time takes its session's last use, and the count is logged. How many such rows of each session the
+    dreams have read is kept (`untimed` in `kept/memory-dreams.json`), and the next dream skips them, so
+    they are not read again after each new turn (fourth review L2).
 15. **Off means off** (third recheck L7). `angelia memory dream` on a profile with `dream: false` writes
     nothing and returns `failed` with a log line. `check-config` measures `memory/` as the dream does:
     plain files with a memory name only, no link and no hard link (third recheck L5).
@@ -177,5 +203,14 @@ scoring. An instance can still run its own scripts for those.
 - Accepted: an append to `inbox.md` in the moment between the dream's last look and its rename can be
   lost; sessions write the inbox in whole-file edits, and rarely at the dream's minute. The same small
   window exists between the last compare and the rename of each memory file.
-- Accepted: the owner label trusts the envelope's first line. A transcript row a CLI stored without the
+- Accepted, with a warning (fourth review M3): memory is one store for each profile. What the owner says
+  in a DM can reach the topic files, `lessons.md` and `active.md`, which every chat of that profile
+  loads, an open group included. The dream prompt keeps private matters out, but that is a prompt
+  rule. `check-config` warns when a memory profile serves a private chat and a group with
+  `allow_from: ["*"]`; the fix is a profile for each, or memory off. A per-route `memory: false` or
+  chat-tagged facts are possible later.
+- `check-config` warns when a memory profile has no verifiable owner id (no route `owners`, no
+  `onboard.owners`, no `turn_origin.owners`): every line then reads as `member` and the dream writes no
+  lesson (fourth review L7).
+- Accepted: the owner label trusts the envelope line. A transcript row a CLI stored without the
   envelope (a bare `/command`) reads as `member`, which can only make the dream more careful.

@@ -35,8 +35,13 @@ test('parseBlocks: a secret-looking line leaves out only its block, and the why 
 test('parseBlocks: a secret on a very long line is still found', () =>
   assert.equal(droppedWhy(`=== file: a.md\n${'y'.repeat(5000)} ghp_0123456789abcdefghijABCDEFGHIJ012345\n`).length, 1));
 test('parseBlocks: a note with a secret fails as a whole', () => assert.equal(pb('=== file: note.md\nghp_0123456789abcdefghijABCDEFGHIJ012345\n', 'note').ok, false));
-test('parseBlocks: an @ path is left out, in a code span too; an email, a bare @name or a broken mention is fine', () => {
-  for (const t of ['remember: @.env', '@~/x.md', 'see @docs/a.md', '@../up.md', '@/etc/passwd', '- @secrets.md', '`@.env` is an import', '(@.env)']) assert.equal(droppedWhy(`=== file: a.md\n${t}\n`).length, 1, t);
+test('parseBlocks: an @ path gets the zero-width space in code, in a code span too; an email, a bare @name stay as they are', () => {
+  for (const t of ['remember: @.env', '@~/x.md', 'see @docs/a.md', '@../up.md', '@/etc/passwd', '- @secrets.md', '`@.env` is an import', '(@.env)']) {
+    const r = pb(`=== file: a.md\n${t}\n`, 'dream');
+    assert.ok(r.ok && r.dropped.length === 0 && r.blocks.length === 1, t);
+    const text = (r.blocks[0] as { text: string }).text;
+    assert.equal(text, `${t.replace('@', '@\u200b')}\n`, t);
+  }
   for (const t of ['mail dana@example.com', 'ask @ada', 'x @ y', 'see @\u200b.env']) assert.deepEqual(droppedWhy(`=== file: a.md\n${t}\n`), [], t);
 });
 test('parseBlocks: an answer with no end line, or text after it, is refused', () => {
