@@ -1,0 +1,76 @@
+import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SECRET_SHAPES } from '../../instance/secrets.js';
+
+/** One file the model returns: its full text, or a delete. */
+export type Block = { kind: 'file'; name: string; text: string } | { kind: 'delete'; name: string };
+
+const HEADER = /^=== (file|delete): (.*)$/;
+const NAME = /^[A-Za-z0-9._-]+\.md$/;
+const MAX_BYTES = 65_536;
+const MAX_INDEX_LINES = 150;
+
+const bad = (why: string) => ({ ok: false as const, why });
+
+/** Model output to checked blocks. The model has no tools, so these checks are the only guard on what gets written.
+ *  `why` names the failed check, never the text that failed it. */
+export function parseBlocks(out: string, mode: 'note' | 'dream'): { ok: true; blocks: Block[] } | { ok: false; why: string } {
+  const lines = out.split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  const blocks: Block[] = [];
+  let body: string[] = [];
+  let cur: { kind: 'file' | 'delete'; name: string } | undefined;
+  const close = (): string | undefined => {
+    if (!cur) return;
+    const text = body.map((l) => l + '\n').join('');
+    if (cur.kind === 'delete') {
+      if (text.trim()) return `delete block ${cur.name} has text`;
+      blocks.push({ kind: 'delete', name: cur.name });
+    } else blocks.push({ kind: 'file', name: cur.name, text });
+  };
+  for (const line of lines) {
+    const h = HEADER.exec(line);
+    if (h) {
+      const err = close();
+      if (err) return bad(err);
+      cur = { kind: h[1] as 'file' | 'delete', name: h[2]! };
+      body = [];
+    } else if (cur) body.push(line);
+    else if (line.trim()) return bad('text before the first block');
+  }
+  const err = close();
+  if (err) return bad(err);
+  if (!blocks.length) return bad('no block');
+
+  const seen = new Set<string>();
+  for (const b of blocks) {
+    if (!NAME.test(b.name) || b.name === 'inbox.md') return bad('bad file name');
+    if (seen.has(b.name)) return bad(`duplicate block ${b.name}`);
+    seen.add(b.name);
+    if (b.kind === 'delete') continue;
+    if (Buffer.byteLength(b.text) > MAX_BYTES) return bad(`${b.name} is over 64 KB`);
+    for (const line of b.text.split('\n')) {
+      for (const [what, re] of SECRET_SHAPES) if (re.test(line)) return bad(`${b.name} holds ${what}`);
+    }
+    if (b.name === 'MEMORY.md') {
+      if (b.text.split('\n').length - 1 > MAX_INDEX_LINES) return bad('MEMORY.md is over 150 lines');
+      if (mode === 'dream' && !b.text.trim()) return bad('MEMORY.md is empty');
+    }
+  }
+  if (mode === 'note' && !(blocks.length === 1 && blocks[0]!.kind === 'file' && blocks[0]!.name === 'note.md')) {
+    return bad('a note is exactly one file block named note.md');
+  }
+  return { ok: true, blocks };
+}
+
+/** Write each block: a file is written aside, flushed, then renamed into place; a delete ignores a missing file. */
+export function writeBlocks(memDir: string, blocks: Block[]): void {
+  for (const b of blocks) {
+    const path = join(memDir, b.name);
+    if (b.kind === 'delete') { rmSync(path, { force: true }); continue; }
+    const tmp = `${path}.tmp`;
+    const fd = openSync(tmp, 'w', 0o600);
+    try { writeFileSync(fd, b.text); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+  }
+}
