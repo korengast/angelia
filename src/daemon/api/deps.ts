@@ -46,6 +46,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     sessions: (key) => orch.sessionsOf(key),
     history: (key, session, limit, before) => orch.historyOf(key, session, limit, before),
     permissions: () => orch.waitingPermissions(),
+    dream: (profile) => orch.dreamMemory(profile),
     jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir) : undefined),
     ...(stateDir && jobs ? { editJob: jobEditor({ turnOrigin: (key) => orch.turnOrigin(key), openTasks: (key) => orch.openTasks(key), ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text) => orch.notify(key, text, undefined, { source: 'angelia' }) }) } : {}),
     // The profile views need the state folder (the profile's deny rules, the credential places):

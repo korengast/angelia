@@ -1635,6 +1635,85 @@
         }
       }
     },
+    "/memory/dream": {
+      "post": {
+        "summary": "Run one profile's memory dream now (`angelia memory dream`)",
+        "description": "Runs the profile's dream inside the daemon and waits for it (it can take minutes). `result`: done, nothing new, too large or failed. 404: no such profile; 409: a dream of the profile is running.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
+        "operationId": "postMemoryDream",
+        "tags": [
+          "internal"
+        ],
+        "x-stability": "internal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "profile": {
+                    "type": "string",
+                    "description": "A profile name from the routing table."
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "type": "string",
+                      "enum": [
+                        "done",
+                        "nothing new",
+                        "too large",
+                        "failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "result"
+                  ]
+                },
+                "example": {
+                  "result": "done"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/job": {
       "post": {
         "summary": "Add, change or remove one scheduled job (`angelia jobs add|edit|rm`)",

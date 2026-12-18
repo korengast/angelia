@@ -14,7 +14,7 @@ import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
 import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
-import { Memory } from './memory/memory.js';
+import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, type OwnSend } from './deliver/outbound.js';
@@ -537,6 +537,12 @@ export class Orchestrator {
   private readonly questioner: Questions;
   /** Session notes (core/memory): its tick runs each minute until shutdown. */
   private readonly memoryTick: NodeJS.Timeout;
+  private readonly memory: Memory;
+
+  /** `angelia memory dream`: one profile's dream now; undefined for a profile that does not exist. */
+  dreamMemory(profile: string): Promise<DreamResult> | undefined {
+    return Object.hasOwn(this.cfg.profiles, profile) ? this.memory.dream(profile) : undefined;
+  }
   private readonly pool: BrainPool;
   private readonly outbound: Outbound;
   private readonly chatCommands: ChatCommands;
@@ -631,7 +637,7 @@ export class Orchestrator {
       people: (p, chat) => this.senders[p]?.people?.(chat),
       log: (line) => this.log(line),
     });
-    const memory = new Memory({
+    const memory = this.memory = new Memory({
       cfg: () => this.cfg,
       stateDir: dir,
       log: (line) => this.log(line),
