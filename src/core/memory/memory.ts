@@ -94,9 +94,15 @@ const ENVELOPE = /^\[(?:(?:whatsapp|telegram) (?:dm|group) |desk app \u00b7 )/;
  *  author come from the sender's app: that part is `quoted`, never the owner's. Each part is labelled by its
  *  own envelope (rowWho); text before the first envelope reads as `member`. */
 export function rowParts(text: string, key: string, owners: Owners): { who: Who; text: string }[] {
+  // Only `\n` splits: the daemon joins its own envelope lines with `\n`, while quoteLookalikes looks at `\n`
+  // lines only, so a U+2028 in a member's text must never start a part (fifth review H1). A row whose first
+  // line with text is no envelope (a bare `/command`, a peer turn) is not split: it is one `member` part.
+  const lines = text.split(/\r?\n/);
+  const first = lines.find((l) => l.trim())?.trim() ?? '';
+  if (!ENVELOPE.test(first)) return text.trim() ? [{ who: 'member', text }] : [];
   const parts: { who: Who; lines: string[] }[] = [];
   let author: Who = 'member', quote = false;
-  for (const l of text.split(LINE_BREAK)) {
+  for (const l of lines) {
     const t = l.trim();
     if (ENVELOPE.test(t)) { author = rowWho(t, key, owners); quote = false; parts.push({ who: author, lines: [l] }); continue; }
     if (t === QUOTE_LABEL) { quote = true; parts.push({ who: 'quoted', lines: [l] }); continue; }
