@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
@@ -228,4 +228,30 @@ test('dream: a memory/ that is a link fails and writes nothing through it', asyn
   symlinkSync(outside, join(s.cwd, 'memory'));
   assert.equal(await s.m.dream('a'), 'failed');
   assert.equal(existsSync(join(outside, 'MEMORY.md')), false);
+});
+
+test('dream: memory/ swapped for a link during the run: nothing is written or deleted through it', async () => {
+  const outside = tmp();
+  writeFileSync(join(outside, 'CLAUDE.md'), 'keep\n');
+  const s = setup({
+    rows: [chat('hi')],
+    answer: async () => {
+      renameSync(join(s.cwd, 'memory'), join(s.cwd, 'memory-old'));
+      symlinkSync(outside, join(s.cwd, 'memory'));
+      return GOOD + '=== delete: CLAUDE.md\n';
+    },
+  });
+  s.mem('inbox.md', '- x\n');
+  assert.equal(await s.m.dream('a'), 'failed');
+  assert.equal(existsSync(join(outside, 'MEMORY.md')), false);
+  assert.equal(readFileSync(join(outside, 'CLAUDE.md'), 'utf8'), 'keep\n');
+});
+
+test('writeNote: a memory/ that is a link fails and writes nothing through it', async () => {
+  const outside = tmp();
+  const s = setup({ rows: [chat('hi')], answer: '=== file: note.md\n- n\n' });
+  symlinkSync(outside, join(s.cwd, 'memory'));
+  s.m.queue.add({ profile: 'a', key: 'telegram:1', session: 'abcdefgh-2', ended_at: '2026-12-18T08:00:00Z' });
+  assert.equal(await s.m.writeNote(s.m.queue.ofProfile('a')[0]!), false);
+  assert.equal(existsSync(join(outside, 'sessions')), false);
 });

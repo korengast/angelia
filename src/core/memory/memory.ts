@@ -1,4 +1,4 @@
-import { closeSync, constants, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '../../instance/config/schema.js';
@@ -29,17 +29,36 @@ export type DreamResult = 'done' | 'nothing new' | 'too large' | 'running' | 'fa
 
 /** The server's local date, YYYY-MM-DD: dream_at and the once-a-day state use the local clock. */
 const localDay = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-/** A plain file (not a link), so a profile cannot point the daemon at a file outside memory/. */
-const plain = (f: string) => { try { return lstatSync(f).isFile(); } catch { return false; } };
-/** Throws when the folder is there but is a link or not a folder: memory writes never go through a link. */
-const ownDir = (d: string) => {
-  try { if (!lstatSync(d).isDirectory()) throw new Error(`${d} is not a plain folder`); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+/** The text of a plain file, opened with O_NOFOLLOW and checked on the open descriptor, so a profile cannot
+ *  point the daemon at a file outside memory/. Undefined when there is none; throws for a link or a non-file. */
+const readPlain = (f: string): string | undefined => {
+  let fd: number;
+  try { fd = openSync(f, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return undefined;
+    throw new Error(code === 'ELOOP' ? 'not a plain file' : (e as Error).message);
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error('not a plain file');
+    return readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
 };
-/** The plain .md files of a folder; `skipped` gets each name passed over for not being a plain file. */
+/** Throws unless the folder, when it is there, is the profile's own `<cwd>/<rel>` with no link on the way:
+ *  memory reads and writes never go through a link. Checked again right before each write. */
+const ownDir = (d: string, cwd: string, ...rel: string[]) => {
+  let real: string;
+  try { real = realpathSync(d); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; throw e; }
+  if (real !== join(realpathSync(cwd), ...rel) || !lstatSync(d).isDirectory()) throw new Error(`${d} is not the profile's own folder`);
+};
+/** The plain .md files of a folder, read; `skipped` gets each name passed over for not being a plain file. */
 const mdFiles = (dir: string, skipped: string[]) => {
   let names: string[];
   try { names = readdirSync(dir).filter((f) => MD.test(f)).sort(); } catch { return []; }
-  return names.filter((f) => plain(join(dir, f)) || (skipped.push(f), false));
+  const out: { name: string; text: string }[] = [];
+  for (const name of names) {
+    try { const text = readPlain(join(dir, name)); if (text !== undefined) out.push({ name, text }); } catch { skipped.push(name); }
+  }
+  return out;
 };
 
 export interface MemoryHost {
@@ -139,14 +158,14 @@ export class Memory {
       for (const j of this.queue.ofProfile(profile)) await this.writeNote(j);
       // 2. The memory files, inbox.md, and the notes.
       const memDir = join(p.cwd, 'memory'), notesDir = join(memDir, 'sessions');
-      const read = (f: string) => readFileSync(f, 'utf8');
       const skipped: string[] = [];
-      ownDir(memDir);
-      ownDir(notesDir);
-      const topics = mdFiles(memDir, skipped).filter((f) => f !== 'inbox.md').sort((x, y) => Number(y === 'MEMORY.md') - Number(x === 'MEMORY.md'));
+      ownDir(memDir, p.cwd, 'memory');
+      ownDir(notesDir, p.cwd, 'memory', 'sessions');
+      const topics = mdFiles(memDir, skipped).filter((f) => f.name !== 'inbox.md').sort((x, y) => Number(y.name === 'MEMORY.md') - Number(x.name === 'MEMORY.md'));
       const inboxPath = join(memDir, 'inbox.md');
-      const inbox = plain(inboxPath) ? read(inboxPath) : undefined;
-      const notes = mdFiles(notesDir, skipped).map((f) => ({ name: f, text: read(join(notesDir, f)) }));
+      let inbox: string | undefined;
+      try { inbox = readPlain(inboxPath); } catch { skipped.push('inbox.md'); }
+      const notes = mdFiles(notesDir, skipped);
       if (skipped.length) this.h.log(`memory: dream profile=${profile}: not a plain file, not read: ${skipped.join(', ')}`);
       // 3. The chats of the last 24 hours, text turns only.
       const rows: Row[] = [];
@@ -157,7 +176,7 @@ export class Memory {
       const said = rows.filter((r) => (r.role === 'user' || r.role === 'assistant') && r.text.trim() && r.ts !== null && Date.parse(r.ts) > started - DAY_MS);
       // 4. Nothing new. 5. Too large: the same measure as check-config.
       if (!inbox?.trim() && !notes.length && !said.length) return end('nothing new');
-      const inputs = [...topics.map((f) => ({ name: f, text: read(join(memDir, f)) })), ...(inbox !== undefined ? [{ name: 'inbox.md', text: inbox }] : [])];
+      const inputs = [...topics, ...(inbox !== undefined ? [{ name: 'inbox.md', text: inbox }] : [])];
       const bytes = [...inputs, ...notes].reduce((n, x) => n + Buffer.byteLength(x.text), 0);
       if (bytes > m.max_bytes) return end('too large', `memory/ holds ${bytes} bytes of markdown, over max_bytes ${m.max_bytes}`);
       // 6. The run.
@@ -169,8 +188,12 @@ export class Memory {
       // 7. Check and write. 8. Only then empty the inbox and delete the notes read; a later note stays.
       const got = parseBlocks(out, 'dream');
       if (!got.ok) return end('failed', got.why);
+      // The run took minutes: memory/ may have been swapped for a link meanwhile. Check again before each write.
       mkdirSync(memDir, { recursive: true });
+      ownDir(memDir, p.cwd, 'memory');
       writeBlocks(memDir, got.blocks);
+      ownDir(memDir, p.cwd, 'memory');
+      ownDir(notesDir, p.cwd, 'memory', 'sessions');
       if (inbox !== undefined) this.emptyInbox(profile, inboxPath, inbox);
       for (const n of notes) rmSync(join(notesDir, n.name), { force: true });
       return end('done', `${got.blocks.length} file(s)`);
@@ -200,8 +223,9 @@ export class Memory {
     const file = resolve(cwd, own);
     try {
       if (!isInside(file, cwd)) throw new Error('outside the profile folder');
-      if (!plain(file)) throw new Error('not a plain file');
-      return `${readFileSync(file, 'utf8')}\n${DREAM_RULES}`;
+      const text = readPlain(file);
+      if (text === undefined) throw new Error('missing');
+      return `${text}\n${DREAM_RULES}`;
     } catch (e) {
       this.h.log(`memory: dream_prompt ${own} not used profile=${profile}: ${(e as Error).message}; the built-in prompt runs`);
       return DREAM_TEXT;
@@ -243,9 +267,10 @@ export class Memory {
       if (!got.ok) throw new Error(got.why);
       // parseBlocks in note mode: exactly one file block, note.md. Renamed to the session's own file.
       const dir = join(p.cwd, 'memory', 'sessions');
-      ownDir(join(p.cwd, 'memory'));
-      ownDir(dir);
+      ownDir(join(p.cwd, 'memory'), p.cwd, 'memory');
       mkdirSync(dir, { recursive: true });
+      ownDir(join(p.cwd, 'memory'), p.cwd, 'memory');
+      ownDir(dir, p.cwd, 'memory', 'sessions');
       writeBlocks(dir, [{ ...got.blocks[0]!, name: `${j.ended_at.slice(0, 10)}-${j.session.slice(0, 8)}.md` }]);
       this.queue.done(j.session);
       this.h.log(`memory: note written ${tag}`);
