@@ -18,7 +18,8 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, READ_FIRST_NOTICE, afterCloseNoticeLine, noTimeNoticeLine, dispatchFailedLine, droppedLine, spokenAfterLine, cancelLine, expiredLine, interruptedLine, mask, noticeText, parseTargets, previewLine, reportLine, stoppedLine, takenLine, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
+import { lines, type Lang, type LineTable } from './lines.js';
+import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
@@ -611,7 +612,7 @@ export class Orchestrator {
     this.notices = new NoticeBook({
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap, profileCap: (p) => this.cfg.profiles[p]?.notify?.daily_cap ?? nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
-      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), expiredLine(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
+      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
       log: (l) => this.log(l),
     });
     this.outbound = new Outbound({
@@ -3435,11 +3436,11 @@ export class Orchestrator {
     const chat = this.chatOf(key), limit = (LIMITS as Record<string, number>)[chat.platform] ?? 4000;
     // mention: required: a `yes <id>` that does not tag the bot never gets past the gate, so the preview says so.
     const form: AnswerForm = !chat.isGroup ? 'dm' : (this.resolveRoute(key)?.mention ?? 'required') === 'required' ? 'tag' : 'group';
-    const over = previewLine({ id: 'x'.repeat(8), targets, text }, this.notices.approveMs, form).length - limit;
+    const over = this.lineTable(key).preview({ id: 'x'.repeat(8), targets, text }, this.notices.approveMs, form).length - limit;
     if (over > 0) throw new NoticeError(400, `the text is too long for its preview to fit one message here: shorten it by ${over} characters`);
     if (this.notices.waitingIn(key)) throw new NoticeError(429, 'a notification is already waiting for an answer in this chat');
     const n = this.notices.open({ chat: key, profile: name, requester, targets, text });
-    const line = previewLine(n, this.notices.approveMs, form);
+    const line = this.lineTable(key).preview(n, this.notices.approveMs, form);
     let made: Sent[];
     // As written, the way the text itself goes: no phone in it turned into a lid or a tag.
     try { made = await this.outbound.post(chat, line, false, false, undefined, true, false, true, true); } catch (e) {
@@ -3507,20 +3508,20 @@ export class Orchestrator {
       const minMs = this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS;
       if (w.spokenAfter) {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=lines-after-the-preview`);
-        return { pass: spokenAfterLine(w.id) };
+        return { pass: this.lineTable(key).spokenAfter(w.id) };
       }
       if (this.justClosed(key)) {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=a-request-just-ended`);
-        return { line: afterCloseNoticeLine(w.id) };
+        return { line: this.lineTable(key).afterClose(w.id) };
       }
       if (i.at === undefined) {
         // Answering again the same way would not help: say what does.
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=message-has-no-time`);
-        return { line: noTimeNoticeLine(w.id) };
+        return { line: this.lineTable(key).noTime(w.id) };
       }
       if (Math.min(i.at, Date.now()) - w.shownAt < minMs) {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=preview-just-posted`);
-        return { line: READ_FIRST_NOTICE };
+        return { line: this.lineTable(key).readFirst() };
       }
     }
     const n = this.notices.answer(key, { sender: w.requester, isGroup: i.isGroup, replyTo, id: id?.id.toLowerCase(), bare: !named, same });
@@ -3533,7 +3534,7 @@ export class Orchestrator {
     if ('stop' in r) {
       this.notices.stop(key, r.stop.id);
       this.log(`notify ${r.stop.id} stopped key=${mask(key)} sender=${mask(i.sender)}`);
-      return this.noticeTold(this.chatOf(key), stoppedLine(r.stop)).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
+      return this.noticeTold(this.chatOf(key), this.lineTable(key).stopped(r.stop)).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
     }
     this.noticeAnswered(key, r.n, r.allow, r.bare);
   }
@@ -3542,8 +3543,9 @@ export class Orchestrator {
    *  then the report. Not awaited: the sends keep the gap between them, minutes for a long list. */
   private noticeAnswered(key: string, n: Notice, allow: boolean, bare: boolean): void {
     const chat = this.chatOf(key);
+    const L = this.lineTable(key);
     const tell = (line: string) => this.noticeTold(chat, line).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
-    if (!allow) { this.notices.cancel(n); void tell(cancelLine(n, bare)); return; }
+    if (!allow) { this.notices.cancel(n); void tell(L.cancel(n, bare)); return; }
     const send = async (t: Target) => {
       const wa = this.senders.whatsapp;
       if (!wa) throw new Error('WhatsApp is not connected');
@@ -3561,10 +3563,10 @@ export class Orchestrator {
         return sentStatus(await Promise.race([wa.send(to.jid, n.text, undefined, { confirm: true, asWritten: true }), late]));
       } finally { clearTimeout(timer); }
     };
-    void tell(takenLine(n, bare));
+    void tell(L.taken(n, bare));
     void this.notices.dispatch(n, send, (l) => this.log(l))
-      .then((r) => tell(reportLine(n, r)))
-      .catch((e: Error) => { this.log(`notify ${n.id} dispatch failed key=${mask(key)}: ${e.message}`); void tell(dispatchFailedLine(n, e.message)); });
+      .then((r) => tell(L.report(n, r)))
+      .catch((e: Error) => { this.log(`notify ${n.id} dispatch failed key=${mask(key)}: ${e.message}`); void tell(L.dispatchFailed(n, e.message)); });
   }
 
   /** On start: a dispatch the last run did not finish, and a request it dropped unanswered, is told in its chat, once. */
@@ -3573,7 +3575,7 @@ export class Orchestrator {
     try { gone = this.notices.dropped(); } catch (e) { this.log(`notify: ledger not read for dropped requests: ${(e as Error).message}`); }
     for (const r of gone) {
       if (!this.profileName(r.chat)) { this.notices.markDropped(r); continue; }
-      whenUp(r.chat, () => void this.noticeTold(this.chatOf(r.chat), droppedLine(r))
+      whenUp(r.chat, () => void this.noticeTold(this.chatOf(r.chat), this.lineTable(r.chat).dropped(r))
         .then(() => this.notices.markDropped(r))
         .catch((e: Error) => this.log(`notify ${r.id} dropped line failed key=${mask(r.chat)}: ${e.message}`)));
     }
@@ -3581,7 +3583,7 @@ export class Orchestrator {
     try { cut = this.notices.interrupted(); } catch (e) { this.log(`notify: ledger not read for cut dispatches: ${(e as Error).message}`); return; }
     for (const x of cut) {
       if (!this.profileName(x.chat)) { this.notices.markInterrupted(x); continue; }
-      whenUp(x.chat, () => void this.noticeTold(this.chatOf(x.chat), interruptedLine(x))
+      whenUp(x.chat, () => void this.noticeTold(this.chatOf(x.chat), this.lineTable(x.chat).interrupted(x))
         .then(() => this.notices.markInterrupted(x))
         .catch((e: Error) => this.log(`notify ${x.id} cut line failed key=${mask(x.chat)}: ${e.message}`)));
     }
@@ -3598,6 +3600,12 @@ export class Orchestrator {
     const w = this.notices.waitingIn(key);
     if (w) w.spokenAfter = true;
   }
+  /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
+  langFor(key: string): Lang {
+    const r = this.resolveRoute(key);
+    return (r ? this.cfg.profiles[r.profile]?.language : undefined) ?? this.cfg.defaults.language ?? 'en';
+  }
+  private lineTable(key: string): LineTable { return lines(this.langFor(key)); }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
   private noticeTold(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text, true); }
   private async noticeReply(i: Inbound, text: string): Promise<void> { await this.outbound.post(i, text, false, false, undefined, false, false, false, true); }

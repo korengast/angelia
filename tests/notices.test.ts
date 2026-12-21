@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NoticeBook, NoticeError, Unreachable, parseTargets, previewLine, reportLine, expiredLine, interruptedLine, mask, noticeText, targetName, type Notice } from '../src/core/notices.js';
+import { NoticeBook, NoticeError, Unreachable, parseTargets, mask, noticeText, targetName, type Notice } from '../src/core/notices.js';
+import { LINES } from '../src/core/lines.js';
+
+const { preview: previewLine, report: reportLine, expired: expiredLine, interrupted: interruptedLine } = LINES.en;
 
 const file = () => join(mkdtempSync(join(tmpdir(), 'notices-')), 'notify.jsonl');
 const mk = (f: string, o: Partial<ConstructorParameters<typeof NoticeBook>[0]> = {}) =>

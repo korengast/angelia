@@ -173,6 +173,11 @@ export function configNotes(cfg: Config): string[] {
   }
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
+  const lang = cfg.defaults.language ?? 'en';
+  if (lang !== 'en') out.push(`defaults.language: ${lang}: notify lines in a chat whose profile sets no language are in ${lang}; every other line stays English`);
+  for (const [n, p] of Object.entries(cfg.profiles)) {
+    if (p.language && p.language !== lang) out.push(`profiles.${n}: language: ${p.language}: notify lines in its chats are in ${p.language}; every other line stays English`);
+  }
   for (const [n, p] of Object.entries(cfg.profiles)) {
     if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${p.notify.daily_cap} a day for it, ${cfg.defaults.notify.daily_cap} for the instance, ${cfg.defaults.notify.gap_seconds} s apart)`);
   }

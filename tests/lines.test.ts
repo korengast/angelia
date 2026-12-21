@@ -1,0 +1,97 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LINES, ltr } from '../src/core/lines.js';
+import { parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
+import { parsePermissionReply } from '../src/core/deliver/text.js';
+import { Config } from '../src/instance/config/schema.js';
+import { configNotes } from '../src/instance/config/load.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
+import { asker } from './asker.js';
+
+/** The notify lines in English or Hebrew: one table, the same keys, a profile's `language` picks. */
+const here = dirname(fileURLToPath(import.meta.url));
+const n: Notice = {
+  id: 'ab12cd34', chat: 'c', profile: 'm', requester: 'u', text: 'hi\nthere', at: 0, lineIds: new Set(),
+  targets: [...parseTargets(['whatsapp:15551234567'], ['Dana'], false, 30), ...parseTargets(['whatsapp:120363000000000002@g.us'], undefined, true, 30)],
+};
+const x: Interrupted = { id: n.id, chat: 'c', done: 1, total: 3, rest: [], row: {} as never };
+// Every line once, with the same arguments in both languages.
+const all = (l: typeof LINES.en): Record<string, string> => ({
+  preview: l.preview(n, 600_000, 'dm'), previewGroup: l.preview(n, 600_000, 'group'), previewTag: l.preview(n, 60_000, 'tag'),
+  report: l.report(n, [{ target: n.targets[0], status: 'acked' }, { target: n.targets[1], status: 'skipped', error: 'stopped' }]),
+  expired: l.expired(n), cancel: l.cancel(n), cancelBare: l.cancel(n, true), taken: l.taken(n, false), takenBare: l.taken(n, true),
+  stopped: l.stopped(n), readFirst: l.readFirst(), noTime: l.noTime(n.id), afterClose: l.afterClose(n.id), spokenAfter: l.spokenAfter(n.id),
+  dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
+});
+
+test('the Hebrew table has exactly the English keys, and every Hebrew line differs from its English one', () => {
+  assert.deepEqual(Object.keys(LINES.he).sort(), Object.keys(LINES.en).sort());
+  const en = all(LINES.en), he = all(LINES.he);
+  for (const k of Object.keys(en)) assert.notEqual(he[k], en[k], k);
+});
+
+test('Hebrew: numbers held left to right, ids and yes <id> / no <id> literal, the text marked as in English', () => {
+  const p = LINES.he.preview(n, 600_000, 'dm');
+  assert.ok(p.includes('\u2066+15551234567\u2069'), p);
+  assert.ok(p.includes(`yes ${n.id}`) && p.includes(`no ${n.id}`) && p.includes(`כן ${n.id}`), p);
+  assert.ok(p.endsWith('┃ hi\n┃ there\n┗ סוף הטקסט'), p);
+  assert.ok(LINES.he.report(n, [{ target: parseTargets(['whatsapp:15551234567'], undefined, false, 30)[0], status: 'sent' }]).includes('\u2066+15551234567\u2069'));
+  assert.equal(ltr('a +123 b +45'), 'a \u2066+123\u2069 b \u2066+45\u2069');
+  // English shows the number bare, as 0.4.42 did.
+  assert.ok(!LINES.en.preview(n, 600_000, 'dm').includes('\u2066'));
+});
+
+test('כן <id> and לא <id> answer as yes <id> and no <id>', () => {
+  assert.deepEqual(parsePermissionReply('כן ab12cd34'), { id: 'ab12cd34', allow: true });
+  assert.deepEqual(parsePermissionReply('לא ab12cd34'), { id: 'ab12cd34', allow: false });
+  assert.equal(parsePermissionReply('כן בבקשה'), null);
+});
+
+test('config: language on a profile and in defaults, en or he only; check-config notes Hebrew', () => {
+  const c = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' }, e: { cwd: '/x' } }, routes: [], defaults: { language: 'he' } });
+  assert.equal(c.profiles.m.language, 'he');
+  assert.equal(c.profiles.e.language, undefined, 'unset stays unset: an accepted table does not change');
+  assert.equal(c.defaults.language, 'he');
+  assert.throws(() => Config.parse({ profiles: { m: { cwd: '/x', language: 'fr' } }, routes: [] }));
+  assert.throws(() => Config.parse({ profiles: {}, routes: [], defaults: { language: 'fr' } }));
+  assert.ok(configNotes(c).some((l) => l.startsWith('defaults.language: he')));
+  const p = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' } }, routes: [] });
+  assert.ok(configNotes(p).some((l) => l.startsWith('profiles.m: language: he')));
+  assert.ok(!configNotes(Config.parse({ profiles: { m: { cwd: '/x' } }, routes: [] })).some((l) => l.includes('language')));
+});
+
+test('a notify flow in a language: he profile posts the Hebrew preview, taken line and report; langFor falls back to defaults, then en', async (t) => {
+  const cfg = Config.parse({
+    profiles: { h: { cwd: here, language: 'he', notify: { enabled: true } }, e: { cwd: here } },
+    routes: [{ platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'h' }, { platform: 'whatsapp', chat: '222@s.whatsapp.net', profile: 'e' }],
+    defaults: { max_out_per_min: 1000 },
+  });
+  const sent: { chat: string; text: string }[] = [];
+  const wa = { send: async (chat: string, text: string) => { sent.push({ chat, text }); return { id: `m${sent.length}`, status: 'acked' as const }; } };
+  const o = new Orchestrator(cfg, { whatsapp: wa }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-lines-')), noticeGapMs: 0, bareAnswerMinMs: 0, log: () => {} });
+  t.after(() => o.shutdown());
+  const D = 'whatsapp:111@s.whatsapp.net';
+  asker(o, D);
+  o.turnOrigin = (k: string) => (k === D
+    ? { running: true, turn: 't1', started: '', backend: 'claude-code', pending: false, items: [{ kind: 'owner', sender: '111', chat: D, at: '' }], session_clean: true }
+    : { running: false, session_clean: true });
+  o.openTasks = () => 0;
+  const { id } = await o.requestNotice(D, { targets: ['whatsapp:15551234567'], names: ['Dana'], text: 'hi' });
+  const to = () => sent.filter((s) => s.chat === '111@s.whatsapp.net').map((s) => s.text);
+  assert.equal(to()[0], LINES.he.preview({ id, targets: parseTargets(['whatsapp:15551234567'], ['Dana'], false, 30), text: 'hi' }, 600_000, 'dm'));
+  await o.handle({ platform: 'whatsapp', chat: '111@s.whatsapp.net', sender: '111', text: `כן ${id}`, isGroup: false, mentioned: false, media: [], at: Date.now() });
+  const end = Date.now() + 3000;
+  while (!to().some((l) => l.startsWith(`📨 הודעה ${id}: נשלחה`))) { if (Date.now() > end) throw new Error(to().join(' | ')); await new Promise((r) => setTimeout(r, 5)); }
+  assert.ok(to().includes(`📨 הודעה ${id}: כן. שולח עכשיו ל-1; כתבו no ${id} (או לא ${id}) כדי לעצור את השאר.`), to().join(' | '));
+  assert.ok(to().includes(`📨 הודעה ${id}: נשלחה ל-1 מתוך 1. Dana: נשלחה ✓.`), to().join(' | '));
+  assert.deepEqual(sent.filter((s) => s.chat === '15551234567@s.whatsapp.net').map((s) => s.text), ['hi'], 'the text goes as written, no marks added');
+  assert.equal(o.langFor(D), 'he');
+  assert.equal(o.langFor('whatsapp:222@s.whatsapp.net'), 'en');
+  assert.equal(o.langFor('whatsapp:999@s.whatsapp.net'), 'en');
+  (o as unknown as { cfg: Config }).cfg.defaults.language = 'he';
+  assert.equal(o.langFor('whatsapp:999@s.whatsapp.net'), 'he', 'a chat with no route: defaults.language');
+});

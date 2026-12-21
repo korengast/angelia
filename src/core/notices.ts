@@ -103,48 +103,14 @@ export function parseTargets(raw: string[], names: string[] | undefined, groups:
 /** An id or a number in a log line: its start only, as the adapters log a chat. */
 export const mask = (s: string): string => { const k = s.indexOf(':') + 1; return s.length - k > 4 ? `${s.slice(0, k + 4)}…` : s; };
 
-// A named group always shows its id too, as a named person shows the number: a wrong name cannot hide a wrong target.
-const group = (t: Target): string => t.name ? `${t.name} (${t.jid.replace(/@g\.us$/, '')})` : t.jid;
 /** A number target as people write it: `+<digits>`. */
 export const phoneOf = (t: Pick<Target, 'jid'>): string => `+${t.jid.split('@')[0]}`;
-const label = (t: Target): string => t.group ? group(t) : t.name ? `${t.name} (${phoneOf(t)})` : phoneOf(t);
-const short = (t: Target): string => t.group ? group(t) : t.name ?? phoneOf(t);
 
-/** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
- *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
+/** How the chat of the request answers (the preview says it: lines.ts). */
 export type AnswerForm = 'dm' | 'group' | 'tag';
-const HOW: Record<AnswerForm, (id: string) => string> = {
-  dm: (id) => `Reply yes to send, or no to cancel (or yes ${id}, no ${id}).`,
-  group: (id) => `Reply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}.`,
-  tag: (id) => `Reply to this message with yes to send or no to cancel, or tag me and write yes ${id} or no ${id}.`,
-};
 /** Every line of the text starts with it, so nothing in the text can end the block or pass for a line of Angelia's. */
 export const BAR = '┃ ';
-const END = '┗ end of the text';
-
-/** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
-export const previewLine = (n: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
-  `📨 Notification ${n.id} to ${n.targets.length} recipient${n.targets.length === 1 ? '' : 's'}: ${n.targets.map(label).join(', ')}.\n`
-  + HOW[form](n.id)
-  + ` It expires in ${Math.max(1, Math.round(approveMs / 60_000))} minutes.\n`
-  + `The text, ${n.text.length} characters, each line marked ${BAR.trim()}:\n`
-  + n.text.split('\n').map((l) => BAR + l).join('\n') + `\n${END}`;
-export const reportLine = (n: Notice, r: Result[]): string =>
-  `📨 Notification ${n.id}: sent to ${r.filter((x) => !['failed', 'skipped', 'unreachable'].includes(x.status)).length} of ${r.length}. `
-  + r.map((x) => `${short(x.target)}: ${x.status}${x.error ? ` (${x.error})` : ''}.`).join(' ');
-export const expiredLine = (n: Notice): string => `📨 Notification ${n.id} expired with no answer. Nothing was sent.`;
-export const cancelLine = (n: Notice, bare = false): string => `📨 ${bare ? `Your "no" was taken for notification ${n.id}: cancelled` : `Notification ${n.id} cancelled`}. Nothing was sent.`;
-export const takenLine = (n: Notice, bare: boolean): string =>
-  `📨 ${bare ? `Your "yes" was taken for notification ${n.id}` : `Notification ${n.id}: yes`}. Sending to ${n.targets.length} now; write no ${n.id} to stop the rest.`;
-export const stoppedLine = (n: Notice): string => `📨 Notification ${n.id}: stopped. The recipients not reached yet are skipped.`;
-export const READ_FIRST_NOTICE = '📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.';
-export const noTimeNoticeLine = (id: string): string => `📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
-export const afterCloseNoticeLine = (id: string): string => `📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
-export const spokenAfterLine = (id: string): string => `📨 More messages came after notification ${id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes ${id} or no ${id}.`;
-export const droppedLine = (r: Pick<LedgerRow, 'id'>): string => `📨 Notification ${r.id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.`;
-export const dispatchFailedLine = (n: Notice, why: string): string => `📨 Notification ${n.id}: the sends stopped on an error (${why.split('\n')[0].slice(0, 120)}). The recipients not reached yet were not sent to.`;
-export const interruptedLine = (x: Interrupted): string =>
-  `📨 Notification ${x.id}: a restart cut the sends. Reached ${x.done} of ${x.total}; the other ${x.total - x.done} were not sent.`;
+// The chat lines are in lines.ts.
 export type Interrupted = { id: string; chat: string; done: number; total: number; rest: string[]; row: LedgerRow };
 
 /** Over this the ledger moves to `<file>.1` (the one before is dropped): every read is of two bounded files. */
