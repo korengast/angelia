@@ -44,8 +44,8 @@ recalled, and many messages to people who did not write first can get the number
    a time, and no request of the chat may have ended unanswered in the last three minutes. So a "yes"
    typed to the agent's own question before the preview, or sent offline and delivered after a
    reconnect, does not send; the chat is told to read and answer again, and what a bare word was
-   taken for is said back. Once any other line goes to the chat after the preview (the agent's own
-   question, say), a bare word is no longer taken for the request: it may be meant for that line, so
+   taken for is said back. Once any other line goes to the chat after the request is made (the agent's
+   answer or question, a progress line, a file, whatever its text starts with), a bare word is no longer taken for the request: it may be meant for that line, so
    it goes to the agent and the chat is told to reply to the preview or write `yes <id>`. After a
    request of the chat ended unanswered, the line says the same, rather than "read and answer again". In a group: a reply to the preview or `yes <id>` only, so a "yes" said to a
    colleague does not send. A reply to the preview that names another id is no answer. The answer is a
@@ -63,8 +63,9 @@ recalled, and many messages to people who did not write first can get the number
 6. **The preview is what is sent.** No envelope, no prefix, no tags, and the preview goes the same
    raw way (no phone turned into a lid or a tag). Bidi, zero-width and control characters are taken
    out of the text and the names; other spaces become plain ones and a run is cut to four, so no line
-   can be pushed out of the marked block. A name cannot hold digits, `+`, parentheses, `.`, `,`, `:`,
-   `;` or a line break, and is at most 30 characters, so it cannot read as a number or a sentence. The preview puts the
+   can be pushed out of the marked block. A name holds only letters of any script, spaces, hyphens and
+   apostrophes, at most 30 characters, so it cannot read as a number or a sentence. Every default-
+   ignorable character goes too, and spaces with only combining marks between them count as one run. The preview puts the
    recipients, the answer and the expiry first and the text last, every line of it marked, so the text
    cannot end the block or pass for a line of Angelia's; it must fit one message of the chat.
 7. **WhatsApp is asked after the yes.** Checking each target before the preview (as first built) made

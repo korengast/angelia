@@ -387,3 +387,17 @@ test('N4: stop with no id stops every dispatch of the chat', async () => {
   assert.deepEqual(b.stop('c1').map((x) => x.id), [n1.id, n2.id]);
   await p;
 });
+
+test('F2: default-ignorable and tag marks go, and spaces with only marks between them are one run', () => {
+  for (const m of ['\u034f', '\ufe0f', '\u{e0020}', '\u17b5', '\u180b', '\u2065', '\u{1d173}']) {
+    const out = noticeText('a' + ` ${m}`.repeat(40) + ' b');
+    assert.ok(!out.includes(m), JSON.stringify(m));
+    assert.ok(!/ {5,}/.test(out), JSON.stringify(out));
+  }
+  assert.equal(noticeText('a' + ' \u0301'.repeat(40) + ' b').replace(/\u0301/g, '').length <= 7, true);
+});
+
+test('F3: a name is letters, spaces, hyphens and apostrophes only', () => {
+  for (const bad of ['Mom! Reply yes now', 'Dana?', 'Avi & Dana', 'Dana 🙂', 'Reply "yes"']) assert.throws(() => targetName(bad), (e: NoticeError) => e.status === 400, bad);
+  for (const ok of ['Dana Cohen', "O'Brien", 'Jean-Luc', 'דנה כהן', 'Zoë']) assert.equal(targetName(ok), ok);
+});

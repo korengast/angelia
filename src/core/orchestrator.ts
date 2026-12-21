@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, READ_FIRST_NOTICE, afterCloseNoticeLine, dispatchFailedLine, droppedLine, spokenAfterLine, cancelLine, expiredLine, interruptedLine, mask, noticeText, parseTargets, previewLine, reportLine, stoppedLine, takenLine, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
+import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, READ_FIRST_NOTICE, afterCloseNoticeLine, noTimeNoticeLine, dispatchFailedLine, droppedLine, spokenAfterLine, cancelLine, expiredLine, interruptedLine, mask, noticeText, parseTargets, previewLine, reportLine, stoppedLine, takenLine, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
@@ -611,7 +611,7 @@ export class Orchestrator {
     this.notices = new NoticeBook({
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap, profileCap: (p) => this.cfg.profiles[p]?.notify?.daily_cap ?? nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
-      onExpire: (n) => void this.told(this.chatOf(n.chat), expiredLine(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
+      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), expiredLine(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
       log: (l) => this.log(l),
     });
     this.outbound = new Outbound({
@@ -624,7 +624,8 @@ export class Orchestrator {
       profileName: (key) => this.profileName(key),
       profileFor: (key) => this.profileFor(key),
       chatOf: (key) => this.chatOf(key),
-      emit: (key, body) => { this.noticeSpoken(key, body); this.emit(key, body); },
+      emit: (key, body) => this.emit(key, body),
+      spoke: (key) => this.noticeSpoken(key),
       keepSent: (key, text, fromKey, source, own) => this.keepSent(key, text, fromKey, source, own),
       log: (line) => this.log(line),
     });
@@ -818,7 +819,7 @@ export class Orchestrator {
     // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
     const notice = replayed ? undefined : this.noticeAnswer(i, key, route);
     // A bare word that may be for a later line of the agent's: it goes on to the agent, and the chat is told.
-    if (notice && 'pass' in notice) void this.reply(i, notice.pass).catch((e: Error) => this.log(`notify line failed key=${mask(key)}: ${e.message}`));
+    if (notice && 'pass' in notice) void this.noticeReply(i, notice.pass).catch((e: Error) => this.log(`notify line failed key=${mask(key)}: ${e.message}`));
     else if (notice) return this.noticeHandled(i, key, notice);
     const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
@@ -3441,7 +3442,7 @@ export class Orchestrator {
     const line = previewLine(n, this.notices.approveMs, form);
     let made: Sent[];
     // As written, the way the text itself goes: no phone in it turned into a lid or a tag.
-    try { made = await this.outbound.post(chat, line, false, false, undefined, true, false, true); } catch (e) {
+    try { made = await this.outbound.post(chat, line, false, false, undefined, true, false, true, true); } catch (e) {
       // Nobody saw it, so nobody can answer it.
       this.notices.cancel(n, 'failed');
       throw e;
@@ -3512,8 +3513,13 @@ export class Orchestrator {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=a-request-just-ended`);
         return { line: afterCloseNoticeLine(w.id) };
       }
-      if (i.at === undefined || Math.min(i.at, Date.now()) - w.shownAt < minMs) {
-        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=${i.at === undefined ? 'message-has-no-time' : 'preview-just-posted'}`);
+      if (i.at === undefined) {
+        // Answering again the same way would not help: say what does.
+        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=message-has-no-time`);
+        return { line: noTimeNoticeLine(w.id) };
+      }
+      if (Math.min(i.at, Date.now()) - w.shownAt < minMs) {
+        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=preview-just-posted`);
         return { line: READ_FIRST_NOTICE };
       }
     }
@@ -3523,11 +3529,11 @@ export class Orchestrator {
 
   private async noticeHandled(i: Inbound, key: string, r: Exclude<NonNullable<ReturnType<Orchestrator['noticeAnswer']>>, { pass: string }>): Promise<void> {
     if ('ignored' in r) return;
-    if ('line' in r) return this.reply(i, r.line);
+    if ('line' in r) return this.noticeReply(i, r.line);
     if ('stop' in r) {
       this.notices.stop(key, r.stop.id);
       this.log(`notify ${r.stop.id} stopped key=${mask(key)} sender=${mask(i.sender)}`);
-      return this.told(this.chatOf(key), stoppedLine(r.stop)).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
+      return this.noticeTold(this.chatOf(key), stoppedLine(r.stop)).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
     }
     this.noticeAnswered(key, r.n, r.allow, r.bare);
   }
@@ -3536,7 +3542,7 @@ export class Orchestrator {
    *  then the report. Not awaited: the sends keep the gap between them, minutes for a long list. */
   private noticeAnswered(key: string, n: Notice, allow: boolean, bare: boolean): void {
     const chat = this.chatOf(key);
-    const tell = (line: string) => this.told(chat, line).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
+    const tell = (line: string) => this.noticeTold(chat, line).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
     if (!allow) { this.notices.cancel(n); void tell(cancelLine(n, bare)); return; }
     const send = async (t: Target) => {
       const wa = this.senders.whatsapp;
@@ -3567,7 +3573,7 @@ export class Orchestrator {
     try { gone = this.notices.dropped(); } catch (e) { this.log(`notify: ledger not read for dropped requests: ${(e as Error).message}`); }
     for (const r of gone) {
       if (!this.profileName(r.chat)) { this.notices.markDropped(r); continue; }
-      whenUp(r.chat, () => void this.told(this.chatOf(r.chat), droppedLine(r))
+      whenUp(r.chat, () => void this.noticeTold(this.chatOf(r.chat), droppedLine(r))
         .then(() => this.notices.markDropped(r))
         .catch((e: Error) => this.log(`notify ${r.id} dropped line failed key=${mask(r.chat)}: ${e.message}`)));
     }
@@ -3575,7 +3581,7 @@ export class Orchestrator {
     try { cut = this.notices.interrupted(); } catch (e) { this.log(`notify: ledger not read for cut dispatches: ${(e as Error).message}`); return; }
     for (const x of cut) {
       if (!this.profileName(x.chat)) { this.notices.markInterrupted(x); continue; }
-      whenUp(x.chat, () => void this.told(this.chatOf(x.chat), interruptedLine(x))
+      whenUp(x.chat, () => void this.noticeTold(this.chatOf(x.chat), interruptedLine(x))
         .then(() => this.notices.markInterrupted(x))
         .catch((e: Error) => this.log(`notify ${x.id} cut line failed key=${mask(x.chat)}: ${e.message}`)));
     }
@@ -3587,10 +3593,14 @@ export class Orchestrator {
   }
 
   /** A line other than notify's own went to a chat whose request is in the chat: from now on a bare word there is not its answer. */
-  private noticeSpoken(key: string, body: ChatEventBody): void {
+  private noticeSpoken(key: string): void {
+    // From open(), not from the preview: a line sent while the preview is still on its way follows it too.
     const w = this.notices.waitingIn(key);
-    if (w && w.shownAt !== undefined && body.type === 'out' && !String((body as { text?: unknown }).text ?? '').startsWith('📨')) w.spokenAfter = true;
+    if (w) w.spokenAfter = true;
   }
+  /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
+  private noticeTold(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text, true); }
+  private async noticeReply(i: Inbound, text: string): Promise<void> { await this.outbound.post(i, text, false, false, undefined, false, false, false, true); }
 
   /** Is this WhatsApp chat one a route takes, by its number or (a DM routed by it) its lid? */
   private noticeRouted(jid: string): boolean {

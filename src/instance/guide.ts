@@ -490,8 +490,8 @@ angelia notify <target>[,<target>...] [--name <name>]... <text | - | @file>
            Or whatsapp:<id>@g.us: a group the bot is a member of (only with notify.groups: true).
            Not a chat Angelia routes (this one or another profile's): those are refused.
   --name   right after the targets, once for each target, in order (--name Dana --name "Course A"),
-           or not at all. A name is at most 30 characters, with no digits, +,
-           parentheses, . , : or ;. The preview shows it beside the
+           or not at all. A name is at most 30 characters: letters, spaces, - and '
+           only. The preview shows it beside the
            number, so get the number right, not only the name.
   text     1 to ${NOTICE_TEXT_MAX} characters, sent exactly as written. Text only, no files. The preview must
            fit one message of this chat (about 3400 characters on WhatsApp): a refusal says how

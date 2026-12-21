@@ -50,8 +50,10 @@ const BAD = 'a target is whatsapp:<8 to 15 digits, no + and no leading 0> (for e
 
 // Marks that change how text around them shows, and nothing a reader sees: bidi overrides and
 // isolates, zero-width marks and joiners, soft hyphens, and control characters but tab and newline.
+// Every default-ignorable code point (the Unicode class: variation selectors, tag characters, Mongolian
+// and Khmer fillers, U+2065 and the rest) goes too, not only the ones named here.
 // oxlint-disable-next-line no-control-regex -- stripping control characters is the point
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]/g;
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{1d173}-\u{1d17a}]|\p{Default_Ignorable_Code_Point}/gu;
 /** The text as it is shown and sent: line separators as newlines, nothing hidden in it. */
 // Spaces of every other width (no-break, em, ideographic, braille blank...) read as a gap, and a long run
 // of them can push words onto a line of their own that the preview did not mark.
@@ -59,7 +61,9 @@ const ODD_SPACE = /[\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u2800\u3000]/g;
 /** At most this many spaces in a row; more are cut to it. */
 const SPACE_RUN = 4;
 export const noticeText = (s: string): string => s.replace(/\r\n?|[\u2028\u2029\u0085]/g, '\n').replace(HIDDEN, '')
-  .replace(ODD_SPACE, ' ').replace(new RegExp(` {${SPACE_RUN + 1},}`, 'g'), ' '.repeat(SPACE_RUN));
+  .replace(ODD_SPACE, ' ')
+  // A run of spaces with only marks between them (combining marks draw nothing on a space) is a run too.
+  .replace(new RegExp(`(?: [\\p{M}]*){${SPACE_RUN + 1},}`, 'gu'), ' '.repeat(SPACE_RUN));
 
 /** The longest name the preview shows. */
 export const NAME_MAX = 30;
@@ -70,6 +74,8 @@ export function targetName(raw: string): string {
   const name = noticeText(raw).replace(/\s+/g, ' ').trim();
   if (/[\p{N}+()\uff08\uff09\uff0b\ufe62\u207a\u208a\u207d\u207e\u208d\u208e\ufe59\ufe5a]/u.test(name)) throw new NoticeError(400, 'a name may not hold digits, + or parentheses: the preview shows the number beside it');
   if (/[.,:;\u3002\uff0c\uff1a\uff0e\u060c\u061b]/.test(name)) throw new NoticeError(400, 'a name may not hold . , : or ; : it is a name, not a sentence');
+  // Letters of any script (with their marks), spaces, hyphens and apostrophes; nothing a sentence needs.
+  if (!/^[\p{L}\p{M} '\u2019-]*$/u.test(name)) throw new NoticeError(400, 'a name holds only letters, spaces, - and \': it is a name, not a sentence');
   if (name.length > NAME_MAX) throw new NoticeError(400, `a name is at most ${NAME_MAX} characters`);
   return cleanName(name, NAME_MAX);
 }
@@ -132,6 +138,7 @@ export const takenLine = (n: Notice, bare: boolean): string =>
   `📨 ${bare ? `Your "yes" was taken for notification ${n.id}` : `Notification ${n.id}: yes`}. Sending to ${n.targets.length} now; write no ${n.id} to stop the rest.`;
 export const stoppedLine = (n: Notice): string => `📨 Notification ${n.id}: stopped. The recipients not reached yet are skipped.`;
 export const READ_FIRST_NOTICE = '📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.';
+export const noTimeNoticeLine = (id: string): string => `📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
 export const afterCloseNoticeLine = (id: string): string => `📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
 export const spokenAfterLine = (id: string): string => `📨 More messages came after notification ${id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes ${id} or no ${id}.`;
 export const droppedLine = (r: Pick<LedgerRow, 'id'>): string => `📨 Notification ${r.id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.`;

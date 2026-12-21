@@ -188,11 +188,17 @@ test('H1: a bare yes counts only after the preview is in the chat, typed after i
   await sleep(20);
   assert.deepEqual(to(DANA_JID), []);
   assert.equal(f.turns.length, 1, 'the early yes went to the agent');
+  await sleep(50);
+  // The fake agent's echo to that yes is a line after the preview (F1); this test is about the times, so it is set aside.
+  (o as unknown as { notices: { waitingIn(k: string): { spokenAfter?: boolean } } }).notices.waitingIn(D).spokenAfter = false;
   // Typed before the preview, delivered late (a phone back online); no time on it; typed at once: none taken.
-  for (const w of [at() - 300_000, undefined, at()]) await o.handle(dm('yes', w));
+  for (const w of [at() - 300_000, at()]) await o.handle(dm('yes', w));
+  await o.handle({ ...dm('yes'), at: undefined });
   await sleep(20);
   assert.deepEqual(to(DANA_JID), []);
-  assert.equal(to('111@s.whatsapp.net').filter((l) => l.startsWith('📨 That notification only just arrived')).length, 3);
+  assert.equal(to('111@s.whatsapp.net').filter((l) => l.startsWith('📨 That notification only just arrived')).length, 2);
+  // F4: a word with no time is told what does work, not to answer again the same way.
+  assert.ok(to('111@s.whatsapp.net').includes(`📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification ${id}, or write yes ${id} or no ${id}.`));
   // A request of this chat that just ended with no answer: no bare word for a while.
   (o as unknown as { closed: Map<string, number> }).closed.set(D, Date.now());
   await sleep(1050);
@@ -498,4 +504,41 @@ test('N10: a throw in the dispatch loop is said in the chat', async (t) => {
   book.runAll = async () => { throw new Error('disk gone'); };
   await o.handle(dm(`yes ${id}`));
   await until(() => to('111@s.whatsapp.net').some((l) => l.includes('the sends stopped on an error (disk gone)')), 'the failure line');
+});
+
+test('F1: a held progress line, a file, a line that starts with the notify mark, or a line sent while the preview posts: a bare yes then is not the answer', async (t) => {
+  const cases: [string, (o: Orchestrator) => Promise<unknown>][] = [
+    ['progress', (o) => (o as unknown as { outbound: { reply(i: Inbound, t: string, held: boolean): Promise<void> } }).outbound.reply(dm(''), 'Working on it… shall I go on?', true)],
+    ['mark', (o) => o.postLine(D, '📨 Shall I also book the room?')],
+    ['file', async (o) => {
+      const { writeFileSync } = await import('node:fs');
+      const p = join(mkdtempSync(join(tmpdir(), 'angelia-notify-f-')), 'n.txt'); writeFileSync(p, 'x');
+      (o as unknown as { senders: { whatsapp: Record<string, unknown> } }).senders.whatsapp.sendMedia = async () => ({ id: 'f1' });
+      await o.sendMediaTo(D, { path: p, caption: 'Tidy the notes too?' }, true).catch(() => {});
+    }],
+  ];
+  for (const [what, line] of cases) {
+    const { o, to } = setup(); t.after(() => o.shutdown());
+    asker(o, D);
+    turnOf(o, D, [['owner', '111']]);
+    const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+    await line(o);
+    await o.handle(dm('yes'));
+    await sleep(30);
+    assert.deepEqual(to(DANA_JID), [], what);
+    assert.ok(to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 More messages came after notification ${id}`)), what);
+  }
+  // A line sent while the preview is still on its way counts too: tracking starts at open.
+  const { o, to, setHold } = setup(); t.after(() => o.shutdown());
+  asker(o, D);
+  turnOf(o, D, [['owner', '111']]);
+  let release!: () => void; setHold(new Promise<void>((r) => { release = r; }));
+  const req = o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  await sleep(10);
+  const agentLine = o.postLine(D, 'Anything else?');
+  setHold(undefined); release();
+  await req; await agentLine;
+  await o.handle(dm('yes'));
+  await sleep(30);
+  assert.deepEqual(to(DANA_JID), []);
 });
