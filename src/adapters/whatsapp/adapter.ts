@@ -528,11 +528,11 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
    * `mentions`: an agent's answer or `angelia send` may tag group members with `@<number>`; Angelia's own
    * lines and progress lines never do. Every group text with `@<digit>` is rewritten either way: a phone
    * the lid map knows goes out as the lid (withMentions). A group whose members cannot be fetched gets
-   * that text with no tags: the answer matters more than the tag.
+   * that text with no tags: the answer matters more than the tag. `asWritten` (a notify text) skips all of it.
    */
   async send(chat: string, text: string, _thread?: string, o: SendOptions = {}): Promise<Sent> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
-    if (chat.endsWith('@g.us') && /@\+?\d/.test(text)) {
+    if (!o.asWritten && chat.endsWith('@g.us') && /@\+?\d/.test(text)) {
       const meta = o.mentions ? await this.groupMeta(chat).catch((e) => {
         this.log(`whatsapp: group members not fetched, sent without tags chat=${chat.slice(0, 8)}…: ${String((e as Error).message ?? e).slice(0, 120)}`);
         return undefined;

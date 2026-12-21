@@ -2660,8 +2660,10 @@
                             "enum": [
                               "yes",
                               "no",
-                              "expired"
-                            ]
+                              "expired",
+                              "failed"
+                            ],
+                            "description": "`failed`: the preview could not be posted, so nobody could answer."
                           },
                           "target": {
                             "type": "string"
@@ -2674,7 +2676,7 @@
                             "type": "string"
                           },
                           "targets": {
-                            "description": "A `no` or `expired` row: every target of the request.",
+                            "description": "A `no`, `expired` or `failed` row: every target of the request.",
                             "type": "array",
                             "items": {
                               "type": "string"

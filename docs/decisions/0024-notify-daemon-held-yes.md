@@ -44,8 +44,9 @@ recalled, and many messages to people who did not write first can get the number
 6. **Sent as written.** No envelope, no prefix, no tags. Each target is checked with WhatsApp before
    the preview (a number on WhatsApp, a group the bot is in), and each send waits for WhatsApp's ack.
 7. **A ledger, never the text.** `~/.angelia/notify.jsonl`, mode 600: one row for each target sent to,
-   one for a request answered no or expired, with the text's SHA-256 and length. The daily count is read
-   from it at start. `angelia notify --list` shows it to the owner.
+   one for a request answered no or expired, and one marked `failed` for a request whose preview could
+   not be posted, with the text's SHA-256 and length. The daily count and the last send are read from
+   it at start. `angelia notify --list` shows it to the owner.
 8. **No replies.** A recipient's chat stays unrouted: its messages are dropped as unmatched, or held
    when `defaults.hold_unmatched_minutes` is on, as any unknown chat's are. No auto-reply: each one is one
    more message WhatsApp counts.

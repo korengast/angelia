@@ -115,7 +115,7 @@ test('angelia guide notify: what an agent must know, and the help line points to
   const { COMMANDS } = await import('../src/cli/cli-args.js');
   const g = guideText('notify').replace(/\s+/g, ' ');
   assert.match(g, /^notify: /);
-  for (const must of ['whatsapp:9725', '05', '@g.us', '--name', 'one person', 'preview', 'do not answer for', 'do not say', 'daily_cap', 'gap_seconds', 'never reach you'])
+  for (const must of ['international form without +', 'drop the leading 0', 'country code', 'mention: required', '@g.us', '--name', 'one person', 'preview', 'do not answer for', 'do not say', 'daily_cap', 'gap_seconds', 'never reach you'])
     assert.ok(g.includes(must), must);
   assert.match(COMMANDS.notify.line, /angelia guide notify/);
 });

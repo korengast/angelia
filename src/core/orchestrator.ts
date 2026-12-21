@@ -77,7 +77,8 @@ const TURN_NOT_RUN = new Set(['plugin cancelled', 'cli not found', 'plugin launc
  *  controls of its own (Telegram's inline buttons) puts Yes and No under the message. */
 /** `confirm`: wait a short while for the platform's server to accept the message, and say how far it
  *  got in `Sent.status` (an agent's own `angelia send`; an adapter with no such answer ignores it). */
-export interface SendOptions { mentions?: boolean; ask?: string; confirm?: boolean }
+/** `asWritten`: no rewrite at all, not even a group's phone to lid (a notify text). */
+export interface SendOptions { mentions?: boolean; ask?: string; confirm?: boolean; asWritten?: boolean }
 
 /** What a send says of the message it made, where the adapter can: its id in that chat, as a reply to
  *  it will name it, and the platform's own time for it in ms. */
@@ -603,6 +604,7 @@ export class Orchestrator {
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
       onExpire: (n) => void this.told(this.chatOf(n.chat), expiredLine(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
+      log: (l) => this.log(l),
     });
     this.outbound = new Outbound({
       cfg: this.cfg,
@@ -3413,8 +3415,9 @@ export class Orchestrator {
       .map((t, k) => { const nm = cleanName(req.names?.[k] ?? '', 60); return nm ? { ...t, name: nm } : t; });
     if (!req.text.trim()) throw new NoticeError(400, 'the text is empty');
     if (req.text.length > 4000) throw new NoticeError(400, 'the text is over 4000 characters');
-    // Before the lookups: a second request here would make them for nothing (open() checks again).
+    // Before the lookups: a second request here, or one past the cap, would make them for nothing (open() checks again).
     if (this.notices.waitingIn(key)) throw new NoticeError(429, 'a notification is already waiting for an answer in this chat');
+    this.notices.checkCap(targets.length);
     const wa = this.senders.whatsapp;
     for (const t of targets) {
       const ok = wa?.reachable ? await wa.reachable(t.jid) : undefined;
@@ -3422,12 +3425,12 @@ export class Orchestrator {
       if (ok === undefined) throw new NoticeError(404, `cannot check ${t.key} now: WhatsApp is not connected`);
     }
     const n = this.notices.open({ chat: key, profile: name, requester, targets, text: req.text });
-    const line = previewLine(n);
+    const line = previewLine(n, this.notices.approveMs, this.chatOf(key).isGroup);
     try {
       for (const s of await this.outbound.post(this.chatOf(key), line)) if (s.id) this.notices.markLine(n.id, s.id);
     } catch (e) {
       // Nobody saw it, so nobody can answer it.
-      this.notices.cancel(n);
+      this.notices.cancel(n, 'failed');
       throw e;
     }
     this.keepSent(key, line, undefined, 'angelia');
@@ -3465,7 +3468,7 @@ export class Orchestrator {
     if (allow === null || allow === undefined) return undefined;
     // A bare word while a permission request also waits here is that request's to take, as before.
     const bareOk = bare !== null && !this.waitingPermissions().some((w) => w.key === key);
-    const n = this.notices.answer(key, { sender: i.sender, isGroup: i.isGroup, replyTo: i.reply?.ours ? i.reply.id : undefined, id: id?.id.toLowerCase(), bare: bareOk }, allow);
+    const n = this.notices.answer(key, { sender: i.sender, isGroup: i.isGroup, replyTo: i.reply?.ours ? i.reply.id : undefined, id: id?.id.toLowerCase(), bare: bareOk });
     return n ? { n, allow } : undefined;
   }
 
@@ -3480,9 +3483,11 @@ export class Orchestrator {
       if (!wa) throw new Error('WhatsApp is not connected');
       let timer: NodeJS.Timeout | undefined;
       // One send at a time for the whole instance (NoticeBook.dispatch): a hung one must not hold the rest.
+      // The instance's outgoing limit (max_out_per_min) holds for these too; the wait for a slot is not part of the timeout.
+      await this.rateFor('whatsapp').acquire(true);
       const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('timed out')), NOTICE_SEND_MS); });
       try {
-        const s = await Promise.race([wa.send(t.jid, n.text, undefined, { confirm: true }), late]);
+        const s = await Promise.race([wa.send(t.jid, n.text, undefined, { confirm: true, asWritten: true }), late]);
         const to = `whatsapp:${t.jid}`;
         if (this.resolveRoute(to)) this.keepSent(to, n.text, undefined, `notify ${n.id}`);
         return sentStatus(s);

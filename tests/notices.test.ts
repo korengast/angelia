@@ -31,19 +31,19 @@ test('answer: only the requester; group needs reply or id; DM takes bare', () =>
   assert.match(n.id, /^[0-9a-f]{8}$/);
   assert.match(n.id, /\d/);
   b.markLine(n.id, 'm1');
-  assert.equal(b.answer('c1', { sender: 'other', isGroup: false, bare: true }, true), undefined);
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, id: 'zzzz', bare: false }, true), undefined);
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, bare: true }, true), undefined);
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, replyTo: 'x', bare: false }, true), undefined);
+  assert.equal(b.answer('c1', { sender: 'other', isGroup: false, bare: true }), undefined);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, id: 'zzzz', bare: false }), undefined);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, bare: true }), undefined);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, replyTo: 'x', bare: false }), undefined);
   assert.equal(b.waitingIn('c1')?.id, n.id);
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, replyTo: 'm1', bare: false }, true)?.id, n.id);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, replyTo: 'm1', bare: false })?.id, n.id);
   assert.equal(b.waitingIn('c1'), undefined);
   const n2 = b.open(req());
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, id: n2.id, bare: false }, false)?.id, n2.id);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: true, id: n2.id, bare: false })?.id, n2.id);
   const n3 = b.open(req());
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, bare: true }, true)?.id, n3.id);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, bare: true })?.id, n3.id);
   const n4 = b.open(req());
-  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, id: n4.id, bare: false }, true)?.id, n4.id);
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, id: n4.id, bare: false })?.id, n4.id);
 });
 
 test('one waiting request per chat; cap counts targets; expiry calls onExpire', async () => {
@@ -108,7 +108,9 @@ test('copy', () => {
   const b = mk(file(), { approveMs: 600_000 });
   const n = b.open({ ...req(1), targets: [...parseTargets(['whatsapp:15551234567'], false, 30), ...parseTargets(['whatsapp:120363000000000002@g.us'], true, 30)] });
   n.targets[0].name = 'Dana';
-  assert.equal(previewLine(n), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(previewLine(n, 600_000, false), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(previewLine(n, 600_000, true), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply to this message with yes to send or no to cancel, or write yes ${n.id} or no ${n.id}. It expires in 10 minutes.`);
+  assert.match(previewLine(n, 20_000, false), /It expires in 1 minutes\.$/);
   assert.equal(expiredLine(n), `📨 Notification ${n.id} expired with no answer. Nothing was sent.`);
   assert.equal(reportLine(n, [{ target: n.targets[0], status: 'sent' }, { target: n.targets[1], status: 'failed', error: 'boom' }]),
     `📨 Notification ${n.id}: sent to 1 of 2. Dana: sent. 120363000000000002@g.us: failed (boom).`);
@@ -118,7 +120,7 @@ test('copy: a named group shows its id too, so a wrong name cannot hide a wrong 
   const b = mk(file(), { approveMs: 600_000 });
   const n = b.open({ ...req(1), targets: parseTargets(['whatsapp:120363000000000002@g.us'], true, 30) });
   n.targets[0].name = 'Course 33';
-  assert.equal(previewLine(n), `📨 Notification ${n.id} to Course 33 (120363000000000002):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(previewLine(n, 600_000, false), `📨 Notification ${n.id} to Course 33 (120363000000000002):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
   assert.equal(reportLine(n, [{ target: n.targets[0], status: 'acked' }]), `📨 Notification ${n.id}: sent to 1 of 1. Course 33 (120363000000000002): acked.`);
 });
 
@@ -140,7 +142,7 @@ test('ledger: a no and an expired request get a row, not counted', async () => {
   const b = mk(f, { approveMs: 20 });
   const n = b.open(req(2, 'c1'));
   b.open(req(1, 'c2'));
-  b.answer('c1', { sender: 'u1', isGroup: false, bare: true }, false);
+  b.answer('c1', { sender: 'u1', isGroup: false, bare: true });
   b.cancel(n);
   await new Promise((r) => setTimeout(r, 60));
   const rows = b.list(10);
@@ -150,4 +152,48 @@ test('ledger: a no and an expired request get a row, not counted', async () => {
   assert.equal(b.sentToday(), 0);
   assert.equal(mk(f).sentToday(), 0);
   assert.ok(!readFileSync(f, 'utf8').includes('hello secret'));
+});
+
+test('checkCap: the 429 of open(), before any request is opened', () => {
+  const b = mk(file(), { dailyCap: 2 });
+  b.checkCap(2);
+  assert.throws(() => b.checkCap(3), (e: NoticeError) => e.status === 429 && /daily cap of 2/.test(e.message));
+  assert.throws(() => b.open(req(3)), (e: NoticeError) => e.status === 429 && /daily cap of 2/.test(e.message));
+});
+
+test('ledger: a failed preview is a failed row, not no; not counted', () => {
+  const b = mk(file());
+  const n = b.open(req(2));
+  b.cancel(n, 'failed');
+  assert.equal(b.waitingIn('c1'), undefined);
+  assert.deepEqual(b.list(5).map((r) => [r.answer, r.targets?.length]), [['failed', 2]]);
+  assert.equal(b.sentToday(), 0);
+});
+
+test('ledger write fails: logged; the expired line and every send and the result still come', async () => {
+  const logs: string[] = [];
+  const expired: Notice[] = [];
+  const dir = mkdtempSync(join(tmpdir(), 'notices-'));
+  const b = mk(join(dir, 'no', 'such', 'dir', 'notify.jsonl'), { approveMs: 20, onExpire: (n) => expired.push(n), log: (l) => logs.push(l) });
+  b.open(req(1, 'c2'));
+  const n = b.open(req(2));
+  assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, bare: true }), n);
+  const sent: string[] = [];
+  const res = await b.dispatch(n, async (t) => { sent.push(t.key); return 'sent'; });
+  assert.deepEqual(res.map((r) => r.status), ['sent', 'sent']);
+  assert.equal(sent.length, 2);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(expired.length, 1);
+  assert.ok(logs.filter((l) => /ledger write failed/.test(l)).length >= 3, logs.join(' | '));
+});
+
+test('gap: a new book waits from the newest send row, so a restart keeps the gap', async () => {
+  const f = file();
+  const a = mk(f);
+  await a.dispatch(a.open(req(1)), async () => 'sent');
+  const b = mk(f, { gapMs: 60 });
+  const start = Date.now();
+  let at = 0;
+  await b.dispatch(b.open(req(1)), async () => { at = Date.now(); return 'sent'; });
+  assert.ok(at - start >= 40, `waited ${at - start} ms`);
 });

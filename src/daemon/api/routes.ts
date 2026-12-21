@@ -206,9 +206,9 @@ export const LedgerRowSchema = z.object({
   id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
-  answer: z.enum(['yes', 'no', 'expired']),
+  answer: z.enum(['yes', 'no', 'expired', 'failed']).describe('`failed`: the preview could not be posted, so nobody could answer.'),
   target: z.string().optional(), status: z.string().optional().describe('With `target`: sent, acked, delivered, read, failed or skipped.'),
-  error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `no` or `expired` row: every target of the request.'),
+  error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `no`, `expired` or `failed` row: every target of the request.'),
 });
 
 export const ROUTES: Route[] = [

@@ -328,6 +328,15 @@ test('send: a phone the lid map knows goes out as the lid with tags off, after a
   assert.match(last.text, /@33333333333333$/);
 });
 
+test('send asWritten (a notify text): a group gets the text as written, no lid rewrite, no tags, no fetch', async (t) => {
+  const { a, sock, authDir } = await connected(); t.after(() => a.stop());
+  writeFileSync(join(authDir, 'lid-mapping-15550003333.json'), JSON.stringify('33333333333333@lid'));
+  sock.ev.emit('creds.update', {});
+  await a.send(G, 'call @15550003333', undefined, { asWritten: true });
+  assert.deepEqual(sock.posts.at(-1)!.content, { text: 'call @15550003333' });
+  assert.equal(sock.fetches.length, 0);
+});
+
 test('sendMedia: a caption in a group writes a hidden phone as its lid, untagged; in a DM it is left alone', async (t) => {
   const { a, sock, authDir } = await connected(); t.after(() => a.stop());
   writeFileSync(join(authDir, 'lid-mapping-15550003333.json'), JSON.stringify('33333333333333@lid'));

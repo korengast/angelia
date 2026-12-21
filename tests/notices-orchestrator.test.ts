@@ -22,7 +22,7 @@ const G = 'whatsapp:g@g.us', D = 'whatsapp:111@s.whatsapp.net', P = 'whatsapp:p@
 const ROUTED = 'whatsapp:15550000009@s.whatsapp.net';
 const DANA = 'whatsapp:15551234567', DANA_JID = '15551234567@s.whatsapp.net';
 
-function setup(opts: OrchestratorOptions = {}) {
+function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown> = {}) {
   const cfg = Config.parse({
     profiles: { m: { cwd: here, notify: { enabled: true, groups: true } }, plain: { cwd: here }, other: { cwd: here } },
     routes: [
@@ -31,7 +31,7 @@ function setup(opts: OrchestratorOptions = {}) {
       { platform: 'whatsapp', chat: 'p@g.us', profile: 'plain', mention: 'required', owners: ['u1'], allow_from: ['*'] },
       { platform: 'whatsapp', chat: '15550000009@s.whatsapp.net', profile: 'other' },
     ],
-    defaults: { max_out_per_min: 1000 },
+    defaults: { max_out_per_min: 1000, ...defaults },
   });
   const sent: { chat: string; text: string; o?: SendOptions }[] = [], ids = new Map<string, string>();
   const fail = new Set<string>(), reach: Record<string, boolean | undefined> = {};
@@ -75,7 +75,7 @@ test('a member asks in the group: the preview goes there; only the requester\'s 
   turnOf(o, G, [['member', 'u2']]);
   const { id } = await o.requestNotice(G, { targets: [DANA], names: ['Dana'], text: 'Meeting at 18:00' });
   const preview = to('g@g.us')[0];
-  assert.equal(preview, `📨 Notification ${id} to Dana (+15551234567):\n"Meeting at 18:00"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(preview, `📨 Notification ${id} to Dana (+15551234567):\n"Meeting at 18:00"\nReply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}. It expires in 10 minutes.`);
   assert.notEqual(sent[0].o?.mentions, true);
   // A bare word in a group is no answer, even from the requester; an id from another member is none either.
   await o.handle(grp('yes', 'u2'));
@@ -157,6 +157,7 @@ test('a send that throws is failed in the report; the next target still goes, as
   const s = sent.find((x) => x.chat === 'x@g.us')!;
   assert.equal(s.text, 'call @15551234567');
   assert.notEqual(s.o?.mentions, true);
+  assert.equal(s.o?.asWritten, true, 'the adapter rewrites nothing, not even a phone to a lid');
   assert.equal(s.o?.confirm, true);
 });
 
@@ -179,4 +180,34 @@ test('no answer in time: the expired line, nothing sent', async (t) => {
   await o.handle(dm('yes'));
   await sleep(20);
   assert.deepEqual(to(DANA_JID), []);
+});
+
+test('the daily cap refuses with 429 before any WhatsApp lookup', async (t) => {
+  const { o, reach } = setup({}, { notify: { daily_cap: 1 } }); t.after(() => o.shutdown());
+  turnOf(o, G, [['member', 'u2']]);
+  reach[DANA_JID] = undefined; // a lookup would refuse with 404: the 429 comes first
+  await refused(o.requestNotice(G, { targets: [DANA, 'whatsapp:15551234568'], text: 'hi' }), 429, /daily cap of 1/);
+});
+
+test('each notify send takes a slot of the instance\'s WhatsApp rate limit first', async (t) => {
+  const { o, to, sent } = setup(); t.after(() => o.shutdown());
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA, 'whatsapp:15551234568'], text: 'hi' });
+  const rate = (o as unknown as { rateFor(p: string): { acquire(first: boolean): Promise<void> } }).rateFor('whatsapp');
+  const order: string[] = [];
+  const acquire = rate.acquire.bind(rate);
+  rate.acquire = async (first) => { order.push(`slot ${sent.length}`); await acquire(first); };
+  await o.handle(dm('yes'));
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
+  // Two sends after the preview (sent.length 1, then 2): each took a slot before it went out.
+  assert.deepEqual(order.slice(0, 2), ['slot 1', 'slot 2']);
+});
+
+test('a preview that cannot be posted: the request is dropped with a failed row, not no', async (t) => {
+  const { o, fail, dir } = setup({ sendRetryMs: [] }); t.after(() => o.shutdown());
+  turnOf(o, G, [['member', 'u2']]);
+  fail.add('g@g.us');
+  await assert.rejects(o.requestNotice(G, { targets: [DANA], text: 'hi' }));
+  const rows = readFileSync(join(dir, 'notify.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((r) => [r.answer, r.targets]), [['failed', [DANA]]]);
 });
