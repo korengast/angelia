@@ -2665,7 +2665,7 @@
                               "window",
                               "relay"
                             ],
-                            "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; requester, sha256 and length empty). `relay`: a relayed answer was sent to a recipient."
+                            "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; requester, sha256 and length empty). `relay`: a chat's answer to a recipient's relayed line, a send like a target's (requester: who answered; target, status; counts toward the daily caps)."
                           },
                           "target": {
                             "type": "string"
@@ -2694,7 +2694,7 @@
                             }
                           },
                           "recipient": {
-                            "description": "A `window` row: the recipient, digits only.",
+                            "description": "A `window` or `relay` row: the recipient, digits only.",
                             "type": "string"
                           },
                           "until": {

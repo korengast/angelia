@@ -4,7 +4,7 @@
  * English one has (tests/lines.test.ts). Ids, `yes <id>` and `no <id>` stay as they are in every language.
  */
 import type { Config } from '../instance/config/schema.js';
-import { BAR, phoneOf, type AnswerForm, type Interrupted, type LedgerRow, type Notice, type NoticeStatus, type Result, type Target } from './notices.js';
+import { BAR, phoneOf, type AnswerForm, type ReplyWindow, type Interrupted, type LedgerRow, type Notice, type NoticeStatus, type Result, type Target } from './notices.js';
 import { matchRoute } from './router/match.js';
 import { parseSessionKey } from './types.js';
 
@@ -32,6 +32,15 @@ const body = (text: string): string => text.split('\n').map((l) => BAR + l).join
 
 /** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
  *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
+/** A recipient as the relay lines name them: the name, and always the number. */
+type Who = Pick<ReplyWindow, 'recipient' | 'name'>;
+const whoFull = (w: Who): string => w.name ? `${w.name} (+${w.recipient})` : `+${w.recipient}`;
+const whoShort = (w: Who): string => w.name ?? `+${w.recipient}`;
+/** A file a recipient sent, as the adapter names its kind. */
+export type RelayKind = 'image' | 'document' | 'audio' | 'video';
+const KIND_EN: Record<RelayKind, string> = { audio: 'a voice note', image: 'an image', video: 'a video', document: 'a file' };
+const KIND_HE: Record<RelayKind, string> = { audio: 'הודעה קולית', image: 'תמונה', video: 'סרטון', document: 'קובץ' };
+
 const HOW: Record<AnswerForm, (id: string) => string> = {
   dm: (id) => `Reply yes to send, or no to cancel (or yes ${id}, no ${id}).`,
   group: (id) => `Reply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}.`,
@@ -64,6 +73,17 @@ const en = {
   dispatchFailed: (n: Notice, why: string): string => `📨 Notification ${n.id}: the sends stopped on an error (${firstLine(why)}). The recipients not reached yet were not sent to.`,
   interrupted: (x: Interrupted): string =>
     `📨 Notification ${x.id}: a restart cut the sends. Reached ${x.done} of ${x.total}; the other ${x.total - x.done} were not sent.`,
+
+  // The reply relay: a recipient's message in the chat of the request (↩️), and the chat's answer back (↪️).
+  /** The text, already cleaned and cut; `more`: the characters cut off it. Every line marked, as the preview's. */
+  relayed: (w: Who, text: string, more: number): string => `↩️ ${whoFull(w)} answered:\n${body(text)}\n┗${more ? ` ${more} more characters not shown` : ''}`,
+  relayMedia: (w: Who, kind: RelayKind): string => `↩️ ${whoFull(w)} sent ${KIND_EN[kind]}; it is not passed on.`,
+  relayOverHour: (w: Who, n: number): string => `↩️ ${whoFull(w)} sent more than ${n} messages this hour: the rest of this hour's are not passed on.`,
+  relaySent: (w: Who): string => `↪️ Sent to ${whoShort(w)}.`,
+  relayFailed: (w: Who, why: string): string => `↪️ Not sent to ${whoShort(w)}: ${firstLine(why)}.`,
+  relayClosed: (w: Who): string => `↪️ Not sent: the reply window of ${whoShort(w)} is over. Send a new notification to write to them again.`,
+  relayOverCap: (w: Who): string => `↪️ Not sent to ${whoShort(w)}: the daily cap of notifications is reached.`,
+  relayMediaRefused: (): string => '↪️ Not sent: an answer to a recipient is text only.',
 
   // Jobs: the change line both chats get (jobs-edit.ts), its failure lines, and a run's own lines.
   jobQuoteCut: (start: string, profile: string, name: string): string => `«${start}…» (the start; angelia jobs show ${profile} ${name} shows all)`,
@@ -143,6 +163,16 @@ const he: LineTable = {
   dropped: (r) => `📨 התראה ${r.id} בוטלה בהפעלה מחדש לפני שהתקבלה תשובה. שום דבר לא נשלח; בקשו שוב אם עדיין צריך.`,
   dispatchFailed: (n, why) => `📨 התראה ${n.id}: השליחה נעצרה בגלל שגיאה (${ltr(firstLine(why))}). למי שעוד לא קיבל אותה היא לא נשלחה.`,
   interrupted: (x) => `📨 התראה ${x.id}: הפעלה מחדש קטעה את השליחה. הגיעה ל-${x.done} מתוך ${x.total}; ל-${x.total - x.done} האחרים היא לא נשלחה.`,
+
+  // A recipient's gender is not known: the verb takes both forms (השיב/ה). Only the daemon's parts are held left to right, never the text.
+  relayed: (w, text, more) => `↩️ ${ltr(whoFull(w))} השיב/ה:\n${body(text)}\n┗${more ? ` עוד ${more} תווים לא מוצגים` : ''}`,
+  relayMedia: (w, kind) => `↩️ ${ltr(whoFull(w))} שלח/ה ${KIND_HE[kind]}; התוכן לא מועבר.`,
+  relayOverHour: (w, n) => `↩️ ${ltr(whoFull(w))} שלח/ה יותר מ-${n} הודעות בשעה הזו: שאר ההודעות של השעה הזו לא מועברות.`,
+  relaySent: (w) => `↪️ נשלח אל ${ltr(whoShort(w))}.`,
+  relayFailed: (w, why) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: ${ltr(firstLine(why))}.`,
+  relayClosed: (w) => `↪️ לא נשלח: חלון התשובות של ${ltr(whoShort(w))} נסגר. כדי לכתוב שוב, שלחו התראה חדשה.`,
+  relayOverCap: (w) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: המכסה היומית של ההתראות נוצלה.`,
+  relayMediaRefused: () => '↪️ לא נשלח: לנמען אפשר לענות רק בטקסט.',
 
   // The parts (jobQuoteCut, jobWho, jobDesc, jobBack) go into a whole line, which holds numbers left to right once.
   jobQuoteCut: (start, profile, name) => `«${start}…» (ההתחלה; angelia jobs show ${profile} ${name} מציג הכול)`,

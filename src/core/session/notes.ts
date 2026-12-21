@@ -144,7 +144,7 @@ export class ChatNotes {
   /** The chat's lines the agent has not been given yet, oldest first. They stay unseen until `given`
    *  is called, once the turn that carries them reached the agent. */
   unseen(key: string): { notes: SentNote[]; given: () => void } {
-    const list = (this.read()[key] ?? []).filter((n) => !n.seen);
+    const list = (this.read()[key] ?? []).filter((n) => !n.seen && !isRelay(n));
     return {
       notes: list.map(pub),
       given: () => {
@@ -156,8 +156,19 @@ export class ChatNotes {
     };
   }
 
-  /** Every line of the chat kept, oldest first (export). */
-  sentOf(key: string): SentNote[] { return (this.read()[key] ?? []).map(pub); }
+  /** Every line of the chat kept, oldest first (export). A notify recipient's relayed line (source
+   *  `relay <digits>`) only with `includeRelay`: the `angelia export` CLI and the relay's own lookup.
+   *  Every reader that feeds an agent (the dream, session notes) gets none. */
+  sentOf(key: string, includeRelay = false): SentNote[] { return (this.read()[key] ?? []).filter((n) => includeRelay || !isRelay(n)).map(pub); }
+
+  /** The relayed line (isRelay) that message `id` is, in any chat: its chat, and its recipient's digits. */
+  relayLine(id: string): { key: string; recipient: string } | undefined {
+    for (const [key, list] of Object.entries(this.read())) {
+      const n = list.find((x) => isRelay(x) && x.ids?.includes(id));
+      if (n) return { key, recipient: n.source.slice('relay '.length) };
+    }
+    return undefined;
+  }
 
   private read(): Record<string, Kept[]> {
     if (this.data) return this.data;
@@ -196,6 +207,9 @@ export class ChatNotes {
     } catch (e) { this.warn(`posted lines not saved: ${(e as Error).message}`); return false; }
   }
 }
+
+/** A notify recipient's line relayed into the chat (core/orchestrator.ts): never told to an agent. */
+export const isRelay = (n: { source: string }): boolean => n.source.startsWith('relay ');
 
 const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
   !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'string' && STATUSES.has(v));

@@ -39,7 +39,8 @@ export type LedgerRow = {
   /** A send row has `target` and `status`. A `yes` row with `targets` only is the start of a dispatch;
    *  a `no`, `expired`, `failed` (the preview could not be posted) or `interrupted` (a restart cut the
    *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
-   *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat. */
+   *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat.
+   *  A `relay` row is a send too: a chat's answer to a recipient's relayed line (`requester`: who answered). */
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
   /** A `window` row: the window as opened (requester, sha256 and length are empty). The newest row of a
    *  recipient and chat is the window. Never a send: it has no `target`. */
@@ -275,31 +276,49 @@ export class NoticeBook {
 
   private async runAll(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
     const out: Result[] = [];
-    const cap = this.o.profileCap?.(n.profile);
     for (const t of n.targets) {
-      let r: Result;
-      if (n.stopped) r = { target: t, status: 'skipped', error: 'stopped' };
-      else if (this.sentToday() >= this.o.dailyCap || (cap !== undefined && this.sentToday(n.profile) >= cap)) r = { target: t, status: 'skipped', error: 'daily cap' };
-      else {
-        const wait = this.lastSend + this.o.gapMs - this.now();
-        if (this.lastSend && wait > 0) await new Promise((res) => setTimeout(res, wait));
-        if (n.stopped) r = { target: t, status: 'skipped', error: 'stopped' };
-        else {
-          try { r = { target: t, status: await send(t) }; } catch (e) { r = { target: t, status: e instanceof Unreachable ? 'unreachable' : 'failed', error: (e as Error).message }; }
-          // The lookup touched WhatsApp too: the gap holds after an unreachable target, the cap does not count it.
-          this.lastSend = this.now(); // set after the ack wait, so the real gap is at least gapMs
-          if (r.status !== 'unreachable') {
-            this.count++;
-            this.perProfile.set(n.profile, (this.perProfile.get(n.profile) ?? 0) + 1);
-          }
-        }
-      }
+      const r = await this.sendOne(n.profile, t, send, () => !!n.stopped);
       this.held.set(n, (this.held.get(n) ?? 1) - 1); // counted now (or skipped): no longer held
       this.row(n, 'yes', { target: t.key, status: r.status, ...(r.error ? { error: r.error } : {}) });
       log?.(`notify ${n.id} ${mask(t.key)}: ${r.status}${r.error ? ` (${r.error})` : ''}`);
       out.push(r);
     }
     return out;
+  }
+
+  /** One send under the daily caps (the instance's and `profile`'s) and the gap, counted. Called in the chain only. */
+  private async sendOne(profile: string, t: Target, send: Send, stopped: () => boolean = () => false): Promise<Result> {
+    const cap = this.o.profileCap?.(profile);
+    if (stopped()) return { target: t, status: 'skipped', error: 'stopped' };
+    if (this.sentToday() >= this.o.dailyCap || (cap !== undefined && this.sentToday(profile) >= cap)) return { target: t, status: 'skipped', error: 'daily cap' };
+    const wait = this.lastSend + this.o.gapMs - this.now();
+    if (this.lastSend && wait > 0) await new Promise((res) => setTimeout(res, wait));
+    if (stopped()) return { target: t, status: 'skipped', error: 'stopped' };
+    let r: Result;
+    try { r = { target: t, status: await send(t) }; } catch (e) { r = { target: t, status: e instanceof Unreachable ? 'unreachable' : 'failed', error: (e as Error).message }; }
+    // The lookup touched WhatsApp too: the gap holds after an unreachable target, the cap does not count it.
+    this.lastSend = this.now(); // set after the ack wait, so the real gap is at least gapMs
+    if (r.status !== 'unreachable') {
+      this.count++;
+      this.perProfile.set(profile, (this.perProfile.get(profile) ?? 0) + 1);
+    }
+    return r;
+  }
+
+  /** A chat's answer to a recipient's relayed line: sent to the window's recipient after every send
+   *  before it, under the gap and the daily caps of the instance and of the window's profile, as a
+   *  notify send. Its `relay` row (the window's chat and profile, `sender`, the hash and the length of
+   *  the text, never the text) counts toward the caps and the gap after a restart too. */
+  relay(w: ReplyWindow, text: string, sender: string, send: Send, log?: (l: string) => void): Promise<Result> {
+    const t: Target = { key: `whatsapp:${w.recipient}`, jid: `${w.recipient}@s.whatsapp.net`, group: false, ...(w.name ? { name: w.name } : {}) };
+    const run = this.chain.then(async () => {
+      const r = await this.sendOne(w.profile, t, send);
+      this.write({ id: w.id, at: this.now(), profile: w.profile, chat: w.chat, requester: sender, sha256: createHash('sha256').update(text).digest('hex'), length: text.length, answer: 'relay', target: t.key, recipient: w.recipient, status: r.status, ...(r.error ? { error: r.error } : {}) });
+      log?.(`notify ${w.id} relay answer ${mask(t.key)}: ${r.status}${r.error ? ` (${r.error})` : ''}`);
+      return r;
+    });
+    this.chain = run.catch(() => {});
+    return run;
   }
 
   /** The ledger before and after its last move, each at most about maxBytes. */
@@ -358,10 +377,10 @@ export class NoticeBook {
     this.write({ id: win.id, at: this.now(), profile: win.profile, chat: win.chat, requester: '', sha256: '', length: 0, answer: 'window', recipient: win.recipient, until: win.until, ...(win.name ? { name: win.name } : {}), msgIds });
   }
 
+  /** Every open window. */
+  openWindows(): ReplyWindow[] { return [...this.windows.values()].filter((w) => w.until > this.now()); }
   /** The open windows of a recipient (digits), one for each chat. */
-  windowsFor(digits: string): ReplyWindow[] {
-    return [...this.windows.values()].filter((w) => w.recipient === digits && w.until > this.now());
-  }
+  windowsFor(digits: string): ReplyWindow[] { return this.openWindows().filter((w) => w.recipient === digits); }
   windowOf(digits: string, chat: string): ReplyWindow | undefined {
     const w = this.windows.get(`${digits} ${chat}`);
     return w && w.until > this.now() ? w : undefined;

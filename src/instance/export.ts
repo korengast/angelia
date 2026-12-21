@@ -45,7 +45,8 @@ export interface Row {
 
 /** `agy`: each agy session's rows, replayed beforehand (agyExportRows): agy's own store is protobuf in SQLite. */
 /** `stateDir`: the instance folder, for the posted lines; without it they are left out. */
-export interface ExportOpts { all?: boolean; session?: string; tools?: boolean; home?: string; agy?: Map<string, Row[]>; stateDir?: string }
+/** `includeRelay`: a notify recipient's relayed lines too (session/notes.ts sentOf); only the `angelia export` CLI asks. */
+export interface ExportOpts { all?: boolean; session?: string; tools?: boolean; home?: string; agy?: Map<string, Row[]>; stateDir?: string; includeRelay?: boolean }
 
 /** The same rule the tui host reads live sessions with: a cwd behind a symlink is resolved first. */
 export const claudeTranscript = (cwd: string, id: string, home = homedir()): string => transcriptPath(cwd, id, home);
@@ -234,7 +235,7 @@ export function exportChat(cfg: Config, sessions: SessionMapFile, chat: string, 
     else if (backend === 'agy') out.push(...(o.agy?.get(id) ?? []));
     // A session from a backend Angelia does not run has no reader: skipped, not guessed at.
   }
-  if (o.stateDir) mergeSent(out, new ChatNotes(join(o.stateDir, 'posted-lines.json')).sentOf(chat), ids, c?.history ?? [], { chat, profile: route.profile, backend: p.backend }, !!o.session);
+  if (o.stateDir) mergeSent(out, new ChatNotes(join(o.stateDir, 'posted-lines.json')).sentOf(chat, !!o.includeRelay), ids, c?.history ?? [], { chat, profile: route.profile, backend: p.backend }, !!o.session);
   return out;
 }
 
