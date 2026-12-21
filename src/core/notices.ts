@@ -141,9 +141,9 @@ export class NoticeBook {
   private held = new Map<Notice, number>();
   /** Reply windows by `<digits> <chat>`, expired ones included (the reads skip them). */
   private windows = new Map<string, ReplyWindow>();
-  /** Relayed lines of the last hour, by recipient digits, and whether the cap was hit since the last one
-   *  let through. In memory: a restart starts the hour over. */
-  private relays = new Map<string, { at: number[]; over: boolean }>();
+  /** Relayed lines of the last hour, by recipient digits, and when the chat was last told of the cap.
+   *  In memory: a restart starts the hour over. */
+  private relays = new Map<string, { at: number[]; toldAt?: number }>();
   /** `replyMs`: how long a window stays open (0: none opens). `relayPerHour`: relayed lines of one recipient in an hour. */
   constructor(private o: {
     file: string; now?: () => number; dailyCap: number; profileCap?: (profile: string) => number; gapMs: number; approveMs: number;
@@ -348,7 +348,8 @@ export class NoticeBook {
     return profile === undefined ? this.count : this.perProfile.get(profile) ?? 0;
   }
 
-  list(n: number): LedgerRow[] { return this.rows().slice(-n); }
+  /** The last `n` rows for `angelia notify --list`: requests and sends; the relay's `window` rows are bookkeeping, left out. */
+  list(n: number): LedgerRow[] { return this.rows().filter((r) => r.answer !== 'window').slice(-n); }
 
   /** Dispatches a restart cut: started, not every target on the ledger, not told yet. */
   interrupted(): Interrupted[] {
@@ -394,17 +395,18 @@ export class NoticeBook {
   }
 
   /** Whether one more line of this recipient may be relayed this hour (`ok` counts it). `first-over`:
-   *  the first refusal since the last line let through, the one the chat is told of; `over`: the rest. */
+   *  a refusal the chat is told of, at most once an hour; `over`: the rest. */
   relayAllowed(digits: string): 'ok' | 'first-over' | 'over' {
-    const since = this.now() - HOUR_MS, old = this.relays.get(digits), at = (old?.at ?? []).filter((t) => t > since);
+    const now = this.now(), old = this.relays.get(digits), at = (old?.at ?? []).filter((t) => t > now - HOUR_MS);
+    const toldAt = old?.toldAt !== undefined && now - old.toldAt < HOUR_MS ? old.toldAt : undefined;
     if (at.length < this.o.relayPerHour) {
-      at.push(this.now());
-      this.relays.set(digits, { at, over: false });
+      at.push(now);
+      this.relays.set(digits, { at, ...(toldAt !== undefined ? { toldAt } : {}) });
       return 'ok';
     }
-    // Never empty here (relayPerHour is at least 1): the entry goes once a line is let through again or the hour is over.
-    this.relays.set(digits, { at, over: true });
-    return old?.over ? 'over' : 'first-over';
+    if (toldAt !== undefined) { this.relays.set(digits, { at, toldAt }); return 'over'; }
+    this.relays.set(digits, { at, toldAt: now });
+    return 'first-over';
   }
 }
 

@@ -485,12 +485,29 @@ test('relayAllowed: relay_per_hour for each recipient, counted on ok; the first 
   assert.equal(b.relayAllowed('15559999999'), 'ok');
   t = 3600_000 + 1000;
   assert.equal(b.relayAllowed('15551234567'), 'ok');
-  // Over again after a line went through: told again.
+  // Over again after a line went through, within the hour of the last telling: not told again.
   for (let i = 0; i < 30; i++) b.relayAllowed('15551234567');
   assert.equal(b.relayAllowed('15551234567'), 'over');
   t += 3600_000;
   for (let i = 0; i < 30; i++) assert.equal(b.relayAllowed('15551234567'), 'ok');
   assert.equal(b.relayAllowed('15551234567'), 'first-over');
+});
+
+test('list: the last n rows, the relay\'s window rows left out before the count', () => {
+  const b = mk(file(), { replyMs: 3600_000 });
+  const n = shown(b, req(1));
+  b.cancel(n);
+  for (let i = 0; i < 5; i++) b.openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', id: 'aaaa1111' }, `m${i}`);
+  assert.deepEqual(b.list(2).map((r) => r.answer), ['open', 'no']);
+});
+
+test('relayAllowed: a steady flood past the cap, across hour boundaries, is told at most once an hour', () => {
+  let t = 0;
+  const b = mk(file(), { now: () => t, relayPerHour: 2 });
+  const told: number[] = [];
+  for (; t < 3 * 3600_000; t += 10_000) if (b.relayAllowed('15551234567') === 'first-over') told.push(t);
+  assert.ok(told.length >= 2 && told.length <= 3, String(told));
+  for (let k = 1; k < told.length; k++) assert.ok(told[k] - told[k - 1] >= 3600_000, String(told));
 });
 
 test('reply windows: reply_hours 0 after a restart closes the windows the ledger holds', () => {

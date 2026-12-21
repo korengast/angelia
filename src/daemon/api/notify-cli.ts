@@ -4,15 +4,14 @@ import { apiRequest, apiSocket, failed, post, textArg } from './client.js';
 
 /** `angelia notify <whatsapp:target>[,…] [--name <name>]… <text | - | @file>`, from a chat's agent: the
  *  daemon posts a preview and sends after the requester's yes (POST /notify). `--list`: the ledger,
- *  for the owner (GET /notify), its reply-window rows left out. */
+ *  for the owner (GET /notify). */
 export async function notifyCall(argv: string[], socket = apiSocket()): Promise<void> {
   const usage = COMMANDS.notify.usage!;
   if (argv[0] === '--list' && argv.length === 1) {
     const r = await apiRequest({ method: 'GET', path: '/notify?limit=50', socket });
     const body = r.json as { rows?: LedgerRow[]; error?: string } | null;
     if (r.status >= 400) throw new Error(String(body?.error ?? `http ${r.status}`));
-    // A `window` row is bookkeeping for the reply relay, not a request or a send: left out here.
-    const rows = (body?.rows ?? []).filter((x) => x.answer !== 'window');
+    const rows = body?.rows ?? [];
     console.log(rows.length ? rows.map((x) => [new Date(x.at).toISOString(), x.id, x.profile, x.chat, x.answer,
       x.target ? `${x.target} ${x.status}${x.error ? ` (${x.error})` : ''}` : (x.targets ?? []).join(','), `requester=${x.requester}`, `length=${x.length}`].join(' ')).join('\n') : 'none');
     return;

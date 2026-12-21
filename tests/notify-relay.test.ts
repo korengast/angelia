@@ -440,6 +440,19 @@ test('a recipient who is an onboard owner: the DM is not relayed, it goes the un
   assert.ok(!s.logs.some((l) => l.includes('relay key=')), s.logs.join('\n'));
 });
 
+test('an owner listed by phone who writes by lid from an unrouted DM: the onboard path runs, not the relay, not a drop', async (t) => {
+  const onboarded: string[] = [];
+  const onboard = (i: Inbound) => { onboarded.push(i.chat); throw new Error('stub onboarding'); };
+  const s = setup({ onboard }, { unmatched: 'onboard' }, { onboard: { owners: [DANA_D] } }); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  s.lids[DANA_D] = DANA_LID;
+  await s.o.handle({ ...fromDana('BY-LID'), chat: `${DANA_LID}@lid`, sender: DANA_LID });
+  await sleep(30);
+  assert.deepEqual(onboarded, [`${DANA_LID}@lid`]);
+  assert.ok(!s.logs.some((l) => l.includes('unmatched-not-owner') || l.includes('relay key=')), s.logs.join('\n'));
+  assert.ok(!s.to('a@g.us').some((l) => l.includes('BY-LID')));
+});
+
 test('two relay answers in a row keep the notify gap between them', async (t) => {
   const GAP = 150;
   const s = setup({ noticeGapMs: GAP }); t.after(() => s.o.shutdown());

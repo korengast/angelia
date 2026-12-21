@@ -787,7 +787,7 @@ export class Orchestrator {
     // A notify recipient's DM, while a reply window is open: relayed into the chat of the request as
     // code, never a route, a session, an agent or a command. First: before an armed connect or onboard.
     // An instance owner's DM (by phone or by lid) is never relayed: it keeps connect and onboard.
-    if (!matched && i.platform === 'whatsapp' && !i.isGroup && !(this.cfg.onboard?.owners ?? []).some((o) => this.waIs(String(o), i.sender)) && this.relayIn(i, key)) return;
+    if (!matched && i.platform === 'whatsapp' && !i.isGroup && !this.isOwner(i) && this.relayIn(i, key)) return;
     // Only a file, not downloaded because no route knows the chat (adapters): nothing for a turn; the
     // hold for unknown chats keeps a note of it.
     if (!i.text && !i.media.length) {
@@ -1547,7 +1547,7 @@ export class Orchestrator {
       // group the message must address the bot, as the new route will (onboard.mention, required by
       // default): an owner chatting in a group the bot happens to be in must not wake up to a new
       // profile. With mention: any the owner wants the bot to answer every message there anyway.
-      if (!this.cfg.onboard?.owners.includes(i.sender)) { this.dropped(key, `reason=unmatched-not-owner sender=${i.sender}${this.holdUnmatched(i, key)}`); return; }
+      if (!this.isOwner(i)) { this.dropped(key, `reason=unmatched-not-owner sender=${i.sender}${this.holdUnmatched(i, key)}`); return; }
       if (i.isGroup && !i.mentioned && this.cfg.onboard?.mention !== 'any') { this.dropped(key, 'reason=unmatched-not-mentioned'); return; }
       // An arm waits for this platform's next new chat: an owner's unmentioned line in a group the bot is
       // in must neither take it (connectable) nor make a new profile instead (review fix C1).
@@ -1616,7 +1616,7 @@ export class Orchestrator {
     if (!c || !ob || parseCommand(i.text) || ob.skip.includes(`${i.platform}:${i.chat}`)) return false;
     let a: ReturnType<NonNullable<OrchestratorOptions['connect']>['armed']>;
     try { a = c.armed(i.platform); } catch (e) { this.log(`connect check failed: ${(e as Error).message}`); return false; }
-    if (!a || !a.owners.includes(i.sender)) return false;
+    if (!a || !this.isOwner(i, a.owners)) return false;
     // In a group the bot must be mentioned, whatever the route to come will answer (review fix M2):
     // with mention: any on the arm, any unmentioned owner line in any unrouted group the bot is in
     // would take the profile. The route's mention governs only the messages after the bind.
@@ -3641,6 +3641,11 @@ export class Orchestrator {
   /** A WhatsApp sender is this phone (digits): by phone or by lid, both ways (a DM may come by either). */
   private waIs(phone: string, sender: string): boolean {
     return phone === sender || this.senders.whatsapp?.lidFor?.(phone) === sender || this.samePerson('whatsapp')(phone, sender);
+  }
+
+  /** The sender is one of `owners` (default onboard.owners); on WhatsApp by phone or by lid (waIs). */
+  private isOwner(i: Inbound, owners: readonly (string | number)[] = this.cfg.onboard?.owners ?? []): boolean {
+    return owners.some((o) => i.platform === 'whatsapp' ? this.waIs(String(o), i.sender) : String(o) === i.sender);
   }
 
   /** A window is usable while its chat still has a route and that profile still has notify.enabled. */
