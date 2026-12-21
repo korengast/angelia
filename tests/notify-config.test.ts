@@ -11,7 +11,7 @@ test('notify: defaults and limits', () => {
   assert.deepEqual(c.profiles.m.notify, { enabled: true, groups: false, max_recipients: 20, daily_cap: 20 });
   assert.throws(() => parse({ enabled: true, daily_cap: 0 }));
   assert.throws(() => parse({ enabled: true, daily_cap: 1001 }));
-  assert.deepEqual(c.defaults.notify, { daily_cap: 30, gap_seconds: 20, approve_minutes: 10 });
+  assert.deepEqual(c.defaults.notify, { daily_cap: 30, gap_seconds: 20, approve_minutes: 10, reply_hours: 48, relay_per_hour: 30 });
   assert.equal(parse(undefined).profiles.m.notify, undefined);
   assert.throws(() => parse({ enabled: true, bogus: 1 }));
   assert.throws(() => parse({ enabled: true, max_recipients: 101 }));
@@ -20,6 +20,12 @@ test('notify: defaults and limits', () => {
   assert.throws(() => parse(undefined, { notify: { gap_seconds: 3601 } }));
   assert.throws(() => parse(undefined, { notify: { approve_minutes: 0 } }));
   assert.throws(() => parse(undefined, { notify: { bogus: 1 } }));
+  assert.equal(parse(undefined, { notify: { reply_hours: 0 } }).defaults.notify.reply_hours, 0);
+  assert.equal(parse(undefined, { notify: { reply_hours: 720 } }).defaults.notify.reply_hours, 720);
+  assert.throws(() => parse(undefined, { notify: { reply_hours: 721 } }));
+  assert.throws(() => parse(undefined, { notify: { reply_hours: 1.5 } }));
+  assert.throws(() => parse(undefined, { notify: { relay_per_hour: 0 } }));
+  assert.throws(() => parse(undefined, { notify: { relay_per_hour: 1001 } }));
 });
 
 test('check-config: notes a notify profile, warns on a high cap or a short gap', () => {

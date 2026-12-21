@@ -612,6 +612,7 @@ export class Orchestrator {
     this.notices = new NoticeBook({
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap, profileCap: (p) => this.cfg.profiles[p]?.notify?.daily_cap ?? nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
+      replyMs: nd.reply_hours * 3600_000, relayPerHour: nd.relay_per_hour,
       onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
       log: (l) => this.log(l),
     });

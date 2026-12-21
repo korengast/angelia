@@ -434,13 +434,17 @@ export const Config = z.object({
       session_prefix: SessionPrefix.optional(),
       /** `angelia notify` limits, instance-wide. `daily_cap`: messages sent in a local day, over all
        *  profiles. `gap_seconds`: least wait between two sends, across requests. `approve_minutes`: how
-       *  long a request waits for the requester's answer. */
+       *  long a request waits for the requester's answer. `reply_hours`, `relay_per_hour`: the reply relay. */
       /** The language of the daemon's notify and jobs lines in a chat whose profile sets none. Unset: en. */
       language: Language.optional(),
       notify: z.object({
         daily_cap: z.number().int().min(1).max(1000).default(30),
         gap_seconds: z.number().int().min(0).max(3600).default(20),
         approve_minutes: z.number().int().min(1).max(1440).default(10),
+        /** Hours a recipient's DM replies are relayed into the chat that asked, after each send. 0: no relay. */
+        reply_hours: z.number().int().min(0).max(720).default(48),
+        /** Most relayed lines from one recipient in an hour. */
+        relay_per_hour: z.number().int().min(1).max(1000).default(30),
       }).strict().prefault({}),
       /** Extra private files or folders (absolute or ~/... literal path or trailing dir/**) denied to
        *  every profile's Read/Edit floor, Codex sandbox, Linux denyRead, and media sends. Covered by accepted.ts. */

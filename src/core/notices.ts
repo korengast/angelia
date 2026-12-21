@@ -29,14 +29,21 @@ export type NoticeStatus = (typeof NOTICE_STATUSES)[number];
 export const NOTICE_TEXT_MAX = 4000;
 export const WAITING_ERROR = 'a notification is already waiting for an answer in this chat';
 export type Result = { target: Target; status: NoticeStatus; error?: string };
+/** A recipient's replies go to `chat` until `until`. `id`: the notice or relay that opened it last.
+ *  `msgIds`: the daemon's messages to the recipient under it (the last WINDOW_MSG_IDS), for a quoted reply. */
+export type ReplyWindow = { recipient: string /* digits */; chat: string; profile: string; name?: string; until: number; id: string; msgIds: string[] };
+const WINDOW_MSG_IDS = 20;
 export type LedgerRow = {
   id: string; at: number; profile: string; chat: string; requester: string;
-  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped';
+  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window' | 'relay';
   /** A send row has `target` and `status`. A `yes` row with `targets` only is the start of a dispatch;
    *  a `no`, `expired`, `failed` (the preview could not be posted) or `interrupted` (a restart cut the
    *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
    *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat. */
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
+  /** A `window` row: the window as opened (requester, sha256 and length are empty). The newest row of a
+   *  recipient and chat is the window. Never a send: it has no `target`. */
+  recipient?: string; until?: number; name?: string; msgIds?: string[];
 };
 type Send = (t: Target) => Promise<Exclude<NoticeStatus, 'skipped' | 'unreachable'>>;
 
@@ -128,11 +135,20 @@ export class NoticeBook {
   private perProfile = new Map<string, number>();
   /** Targets of requests waiting or being sent, not yet counted: the caps count them (a send moves one into the count). */
   private held = new Map<Notice, number>();
+  /** Reply windows by `<digits> <chat>`, expired ones included (the reads skip them). */
+  private windows = new Map<string, ReplyWindow>();
+  /** Relayed lines of the last hour, by recipient digits. In memory: a restart starts the hour over. */
+  private relays = new Map<string, number[]>();
+  /** `replyMs`: how long a window stays open (0, the default: none opens). `relayPerHour`: default 30. */
   constructor(private o: {
     file: string; now?: () => number; dailyCap: number; profileCap?: (profile: string) => number; gapMs: number; approveMs: number;
-    onExpire: (n: Notice) => void; log?: (l: string) => void; maxBytes?: number;
+    onExpire: (n: Notice) => void; log?: (l: string) => void; maxBytes?: number; replyMs?: number; relayPerHour?: number;
   }) {
     this.now = o.now ?? Date.now;
+    for (const r of this.rows()) {
+      if (r.answer !== 'window' || !r.recipient || r.until === undefined) continue;
+      this.windows.set(`${r.recipient} ${r.chat}`, { recipient: r.recipient, chat: r.chat, profile: r.profile, ...(r.name ? { name: r.name } : {}), until: r.until, id: r.id, msgIds: r.msgIds ?? [] });
+    }
     this.sentToday();
     // The gap holds across a restart: the newest send row is the last send.
     this.lastSend = this.rows().reduce((m, r) => (r.target && r.status !== 'skipped' && r.at > m ? r.at : m), 0);
@@ -330,6 +346,39 @@ export class NoticeBook {
     return rows.filter((r) => r.answer === 'open' && !later.has(r.id) && ![...this.waiting.values()].some((w) => w.n.id === r.id));
   }
   markDropped(r: LedgerRow): void { this.write({ ...r, at: this.now(), answer: 'dropped' }); }
+
+  /** Open or refresh the window of this recipient and chat (another chat's stays as it is), with the
+   *  message `msgId` sent under it. A no-op when reply_hours is 0. */
+  openWindow(w: Omit<ReplyWindow, 'until' | 'msgIds'>, msgId?: string): void {
+    if (!this.o.replyMs) return;
+    const key = `${w.recipient} ${w.chat}`, old = this.windows.get(key);
+    const msgIds = [...(old && old.until > this.now() ? old.msgIds : []), ...(msgId ? [msgId] : [])].slice(-WINDOW_MSG_IDS);
+    const win: ReplyWindow = { recipient: w.recipient, chat: w.chat, profile: w.profile, ...(w.name ? { name: w.name } : {}), until: this.now() + this.o.replyMs, id: w.id, msgIds };
+    this.windows.set(key, win);
+    this.write({ id: win.id, at: this.now(), profile: win.profile, chat: win.chat, requester: '', sha256: '', length: 0, answer: 'window', recipient: win.recipient, until: win.until, ...(win.name ? { name: win.name } : {}), msgIds });
+  }
+
+  /** The open windows of a recipient (digits), one for each chat. */
+  windowsFor(digits: string): ReplyWindow[] {
+    return [...this.windows.values()].filter((w) => w.recipient === digits && w.until > this.now());
+  }
+  windowOf(digits: string, chat: string): ReplyWindow | undefined {
+    const w = this.windows.get(`${digits} ${chat}`);
+    return w && w.until > this.now() ? w : undefined;
+  }
+  /** The open window of a recipient under which the daemon sent message `msgId`. */
+  windowByMsg(digits: string, msgId: string): ReplyWindow | undefined {
+    return this.windowsFor(digits).find((w) => w.msgIds.includes(msgId));
+  }
+
+  /** Whether one more line of this recipient may be relayed this hour; a true counts it. */
+  relayAllowed(digits: string): boolean {
+    const since = this.now() - 3600_000, at = (this.relays.get(digits) ?? []).filter((t) => t > since);
+    const ok = at.length < (this.o.relayPerHour ?? 30);
+    if (ok) at.push(this.now());
+    if (at.length) this.relays.set(digits, at); else this.relays.delete(digits);
+    return ok;
+  }
 }
 
 /** A row that used a send: one tried (sent or failed), not one skipped or found unreachable. */
