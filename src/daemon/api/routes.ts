@@ -7,6 +7,7 @@ import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
 import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 import { ORIGIN_KINDS, type Grant, type OriginItem, type TurnOrigin } from '../../core/turn-origin.js';
+import type { LedgerRow } from '../../core/notices.js';
 
 /**
  * Every route the local API answers, with what it takes and what it gives. The server serves a path
@@ -193,6 +194,23 @@ export const TurnJobBody = z.object({
   timeout_seconds: z.number().positive().max(86_400).optional().describe('With session: new, when it is stopped. Default 600.'),
 }).strict();
 
+/** POST /notify; the server reads the body through it (and checks that `names` is no longer than `targets`). */
+export const NotifyBody = z.object({
+  key,
+  targets: z.array(z.string()).min(1).describe('Each `whatsapp:<8 to 15 digits>` (E.164 without +, for example `whatsapp:15551234567`) or `whatsapp:<id>@g.us`.'),
+  names: z.array(z.string()).optional().describe('A name for each target, in order, shown in the preview beside the number; at most as many as `targets`.'),
+  text: z.string().describe('1 to 4000 characters, sent as written.'),
+  token: legacyToken,
+});
+export const LedgerRowSchema = z.object({
+  id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
+  requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
+  sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
+  answer: z.enum(['yes', 'no', 'expired']),
+  target: z.string().optional(), status: z.string().optional().describe('With `target`: sent, acked, delivered, read, failed or skipped.'),
+  error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `no` or `expired` row: every target of the request.'),
+});
+
 export const ROUTES: Route[] = [
   {
     method: 'GET', path: '/healthz', summary: 'Is the daemon up, and which API version and features it has', token: 'none', stability: 'stable',
@@ -354,6 +372,20 @@ export const ROUTES: Route[] = [
     errors: [400, 404], answer: { ok: true, path: '/Users/example/projects/app-fix-login', branch: 'fix-login', next: 'cd /Users/example/projects/app-fix-login && git reset -q --hard' },
   },
   {
+    method: 'POST', path: '/notify', summary: 'Ask to send a WhatsApp text to numbers or groups, after the requester\'s yes (`angelia notify`)', token: 'chat', stability: 'internal',
+    description: 'Only a chat\'s own token, with its own chat as key; the owner\'s token is refused, since no person\'s turn runs to own the yes. The profile needs `notify.enabled`. '
+      + 'The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. '
+      + '400: a bad body, target or text, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person\'s in this chat. 404: the chat is not routed, a number is not on WhatsApp, the bot is not in a group, or WhatsApp is not connected. 429: a request of this chat already waits, or the request would pass the daily cap.',
+    body: NotifyBody, response: ok.extend({ id: z.string().describe('The request\'s id, as the preview and the answer `yes <id>` name it.') }),
+    errors: [400, 404, 429], answer: { ok: true, id: 'ab12cd34' },
+  },
+  {
+    method: 'GET', path: '/notify', summary: 'The notify ledger, newest last (`angelia notify --list`)', token: 'owner', stability: 'internal',
+    description: 'One row for each target sent to, and one for a request answered no or expired. Read from `~/.angelia/notify.jsonl`.',
+    query: z.object({ limit: z.string().regex(/^\d+$/).optional().describe('Rows, the newest; default 50, at most 1000.') }),
+    response: z.object({ rows: z.array(LedgerRowSchema) }), errors: [404], example: {}, answer: { rows: [] },
+  },
+  {
     method: 'GET', path: '/status', summary: 'The daemon\'s own state', token: 'owner', stability: 'internal',
     response: view, errors: [404], example: {},
   },
@@ -407,3 +439,4 @@ same<Same<Omit<z.infer<typeof HandoffSchema>, 'ok'>, HandoffResult>>();
 same<Same<z.infer<typeof OriginItemSchema>, OriginItem>>();
 same<Same<z.infer<typeof TurnOriginSchema>, TurnOrigin>>();
 same<Same<z.infer<typeof GrantSchema>, Grant>>();
+same<Same<z.infer<typeof LedgerRowSchema>, LedgerRow>>();

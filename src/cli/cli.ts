@@ -190,6 +190,11 @@ try {
       await worktreeCall(rest);
       break;
     }
+    case 'notify': {
+      const { notifyCall } = await import('../daemon/api/notify-cli.js');
+      await notifyCall(rest);
+      break;
+    }
     case 'send-media': {
       const { sendMediaCall } = await import('../daemon/api/client.js');
       await sendMediaCall(rest);

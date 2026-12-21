@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { NoticeBook, NoticeError, cancelLine, expiredLine, parseTargets, previewLine, reportLine, type Notice, type Target } from './notices.js';
+import { NoticeBook, NoticeError, cancelLine, expiredLine, parseTargets, previewLine, reportLine, type LedgerRow, type Notice, type Target } from './notices.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
@@ -3434,6 +3434,9 @@ export class Orchestrator {
     this.log(`notify ${n.id} waiting key=${key} requester=${requester} targets=${targets.length}`);
     return { id: n.id };
   }
+
+  /** GET /notify: the newest `limit` ledger rows. */
+  noticeRows(limit: number): LedgerRow[] { return this.notices.list(limit); }
 
   /** The one person whose turn asks for a notify, by the rules askers() in jobs-edit.ts holds a job
    *  edit to: a turn runs, every message in it is a person's in this chat, the CLI showed it typed, no

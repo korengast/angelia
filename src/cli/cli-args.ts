@@ -31,6 +31,7 @@ const L = {
   ask: '  ask <platform:chat> <text|-|@file>     ask that chat\'s agent; a read-only copy answers, here',
   handoff: '  handoff [N | platform:chat] [--where] [--session <id>]   move a terminal Claude Code session to its chat (/angelia-handoff)',
   memory: '  memory dream <profile>                 run that profile\'s memory dream now, in the daemon',
+  notify: '  notify <whatsapp:target>[,...] [--name <name>[,...]] <text|-|@file> | --list   a WhatsApp text sent after the requester\'s yes (agents; notify.enabled)',
   worktree: '  worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>   a git worktree, made by the daemon (sandboxed agents)',
   call: '  call <METHOD> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]   call a daemon/plugin API route over api.sock',
   api: '  api spec [--plugins] [--config <routing.yaml>]   the local API as an OpenAPI 3.1 document',
@@ -80,6 +81,8 @@ export const COMMANDS: Record<string, Spec> = {
   ask: { line: L.ask, text: true },
   handoff: { line: L.handoff, flags: { '--where': false, '--session': true, '--cwd': true } },
   memory: { line: L.memory, usage: 'usage: angelia memory dream <profile>' },
+  // Free text: notifyCall reads --name and --list itself (listed here for the table), and the message may hold any word.
+  notify: { line: L.notify, usage: 'usage: angelia notify <whatsapp:target>[,<whatsapp:target>...] [--name <name>[,<name>...]] <text | - | @file>\n       angelia notify --list', text: true, flags: { '--name': true, '--list': false } },
   worktree: { line: L.worktree, usage: 'usage: angelia worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>', flags: { '--from': true, '--repo': true } },
   call: { line: L.call, usage: 'usage: angelia call <GET|POST|PUT|DELETE> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]', flags: { '--data': true, '--key': true, '--raw': false } },
   api: { line: L.api, flags: { '--plugins': false, '--config': true } },

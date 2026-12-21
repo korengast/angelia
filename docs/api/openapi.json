@@ -2496,6 +2496,223 @@
         }
       }
     },
+    "/notify": {
+      "post": {
+        "summary": "Ask to send a WhatsApp text to numbers or groups, after the requester's yes (`angelia notify`)",
+        "description": "Only a chat's own token, with its own chat as key; the owner's token is refused, since no person's turn runs to own the yes. The profile needs `notify.enabled`. The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. 400: a bad body, target or text, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person's in this chat. 404: the chat is not routed, a number is not on WhatsApp, the bot is not in a group, or WhatsApp is not connected. 429: a request of this chat already waits, or the request would pass the daily cap.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "operationId": "postNotify",
+        "tags": [
+          "internal"
+        ],
+        "x-stability": "internal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
+                  },
+                  "targets": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Each `whatsapp:<8 to 15 digits>` (E.164 without +, for example `whatsapp:15551234567`) or `whatsapp:<id>@g.us`."
+                  },
+                  "names": {
+                    "description": "A name for each target, in order, shown in the preview beside the number; at most as many as `targets`.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "1 to 4000 characters, sent as written."
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "targets",
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "The request's id, as the preview and the answer `yes <id>` name it."
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "id"
+                  ]
+                },
+                "example": {
+                  "ok": true,
+                  "id": "ab12cd34"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "get": {
+        "summary": "The notify ledger, newest last (`angelia notify --list`)",
+        "description": "One row for each target sent to, and one for a request answered no or expired. Read from `~/.angelia/notify.jsonl`.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
+        "operationId": "getNotify",
+        "tags": [
+          "internal"
+        ],
+        "x-stability": "internal",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows, the newest; default 50, at most 1000.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "number",
+                            "description": "Epoch milliseconds."
+                          },
+                          "profile": {
+                            "type": "string"
+                          },
+                          "chat": {
+                            "type": "string",
+                            "description": "The chat of the request."
+                          },
+                          "requester": {
+                            "type": "string",
+                            "description": "The platform sender whose turn asked, and whose answer counted."
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Of the text; the text itself is never kept."
+                          },
+                          "length": {
+                            "type": "number"
+                          },
+                          "answer": {
+                            "type": "string",
+                            "enum": [
+                              "yes",
+                              "no",
+                              "expired"
+                            ]
+                          },
+                          "target": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "description": "With `target`: sent, acked, delivered, read, failed or skipped.",
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string"
+                          },
+                          "targets": {
+                            "description": "A `no` or `expired` row: every target of the request.",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "at",
+                          "profile",
+                          "chat",
+                          "requester",
+                          "sha256",
+                          "length",
+                          "answer"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "rows"
+                  ]
+                },
+                "example": {
+                  "rows": []
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/status": {
       "get": {
         "summary": "The daemon's own state",
