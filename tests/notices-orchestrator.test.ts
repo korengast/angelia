@@ -19,8 +19,8 @@ import { asker } from './asker.js';
  */
 const here = dirname(fileURLToPath(import.meta.url));
 const G = 'whatsapp:g@g.us', D = 'whatsapp:111@s.whatsapp.net', P = 'whatsapp:p@g.us';
-const ROUTED = 'whatsapp:972500000009@s.whatsapp.net';
-const DANA = 'whatsapp:972521234567', DANA_JID = '972521234567@s.whatsapp.net';
+const ROUTED = 'whatsapp:15550000009@s.whatsapp.net';
+const DANA = 'whatsapp:15551234567', DANA_JID = '15551234567@s.whatsapp.net';
 
 function setup(opts: OrchestratorOptions = {}) {
   const cfg = Config.parse({
@@ -29,7 +29,7 @@ function setup(opts: OrchestratorOptions = {}) {
       { platform: 'whatsapp', chat: 'g@g.us', profile: 'm', mention: 'required', owners: ['u1'], allow_from: ['*'] },
       { platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'm' },
       { platform: 'whatsapp', chat: 'p@g.us', profile: 'plain', mention: 'required', owners: ['u1'], allow_from: ['*'] },
-      { platform: 'whatsapp', chat: '972500000009@s.whatsapp.net', profile: 'other' },
+      { platform: 'whatsapp', chat: '15550000009@s.whatsapp.net', profile: 'other' },
     ],
     defaults: { max_out_per_min: 1000 },
   });
@@ -75,7 +75,7 @@ test('a member asks in the group: the preview goes there; only the requester\'s 
   turnOf(o, G, [['member', 'u2']]);
   const { id } = await o.requestNotice(G, { targets: [DANA], names: ['Dana'], text: 'Meeting at 18:00' });
   const preview = to('g@g.us')[0];
-  assert.equal(preview, `📨 Notification ${id} to Dana (+972521234567):\n"Meeting at 18:00"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(preview, `📨 Notification ${id} to Dana (+15551234567):\n"Meeting at 18:00"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
   assert.notEqual(sent[0].o?.mentions, true);
   // A bare word in a group is no answer, even from the requester; an id from another member is none either.
   await o.handle(grp('yes', 'u2'));
@@ -133,7 +133,7 @@ test('refusals: a job\'s turn, two senders, no turn, a profile without notify, a
   await refused(o.requestNotice(G, { targets: [DANA], text: '' }), 400, /text/);
   await refused(o.requestNotice(G, { targets: [DANA], text: 'x'.repeat(4001) }), 400, /4000/);
   reach[DANA_JID] = false;
-  await refused(o.requestNotice(G, req), 404, /\+972521234567/);
+  await refused(o.requestNotice(G, req), 404, /\+15551234567/);
   reach[DANA_JID] = undefined;
   await refused(o.requestNotice(G, req), 404, /WhatsApp is not connected/);
 });
@@ -150,12 +150,12 @@ test('a send that throws is failed in the report; the next target still goes, as
   const { o, to, fail, sent } = setup(); t.after(() => o.shutdown());
   turnOf(o, D, [['owner', '111']]);
   fail.add(DANA_JID);
-  const { id } = await o.requestNotice(D, { targets: [DANA, 'whatsapp:x@g.us'], names: ['Dana', 'Course 33'], text: 'call @972521234567' });
+  const { id } = await o.requestNotice(D, { targets: [DANA, 'whatsapp:x@g.us'], names: ['Dana', 'Course 33'], text: 'call @15551234567' });
   await o.handle(dm(`yes ${id}`));
   await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
   assert.ok(to('111@s.whatsapp.net').includes(`📨 Notification ${id}: sent to 1 of 2. Dana: failed (whatsapp: not connected). Course 33 (x): acked.`), to('111@s.whatsapp.net').join(' | '));
   const s = sent.find((x) => x.chat === 'x@g.us')!;
-  assert.equal(s.text, 'call @972521234567');
+  assert.equal(s.text, 'call @15551234567');
   assert.notEqual(s.o?.mentions, true);
   assert.equal(s.o?.confirm, true);
 });
@@ -163,7 +163,7 @@ test('a send that throws is failed in the report; the next target still goes, as
 test('a routed target gets the text in its posted lines, from notify <id>', async (t) => {
   const { o, to, dir } = setup(); t.after(() => o.shutdown());
   turnOf(o, D, [['owner', '111']]);
-  const { id } = await o.requestNotice(D, { targets: ['whatsapp:972500000009'], text: 'see you' });
+  const { id } = await o.requestNotice(D, { targets: ['whatsapp:15550000009'], text: 'see you' });
   await o.handle(dm('yes'));
   await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
   const notes = new ChatNotes(join(dir, 'posted-lines.json')).unseen(ROUTED).notes;

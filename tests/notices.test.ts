@@ -14,15 +14,15 @@ const req = (n = 1, chat = 'c1') => ({
 });
 
 test('parseTargets: phone, group, refusals', () => {
-  assert.equal(parseTargets(['whatsapp:972521234567'], false, 30)[0].jid, '972521234567@s.whatsapp.net');
-  assert.equal(parseTargets(['whatsapp:1203630@g.us'], true, 30)[0].group, true);
+  assert.equal(parseTargets(['whatsapp:15551234567'], false, 30)[0].jid, '15551234567@s.whatsapp.net');
+  assert.equal(parseTargets(['whatsapp:120363000000000001@g.us'], true, 30)[0].group, true);
   for (const bad of ['whatsapp:0521234567', 'whatsapp:+972 52', 'telegram:1', 'whatsapp:12', '']) {
     assert.throws(() => parseTargets([bad], true, 30), (e: NoticeError) => e.status === 400);
   }
   for (const bad of ['whatsapp:0521234567', 'whatsapp:+972 52'])
     assert.throws(() => parseTargets([bad], true, 30), /whatsapp:9725/);
-  assert.throws(() => parseTargets(['whatsapp:1203630@g.us'], false, 30), /group/);
-  assert.throws(() => parseTargets(Array(31).fill('whatsapp:972521234567'), false, 30), /30/);
+  assert.throws(() => parseTargets(['whatsapp:120363000000000001@g.us'], false, 30), /group/);
+  assert.throws(() => parseTargets(Array(31).fill('whatsapp:15551234567'), false, 30), /30/);
 });
 
 test('answer: only the requester; group needs reply or id; DM takes bare', () => {
@@ -106,20 +106,20 @@ test('dispatch interrupted: rows already appended count after restart', async ()
 
 test('copy', () => {
   const b = mk(file(), { approveMs: 600_000 });
-  const n = b.open({ ...req(1), targets: [...parseTargets(['whatsapp:972521234567'], false, 30), ...parseTargets(['whatsapp:123@g.us'], true, 30)] });
+  const n = b.open({ ...req(1), targets: [...parseTargets(['whatsapp:15551234567'], false, 30), ...parseTargets(['whatsapp:120363000000000002@g.us'], true, 30)] });
   n.targets[0].name = 'Dana';
-  assert.equal(previewLine(n), `📨 Notification ${n.id} to Dana (+972521234567), 123@g.us:\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(previewLine(n), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
   assert.equal(expiredLine(n), `📨 Notification ${n.id} expired with no answer. Nothing was sent.`);
   assert.equal(reportLine(n, [{ target: n.targets[0], status: 'sent' }, { target: n.targets[1], status: 'failed', error: 'boom' }]),
-    `📨 Notification ${n.id}: sent to 1 of 2. Dana: sent. 123@g.us: failed (boom).`);
+    `📨 Notification ${n.id}: sent to 1 of 2. Dana: sent. 120363000000000002@g.us: failed (boom).`);
 });
 
 test('copy: a named group shows its id too, so a wrong name cannot hide a wrong group', () => {
   const b = mk(file(), { approveMs: 600_000 });
-  const n = b.open({ ...req(1), targets: parseTargets(['whatsapp:123@g.us'], true, 30) });
+  const n = b.open({ ...req(1), targets: parseTargets(['whatsapp:120363000000000002@g.us'], true, 30) });
   n.targets[0].name = 'Course 33';
-  assert.equal(previewLine(n), `📨 Notification ${n.id} to Course 33 (123):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
-  assert.equal(reportLine(n, [{ target: n.targets[0], status: 'acked' }]), `📨 Notification ${n.id}: sent to 1 of 1. Course 33 (123): acked.`);
+  assert.equal(previewLine(n), `📨 Notification ${n.id} to Course 33 (120363000000000002):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(reportLine(n, [{ target: n.targets[0], status: 'acked' }]), `📨 Notification ${n.id}: sent to 1 of 1. Course 33 (120363000000000002): acked.`);
 });
 
 test('two dispatches at once: gap between every pair, cap holds across both', async () => {
