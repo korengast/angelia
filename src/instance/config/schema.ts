@@ -187,11 +187,13 @@ export const Profile = z.object({
   memory: MemoryPartial.optional(),
   /** `angelia notify`: the agent may ask to send send-only WhatsApp messages to other numbers (and, with
    *  `groups`, WhatsApp groups); each is sent only after the requester's yes. Off unless `enabled`.
-   *  `max_recipients`: most targets in one request. Limits are in defaults.notify. */
+   *  `max_recipients`: most targets in one request. `daily_cap`: messages this profile sends in a local
+   *  day, on top of the instance's defaults.notify.daily_cap. The other limits are in defaults.notify. */
   notify: z.object({
     enabled: z.boolean(),
     groups: z.boolean().default(false),
-    max_recipients: z.number().int().min(1).max(100).default(30),
+    max_recipients: z.number().int().min(1).max(100).default(20),
+    daily_cap: z.number().int().min(1).max(1000).default(20),
   }).strict().optional(),
   /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
    *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */

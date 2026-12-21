@@ -318,7 +318,7 @@ export class ApiServer {
         return json(res, { error: issue.path.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message }, 400);
       }
       const { targets, names, text } = parsed.data;
-      if (names && names.length > targets.length) return json(res, { error: 'names: at most one name for each target' }, 400);
+      if (names && names.length !== targets.length) return json(res, { error: 'names: one name for each target, or none' }, 400);
       try { return json(res, { ok: true, ...(await this.d.requestNotice(nk, { targets, ...(names ? { names } : {}), text })) }); }
       catch (e) { if (e instanceof NoticeError) return json(res, { error: e.message }, e.status); throw e; }
     }

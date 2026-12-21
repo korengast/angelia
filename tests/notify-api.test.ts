@@ -62,7 +62,7 @@ test('POST /notify: a bad body is 400 and never reaches requestNotice', async (t
   const { socket, calls, mine } = await setup(t);
   for (const bad of [
     { ...good, targets: undefined }, { ...good, targets: [] }, { ...good, targets: 'whatsapp:15551234567' }, { ...good, targets: [5] },
-    { ...good, names: 'Dana' }, { ...good, names: ['Dana', 'Avi'] }, { ...good, names: [3] }, { ...good, text: undefined }, { ...good, text: 7 },
+    { ...good, names: 'Dana' }, { ...good, names: ['Dana', 'Avi'] }, { ...good, names: [] }, { ...good, names: [3] }, { ...good, text: undefined }, { ...good, text: 7 },
   ]) {
     const r = await call(socket, 'POST', '/notify', mine, bad);
     assert.equal(r.status, 400, JSON.stringify(bad));
@@ -73,7 +73,7 @@ test('POST /notify: a bad body is 400 and never reaches requestNotice', async (t
 
 test('POST /notify: a NoticeError keeps its status and message; an unrouted key is 404', async (t) => {
   const { token, socket, s, mine } = await setup(t);
-  for (const status of [400, 403, 404, 429] as const) {
+  for (const status of [400, 403, 404, 429, 503] as const) {
     s.next = () => Promise.reject(new NoticeError(status, `refused ${status}`));
     assert.deepEqual(await call(socket, 'POST', '/notify', mine, good), { status, body: { error: `refused ${status}` } });
   }
@@ -87,7 +87,7 @@ test('GET /notify: the owner\'s token reads the ledger; a chat\'s token is refus
   assert.equal((await call(socket, 'GET', '/notify', mine)).status, 403);
 });
 
-test('angelia notify: prints "waiting for yes id=", and --list prints one row a line with the owner\'s token', async (t) => {
+test('angelia notify: prints "waiting for yes" and never the id; one --name a target; and --list prints one row a line with the owner\'s token', async (t) => {
   const { dir, token, socket, calls } = await setup(t);
   const saved = { k: process.env.ANGELIA_SESSION_KEY, t: process.env.ANGELIA_API_TOKEN, d: process.env.ANGELIA_STATE_DIR };
   t.after(() => { for (const [n, v] of [['ANGELIA_SESSION_KEY', saved.k], ['ANGELIA_API_TOKEN', saved.t], ['ANGELIA_STATE_DIR', saved.d]] as const) if (v === undefined) delete process.env[n]; else process.env[n] = v; });
@@ -96,7 +96,9 @@ test('angelia notify: prints "waiting for yes id=", and --list prints one row a 
   console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
   try {
     process.env.ANGELIA_SESSION_KEY = 'whatsapp:1@g.us'; process.env.ANGELIA_API_TOKEN = sessionToken(token, 'whatsapp:1@g.us');
-    await notifyCall(['whatsapp:15551234567,whatsapp:120363000000000000@g.us', '--name', 'Dana,Course 33', 'The', 'meeting', 'moved.'], socket);
+    await notifyCall(['whatsapp:15551234567,whatsapp:120363000000000000@g.us', '--name', 'Dana, the teacher', '--name', 'Course', 'The', 'meeting', 'moved.'], socket);
+    // L4: a count that does not match is refused before anything is asked.
+    await assert.rejects(notifyCall(['whatsapp:15551234567,whatsapp:15551234568', '--name', 'Dana', 'hi'], socket), /1 --name for 2 targets/);
     await assert.rejects(notifyCall(['whatsapp:15551234567'], socket), /usage/);
     await assert.rejects(notifyCall(['whatsapp:15551234567', '--name'], socket), /usage/);
     delete process.env.ANGELIA_SESSION_KEY; delete process.env.ANGELIA_API_TOKEN;
@@ -104,8 +106,9 @@ test('angelia notify: prints "waiting for yes id=", and --list prints one row a 
     process.env.ANGELIA_STATE_DIR = dir;
     await notifyCall(['--list'], socket);
   } finally { console.log = log; }
-  assert.deepEqual(calls, [{ key: 'whatsapp:1@g.us', req: { targets: ['whatsapp:15551234567', 'whatsapp:120363000000000000@g.us'], names: ['Dana', 'Course 33'], text: 'The meeting moved.' } }]);
-  assert.equal(out[0], 'waiting for yes id=ab12cd34');
+  assert.deepEqual(calls, [{ key: 'whatsapp:1@g.us', req: { targets: ['whatsapp:15551234567', 'whatsapp:120363000000000000@g.us'], names: ['Dana, the teacher', 'Course'], text: 'The meeting moved.' } }]);
+  assert.equal(out[0], 'waiting for yes');
+  assert.ok(!out[0].includes('ab12cd34'), 'L1: the agent never gets the id');
   assert.equal(out.length, 2);
   assert.match(out[1], /^2026-12-21T10:00:00\.000Z ab12cd34 managers whatsapp:1@g\.us yes whatsapp:15551234567 acked/);
 });

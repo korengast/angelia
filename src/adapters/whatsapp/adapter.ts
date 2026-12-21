@@ -661,19 +661,33 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     return out;
   }
 
-  /** Can a notice reach this jid: a number is on WhatsApp, or we are in the group. Undefined when not
-   *  connected, for a jid of another kind, or when the number lookup itself fails (unknown, not "no"). */
-  async reachable(chat: string): Promise<boolean | undefined> {
-    if (!this.sock || !this.connected) return undefined;
+  /** Where a notify text goes (Sender.noticeTarget), asked after the yes: a number WhatsApp knows goes
+   *  to the id WhatsApp gives it; a group from the group cache (groupMeta), if we are in it. Throws when
+   *  it cannot tell now: offline, the lookup failed, WhatsApp's rate limit. */
+  async noticeTarget(chat: string): Promise<{ jid: string } | { no: string }> {
+    if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
     if (chat.endsWith('@s.whatsapp.net')) {
-      try { return (await this.sock.onWhatsApp(chat))?.[0]?.exists === true; } catch { return undefined; }
+      const r = (await this.sock.onWhatsApp(chat))?.[0];
+      if (!r?.exists) return { no: 'not on WhatsApp' };
+      return { jid: typeof r.jid === 'string' && r.jid.endsWith('@s.whatsapp.net') ? r.jid : chat };
     }
-    if (!chat.endsWith('@g.us')) return undefined;
-    try {
-      const meta = await this.sock.groupMetadata(chat);
-      const ours = new Set(this.ourIds().map(bareId));
-      return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x))));
-    } catch { return false; } // not a member (or gone): WhatsApp refuses the metadata
+    if (!chat.endsWith('@g.us')) return { no: 'not a WhatsApp number or group' };
+    let meta: GroupMetadata;
+    try { meta = await this.groupMeta(chat); } catch (e) {
+      const err = e as { message?: string; output?: { statusCode?: number }; data?: unknown };
+      const code = err.output?.statusCode ?? (typeof err.data === 'number' ? err.data : undefined), why = String(err.message ?? e);
+      if (code === 429 || /rate-overlimit|rate limit/i.test(why)) throw new Error('WhatsApp rate limit: not checked');
+      // WhatsApp refuses a group's metadata to one not in it, or for a group that is gone.
+      if (code === 401 || code === 403 || code === 404 || /forbidden|not-authorized|item-not-found|not found|not a participant/i.test(why)) return { no: 'not a member' };
+      throw new Error(`group not checked: ${why.slice(0, 120)}`);
+    }
+    const ours = new Set(this.ourIds().map(bareId));
+    return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x)))) ? { jid: chat } : { no: 'not a member' };
+  }
+
+  /** A sender is named by phone once the lid map knows it, by lid before: two ids, one person. */
+  samePerson(a: string, b: string): boolean {
+    return a === b || this.lids.phoneFor(`${a}@lid`) === this.lids.phoneFor(`${b}@lid`);
   }
 
   /** The bare lid of a phone (bare digits), when the lid map knows it. */

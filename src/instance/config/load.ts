@@ -174,7 +174,7 @@ export function configNotes(cfg: Config): string[] {
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
   for (const [n, p] of Object.entries(cfg.profiles)) {
-    if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${cfg.defaults.notify.daily_cap} a day, ${cfg.defaults.notify.gap_seconds} s apart)`);
+    if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${p.notify.daily_cap} a day for it, ${cfg.defaults.notify.daily_cap} for the instance, ${cfg.defaults.notify.gap_seconds} s apart)`);
   }
   return out;
 }

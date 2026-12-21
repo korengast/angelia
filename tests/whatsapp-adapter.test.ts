@@ -21,7 +21,7 @@ class FakeSocket {
   fetches: string[] = [];
   members: Record<string, { id: string; lid?: string; phoneNumber?: string }[]> = {};
   failFetch?: Error;
-  /** Numbers (bare) WhatsApp knows: the reachable() test reads them. */
+  /** Numbers (bare) WhatsApp knows: the noticeTarget() test reads them. */
   registered = new Set<string>();
   async onWhatsApp(...jids: string[]) { return jids.map((jid) => ({ jid, exists: this.registered.has(jid.split('@')[0]) })); }
   constructor(readonly config: Record<string, any>) {}
@@ -715,33 +715,42 @@ test('people: a group\'s members by phone where known, this device\'s own accoun
   await a.stop();
 });
 
-test('reachable: a number WhatsApp knows, a group we are in; false otherwise; undefined offline', async () => {
-  const GROUP = '120363000000000001@g.us', OTHER = '120363000000000009@g.us';
+test('noticeTarget: a number goes to the id WhatsApp gives, a group from the cache if we are in it; refusals told apart', async () => {
+  const GROUP = '120363000000000001@g.us', OTHER = '120363000000000009@g.us', GONE = '120363000000000008@g.us', BUSY = '120363000000000007@g.us', ODD = '120363000000000006@g.us';
   const { a, sockets } = rig();
   await a.start();
-  assert.equal(await a.reachable('15552222222@s.whatsapp.net'), undefined, 'not connected yet');
+  await assert.rejects(a.noticeTarget('15552222222@s.whatsapp.net'), /not connected/);
   sockets[0].user = { id: '15550000000:12@s.whatsapp.net', lid: '11111111111111:3@lid' };
   sockets[0].open();
   sockets[0].registered.add('15552222222');
-  assert.equal(await a.reachable('15552222222@s.whatsapp.net'), true);
-  assert.equal(await a.reachable('15553333333@s.whatsapp.net'), false);
+  assert.deepEqual(await a.noticeTarget('15552222222@s.whatsapp.net'), { jid: '15552222222@s.whatsapp.net' });
+  assert.deepEqual(await a.noticeTarget('15553333333@s.whatsapp.net'), { no: 'not on WhatsApp' });
   sockets[0].members[GROUP] = [{ id: '15551111111@s.whatsapp.net' }, { id: '11111111111111@lid' }];
-  assert.equal(await a.reachable(GROUP), true, 'we are a member');
+  assert.deepEqual(await a.noticeTarget(GROUP), { jid: GROUP }, 'we are a member');
   sockets[0].members[OTHER] = [{ id: '15551111111@s.whatsapp.net' }];
-  assert.equal(await a.reachable(OTHER), false, 'readable but we are not in it');
-  sockets[0].failFetch = new Error('forbidden');
-  assert.equal(await a.reachable(GROUP), false, 'metadata fails: not a member');
-  assert.equal(await a.reachable('abc@lid'), undefined, 'a kind this check does not know');
+  assert.deepEqual(await a.noticeTarget(OTHER), { no: 'not a member' }, 'readable but we are not in it');
+  // The cache answers a group it knows: no second fetch.
+  const fetched = sockets[0].fetches.length;
+  sockets[0].failFetch = Object.assign(new Error('forbidden'), { output: { statusCode: 403 } });
+  assert.deepEqual(await a.noticeTarget(GROUP), { jid: GROUP });
+  assert.equal(sockets[0].fetches.length, fetched);
+  assert.deepEqual(await a.noticeTarget(GONE), { no: 'not a member' }, 'WhatsApp refuses: not a member');
+  sockets[0].failFetch = Object.assign(new Error('rate-overlimit'), { output: { statusCode: 429 } });
+  await assert.rejects(a.noticeTarget(BUSY), /rate limit/, 'a rate limit is not "not a member"');
+  sockets[0].failFetch = new Error('Connection Closed');
+  await assert.rejects(a.noticeTarget(ODD), /group not checked: Connection Closed/);
+  assert.deepEqual(await a.noticeTarget('abc@lid'), { no: 'not a WhatsApp number or group' });
   await a.stop();
 });
 
-test('lidFor: the lid of a phone the lid map knows (a notify target routed by its lid)', () => {
-  const { authDir } = rig();
+test('samePerson: a lid and the phone the lid map gives it are one sender', async () => {
+  const { a, authDir } = rig();
   mkdirSync(authDir, { recursive: true });
-  writeFileSync(join(authDir, 'lid-mapping-15550003333.json'), JSON.stringify('33333333333333@lid'));
-  const { a } = rig({ authDir });
-  assert.equal(a.lidFor('15550003333'), '33333333333333');
-  assert.equal(a.lidFor('15550009999'), undefined);
+  writeFileSync(join(authDir, 'lid-mapping-15552222222.json'), JSON.stringify('22222222222222@lid'));
+  (a as unknown as { lids: { reload(): void } }).lids.reload();
+  assert.equal(a.samePerson('22222222222222', '15552222222'), true);
+  assert.equal(a.samePerson('15552222222', '15552222222'), true);
+  assert.equal(a.samePerson('33333333333333', '15552222222'), false);
 });
 
 test('members changed: the participants event tells core and drops the cache; a new socket tells core every group may have changed', async () => {
@@ -791,4 +800,13 @@ test('a stale-credentials wipe while pairing ends the old socket, so it cannot w
   sockets[1].ev.emit('creds.update', {});
   await until(() => existsSync(join(authDir, 'creds.json')), 'the new socket saving');
   await a.stop();
+});
+
+test('lidFor: the lid of a phone the lid map knows (a notify target routed by its lid)', () => {
+  const { authDir } = rig();
+  mkdirSync(authDir, { recursive: true });
+  writeFileSync(join(authDir, 'lid-mapping-15550003333.json'), JSON.stringify('33333333333333@lid'));
+  const { a } = rig({ authDir });
+  assert.equal(a.lidFor('15550003333'), '33333333333333');
+  assert.equal(a.lidFor('15550009999'), undefined);
 });

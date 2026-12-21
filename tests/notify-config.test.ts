@@ -8,7 +8,9 @@ const parse = (notify: object | undefined, defaults: object = {}) =>
 
 test('notify: defaults and limits', () => {
   const c = parse({ enabled: true });
-  assert.deepEqual(c.profiles.m.notify, { enabled: true, groups: false, max_recipients: 30 });
+  assert.deepEqual(c.profiles.m.notify, { enabled: true, groups: false, max_recipients: 20, daily_cap: 20 });
+  assert.throws(() => parse({ enabled: true, daily_cap: 0 }));
+  assert.throws(() => parse({ enabled: true, daily_cap: 1001 }));
   assert.deepEqual(c.defaults.notify, { daily_cap: 30, gap_seconds: 20, approve_minutes: 10 });
   assert.equal(parse(undefined).profiles.m.notify, undefined);
   assert.throws(() => parse({ enabled: true, bogus: 1 }));

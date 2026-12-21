@@ -484,19 +484,23 @@ terminal uses the same commands with --profile <p>, without the limits.`,
 It sends a text to a WhatsApp number or group that has no route, from the bot's number. The
 recipient cannot answer you: replies from recipients never reach you.
 
-angelia notify <target>[,<target>...] [--name <name>[,<name>...]] <text | - | @file>
+angelia notify <target>[,<target>...] [--name <name>]... <text | - | @file>
   target   whatsapp:<digits>: the number in international form without +. Convert a local number
            yourself: drop the leading 0 and put the country code first (for example whatsapp:15551234567).
            Or whatsapp:<id>@g.us: a group the bot is a member of (only with notify.groups: true).
-  --name   right after the targets: one name for each target, in order, separated by commas.
-           The preview shows it beside the number, so get the number right, not only the name.
-  text     1 to ${NOTICE_TEXT_MAX} characters, sent exactly as written. Text only, no files.
-At most notify.max_recipients targets (default 30) in one request.
+           Not a chat Angelia routes (this one or another profile's): those are refused.
+  --name   right after the targets, once for each target, in order (--name Dana --name "Course A"),
+           or not at all. No digits, + or parentheses in a name. The preview shows it beside the
+           number, so get the number right, not only the name.
+  text     1 to ${NOTICE_TEXT_MAX} characters, sent exactly as written. Text only, no files. The preview must
+           fit one message of this chat (about 3400 characters on WhatsApp): a refusal says how
+           much to cut.
+At most notify.max_recipients targets (default 20) in one request.
 
 It works only in a turn of this chat whose every message is from one person (the requester): not
 in a job, another profile's task, angelia turn, the app, or a turn with messages from two people.
-It prints waiting for yes id=<id>. Then the daemon itself posts the preview in this chat and asks
-the requester for yes or no. So:
+It prints waiting for yes. Then the daemon itself posts the preview in this chat and asks the
+requester for yes or no. So:
 - do not repeat the preview, and do not ask for the yes yourself;
 - do not answer for the person: only their own yes or no, in this chat, counts (in a group: a reply
   to the preview, or yes <id>, which must tag the bot in a group with mention: required, as a
@@ -504,9 +508,12 @@ the requester for yes or no. So:
 - do not say sent: the daemon posts the result (each target's status) in this chat, and you read
   that line at your next turn. No answer within defaults.notify.approve_minutes cancels it.
 One request waits in a chat at a time. The whole instance sends at most defaults.notify.daily_cap
-messages a day (default 30) and waits defaults.notify.gap_seconds (default 20) between two sends, to
-keep the number from a WhatsApp ban: send what the person asked for, never more.
-A refusal prints why (not on WhatsApp, the bot is not in that group, the daily cap, notify off).`,
+messages a day (default 30), this profile at most notify.daily_cap (default 20), and waits
+defaults.notify.gap_seconds (default 20) between two sends, to keep the number from a WhatsApp ban:
+send what the person asked for, never more.
+Whether a number is on WhatsApp, or the bot in a group, is found only after the yes: the report
+says unreachable for such a target. The person can stop the sends with no <id> or /stop.
+A refusal prints why (a bad target or name, a routed chat, the text too long, a daily cap, notify off).`,
   },
   plugins: {
     title: 'installing and configuring plugins (apiVersion: 1)',

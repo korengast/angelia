@@ -2,7 +2,7 @@ import type { LedgerRow } from '../../core/notices.js';
 import { COMMANDS } from '../../cli/cli-args.js';
 import { apiRequest, apiSocket, failed, post, textArg } from './client.js';
 
-/** `angelia notify <whatsapp:target>[,…] [--name <name>[,…]] <text | - | @file>`, from a chat's agent: the
+/** `angelia notify <whatsapp:target>[,…] [--name <name>]… <text | - | @file>`, from a chat's agent: the
  *  daemon posts a preview and sends after the requester's yes (POST /notify). `--list`: the ledger,
  *  for the owner (GET /notify). */
 export async function notifyCall(argv: string[], socket = apiSocket()): Promise<void> {
@@ -19,12 +19,15 @@ export async function notifyCall(argv: string[], socket = apiSocket()): Promise<
   const key = process.env.ANGELIA_SESSION_KEY, tok = process.env.ANGELIA_API_TOKEN;
   if (!key || !tok) throw new Error('angelia notify is for a chat\'s agent: it runs in a turn of a person who then answers yes in that chat');
   const [targets, ...rest] = argv;
+  // One --name flag a target: a name is never split, so a comma in it cannot shift the rest.
   let names: string[] | undefined;
-  if (rest[0] === '--name') { if (!rest[1]) throw new Error(usage); names = rest.splice(0, 2)[1].split(','); }
+  while (rest[0] === '--name') { if (rest[1] === undefined) throw new Error(usage); (names ??= []).push(rest.splice(0, 2)[1]); }
   if (!targets || targets.startsWith('--') || !rest.length) throw new Error(usage);
+  const list = targets.split(',');
+  if (names && names.length !== list.length) throw new Error(`not asked: ${names.length} --name for ${list.length} targets; give one for each target, in order, or none`);
   let text: string;
   try { text = textArg(rest); } catch (e) { throw failed('not asked', e); }
-  let r: Record<string, unknown>;
-  try { r = await post('/notify', { key, token: tok, targets: targets.split(','), ...(names ? { names } : {}), text }, socket); } catch (e) { throw failed('not asked', e); }
-  console.log(`waiting for yes id=${String(r.id)}`);
+  try { await post('/notify', { key, token: tok, targets: list, ...(names ? { names } : {}), text }, socket); } catch (e) { throw failed('not asked', e); }
+  // Not the id: the agent has no use for it, and with it could write the answer itself.
+  console.log('waiting for yes');
 }
