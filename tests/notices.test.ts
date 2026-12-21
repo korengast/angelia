@@ -113,3 +113,33 @@ test('copy', () => {
   assert.equal(reportLine(n, [{ target: n.targets[0], status: 'sent' }, { target: n.targets[1], status: 'failed', error: 'boom' }]),
     `📨 Notification ${n.id}: sent to 1 of 2. Dana: sent. 123@g.us: failed (boom).`);
 });
+
+test('two dispatches at once: gap between every pair, cap holds across both', async () => {
+  const b = mk(file(), { gapMs: 40, dailyCap: 3 });
+  const times: number[] = [];
+  const send = async () => { times.push(Date.now()); return 'sent' as const; };
+  const n1 = b.open(req(2, 'c1'));
+  const n2 = b.open(req(2, 'c2'));
+  const [r1, r2] = await Promise.all([b.dispatch(n1, send), b.dispatch(n2, send)]);
+  assert.equal(times.length, 3);
+  for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 35);
+  assert.deepEqual([...r1, ...r2].map((r) => r.status), ['sent', 'sent', 'sent', 'skipped']);
+  assert.equal(b.sentToday(), 3);
+});
+
+test('ledger: a no and an expired request get a row, not counted', async () => {
+  const f = file();
+  const b = mk(f, { approveMs: 20 });
+  const n = b.open(req(2, 'c1'));
+  b.open(req(1, 'c2'));
+  b.answer('c1', { sender: 'u1', isGroup: false, bare: true }, false);
+  b.cancel(n);
+  await new Promise((r) => setTimeout(r, 60));
+  const rows = b.list(10);
+  assert.deepEqual(rows.map((r) => r.answer), ['no', 'expired']);
+  assert.deepEqual(rows[0].targets?.length, 2);
+  assert.equal(rows[1].target, undefined);
+  assert.equal(b.sentToday(), 0);
+  assert.equal(mk(f).sentToday(), 0);
+  assert.ok(!readFileSync(f, 'utf8').includes('hello secret'));
+});

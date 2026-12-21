@@ -13,8 +13,10 @@ export type Notice = {
 };
 export type Result = { target: Target; status: string; error?: string };
 export type LedgerRow = {
-  id: string; at: number; profile: string; chat: string; requester: string; target: string;
-  sha256: string; length: number; answer: 'yes'; status: string; error?: string;
+  id: string; at: number; profile: string; chat: string; requester: string;
+  sha256: string; length: number; answer: 'yes' | 'no' | 'expired';
+  /** A send row has `target` and `status`; a `no` or `expired` row has `targets` only. */
+  target?: string; status?: string; error?: string; targets?: string[];
 };
 type Send = (t: Target) => Promise<'sent' | 'acked' | 'delivered' | 'read' | 'failed'>;
 
@@ -51,8 +53,24 @@ export class NoticeBook {
   private waiting = new Map<string, { n: Notice; timer: NodeJS.Timeout }>();
   private now: () => number;
   private lastSend = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+  private day = '';
+  private count = 0;
   constructor(private o: { file: string; now?: () => number; dailyCap: number; gapMs: number; approveMs: number; onExpire: (n: Notice) => void }) {
     this.now = o.now ?? Date.now;
+    this.sentToday();
+  }
+
+  private row(n: Notice, answer: LedgerRow['answer'], extra: Partial<LedgerRow>): void {
+    const row: LedgerRow = { id: n.id, at: this.now(), profile: n.profile, chat: n.chat, requester: n.requester, sha256: createHash('sha256').update(n.text).digest('hex'), length: n.text.length, answer, ...extra };
+    appendFileSync(this.o.file, JSON.stringify(row) + '\n', { mode: 0o600 });
+  }
+
+  /** The requester said no (or the caller drops the request): drop it if still waiting and write the row. */
+  cancel(n: Notice): void {
+    const w = this.waiting.get(n.chat);
+    if (w?.n === n) { clearTimeout(w.timer); this.waiting.delete(n.chat); }
+    this.row(n, 'no', { targets: n.targets.map((t) => t.key) });
   }
 
   open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'approveMin'>): Notice {
@@ -64,6 +82,7 @@ export class NoticeBook {
     const timer = setTimeout(() => {
       if (this.waiting.get(n.chat)?.n !== n) return;
       this.waiting.delete(n.chat);
+      this.row(n, 'expired', { targets: n.targets.map((t) => t.key) });
       this.o.onExpire(n);
     }, this.o.approveMs);
     timer.unref();
@@ -87,8 +106,14 @@ export class NoticeBook {
     return w.n;
   }
 
-  async dispatch(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
-    const sha256 = createHash('sha256').update(n.text).digest('hex');
+  /** One dispatch at a time, so the gap and the cap hold across requests that answer together. */
+  dispatch(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
+    const run = this.chain.then(() => this.run(n, send, log));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  private async run(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
     const out: Result[] = [];
     for (const t of n.targets) {
       let r: Result;
@@ -97,10 +122,10 @@ export class NoticeBook {
         const wait = this.lastSend + this.o.gapMs - this.now();
         if (this.lastSend && wait > 0) await new Promise((res) => setTimeout(res, wait));
         try { r = { target: t, status: await send(t) }; } catch (e) { r = { target: t, status: 'failed', error: (e as Error).message }; }
-        this.lastSend = this.now();
+        this.lastSend = this.now(); // set after the ack wait, so the real gap is at least gapMs
+        this.count++;
       }
-      const row: LedgerRow = { id: n.id, at: this.now(), profile: n.profile, chat: n.chat, requester: n.requester, target: t.key, sha256, length: n.text.length, answer: 'yes', status: r.status, ...(r.error ? { error: r.error } : {}) };
-      appendFileSync(this.o.file, JSON.stringify(row) + '\n', { mode: 0o600 });
+      this.row(n, 'yes', { target: t.key, status: r.status, ...(r.error ? { error: r.error } : {}) });
       log?.(`notify ${n.id} ${t.key}: ${r.status}${r.error ? ` (${r.error})` : ''}`);
       out.push(r);
     }
@@ -114,7 +139,11 @@ export class NoticeBook {
 
   sentToday(): number {
     const day = new Date(this.now()).toDateString();
-    return this.rows().filter((r) => r.status !== 'skipped' && new Date(r.at).toDateString() === day).length;
+    if (day !== this.day) {
+      this.day = day;
+      this.count = this.rows().filter((r) => r.target && r.status !== 'skipped' && new Date(r.at).toDateString() === day).length;
+    }
+    return this.count;
   }
 
   list(n: number): LedgerRow[] { return this.rows().slice(-n); }
