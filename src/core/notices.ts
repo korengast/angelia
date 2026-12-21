@@ -39,8 +39,10 @@ export function parseTargets(raw: string[], groups: boolean, max: number): Targe
   });
 }
 
-const label = (t: Target): string => t.group ? (t.name ?? t.jid) : t.name ? `${t.name} (+${t.jid.split('@')[0]})` : `+${t.jid.split('@')[0]}`;
-const short = (t: Target): string => t.name ?? (t.group ? t.jid : `+${t.jid.split('@')[0]}`);
+// A named group always shows its id too, as a named person shows the number: a wrong name cannot hide a wrong target.
+const group = (t: Target): string => t.name ? `${t.name} (${t.jid.replace(/@g\.us$/, '')})` : t.jid;
+const label = (t: Target): string => t.group ? group(t) : t.name ? `${t.name} (+${t.jid.split('@')[0]})` : `+${t.jid.split('@')[0]}`;
+const short = (t: Target): string => t.group ? group(t) : t.name ?? `+${t.jid.split('@')[0]}`;
 
 export const previewLine = (n: Notice): string =>
   `📨 Notification ${n.id} to ${n.targets.map(label).join(', ')}:\n"${n.text}"\nReply yes to send, or no to cancel. It expires in ${n.approveMin} minutes.`;

@@ -114,6 +114,14 @@ test('copy', () => {
     `📨 Notification ${n.id}: sent to 1 of 2. Dana: sent. 123@g.us: failed (boom).`);
 });
 
+test('copy: a named group shows its id too, so a wrong name cannot hide a wrong group', () => {
+  const b = mk(file(), { approveMs: 600_000 });
+  const n = b.open({ ...req(1), targets: parseTargets(['whatsapp:123@g.us'], true, 30) });
+  n.targets[0].name = 'Course 33';
+  assert.equal(previewLine(n), `📨 Notification ${n.id} to Course 33 (123):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(reportLine(n, [{ target: n.targets[0], status: 'acked' }]), `📨 Notification ${n.id}: sent to 1 of 1. Course 33 (123): acked.`);
+});
+
 test('two dispatches at once: gap between every pair, cap holds across both', async () => {
   const b = mk(file(), { gapMs: 40, dailyCap: 3 });
   const times: number[] = [];

@@ -3413,6 +3413,8 @@ export class Orchestrator {
       .map((t, k) => { const nm = cleanName(req.names?.[k] ?? '', 60); return nm ? { ...t, name: nm } : t; });
     if (!req.text.trim()) throw new NoticeError(400, 'the text is empty');
     if (req.text.length > 4000) throw new NoticeError(400, 'the text is over 4000 characters');
+    // Before the lookups: a second request here would make them for nothing (open() checks again).
+    if (this.notices.waitingIn(key)) throw new NoticeError(429, 'a notification is already waiting for an answer in this chat');
     const wa = this.senders.whatsapp;
     for (const t of targets) {
       const ok = wa?.reachable ? await wa.reachable(t.jid) : undefined;

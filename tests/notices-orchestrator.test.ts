@@ -138,10 +138,11 @@ test('refusals: a job\'s turn, two senders, no turn, a profile without notify, a
   await refused(o.requestNotice(G, req), 404, /WhatsApp is not connected/);
 });
 
-test('a second request in the chat while one waits: 429', async (t) => {
-  const { o } = setup(); t.after(() => o.shutdown());
+test('a second request in the chat while one waits: 429, before any WhatsApp lookup', async (t) => {
+  const { o, reach } = setup(); t.after(() => o.shutdown());
   turnOf(o, G, [['member', 'u2']]);
   await o.requestNotice(G, { targets: [DANA], text: 'hi' });
+  reach[DANA_JID] = undefined; // a lookup would refuse with 404: the 429 comes first
   await refused(o.requestNotice(G, { targets: [DANA], text: 'again' }), 429, /already waiting/);
 });
 
@@ -152,7 +153,7 @@ test('a send that throws is failed in the report; the next target still goes, as
   const { id } = await o.requestNotice(D, { targets: [DANA, 'whatsapp:x@g.us'], names: ['Dana', 'Course 33'], text: 'call @972521234567' });
   await o.handle(dm(`yes ${id}`));
   await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
-  assert.ok(to('111@s.whatsapp.net').includes(`📨 Notification ${id}: sent to 1 of 2. Dana: failed (whatsapp: not connected). Course 33: acked.`), to('111@s.whatsapp.net').join(' | '));
+  assert.ok(to('111@s.whatsapp.net').includes(`📨 Notification ${id}: sent to 1 of 2. Dana: failed (whatsapp: not connected). Course 33 (x): acked.`), to('111@s.whatsapp.net').join(' | '));
   const s = sent.find((x) => x.chat === 'x@g.us')!;
   assert.equal(s.text, 'call @972521234567');
   assert.notEqual(s.o?.mentions, true);
