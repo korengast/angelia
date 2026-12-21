@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { langOf, lines, type Lang, type LineTable } from './lines.js';
+import { RELAY_MARK, langOf, lines, type Lang, type LineTable } from './lines.js';
 import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
@@ -777,7 +777,9 @@ export class Orchestrator {
     // anything else can read it (a turn, a command, a permission answer), whatever becomes of the reply.
     // A reply to one in another chat is no answer there (relayAnswer), but its quote goes all the same.
     const relayed = i.reply?.id !== undefined ? this.notes.relayLine(i.reply.id) : undefined;
-    if (relayed) delete i.quoted;
+    // A reply to a line of ours that starts with the relay mark: the note may be gone (its own budget,
+    // session/notes.ts) or not stored yet (a reply in the moment after the post): the quote goes all the same.
+    if (relayed || (i.reply?.ours && i.quoted?.startsWith(RELAY_MARK))) delete i.quoted;
     const relayTo = relayed?.key === key ? relayed.recipient : undefined;
     const matched = matchRoute(this.cfg, i);
     const g = gate(i, matched);
@@ -3611,6 +3613,8 @@ export class Orchestrator {
     const w = (quoted !== undefined ? mine.find((x) => x.msgIds.includes(quoted)) : undefined) ?? (mine.length === 1 ? mine[0] : undefined);
     if (!w) { this.log(`notify relay=ambiguous key=${mask(key)} windows=${mine.length}`); return true; }
     const L = this.lineTable(w.chat), chat = this.chatOf(w.chat);
+    const media = i.media.length > 0 || !!i.mediaNotFetched, text = noticeText(i.text);
+    if (!media && !text.trim()) return true;
     let line: string;
     if (!this.notices.relayAllowed(w.recipient)) {
       this.log(`notify ${w.id} relay=over-hour key=${mask(key)} to=${mask(w.chat)}`);
@@ -3618,12 +3622,10 @@ export class Orchestrator {
       if (told !== undefined && this.now() - told < 3600_000) return true;
       this.relayOverTold.set(k, this.now());
       line = L.relayOverHour(w, this.cfg.defaults.notify.relay_per_hour);
-    } else if (i.media.length || i.mediaNotFetched) {
-      // Nothing is downloaded for a chat no route knows (adapters): the kind is named, the file is not passed on.
-      line = L.relayMedia(w, i.mediaKind ?? 'document');
+    } else if (media) {
+      // Nothing is downloaded for a chat no route knows (adapters): the kind is named, the file (and its caption) is not passed on.
+      line = L.relayMedia(w, i.mediaKind ?? 'document', !!text.trim());
     } else {
-      const text = noticeText(i.text);
-      if (!text.trim()) return true;
       line = L.relayed(w, text.slice(0, NOTICE_TEXT_MAX), Math.max(0, text.length - NOTICE_TEXT_MAX));
     }
     this.log(`notify ${w.id} relay key=${mask(key)} to=${mask(w.chat)}`);
@@ -3635,8 +3637,12 @@ export class Orchestrator {
    *  taken after it: spoke), and kept as `relay <digits>` with its ids, for a reply to it and for
    *  `angelia export` only. Never told (told/noticeTold): no agent ever reads it (session/notes.ts isRelay). */
   private async relayPost(chat: Inbound, w: ReplyWindow, line: string): Promise<void> {
-    const made = await this.outbound.post(chat, line, false, false, undefined, false, false, true, false);
-    this.notes.add(w.chat, this.map.getActive(w.chat)?.id ?? null, line, `relay ${w.recipient}`, new Date(), { seen: true, ids: made.flatMap((m) => (m.id ? [m.id] : [])) });
+    const keep = (made: Sent[]) => this.notes.add(w.chat, this.map.getActive(w.chat)?.id ?? null, line, `relay ${w.recipient}`, new Date(), { seen: true, ids: made.flatMap((m) => (m.id ? [m.id] : [])) });
+    let made: Sent[];
+    // A post cut after some parts went out: those parts are kept too, so a reply to one is known.
+    try { made = await this.outbound.post(chat, line, false, false, undefined, false, false, true, false); }
+    catch (e) { const part = (e as { sentMade?: Sent[] }).sentMade ?? []; if (part.length) keep(part); throw e; }
+    keep(made);
   }
 
   /** A member's reply (the gate let them talk here) to a recipient's relayed line: sent to that recipient
@@ -3652,8 +3658,8 @@ export class Orchestrator {
     let text = noticeText(i.text);
     for (const m of i.botMentions ?? []) text = text.replace(m, '');
     text = text.trim();
-    if (!text) return;
-    if (text.length > NOTICE_TEXT_MAX) return tell(L.relayFailed(w, `over ${NOTICE_TEXT_MAX} characters`));
+    if (!text) return tell(L.relayEmpty());
+    if (text.length > NOTICE_TEXT_MAX) return tell(L.relayTooLong(w, NOTICE_TEXT_MAX));
     let msgId: string | undefined;
     const r = await this.notices.relay(w, text, i.sender, async (t) => {
       const { sent } = await this.noticeSendTo(t, text);

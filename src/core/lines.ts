@@ -32,6 +32,8 @@ const body = (text: string): string => text.split('\n').map((l) => BAR + l).join
 
 /** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
  *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
+/** Every line that carries a recipient's message starts with it (the orchestrator clears the quote of a reply to one). */
+export const RELAY_MARK = '↩️';
 /** A recipient as the relay lines name them: the name, and always the number. */
 type Who = Pick<ReplyWindow, 'recipient' | 'name'>;
 const whoFull = (w: Who): string => w.name ? `${w.name} (+${w.recipient})` : `+${w.recipient}`;
@@ -76,14 +78,16 @@ const en = {
 
   // The reply relay: a recipient's message in the chat of the request (↩️), and the chat's answer back (↪️).
   /** The text, already cleaned and cut; `more`: the characters cut off it. Every line marked, as the preview's. */
-  relayed: (w: Who, text: string, more: number): string => `↩️ ${whoFull(w)} answered:\n${body(text)}\n┗${more ? ` ${more} more characters not shown` : ''}`,
-  relayMedia: (w: Who, kind: RelayKind): string => `↩️ ${whoFull(w)} sent ${KIND_EN[kind]}; it is not passed on.`,
-  relayOverHour: (w: Who, n: number): string => `↩️ ${whoFull(w)} sent more than ${n} messages this hour: the rest of this hour's are not passed on.`,
+  relayed: (w: Who, text: string, more: number): string => `${RELAY_MARK} ${whoFull(w)} answered:\n${body(text)}\n┗${more ? ` ${more} more characters not shown` : ''}`,
+  relayMedia: (w: Who, kind: RelayKind, caption: boolean): string => `${RELAY_MARK} ${whoFull(w)} sent ${KIND_EN[kind]}${caption ? ' with a caption' : ''}; ${caption ? 'neither is' : 'it is not'} passed on.`,
+  relayOverHour: (w: Who, n: number): string => `${RELAY_MARK} ${whoFull(w)} sent more than ${n} messages this hour: the rest of this hour's are not passed on.`,
   relaySent: (w: Who): string => `↪️ Sent to ${whoShort(w)}.`,
   relayFailed: (w: Who, why: string): string => `↪️ Not sent to ${whoShort(w)}: ${firstLine(why)}.`,
   relayClosed: (w: Who): string => `↪️ Not sent: the reply window of ${whoShort(w)} is over. Send a new notification to write to them again.`,
   relayOverCap: (w: Who): string => `↪️ Not sent to ${whoShort(w)}: the daily cap of notifications is reached.`,
   relayMediaRefused: (): string => '↪️ Not sent: an answer to a recipient is text only.',
+  relayEmpty: (): string => '↪️ Not sent: the answer has no text.',
+  relayTooLong: (w: Who, max: number): string => `↪️ Not sent to ${whoShort(w)}: an answer is at most ${max} characters.`,
 
   // Jobs: the change line both chats get (jobs-edit.ts), its failure lines, and a run's own lines.
   jobQuoteCut: (start: string, profile: string, name: string): string => `«${start}…» (the start; angelia jobs show ${profile} ${name} shows all)`,
@@ -165,14 +169,16 @@ const he: LineTable = {
   interrupted: (x) => `📨 התראה ${x.id}: הפעלה מחדש קטעה את השליחה. הגיעה ל-${x.done} מתוך ${x.total}; ל-${x.total - x.done} האחרים היא לא נשלחה.`,
 
   // A recipient's gender is not known: the verb takes both forms (השיב/ה). Only the daemon's parts are held left to right, never the text.
-  relayed: (w, text, more) => `↩️ ${ltr(whoFull(w))} השיב/ה:\n${body(text)}\n┗${more ? ` עוד ${more} תווים לא מוצגים` : ''}`,
-  relayMedia: (w, kind) => `↩️ ${ltr(whoFull(w))} שלח/ה ${KIND_HE[kind]}; התוכן לא מועבר.`,
-  relayOverHour: (w, n) => `↩️ ${ltr(whoFull(w))} שלח/ה יותר מ-${n} הודעות בשעה הזו: שאר ההודעות של השעה הזו לא מועברות.`,
+  relayed: (w, text, more) => `${RELAY_MARK} ${ltr(whoFull(w))} השיב/ה:\n${body(text)}\n┗${more ? ` עוד ${more} תווים לא מוצגים` : ''}`,
+  relayMedia: (w, kind, caption) => `${RELAY_MARK} ${ltr(whoFull(w))} שלח/ה ${KIND_HE[kind]}${caption ? ' עם כיתוב' : ''}; ${caption ? 'התוכן והכיתוב לא מועברים' : 'התוכן לא מועבר'}.`,
+  relayOverHour: (w, n) => `${RELAY_MARK} ${ltr(whoFull(w))} שלח/ה יותר מ-${n} הודעות בשעה הזו: שאר ההודעות של השעה הזו לא מועברות.`,
   relaySent: (w) => `↪️ נשלח אל ${ltr(whoShort(w))}.`,
   relayFailed: (w, why) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: ${ltr(firstLine(why))}.`,
   relayClosed: (w) => `↪️ לא נשלח: חלון התשובות של ${ltr(whoShort(w))} נסגר. כדי לכתוב שוב, שלחו התראה חדשה.`,
   relayOverCap: (w) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: המכסה היומית של ההתראות נוצלה.`,
   relayMediaRefused: () => '↪️ לא נשלח: לנמען אפשר לענות רק בטקסט.',
+  relayEmpty: () => '↪️ לא נשלח: בתשובה אין טקסט.',
+  relayTooLong: (w, max) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: תשובה יכולה להכיל עד ${max} תווים.`,
 
   // The parts (jobQuoteCut, jobWho, jobDesc, jobBack) go into a whole line, which holds numbers left to right once.
   jobQuoteCut: (start, profile, name) => `«${start}…» (ההתחלה; angelia jobs show ${profile} ${name} מציג הכול)`,

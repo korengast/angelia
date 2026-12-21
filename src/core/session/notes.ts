@@ -43,7 +43,8 @@ interface Kept extends SentNote {
   seen?: true;
 }
 
-/** Lines kept per chat: the newest only. A busy chat's jobs and peers over a few days. */
+/** Lines kept per chat: the newest only. A busy chat's jobs and peers over a few days. Relayed lines
+ *  (isRelay) have the same budgets, apart (newest). */
 export const SENT_PER_CHAT = 200;
 /** A line keeps this much of its text; the agent's preface and the export say it was cut. */
 export const SENT_TEXT_MAX = 2000;
@@ -216,8 +217,13 @@ const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
 
 const pub = (n: Kept): SentNote => ({ at: n.at, text: n.text, source: n.source, session: n.session, ...(n.ids ? { ids: [...n.ids] } : {}), ...(n.status ? { status: n.status } : {}) });
 
-/** The newest lines within both limits: the count, and the characters they hold together. */
+/** The newest lines within both limits. A notify recipient's relayed lines (isRelay) have a budget of
+ *  their own, the same size: they never push out a line the agent reads, nor are pushed out by them. */
 function newest(list: Kept[]): Kept[] {
+  const keep = new Set([...budget(list.filter((n) => !isRelay(n))), ...budget(list.filter(isRelay))]);
+  return list.filter((n) => keep.has(n));
+}
+function budget(list: Kept[]): Kept[] {
   let chars = 0, from = list.length;
   while (from > 0 && from > list.length - SENT_PER_CHAT && chars + list[from - 1].text.length <= SENT_CHARS_PER_CHAT) chars += list[--from].text.length;
   return list.slice(from);

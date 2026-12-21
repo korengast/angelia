@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src/core/orchestrator.js';
 import { exportChat } from '../src/instance/export.js';
-import { ChatNotes } from '../src/core/session/notes.js';
+import { ChatNotes, SENT_PER_CHAT } from '../src/core/session/notes.js';
 import type { Inbound } from '../src/core/types.js';
 import type { OriginKind } from '../src/core/turn-origin.js';
 import { asker } from './asker.js';
@@ -149,7 +149,8 @@ test('two windows: an unquoted reply goes nowhere (ambiguous); a quoted one to i
   const f = asker(s.o, B);
   const sentToDana = s.to(DANA_JID).length;
   await s.o.handle(swipe('b@g.us', 'answer from B', 'u3', s.ids.get(relayed)!, relayed));
-  await sleep(50);
+  await until(() => f.turns.length >= 1, 'B\'s turn');
+  assert.ok(f.turns[0].includes('answer from B'));
   assert.equal(s.to(DANA_JID).length, sentToDana, 'nothing sent from B');
   assert.ok(!f.turns.some((x) => x.includes('about A')), 'the quoted text of A never reaches B\'s agent');
 });
@@ -311,4 +312,58 @@ test('a send opens one window, for the recipient and the chat, with the send\'s 
   assert.equal(w[0].recipient, DANA_D);
   assert.equal(w[0].chat, A);
   assert.equal(w[0].msgIds[0], s.ids.get('hi'));
+});
+
+test('a relayed line pushed out of posted-lines by other lines would be lost: relay lines have their own budget, and an answer to an old one still goes', async (t) => {
+  const first = setup(); t.after(() => first.o.shutdown());
+  await notifyDana(first, A, 'u2', 'hi');
+  await first.o.handle(fromDana('OLD-SECRET'));
+  await until(() => first.to('a@g.us').some((l) => l.includes('┃ OLD-SECRET')), 'relayed');
+  await sleep(20); // the line's ids are kept once its post returned
+  const old = first.to('a@g.us').find((l) => l.includes('┃ OLD-SECRET'))!;
+  first.o.shutdown();
+  // A busy chat: more job lines than the chat keeps.
+  const notes = new ChatNotes(join(first.dir, 'posted-lines.json'));
+  for (let k = 0; k < SENT_PER_CHAT + 10; k++) notes.add(A, null, `job line ${k}`, 'job daily');
+  assert.equal(notes.sentOf(A).length, SENT_PER_CHAT, 'the agent-visible lines keep their budget');
+  assert.equal(notes.sentOf(A, true).filter((n) => n.source.startsWith('relay ')).length, 1, 'the relayed line is still kept');
+  const again = setup({ stateDir: first.dir }); t.after(() => again.o.shutdown());
+  const f = asker(again.o, A);
+  await again.o.handle(swipe('a@g.us', 'late answer', 'u7', first.ids.get(old)!, old));
+  await until(() => again.to(DANA_JID).includes('late answer'), 'the answer');
+  await sleep(20);
+  assert.ok(!f.turns.some((x) => x.includes('OLD-SECRET')));
+});
+
+test('a reply to a ↩️ line of ours with no note (gone, or not kept yet): the quote never reaches a turn', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  const quoted = `↩️ ${HE_WHO} השיב/ה:\n┃ NO-NOTE-SECRET\n┗`;
+  await s.o.handle(swipe('a@g.us', 'what did she say?', 'u7', 'unknown-id', quoted));
+  await until(() => f.turns.length >= 1, 'the turn');
+  assert.ok(f.turns[0].includes('what did she say?'));
+  assert.ok(!f.turns.some((x) => x.includes('NO-NOTE-SECRET')), f.turns[0]);
+});
+
+test('a file with a caption from the recipient: the caption is said to be not passed on, and its text is not shown', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  await s.o.handle(fromDana('CAPTION-TEXT', { mediaNotFetched: true, mediaKind: 'image' }));
+  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'the media line');
+  assert.equal(s.to('a@g.us').at(-1), `↩️ ${HE_WHO} שלח/ה תמונה עם כיתוב; התוכן והכיתוב לא מועברים.`);
+});
+
+test('an answer with no text once the tag is out, or one too long: one line, nothing sent', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  await s.o.handle(fromDana('ok'));
+  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
+  await sleep(20); // the line's ids are kept once its post returned
+  const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
+  const n = s.to(DANA_JID).length;
+  await s.o.handle(swipe('a@g.us', '@bot', 'u7', s.ids.get(line)!, line, { botMentions: ['@bot'] }));
+  await until(() => s.to('a@g.us').includes('↪️ לא נשלח: בתשובה אין טקסט.'), 'the empty line');
+  await s.o.handle(swipe('a@g.us', 'x'.repeat(4001), 'u7', s.ids.get(line)!, line));
+  await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: תשובה יכולה להכיל עד 4000 תווים.'), 'the too-long line');
+  assert.equal(s.to(DANA_JID).length, n);
 });
