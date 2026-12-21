@@ -1,0 +1,181 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Config } from '../src/instance/config/schema.js';
+import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src/core/orchestrator.js';
+import { NoticeError } from '../src/core/notices.js';
+import { ChatNotes } from '../src/core/session/notes.js';
+import type { Inbound } from '../src/core/types.js';
+import type { OriginKind } from '../src/core/turn-origin.js';
+import { asker } from './asker.js';
+
+/**
+ * Notify in the orchestrator: who may ask (the one person of the running turn), the preview, the
+ * requester's own answer (never the agent's, another member's or a bare word in a group), the sends
+ * and the report.
+ */
+const here = dirname(fileURLToPath(import.meta.url));
+const G = 'whatsapp:g@g.us', D = 'whatsapp:111@s.whatsapp.net', P = 'whatsapp:p@g.us';
+const ROUTED = 'whatsapp:972500000009@s.whatsapp.net';
+const DANA = 'whatsapp:972521234567', DANA_JID = '972521234567@s.whatsapp.net';
+
+function setup(opts: OrchestratorOptions = {}) {
+  const cfg = Config.parse({
+    profiles: { m: { cwd: here, notify: { enabled: true, groups: true } }, plain: { cwd: here }, other: { cwd: here } },
+    routes: [
+      { platform: 'whatsapp', chat: 'g@g.us', profile: 'm', mention: 'required', owners: ['u1'], allow_from: ['*'] },
+      { platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'm' },
+      { platform: 'whatsapp', chat: 'p@g.us', profile: 'plain', mention: 'required', owners: ['u1'], allow_from: ['*'] },
+      { platform: 'whatsapp', chat: '972500000009@s.whatsapp.net', profile: 'other' },
+    ],
+    defaults: { max_out_per_min: 1000 },
+  });
+  const sent: { chat: string; text: string; o?: SendOptions }[] = [], ids = new Map<string, string>();
+  const fail = new Set<string>(), reach: Record<string, boolean | undefined> = {};
+  let n = 0;
+  const sender = {
+    send: async (chat: string, text: string, _t?: string, o?: SendOptions) => {
+      if (fail.has(chat)) throw new Error('whatsapp: not connected');
+      sent.push({ chat, text, o }); const id = `m${++n}`; ids.set(text, id); return { id, status: 'acked' as const };
+    },
+    reachable: async (chat: string) => (chat in reach ? reach[chat] : true),
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-notify-'));
+  const o = new Orchestrator(cfg, { whatsapp: sender }, { stateDir: dir, noticeGapMs: 0, bareAnswerMinMs: 0, ...opts });
+  const to = (chat: string) => sent.filter((s) => s.chat === chat).map((s) => s.text);
+  return { o, sent, ids, fail, reach, dir, to };
+}
+
+/** The running turn of a chat, as the daemon's facts would say: these items, nothing pending, no task open. */
+function turnOf(o: Orchestrator, key: string, items: [OriginKind, string][]) {
+  o.turnOrigin = (k: string) => (k === key
+    ? { running: true, turn: 't1', started: '', backend: 'claude-code', pending: false, items: items.map(([kind, sender]) => ({ kind, sender, chat: key, at: '' })), session_clean: true }
+    : { running: false, session_clean: true });
+  o.openTasks = () => 0;
+}
+
+const at = () => Date.now();
+const grp = (text: string, sender: string, extra: Partial<Inbound> = {}): Inbound => ({ platform: 'whatsapp', chat: 'g@g.us', sender, text: `@bot ${text}`, isGroup: true, mentioned: true, botMentions: ['@bot'], media: [], at: at(), ...extra });
+const dm = (text: string): Inbound => ({ platform: 'whatsapp', chat: '111@s.whatsapp.net', sender: '111', text, isGroup: false, mentioned: false, media: [], at: at() });
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean, what: string, ms = 3000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) { if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(5); }
+}
+async function refused(p: Promise<unknown>, status: number, re: RegExp): Promise<void> {
+  await assert.rejects(p, (e: unknown) => e instanceof NoticeError && e.status === status && re.test(e.message));
+}
+
+test('a member asks in the group: the preview goes there; only the requester\'s reply to it sends, and the report follows', async (t) => {
+  const { o, sent, ids, to, dir } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, G);
+  turnOf(o, G, [['member', 'u2']]);
+  const { id } = await o.requestNotice(G, { targets: [DANA], names: ['Dana'], text: 'Meeting at 18:00' });
+  const preview = to('g@g.us')[0];
+  assert.equal(preview, `📨 Notification ${id} to Dana (+972521234567):\n"Meeting at 18:00"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.notEqual(sent[0].o?.mentions, true);
+  // A bare word in a group is no answer, even from the requester; an id from another member is none either.
+  await o.handle(grp('yes', 'u2'));
+  await o.handle(grp(`yes ${id}`, 'u3'));
+  await sleep(30);
+  assert.deepEqual(to(DANA_JID), []);
+  // The requester's reply to the preview.
+  const before = f.turns.length;
+  await o.handle(grp('yes', 'u2', { quoted: preview, reply: { id: ids.get(preview)!, ours: true } }));
+  await until(() => to('g@g.us').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
+  assert.deepEqual(to(DANA_JID), ['Meeting at 18:00']);
+  assert.ok(to('g@g.us').includes(`📨 Notification ${id}: sent to 1 of 1. Dana: acked.`), to('g@g.us').join(' | '));
+  assert.equal(f.turns.length, before, 'the answer never reaches the agent');
+  const rows = readFileSync(join(dir, 'notify.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((r) => [r.answer, r.requester, r.target, r.status]), [['yes', 'u2', DANA, 'acked']]);
+});
+
+test('in a DM a bare yes from its user sends', async (t) => {
+  const { o, to } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, D);
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  await o.handle(dm('yes'));
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
+  assert.deepEqual(to(DANA_JID), ['hi']);
+  assert.deepEqual(f.turns, []);
+});
+
+test('no <id> cancels: the cancel line, nothing sent', async (t) => {
+  const { o, to } = setup(); t.after(() => o.shutdown());
+  asker(o, G);
+  turnOf(o, G, [['member', 'u2']]);
+  const { id } = await o.requestNotice(G, { targets: [DANA], text: 'hi' });
+  await o.handle(grp(`no ${id}`, 'u2'));
+  await until(() => to('g@g.us').includes(`📨 Notification ${id} cancelled. Nothing was sent.`), 'the cancel line');
+  await sleep(20);
+  assert.deepEqual(to(DANA_JID), []);
+});
+
+test('refusals: a job\'s turn, two senders, no turn, a profile without notify, a target not on WhatsApp, WhatsApp offline, bad text', async (t) => {
+  const { o, reach } = setup(); t.after(() => o.shutdown());
+  const req = { targets: [DANA], text: 'hi' };
+  turnOf(o, G, [['job', 'daily']]);
+  await refused(o.requestNotice(G, req), 403, /not a person's/);
+  turnOf(o, G, [['turn', 'angelia turn']]);
+  await refused(o.requestNotice(G, req), 403, /not a person's/);
+  turnOf(o, G, [['member', 'u2'], ['member', 'u3']]);
+  await refused(o.requestNotice(G, req), 403, /2 senders/);
+  turnOf(o, D, [['owner', '111']]);
+  await refused(o.requestNotice(G, req), 403, /no turn/);
+  turnOf(o, P, [['member', 'u2']]);
+  await refused(o.requestNotice(P, req), 403, /notify/);
+  turnOf(o, G, [['member', 'u2']]);
+  await refused(o.requestNotice(G, { targets: ['whatsapp:0521234567'], text: 'hi' }), 400, /whatsapp:9725/);
+  await refused(o.requestNotice(G, { targets: [DANA], text: '' }), 400, /text/);
+  await refused(o.requestNotice(G, { targets: [DANA], text: 'x'.repeat(4001) }), 400, /4000/);
+  reach[DANA_JID] = false;
+  await refused(o.requestNotice(G, req), 404, /\+972521234567/);
+  reach[DANA_JID] = undefined;
+  await refused(o.requestNotice(G, req), 404, /WhatsApp is not connected/);
+});
+
+test('a second request in the chat while one waits: 429', async (t) => {
+  const { o } = setup(); t.after(() => o.shutdown());
+  turnOf(o, G, [['member', 'u2']]);
+  await o.requestNotice(G, { targets: [DANA], text: 'hi' });
+  await refused(o.requestNotice(G, { targets: [DANA], text: 'again' }), 429, /already waiting/);
+});
+
+test('a send that throws is failed in the report; the next target still goes, as written, with no mentions', async (t) => {
+  const { o, to, fail, sent } = setup(); t.after(() => o.shutdown());
+  turnOf(o, D, [['owner', '111']]);
+  fail.add(DANA_JID);
+  const { id } = await o.requestNotice(D, { targets: [DANA, 'whatsapp:x@g.us'], names: ['Dana', 'Course 33'], text: 'call @972521234567' });
+  await o.handle(dm(`yes ${id}`));
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
+  assert.ok(to('111@s.whatsapp.net').includes(`📨 Notification ${id}: sent to 1 of 2. Dana: failed (whatsapp: not connected). Course 33: acked.`), to('111@s.whatsapp.net').join(' | '));
+  const s = sent.find((x) => x.chat === 'x@g.us')!;
+  assert.equal(s.text, 'call @972521234567');
+  assert.notEqual(s.o?.mentions, true);
+  assert.equal(s.o?.confirm, true);
+});
+
+test('a routed target gets the text in its posted lines, from notify <id>', async (t) => {
+  const { o, to, dir } = setup(); t.after(() => o.shutdown());
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: ['whatsapp:972500000009'], text: 'see you' });
+  await o.handle(dm('yes'));
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
+  const notes = new ChatNotes(join(dir, 'posted-lines.json')).unseen(ROUTED).notes;
+  assert.deepEqual(notes.map((x) => [x.text, x.source]), [['see you', `notify ${id}`]]);
+});
+
+test('no answer in time: the expired line, nothing sent', async (t) => {
+  const { o, to } = setup({ noticeApproveMs: 50 }); t.after(() => o.shutdown());
+  asker(o, D);
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  await until(() => to('111@s.whatsapp.net').includes(`📨 Notification ${id} expired with no answer. Nothing was sent.`), 'the expired line');
+  await o.handle(dm('yes'));
+  await sleep(20);
+  assert.deepEqual(to(DANA_JID), []);
+});

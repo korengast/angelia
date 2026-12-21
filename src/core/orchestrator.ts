@@ -17,7 +17,8 @@ import { Questions } from './questions.js';
 import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
-import { Outbound, type OwnSend } from './deliver/outbound.js';
+import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
+import { NoticeBook, NoticeError, cancelLine, expiredLine, parseTargets, previewLine, reportLine, type Notice, type Target } from './notices.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
@@ -109,6 +110,8 @@ export interface Sender {
 export interface Onboarded { name: string; prompt: string; git?: Promise<string> }
 export type { Switched } from '../instance/switch-backend.js';
 
+/** How long one notify send may take before it counts as failed (timed out). */
+const NOTICE_SEND_MS = 60_000;
 /** How long restoreTurns waits for one adoption (a tmux call) before it gives the chat the cut line. */
 export const ADOPT_TIMEOUT_MS = 5000;
 /** How long a stop waits for a message between its Enter and Claude Code's word (beforeStop). */
@@ -145,6 +148,10 @@ export interface OrchestratorOptions {
   /** Tests: how long after a request ended with no answer from the chat a bare word answers nothing
    *  (default BARE_AFTER_CLOSE_MS). */
   bareAfterCloseMs?: number;
+  /** Tests: how long a notify request waits for its answer (default defaults.notify.approve_minutes). */
+  noticeApproveMs?: number;
+  /** Tests: the least wait between two notify sends (default defaults.notify.gap_seconds). */
+  noticeGapMs?: number;
   stateDir?: string;
   /** Executable per backend, when not the default on PATH (tests, odd installs). */
   bins?: Partial<Record<BackendName, string>>;
@@ -548,6 +555,8 @@ export class Orchestrator {
   }
   private readonly pool: BrainPool;
   private readonly outbound: Outbound;
+  /** `angelia notify` requests waiting for their requester's answer, and the ledger (core/notices.ts). */
+  private readonly notices: NoticeBook;
   private readonly chatCommands: ChatCommands;
   private readonly senders: Partial<Record<string, Sender>>;
   private readonly turnOverrides = new Map<string, { model?: string; effort?: Profile['effort']; system?: string }>();
@@ -589,6 +598,12 @@ export class Orchestrator {
     this.heldUnmatched = new HeldUnmatched(dir, cfg.defaults.hold_unmatched_minutes ?? 0, (l) => this.log(l), this.now);
     this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
+    const nd = cfg.defaults.notify;
+    this.notices = new NoticeBook({
+      file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap,
+      gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
+      onExpire: (n) => void this.told(this.chatOf(n.chat), expiredLine(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
+    });
     this.outbound = new Outbound({
       cfg: this.cfg,
       senders: this.senders,
@@ -790,6 +805,9 @@ export class Orchestrator {
     // A message held while its chat had no route (replayHeld) was typed before anyone routed the chat:
     // plain text for the agent, never a permission answer, a router command or a CLI command.
     const replayed = i.heldAt !== undefined;
+    // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
+    const notice = replayed ? undefined : this.noticeAnswer(i, key);
+    if (notice) return this.noticeAnswered(key, notice.n, notice.allow);
     const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
       const b = this.brains.get(key);
@@ -3383,6 +3401,91 @@ export class Orchestrator {
     const b = this.origins.get(key)?.brain ?? this.brains.get(key);
     const tasks = b?.alive && b.openTaskCount ? b.openTaskCount() : undefined;
     return grantRefusal(o, { owners: (this.cfg.turn_origin?.owners.length ?? 0) > 0, openTasks: tasks }) ?? this.originProfileNo(key);
+  }
+
+  /** POST /notify: a send-only WhatsApp message the chat's agent asks for. It waits in the chat for the
+   *  yes of the one person whose turn asked (noticeAsker), then goes out (noticeAnswered). */
+  async requestNotice(key: string, req: { targets: string[]; names?: string[]; text: string }): Promise<{ id: string }> {
+    const name = this.profileName(key), p = this.profileFor(key);
+    if (!name || !p?.notify?.enabled) throw new NoticeError(403, `profile ${name ?? '(none)'} does not have notify.enabled`);
+    const requester = this.noticeAsker(key);
+    const targets: Target[] = parseTargets(req.targets, p.notify.groups, p.notify.max_recipients)
+      .map((t, k) => { const nm = cleanName(req.names?.[k] ?? '', 60); return nm ? { ...t, name: nm } : t; });
+    if (!req.text.trim()) throw new NoticeError(400, 'the text is empty');
+    if (req.text.length > 4000) throw new NoticeError(400, 'the text is over 4000 characters');
+    const wa = this.senders.whatsapp;
+    for (const t of targets) {
+      const ok = wa?.reachable ? await wa.reachable(t.jid) : undefined;
+      if (ok === false) throw new NoticeError(404, t.group ? `the bot is not a member of group ${t.jid}` : `+${t.jid.split('@')[0]} is not on WhatsApp`);
+      if (ok === undefined) throw new NoticeError(404, `cannot check ${t.key} now: WhatsApp is not connected`);
+    }
+    const n = this.notices.open({ chat: key, profile: name, requester, targets, text: req.text });
+    const line = previewLine(n);
+    try {
+      for (const s of await this.outbound.post(this.chatOf(key), line)) if (s.id) this.notices.markLine(n.id, s.id);
+    } catch (e) {
+      // Nobody saw it, so nobody can answer it.
+      this.notices.cancel(n);
+      throw e;
+    }
+    this.keepSent(key, line, undefined, 'angelia');
+    this.log(`notify ${n.id} waiting key=${key} requester=${requester} targets=${targets.length}`);
+    return { id: n.id };
+  }
+
+  /** The one person whose turn asks for a notify, by the rules askers() in jobs-edit.ts holds a job
+   *  edit to: a turn runs, every message in it is a person's in this chat, the CLI showed it typed, no
+   *  background task is open. One sender only, so the yes has one owner. */
+  private noticeAsker(key: string): string {
+    const no = (why: string) => new NoticeError(403, `${why}; a notification is asked for only in a turn of this chat whose every message is from one person in it`);
+    const o = this.turnOrigin(key);
+    if (!o.running) throw no('no turn of this chat runs now');
+    const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
+    if (other || !o.items.length) throw no(other ? `this turn holds a message that is not a person's in this chat (${other.kind})` : 'this turn holds no message');
+    if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
+    const tasks = this.openTasks(key);
+    if (tasks === undefined) throw no('this session\'s CLI does not count its background commands, so none can be ruled out');
+    if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
+    const who = new Set(o.items.map((x) => x.sender));
+    if (who.size !== 1) throw no(`this turn holds messages from ${who.size} senders`);
+    return [...who][0];
+  }
+
+  /** The notify request this message answers, if it is the requester's answer to the one waiting here. */
+  private noticeAnswer(i: Inbound, key: string): { n: Notice; allow: boolean } | undefined {
+    if (!this.notices.waitingIn(key)) return undefined;
+    const id = parsePermissionReply(i.text);
+    const bare = id || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
+    const allow = id?.allow ?? bare;
+    if (allow === null || allow === undefined) return undefined;
+    // A bare word while a permission request also waits here is that request's to take, as before.
+    const bareOk = bare !== null && !this.waitingPermissions().some((w) => w.key === key);
+    const n = this.notices.answer(key, { sender: i.sender, isGroup: i.isGroup, replyTo: i.reply?.ours ? i.reply.id : undefined, id: id?.id.toLowerCase(), bare: bareOk }, allow);
+    return n ? { n, allow } : undefined;
+  }
+
+  /** The requester answered: no cancels; yes sends to each target in turn, then the report. Not awaited:
+   *  the sends keep the gap between them, minutes for a long list. */
+  private noticeAnswered(key: string, n: Notice, allow: boolean): void {
+    const chat = this.chatOf(key);
+    const tell = (line: string) => this.told(chat, line).catch((e: Error) => this.log(`notify ${n.id} line failed key=${key}: ${e.message}`));
+    if (!allow) { this.notices.cancel(n); void tell(cancelLine(n)); return; }
+    const send = async (t: Target) => {
+      const wa = this.senders.whatsapp;
+      if (!wa) throw new Error('WhatsApp is not connected');
+      let timer: NodeJS.Timeout | undefined;
+      // One send at a time for the whole instance (NoticeBook.dispatch): a hung one must not hold the rest.
+      const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('timed out')), NOTICE_SEND_MS); });
+      try {
+        const s = await Promise.race([wa.send(t.jid, n.text, undefined, { confirm: true }), late]);
+        const to = `whatsapp:${t.jid}`;
+        if (this.resolveRoute(to)) this.keepSent(to, n.text, undefined, `notify ${n.id}`);
+        return sentStatus(s);
+      } finally { clearTimeout(timer); }
+    };
+    void this.notices.dispatch(n, send, (l) => this.log(l))
+      .then((r) => tell(reportLine(n, r)))
+      .catch((e: Error) => this.log(`notify ${n.id} dispatch failed key=${key}: ${e.message}`));
   }
 
   /** The background tasks a chat's CLI reports open, for a job edit; undefined when it cannot tell

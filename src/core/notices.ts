@@ -48,6 +48,7 @@ export const reportLine = (n: Notice, r: Result[]): string =>
   `📨 Notification ${n.id}: sent to ${r.filter((x) => x.status !== 'failed' && x.status !== 'skipped').length} of ${r.length}. `
   + r.map((x) => `${short(x.target)}: ${x.status}${x.error ? ` (${x.error})` : ''}.`).join(' ');
 export const expiredLine = (n: Notice): string => `📨 Notification ${n.id} expired with no answer. Nothing was sent.`;
+export const cancelLine = (n: Notice): string => `📨 Notification ${n.id} cancelled. Nothing was sent.`;
 
 export class NoticeBook {
   private waiting = new Map<string, { n: Notice; timer: NodeJS.Timeout }>();
