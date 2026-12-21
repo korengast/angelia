@@ -34,7 +34,8 @@ recalled, and many messages to people who did not write first can get the number
    an agent's job change has (ADR 0021), with any member, not only owners, allowed to ask. A job, a watch,
    another profile, `angelia turn`, the app and the owner's token cannot ask: no person is behind them
    to own the yes, and neither can a Telegram anonymous admin or channel post (many people, one id).
-   `angelia notify` prints `waiting for yes`, never the id, so the agent cannot write the answer.
+   Neither `angelia notify` nor `POST /notify` gives the chat's agent the id (the API answers
+   `{ ok: true }`), so the agent cannot write the answer.
 3. **Only the requester answers, and only to the preview.** Owner or not; an owner's answer to someone
    else's request does nothing. On WhatsApp the requester by lid or by phone is one person. Nothing
    answers a request before its preview is posted. In a DM: a reply to the preview, `yes <id>`, or a
@@ -43,7 +44,10 @@ recalled, and many messages to people who did not write first can get the number
    a time, and no request of the chat may have ended unanswered in the last three minutes. So a "yes"
    typed to the agent's own question before the preview, or sent offline and delivered after a
    reconnect, does not send; the chat is told to read and answer again, and what a bare word was
-   taken for is said back. In a group: a reply to the preview or `yes <id>` only, so a "yes" said to a
+   taken for is said back. Once any other line goes to the chat after the preview (the agent's own
+   question, say), a bare word is no longer taken for the request: it may be meant for that line, so
+   it goes to the agent and the chat is told to reply to the preview or write `yes <id>`. After a
+   request of the chat ended unanswered, the line says the same, rather than "read and answer again". In a group: a reply to the preview or `yes <id>` only, so a "yes" said to a
    colleague does not send. A reply to the preview that names another id is no answer. The answer is a
    new branch beside the permission answer, with its own ids, and is never passed to the agent. The
    expiry is checked against the time when an answer comes, not only by the timer.
@@ -52,11 +56,15 @@ recalled, and many messages to people who did not write first can get the number
 5. **Limits for the number, not the profile.** `defaults.notify.daily_cap` (30 a local day) and
    `gap_seconds` (20 between two sends), across every profile and request, one send at a time. A failed
    send counts toward the cap: it touched WhatsApp too. Each profile has its own `notify.daily_cap`
-   (default 20) on top, so one profile cannot use up the number's day. `no <id>` from the requester or
+   (default 20) on top, so one profile cannot use up the number's day. A request not answered yet
+   holds its targets against its profile's cap only, never the instance's, and a chat has at most one
+   waiting, so unanswered requests cannot block other profiles. `no <id>` from the requester or
    an owner, or `/stop`, skips the targets not reached yet.
 6. **The preview is what is sent.** No envelope, no prefix, no tags, and the preview goes the same
    raw way (no phone turned into a lid or a tag). Bidi, zero-width and control characters are taken
-   out of the text and the names; a name cannot hold digits, `+` or parentheses. The preview puts the
+   out of the text and the names; other spaces become plain ones and a run is cut to four, so no line
+   can be pushed out of the marked block. A name cannot hold digits, `+`, parentheses, `.`, `,`, `:`,
+   `;` or a line break, and is at most 30 characters, so it cannot read as a number or a sentence. The preview puts the
    recipients, the answer and the expiry first and the text last, every line of it marked, so the text
    cannot end the block or pass for a line of Angelia's; it must fit one message of the chat.
 7. **WhatsApp is asked after the yes.** Checking each target before the preview (as first built) made
@@ -72,7 +80,9 @@ recalled, and many messages to people who did not write first can get the number
    `notify.jsonl.1` (the one before is dropped), so every read is bounded. The daily counts and the last
    send are read from it at start. A start row whose targets are not all on the ledger is a dispatch a
    restart cut: the next start tells its chat how far it got, once, and writes an `interrupted` row. No
-   request is opened while the ledger cannot be written. The daemon log names numbers and senders by
+   request is opened while the ledger cannot be written. An `open` row is written for each request;
+   one with nothing after it was dropped by a restart before an answer, and the next start says so in
+   its chat, once (`dropped`). A fault inside the sends gives the hold back and is said in the chat. The daemon log names numbers and senders by
    their first digits only. `angelia notify --list` shows the ledger to the owner.
 9. **No replies.** A recipient's chat stays unrouted: its messages are dropped as unmatched, or held
    when `defaults.hold_unmatched_minutes` is on, as any unknown chat's are. No auto-reply: each one is one

@@ -81,12 +81,12 @@ test('M4: answer checks the time itself: past approveMs it expires, writes the r
   assert.equal(b.answer('c1', { sender: 'u1', isGroup: false, bare: true }), undefined);
   assert.equal(b.waitingIn('c1'), undefined);
   assert.deepEqual(expired.map((x) => x.id), [n.id]);
-  assert.deepEqual(b.list(5).map((r) => r.answer), ['expired']);
+  assert.deepEqual(b.list(5).map((r) => r.answer), ['open', 'expired']);
 });
 
 test('one waiting request per chat; cap counts targets; expiry calls onExpire', async () => {
   const expired: Notice[] = [];
-  const b = mk(file(), { dailyCap: 5, approveMs: 20, onExpire: (n) => expired.push(n) });
+  const b = mk(file(), { dailyCap: 30, profileCap: () => 5, approveMs: 20, onExpire: (n) => expired.push(n) });
   const n = b.open(req(2));
   assert.throws(() => b.open(req()), (e: NoticeError) => e.status === 429);
   assert.throws(() => b.open(req(4, 'c2')), (e: NoticeError) => e.status === 429);
@@ -202,10 +202,10 @@ test('M5: a stop skips the targets not reached yet', async () => {
   const n = shown(b, req(3));
   b.answer('c1', { sender: 'u1', isGroup: false, bare: true });
   const sent: string[] = [];
-  const res = await b.dispatch(n, async (t) => { sent.push(t.key); if (sent.length === 1) assert.equal(b.stop('c1'), n); return 'sent'; });
+  const res = await b.dispatch(n, async (t) => { sent.push(t.key); if (sent.length === 1) assert.deepEqual(b.stop('c1'), [n]); return 'sent'; });
   assert.equal(sent.length, 1);
   assert.deepEqual(res.map((r) => [r.status, r.error]), [['sent', undefined], ['skipped', 'stopped'], ['skipped', 'stopped']]);
-  assert.equal(b.stop('c1'), undefined, 'over: nothing to stop');
+  assert.deepEqual(b.stop('c1'), [], 'over: nothing to stop');
 });
 
 test('H2: a target the send finds unreachable is unreachable in the report and uses no cap', async () => {
@@ -276,7 +276,7 @@ test('ledger: a no and an expired request get a row, not counted', async () => {
   b.answer('c1', { sender: 'u1', isGroup: false, bare: true });
   b.cancel(n);
   await new Promise((r) => setTimeout(r, 60));
-  const rows = b.list(10);
+  const rows = b.list(10).filter((r) => r.answer !== 'open');
   assert.deepEqual(rows.map((r) => r.answer), ['no', 'expired']);
   assert.deepEqual(rows[0].targets?.length, 2);
   assert.equal(rows[1].target, undefined);
@@ -295,7 +295,7 @@ test('ledger: a failed preview is a failed row, not no; not counted', () => {
   const n = b.open(req(2));
   b.cancel(n, 'failed');
   assert.equal(b.waitingIn('c1'), undefined);
-  assert.deepEqual(b.list(5).map((r) => [r.answer, r.targets?.length]), [['failed', 2]]);
+  assert.deepEqual(b.list(5).map((r) => [r.answer, r.targets?.length]), [['open', 2], ['failed', 2]]);
   assert.equal(b.sentToday(), 0);
 });
 
@@ -328,8 +328,8 @@ test('gap: a new book waits from the newest send row, so a restart keeps the gap
   assert.ok(at - start >= 40, `waited ${at - start} ms`);
 });
 
-test('cap: targets of requests waiting or being sent are held; no, expiry and release give them back', async () => {
-  const b = mk(file(), { dailyCap: 3, approveMs: 30 });
+test('cap: targets of requests waiting or being sent are held against the profile; no, expiry and release give them back', async () => {
+  const b = mk(file(), { dailyCap: 30, profileCap: () => 3, approveMs: 30 });
   const n1 = b.open(req(2, 'c1'));
   assert.throws(() => b.open(req(2, 'c2')), (e: NoticeError) => e.status === 429 && /daily cap of 3/.test(e.message), 'two held + two > 3');
   b.cancel(n1);
@@ -350,4 +350,40 @@ test('cap: targets of requests waiting or being sent are held; no, expiry and re
   assert.equal(b.sentToday(), 2);
   b.open(req(1, 'c5'));
   assert.throws(() => b.open(req(1, 'c6')), (e: NoticeError) => e.status === 429, 'sent ones count, as the held one does');
+});
+
+test('N3: odd spaces become plain ones, and a run of them is cut, so no unmarked line can be made of spaces', () => {
+  assert.equal(noticeText('a\u00a0b\u2003c\u2800d\u3000e\tf'), 'a b c d e f');
+  assert.equal(noticeText('a' + ' '.repeat(200) + 'b'), 'a    b');
+  assert.equal(noticeText('a' + '\u00a0'.repeat(50) + 'b'), 'a    b');
+});
+
+test('N6: a name with . , : or a line break, or over 30 characters, is refused', () => {
+  for (const bad of ['Dana. Reply yes', 'Dana, Avi', 'Note: yes', 'Da\nna', 'A'.repeat(31)]) assert.throws(() => targetName(bad), (e: NoticeError) => e.status === 400, bad);
+  assert.equal(targetName('Dana Cohen'), 'Dana Cohen');
+});
+
+test('N9: an unanswered request holds its targets against its own profile only', () => {
+  const b = mk(file(), { dailyCap: 3, profileCap: () => 3 });
+  b.open(req(3, 'c1'));
+  assert.throws(() => b.open(req(1, 'c2')), (e: NoticeError) => /profile's daily cap/.test(e.message));
+  b.open({ ...req(3, 'c3'), profile: 'q' });
+});
+
+test('N10: a throw in the loop gives the hold back', async () => {
+  const b = mk(file(), { dailyCap: 30, profileCap: () => 2 });
+  const n = shown(b, req(2));
+  b.answer('c1', { sender: 'u1', isGroup: false, bare: true });
+  (b as unknown as { runAll: unknown }).runAll = async () => { throw new Error('boom'); };
+  await assert.rejects(b.dispatch(n, async () => 'sent'), /boom/);
+  b.open(req(2, 'c2'));
+});
+
+test('N4: stop with no id stops every dispatch of the chat', async () => {
+  const b = mk(file(), { gapMs: 100 });
+  const n1 = shown(b, req(2, 'c1')); b.answer('c1', { sender: 'u1', isGroup: false, bare: true });
+  const n2 = shown(b, req(2, 'c1')); b.answer('c1', { sender: 'u1', isGroup: false, bare: true });
+  const p = Promise.all([b.dispatch(n1, async () => 'sent'), b.dispatch(n2, async () => 'sent')]);
+  assert.deepEqual(b.stop('c1').map((x) => x.id), [n1.id, n2.id]);
+  await p;
 });

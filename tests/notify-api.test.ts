@@ -51,10 +51,10 @@ test('POST /notify: only the chat\'s own token for its own key; the owner\'s and
   assert.equal(calls.length, 0);
 });
 
-test('POST /notify: the chat\'s own token gets { ok, id } and the request reaches requestNotice as given', async (t) => {
+test('POST /notify: the chat\'s own token gets { ok } only and the request reaches requestNotice as given', async (t) => {
   const { socket, calls, mine } = await setup(t);
   const r = await call(socket, 'POST', '/notify', mine, good);
-  assert.deepEqual(r, { status: 200, body: { ok: true, id: 'ab12cd34' } });
+  assert.deepEqual(r, { status: 200, body: { ok: true } }, 'N5: the chat\'s token never gets the id');
   assert.deepEqual(calls, [{ key: 'whatsapp:1@g.us', req: { targets: good.targets, names: good.names, text: good.text } }]);
 });
 

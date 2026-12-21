@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, READ_FIRST_NOTICE, cancelLine, expiredLine, interruptedLine, mask, noticeText, parseTargets, previewLine, reportLine, stoppedLine, takenLine, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
+import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, READ_FIRST_NOTICE, afterCloseNoticeLine, dispatchFailedLine, droppedLine, spokenAfterLine, cancelLine, expiredLine, interruptedLine, mask, noticeText, parseTargets, previewLine, reportLine, stoppedLine, takenLine, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
@@ -624,7 +624,7 @@ export class Orchestrator {
       profileName: (key) => this.profileName(key),
       profileFor: (key) => this.profileFor(key),
       chatOf: (key) => this.chatOf(key),
-      emit: (key, body) => this.emit(key, body),
+      emit: (key, body) => { this.noticeSpoken(key, body); this.emit(key, body); },
       keepSent: (key, text, fromKey, source, own) => this.keepSent(key, text, fromKey, source, own),
       log: (line) => this.log(line),
     });
@@ -817,7 +817,9 @@ export class Orchestrator {
     const replayed = i.heldAt !== undefined;
     // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
     const notice = replayed ? undefined : this.noticeAnswer(i, key, route);
-    if (notice) return this.noticeHandled(i, key, notice);
+    // A bare word that may be for a later line of the agent's: it goes on to the agent, and the chat is told.
+    if (notice && 'pass' in notice) void this.reply(i, notice.pass).catch((e: Error) => this.log(`notify line failed key=${mask(key)}: ${e.message}`));
+    else if (notice) return this.noticeHandled(i, key, notice);
     const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
       const b = this.brains.get(key);
@@ -943,7 +945,7 @@ export class Orchestrator {
       }
       case 'status': return this.reply(i, this.statusOf(key, profileName, owner));
       case 'new': { const n = this.queue.drop(key); const r = this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '')); }
-      case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends ? 'Stopped.' + (sends ? ` Notification ${sends.id}: the recipients not reached yet are skipped.` : '') + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
+      case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends.length ? 'Stopped.' + (sends.length ? ` Notification${sends.length > 1 ? 's' : ''} ${sends.map((x) => x.id).join(', ')}: the recipients not reached yet are skipped.` : '') + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
       case 'model': return this.modelCommand(i, key, profileName, cmd.value);
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
       case 'router': return this.routerCommand(i, key, profileName, cmd.value);
@@ -1497,7 +1499,7 @@ export class Orchestrator {
         const n = this.queue.drop(key);
         const r = this.dropResend(key, 'stopped from the desk app');
         const sends = this.notices.stop(key);
-        if (!await this.stop(key) && !n && !r && !sends) return 'Nothing running.';
+        if (!await this.stop(key) && !n && !r && !sends.length) return 'Nothing running.';
         if (chatTurn || n) await tell('Stopped from the desk app.' + waitingDropped(n));
         return 'Stopped.' + waitingDropped(n);
       }
@@ -3463,7 +3465,7 @@ export class Orchestrator {
     const no = (why: string) => new NoticeError(403, `${why}; a notification is asked for only in a turn of this chat whose every message is from one person in it`);
     const items = personTurn(this.turnOrigin(key), key, () => this.openTasks(key));
     if (typeof items === 'string') throw no(items);
-    const k = parseSessionKey(key), same = this.senders[k.platform]?.samePerson;
+    const k = parseSessionKey(key), same = this.samePerson(k.platform);
     const who = [...new Set(items.map((x) => x.sender))].filter((x, j, all) => !all.slice(0, j).some((y) => same?.(x, y)));
     if (who.length !== 1) throw no(`this turn holds messages from ${who.length} senders`);
     // Telegram's stand-ins (an anonymous admin, a post as the channel) are many people under one id: no one owns the yes.
@@ -3474,9 +3476,9 @@ export class Orchestrator {
   /** What this message is to a notify request of its chat: an answer to the one waiting (the
    *  requester's own), a stop of the sends under way (`no <id>` from the requester or an owner), a
    *  bare word that came too soon (`line`), or nothing (undefined: it goes on as before). */
-  private noticeAnswer(i: Inbound, key: string, route: Route): { n: Notice; allow: boolean; bare: boolean } | { stop: Notice } | { line: string } | { ignored: true } | undefined {
+  private noticeAnswer(i: Inbound, key: string, route: Route): { n: Notice; allow: boolean; bare: boolean } | { stop: Notice } | { line: string } | { pass: string } | { ignored: true } | undefined {
     const id = parsePermissionReply(i.text);
-    const same = this.senders[i.platform]?.samePerson;
+    const same = this.samePerson(i.platform);
     const isRequester = (n: Notice) => i.sender === n.requester || !!same?.(i.sender, n.requester);
     if (id && !id.allow) {
       const s = this.notices.sendingIn(key, id.id.toLowerCase());
@@ -3502,8 +3504,16 @@ export class Orchestrator {
       // answer, and only when the preview was in the chat a while before the word, by the platform's
       // time for it. A word typed before, delivered late, or meant for the agent's question is not taken.
       const minMs = this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS;
-      if (this.justClosed(key) || i.at === undefined || Math.min(i.at, Date.now()) - w.shownAt < minMs) {
-        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=${i.at === undefined ? 'message-has-no-time' : this.justClosed(key) ? 'a-request-just-ended' : 'preview-just-posted'}`);
+      if (w.spokenAfter) {
+        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=lines-after-the-preview`);
+        return { pass: spokenAfterLine(w.id) };
+      }
+      if (this.justClosed(key)) {
+        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=a-request-just-ended`);
+        return { line: afterCloseNoticeLine(w.id) };
+      }
+      if (i.at === undefined || Math.min(i.at, Date.now()) - w.shownAt < minMs) {
+        this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=${i.at === undefined ? 'message-has-no-time' : 'preview-just-posted'}`);
         return { line: READ_FIRST_NOTICE };
       }
     }
@@ -3511,7 +3521,7 @@ export class Orchestrator {
     return n ? { n, allow, bare: !named } : undefined;
   }
 
-  private async noticeHandled(i: Inbound, key: string, r: NonNullable<ReturnType<Orchestrator['noticeAnswer']>>): Promise<void> {
+  private async noticeHandled(i: Inbound, key: string, r: Exclude<NonNullable<ReturnType<Orchestrator['noticeAnswer']>>, { pass: string }>): Promise<void> {
     if ('ignored' in r) return;
     if ('line' in r) return this.reply(i, r.line);
     if ('stop' in r) {
@@ -3548,11 +3558,19 @@ export class Orchestrator {
     void tell(takenLine(n, bare));
     void this.notices.dispatch(n, send, (l) => this.log(l))
       .then((r) => tell(reportLine(n, r)))
-      .catch((e: Error) => this.log(`notify ${n.id} dispatch failed key=${mask(key)}: ${e.message}`));
+      .catch((e: Error) => { this.log(`notify ${n.id} dispatch failed key=${mask(key)}: ${e.message}`); void tell(dispatchFailedLine(n, e.message)); });
   }
 
-  /** On start: a dispatch the last run did not finish is told in its chat, once (NoticeBook.interrupted). */
+  /** On start: a dispatch the last run did not finish, and a request it dropped unanswered, is told in its chat, once. */
   private reportCutNotices(whenUp: (key: string, go: () => void) => void): void {
+    let gone: LedgerRow[] = [];
+    try { gone = this.notices.dropped(); } catch (e) { this.log(`notify: ledger not read for dropped requests: ${(e as Error).message}`); }
+    for (const r of gone) {
+      if (!this.profileName(r.chat)) { this.notices.markDropped(r); continue; }
+      whenUp(r.chat, () => void this.told(this.chatOf(r.chat), droppedLine(r))
+        .then(() => this.notices.markDropped(r))
+        .catch((e: Error) => this.log(`notify ${r.id} dropped line failed key=${mask(r.chat)}: ${e.message}`)));
+    }
     let cut;
     try { cut = this.notices.interrupted(); } catch (e) { this.log(`notify: ledger not read for cut dispatches: ${(e as Error).message}`); return; }
     for (const x of cut) {
@@ -3561,6 +3579,17 @@ export class Orchestrator {
         .then(() => this.notices.markInterrupted(x))
         .catch((e: Error) => this.log(`notify ${x.id} cut line failed key=${mask(x.chat)}: ${e.message}`)));
     }
+  }
+
+  /** Whether two sender ids are one person on this platform, called on the adapter itself (its method reads its own lid map). */
+  private samePerson(platform: string): (a: string, b: string) => boolean {
+    return (a, b) => a === b || !!this.senders[platform]?.samePerson?.(a, b);
+  }
+
+  /** A line other than notify's own went to a chat whose request is in the chat: from now on a bare word there is not its answer. */
+  private noticeSpoken(key: string, body: ChatEventBody): void {
+    const w = this.notices.waitingIn(key);
+    if (w && w.shownAt !== undefined && body.type === 'out' && !String((body as { text?: unknown }).text ?? '').startsWith('📨')) w.spokenAfter = true;
   }
 
   /** Is this WhatsApp chat one a route takes, by its number or (a DM routed by it) its lid? */

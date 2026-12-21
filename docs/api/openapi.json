@@ -2562,20 +2562,14 @@
                     "ok": {
                       "type": "boolean",
                       "const": true
-                    },
-                    "id": {
-                      "type": "string",
-                      "description": "The request's id, as the preview and the answer `yes <id>` name it. `angelia notify` does not print it."
                     }
                   },
                   "required": [
-                    "ok",
-                    "id"
+                    "ok"
                   ]
                 },
                 "example": {
-                  "ok": true,
-                  "id": "ab12cd34"
+                  "ok": true
                 }
               }
             }
@@ -2661,13 +2655,15 @@
                           "answer": {
                             "type": "string",
                             "enum": [
+                              "open",
                               "yes",
                               "no",
                               "expired",
                               "failed",
-                              "interrupted"
+                              "interrupted",
+                              "dropped"
                             ],
-                            "description": "`failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told."
+                            "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told."
                           },
                           "target": {
                             "type": "string"

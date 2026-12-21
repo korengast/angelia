@@ -206,7 +206,7 @@ export const LedgerRowSchema = z.object({
   id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
-  answer: z.enum(['yes', 'no', 'expired', 'failed', 'interrupted']).describe('`failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told.'),
+  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told.'),
   target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
   error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.'),
 });
@@ -377,8 +377,8 @@ export const ROUTES: Route[] = [
       + 'The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. '
       + 'WhatsApp is asked nothing before the yes: a number not on WhatsApp, or a group the bot is not in, shows as `unreachable` in the report. '
       + '400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person\'s in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance\'s or the profile\'s daily cap. 503: the ledger cannot be written.',
-    body: NotifyBody, response: ok.extend({ id: z.string().describe('The request\'s id, as the preview and the answer `yes <id>` name it. `angelia notify` does not print it.') }),
-    errors: [400, 404, 429, 503], answer: { ok: true, id: 'ab12cd34' },
+    body: NotifyBody, response: ok, // Not the id: the chat's agent has no use for it, and with it could write the answer itself.
+    errors: [400, 404, 429, 503], answer: { ok: true },
   },
   {
     method: 'GET', path: '/notify', summary: 'The notify ledger, newest last (`angelia notify --list`)', token: 'owner', stability: 'internal',

@@ -15,6 +15,9 @@ export type Notice = {
   shownAt?: number;
   /** The requester or an owner stopped the sends: the targets not reached yet are skipped. */
   stopped?: boolean;
+  /** A line other than notify's own went to the chat after the preview (the agent's question, say): a
+   *  bare word may be meant for it, so only a reply to the preview or the id answers from then on. */
+  spokenAfter?: boolean;
 };
 /** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. */
 export type NoticeRequest = { targets: string[]; names?: string[]; text: string };
@@ -28,10 +31,11 @@ export const WAITING_ERROR = 'a notification is already waiting for an answer in
 export type Result = { target: Target; status: NoticeStatus; error?: string };
 export type LedgerRow = {
   id: string; at: number; profile: string; chat: string; requester: string;
-  sha256: string; length: number; answer: 'yes' | 'no' | 'expired' | 'failed' | 'interrupted';
+  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped';
   /** A send row has `target` and `status`. A `yes` row with `targets` only is the start of a dispatch;
    *  a `no`, `expired`, `failed` (the preview could not be posted) or `interrupted` (a restart cut the
-   *  dispatch; the targets not reached) row has `targets` only. */
+   *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
+   *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat. */
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
 };
 type Send = (t: Target) => Promise<Exclude<NoticeStatus, 'skipped' | 'unreachable'>>;
@@ -49,13 +53,25 @@ const BAD = 'a target is whatsapp:<8 to 15 digits, no + and no leading 0> (for e
 // oxlint-disable-next-line no-control-regex -- stripping control characters is the point
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]/g;
 /** The text as it is shown and sent: line separators as newlines, nothing hidden in it. */
-export const noticeText = (s: string): string => s.replace(/\r\n?|[\u2028\u2029\u0085]/g, '\n').replace(HIDDEN, '');
+// Spaces of every other width (no-break, em, ideographic, braille blank...) read as a gap, and a long run
+// of them can push words onto a line of their own that the preview did not mark.
+const ODD_SPACE = /[\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u2800\u3000]/g;
+/** At most this many spaces in a row; more are cut to it. */
+const SPACE_RUN = 4;
+export const noticeText = (s: string): string => s.replace(/\r\n?|[\u2028\u2029\u0085]/g, '\n').replace(HIDDEN, '')
+  .replace(ODD_SPACE, ' ').replace(new RegExp(` {${SPACE_RUN + 1},}`, 'g'), ' '.repeat(SPACE_RUN));
 
-/** A target's name as the preview shows it. No digits, + or parentheses: a name must not read as a number. */
+/** The longest name the preview shows. */
+export const NAME_MAX = 30;
+/** A target's name as the preview shows it. No digits, + or parentheses: a name must not read as a
+ *  number. No `.`, `,`, `:` or line break, and short: a name must not read as a sentence of the preview. */
 export function targetName(raw: string): string {
-  const name = cleanName(noticeText(raw), 60);
+  if (/[\r\n\u2028\u2029\u0085]/.test(raw)) throw new NoticeError(400, 'a name is one line');
+  const name = noticeText(raw).replace(/\s+/g, ' ').trim();
   if (/[\p{N}+()\uff08\uff09\uff0b\ufe62\u207a\u208a\u207d\u207e\u208d\u208e\ufe59\ufe5a]/u.test(name)) throw new NoticeError(400, 'a name may not hold digits, + or parentheses: the preview shows the number beside it');
-  return name;
+  if (/[.,:;\u3002\uff0c\uff1a\uff0e\u060c\u061b]/.test(name)) throw new NoticeError(400, 'a name may not hold . , : or ; : it is a name, not a sentence');
+  if (name.length > NAME_MAX) throw new NoticeError(400, `a name is at most ${NAME_MAX} characters`);
+  return cleanName(name, NAME_MAX);
 }
 
 /** `names`: one for each target, in order ('' for none). A target given twice goes once. */
@@ -116,6 +132,10 @@ export const takenLine = (n: Notice, bare: boolean): string =>
   `📨 ${bare ? `Your "yes" was taken for notification ${n.id}` : `Notification ${n.id}: yes`}. Sending to ${n.targets.length} now; write no ${n.id} to stop the rest.`;
 export const stoppedLine = (n: Notice): string => `📨 Notification ${n.id}: stopped. The recipients not reached yet are skipped.`;
 export const READ_FIRST_NOTICE = '📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.';
+export const afterCloseNoticeLine = (id: string): string => `📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
+export const spokenAfterLine = (id: string): string => `📨 More messages came after notification ${id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes ${id} or no ${id}.`;
+export const droppedLine = (r: Pick<LedgerRow, 'id'>): string => `📨 Notification ${r.id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.`;
+export const dispatchFailedLine = (n: Notice, why: string): string => `📨 Notification ${n.id}: the sends stopped on an error (${why.split('\n')[0].slice(0, 120)}). The recipients not reached yet were not sent to.`;
 export const interruptedLine = (x: Interrupted): string =>
   `📨 Notification ${x.id}: a restart cut the sends. Reached ${x.done} of ${x.total}; the other ${x.total - x.done} were not sent.`;
 export type Interrupted = { id: string; chat: string; done: number; total: number; rest: string[]; row: LedgerRow };
@@ -177,20 +197,24 @@ export class NoticeBook {
   /** Throws 429 when `targets` more sends, with every target sent today and every one another request
    *  holds, would pass the instance's or the profile's daily cap. */
   private checkCap(targets: number, profile: string): void {
-    const held = (p?: string) => [...this.held].reduce((a, [n, k]) => a + (p === undefined || n.profile === p ? k : 0), 0);
-    if (this.sentToday() + held() + targets > this.o.dailyCap) throw new NoticeError(429, `daily cap of ${this.o.dailyCap} notifications reached`);
+    // A request not answered yet holds its targets against its own profile only: unanswered requests
+    // of one profile cannot use up the number's day for the others.
+    const held = (p: string) => [...this.held].reduce((a, [n, k]) => a + (n.profile === p ? k : 0), 0);
+    if (this.sentToday() + targets > this.o.dailyCap) throw new NoticeError(429, `daily cap of ${this.o.dailyCap} notifications reached`);
     const cap = this.o.profileCap?.(profile);
     if (cap !== undefined && this.sentToday(profile) + held(profile) + targets > cap) throw new NoticeError(429, `this profile's daily cap of ${cap} notifications reached`);
   }
 
   open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'shownAt' | 'stopped'>): Notice {
     if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR);
-    // Every request must be on the ledger: none is opened while it cannot be written.
-    try { appendFileSync(this.o.file, '', { mode: 0o600 }); } catch (e) { throw new NoticeError(503, `the notify ledger cannot be written (${(e as Error).message.split('\n')[0]}), so no notification is asked for now`); }
     this.checkCap(r.targets.length, r.profile);
     let id: string;
     do id = randomBytes(4).toString('hex'); while (!/\d/.test(id)); // the permission-reply pattern needs a digit
     const n: Notice = { ...r, id, at: this.now(), lineIds: new Set() };
+    // Every request is on the ledger from the start (a restart drops it: the next start says so); none
+    // is opened while the ledger cannot be written.
+    try { appendFileSync(this.o.file, JSON.stringify(this.rowOf(n, 'open', { targets: n.targets.map((t) => t.key) })) + '\n', { mode: 0o600 }); }
+    catch (e) { throw new NoticeError(503, `the notify ledger cannot be written (${(e as Error).message.split('\n')[0]}), so no notification is asked for now`); }
     const timer = setTimeout(() => this.expire(n), this.o.approveMs);
     timer.unref();
     this.waiting.set(n.chat, { n, timer });
@@ -239,10 +263,10 @@ export class NoticeBook {
   }
 
   /** Stop the sends under way of this chat's request (`id`: that one only): the rest are skipped. */
-  stop(chat: string, id?: string): Notice | undefined {
-    const n = this.sendingIn(chat, id);
-    if (n) n.stopped = true;
-    return n;
+  stop(chat: string, id?: string): Notice[] {
+    const out = [...this.sending.values()].filter((n) => n.chat === chat && (id === undefined || n.id === id) && !n.stopped);
+    for (const n of out) n.stopped = true;
+    return out;
   }
 
   /** One dispatch at a time, so the gap and the caps hold across requests that answer together. */
@@ -255,7 +279,12 @@ export class NoticeBook {
     return run;
   }
 
+  /** A throw in the loop (a ledger or clock fault, not a send: those are results) still gives the hold back. */
   private async run(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
+    try { return await this.runAll(n, send, log); } finally { this.held.delete(n); }
+  }
+
+  private async runAll(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
     const out: Result[] = [];
     const cap = this.o.profileCap?.(n.profile);
     for (const t of n.targets) {
@@ -281,7 +310,6 @@ export class NoticeBook {
       log?.(`notify ${n.id} ${mask(t.key)}: ${r.status}${r.error ? ` (${r.error})` : ''}`);
       out.push(r);
     }
-    this.held.delete(n);
     return out;
   }
 
@@ -322,6 +350,13 @@ export class NoticeBook {
 
   /** The chat was told of this cut dispatch: its row, so it is told once. */
   markInterrupted(x: Interrupted): void { this.write({ ...x.row, at: this.now(), answer: 'interrupted', targets: x.rest }); }
+
+  /** Requests a restart dropped while they waited: an `open` row and nothing after it, not told yet. */
+  dropped(): LedgerRow[] {
+    const rows = this.rows(), later = new Set(rows.filter((r) => r.answer !== 'open').map((r) => r.id));
+    return rows.filter((r) => r.answer === 'open' && !later.has(r.id) && ![...this.waiting.values()].some((w) => w.n.id === r.id));
+  }
+  markDropped(r: LedgerRow): void { this.write({ ...r, at: this.now(), answer: 'dropped' }); }
 }
 
 /** A row that used a send: one tried (sent or failed), not one skipped or found unreachable. */

@@ -319,7 +319,8 @@ export class ApiServer {
       }
       const { targets, names, text } = parsed.data;
       if (names && names.length !== targets.length) return json(res, { error: 'names: one name for each target, or none' }, 400);
-      try { return json(res, { ok: true, ...(await this.d.requestNotice(nk, { targets, ...(names ? { names } : {}), text })) }); }
+      // Only { ok: true } to the chat's token: the id is the requester's to read in the preview, never the agent's.
+      try { await this.d.requestNotice(nk, { targets, ...(names ? { names } : {}), text }); return json(res, { ok: true }); }
       catch (e) { if (e instanceof NoticeError) return json(res, { error: e.message }, e.status); throw e; }
     }
     const key = String(body.key ?? '');
