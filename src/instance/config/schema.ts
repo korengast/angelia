@@ -185,6 +185,14 @@ export const Profile = z.object({
   idle_new_hours: z.number().min(0).max(8_760).optional(),
   /** Memory: session notes and a daily dream, per profile over defaults (core/memory). */
   memory: MemoryPartial.optional(),
+  /** `angelia notify`: the agent may ask to send send-only WhatsApp messages to other numbers (and, with
+   *  `groups`, WhatsApp groups); each is sent only after the requester's yes. Off unless `enabled`.
+   *  `max_recipients`: most targets in one request. Limits are in defaults.notify. */
+  notify: z.object({
+    enabled: z.boolean(),
+    groups: z.boolean().default(false),
+    max_recipients: z.number().int().min(1).max(100).default(30),
+  }).strict().optional(),
   /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
    *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */
   progress_lines: z.boolean().optional(),
@@ -418,6 +426,14 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
+      /** `angelia notify` limits, instance-wide. `daily_cap`: messages sent in a local day, over all
+       *  profiles. `gap_seconds`: least wait between two sends, across requests. `approve_minutes`: how
+       *  long a request waits for the requester's answer. */
+      notify: z.object({
+        daily_cap: z.number().int().min(1).max(1000).default(30),
+        gap_seconds: z.number().int().min(0).max(3600).default(20),
+        approve_minutes: z.number().int().min(1).max(1440).default(10),
+      }).strict().prefault({}),
       /** Extra private files or folders (absolute or ~/... literal path or trailing dir/**) denied to
        *  every profile's Read/Edit floor, Codex sandbox, Linux denyRead, and media sends. Covered by accepted.ts. */
       private_paths: z.array(
