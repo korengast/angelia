@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { normalizePrivatePath } from '../../core/paths.js';
 import { parseRule, type PermissionPolicy } from '../../core/permission-rules.js';
 
-/** The languages of the daemon's notify lines (core/lines.ts). */
+/** The languages of the daemon's notify and jobs lines (core/lines.ts). */
 export const Language = z.enum(['en', 'he']);
 export const PermissionMode = z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan']);
 export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -187,7 +187,7 @@ export const Profile = z.object({
   idle_new_hours: z.number().min(0).max(8_760).optional(),
   /** Memory: session notes and a daily dream, per profile over defaults (core/memory). */
   memory: MemoryPartial.optional(),
-  /** The language of the daemon's notify lines in this profile's chats (core/lines.ts). Unset: defaults.language. */
+  /** The language of the daemon's notify and jobs lines in this profile's chats (core/lines.ts). Unset: defaults.language. */
   language: Language.optional(),
   /** `angelia notify`: the agent may ask to send send-only WhatsApp messages to other numbers (and, with
    *  `groups`, WhatsApp groups); each is sent only after the requester's yes. Off unless `enabled`.
@@ -435,7 +435,7 @@ export const Config = z.object({
       /** `angelia notify` limits, instance-wide. `daily_cap`: messages sent in a local day, over all
        *  profiles. `gap_seconds`: least wait between two sends, across requests. `approve_minutes`: how
        *  long a request waits for the requester's answer. */
-      /** The language of the daemon's notify lines in a chat whose profile sets none. Unset: en. */
+      /** The language of the daemon's notify and jobs lines in a chat whose profile sets none. Unset: en. */
       language: Language.optional(),
       notify: z.object({
         daily_cap: z.number().int().min(1).max(1000).default(30),

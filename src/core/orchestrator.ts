@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { lines, type Lang, type LineTable } from './lines.js';
+import { langOf, lines, type Lang, type LineTable } from './lines.js';
 import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
@@ -3602,8 +3602,7 @@ export class Orchestrator {
   }
   /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
   langFor(key: string): Lang {
-    const r = this.resolveRoute(key);
-    return (r ? this.cfg.profiles[r.profile]?.language : undefined) ?? this.cfg.defaults.language ?? 'en';
+    return langOf(this.cfg, this.resolveRoute(key)?.profile);
   }
   private lineTable(key: string): LineTable { return lines(this.langFor(key)); }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */

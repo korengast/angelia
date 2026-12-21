@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LINES, ltr } from '../src/core/lines.js';
+import { chatLines, LINES, ltr } from '../src/core/lines.js';
 import { parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
 import { parseDenyReason, parsePermissionReply } from '../src/core/deliver/text.js';
 import { Config } from '../src/instance/config/schema.js';
@@ -26,7 +26,25 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
   expired: l.expired(n), cancel: l.cancel(n), cancelBare: l.cancel(n, true), taken: l.taken(n, false), takenBare: l.taken(n, true),
   stopped: l.stopped(n), stopAll: l.stopAll([n.id]), stopAllMany: l.stopAll([n.id, 'ef56ab78']), readFirst: l.readFirst(), noTime: l.noTime(n.id), afterClose: l.afterClose(n.id), spokenAfter: l.spokenAfter(n.id),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
+  ...jobs(l),
 });
+// The jobs lines once each, with the same arguments in both languages.
+const jobs = (l: typeof LINES.en): Record<string, string> => {
+  const d = l.jobDesc({ when: 'every 8h', kind: 'turn', to: 'telegram:1', text: '«Call +15551234567.»', tools: '«Bash»', session: true, agent: true });
+  const who = l.jobWho('a', true);
+  return {
+    jobQuoteCut: l.jobQuoteCut('abc', 'a', 'digest'), jobDesc: d, jobWhoOwner: l.jobWho('a', false), jobWho: who,
+    jobAdded: l.jobAdded('digest', 'a', who, d, true), jobAddedOff: l.jobAdded('digest', 'a', who, d, false),
+    jobChanged: l.jobChanged('digest', 'a', who, d, d, true), jobRemoved: l.jobRemoved('digest', 'a', who, d),
+    jobWaiting: l.jobWaiting('«Bash»', 'digest', 'a'),
+    jobBackOther: l.jobBack({ kind: 'other' }), jobBackRemoved: l.jobBack({ kind: 'removed' }), jobBackRestored: l.jobBack({ kind: 'restored' }), jobBackLost: l.jobBack({ kind: 'lost', why: 'EIO' }),
+    jobNotPlain: l.jobNotPlain('digest', 'a', 'angelia-jobs.yaml', 'removed'),
+    jobTooLate: l.jobTooLate('digest', 'a', undefined), jobTooLateFailed: l.jobTooLate('digest', 'a', 'EIO'),
+    jobTimerFailed: l.jobTimerFailed('digest', 'a', undefined), jobTimerFailedFailed: l.jobTimerFailed('digest', 'a', 'EIO'),
+    runFailed: l.runFailed('bad', { code: 3 }, 'nope'), runStopped: l.runFailed('slow', { seconds: 0.3 }, ''),
+    runMissed: l.runMissed('once', '2030-06-01 09:00'), runNotRun: l.runNotRun('once', 'the daemon did not answer'), runWorksAgain: l.runWorksAgain('tick', '2030-06-01 09:00'),
+  };
+};
 
 test('the Hebrew table has exactly the English keys, and every Hebrew line differs from its English one', () => {
   assert.deepEqual(Object.keys(LINES.he).sort(), Object.keys(LINES.en).sort());
@@ -71,6 +89,26 @@ test('config: language on a profile and in defaults, en or he only; check-config
   const p = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' } }, routes: [] });
   assert.ok(configNotes(p).some((l) => l.startsWith('profiles.m: language: he')));
   assert.ok(!configNotes(Config.parse({ profiles: { m: { cwd: '/x' } }, routes: [] })).some((l) => l.includes('language')));
+  assert.ok(configNotes(c).some((l) => l.includes('notify and jobs lines')));
+});
+
+test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to right; chatLines picks by route, then defaults, then en', () => {
+  const E = LINES.en;
+  assert.equal(E.runFailed('bad', { code: 3 }, 'nope'), 'Scheduled job bad failed (exit 3): nope');
+  assert.equal(E.runFailed('slow', { seconds: 0.3 }, ''), 'Scheduled job slow failed (stopped after 0.3 s)');
+  assert.equal(E.jobTooLate('d', 'a', undefined), 'Job d of a: the change in the line above was not made (that line came too late), and the job is as it was.');
+  assert.ok(jobs(LINES.he).jobDesc.includes('\u2066+15551234567\u2069') || jobs(LINES.he).jobAdded.includes('\u2066+15551234567\u2069'));
+  assert.ok(!jobs(LINES.en).jobAdded.includes('\u2066'));
+  const cfg = Config.parse({
+    profiles: { h: { cwd: '/x', language: 'he' }, e: { cwd: '/x' } },
+    routes: [{ platform: 'telegram', chat: 1, profile: 'h' }, { platform: 'telegram', chat: 2, profile: 'e' }],
+  });
+  assert.equal(chatLines(cfg, 'telegram:1'), LINES.he);
+  assert.equal(chatLines(cfg, 'telegram:2'), LINES.en);
+  assert.equal(chatLines(cfg, 'telegram:3'), LINES.en);
+  cfg.defaults.language = 'he';
+  assert.equal(chatLines(cfg, 'telegram:3'), LINES.he, 'a chat with no route: defaults.language');
+  assert.equal(chatLines(cfg, 'telegram:2'), LINES.he, 'a profile with no language: defaults.language');
 });
 
 test('a notify flow in a language: he profile posts the Hebrew preview, taken line and report; langFor falls back to defaults, then en', async (t) => {

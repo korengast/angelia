@@ -15,6 +15,7 @@ import { NO_TASK_COUNT, personTurn, type TurnOrigin } from '../core/turn-origin.
 import { agentJobProblem, atDate, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
 import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
 import { NO_TIMERS, type JobTimers } from './timers.js';
+import { chatLines, LINES, type JobBack, type LineTable } from '../core/lines.js';
 
 /**
  * `angelia jobs add|edit|rm`: a profile's agent changes its own profile's jobs, through the daemon
@@ -319,18 +320,18 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
       if (!other) rmSync(file, { force: true });
       throw new JobEditError(other ? 'another file is in its place' : `${JOBS_FILE} was not a plain file after the write`, 500);
     }
-    let back: string;
-    if (other) back = 'left as it is (another file is in its place now)';
+    let back: JobBack;
+    if (other) back = { kind: 'other' };
     else {
       // The daemon's file with a second name, or a link put in its place: off it goes, and the old text
       // is put back.
       rmSync(file, { force: true });
-      try { put(before, true); back = before === undefined ? 'removed' : 'put back as it was'; }
-      catch (e) { back = `removed; the old one could not be put back (${(e as Error).message})`; }
+      try { put(before, true); back = { kind: before === undefined ? 'removed' : 'restored' }; }
+      catch (e) { back = { kind: 'lost', why: (e as Error).message }; }
     }
     reached();
-    if (owner) w.notify(owner, `Job ${req.name} of ${profile}: ${JOBS_FILE} was not a plain file of its own right after the daemon wrote it (a link or a second name made in the profile folder), so the file was ${back}. Check the profile folder.`).catch(() => {});
-    w.log?.(`jobs: ${JOBS_FILE} of ${profile} not plain after the write; ${back}`);
+    if (owner) { const L = chatLines(cfg, owner); w.notify(owner, L.jobNotPlain(req.name, profile, JOBS_FILE, L.jobBack(back))).catch(() => {}); }
+    w.log?.(`jobs: ${JOBS_FILE} of ${profile} not plain after the write; ${LINES.en.jobBack(back)}`);
     throw new JobEditError(`${JOBS_FILE} is not a plain file after the write, so the change was not made; the owner checks the profile folder`, 500);
   };
   put(after);
@@ -353,11 +354,14 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
       return (e as Error).message;
     }
   };
-  const asItWas = (failed: string | undefined) => failed ? `but the job file could not be put back as it was (${failed}); check it` : 'and the job is as it was';
 
   const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
   const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
-  const said = line(profile, req, by, now, old, chat, oldChat) + (waiting.length ? ` It is off until the owner says yes to its tools ${quote(waiting.join(', '), profile, req.name)}: the owner turns it on with angelia jobs edit ${req.name} --profile ${profile} --enable (its tools grant only with --session new, which it has).` : '');
+  // Each chat is told in its own language (lines.ts).
+  const said = (key: string): string => {
+    const L = chatLines(cfg, key);
+    return line(L, profile, req, by, now, old, chat, oldChat) + (waiting.length ? L.jobWaiting(quote(L, waiting.join(', '), profile, req.name), req.name, profile) : '');
+  };
   const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
@@ -365,7 +369,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     reached();
     // A platform that is down is tried again for minutes (outbound.ts); the caller is not kept that long.
     const ms = w.ownerLineMs ?? OWNER_LINE_MS;
-    const sending = w.notify(owner, said);
+    const sending = w.notify(owner, said(owner));
     let clock: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, no) => { clock = setTimeout(() => no(new Error(`no answer in ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`)), ms); });
     try { await Promise.race([sending, late]); told.push(owner); }
@@ -374,7 +378,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
       if (agent) {
         const failed = undoFile();
         // The line may still go out later: then a second one says the change was not made.
-        sending.then(() => w.notify(owner, `Job ${req.name} of ${profile}: the change in the line above was not made (that line came too late), ${asItWas(failed)}.`)).catch(() => {});
+        sending.then(() => w.notify(owner, chatLines(cfg, owner).jobTooLate(req.name, profile, failed))).catch(() => {});
         throw new JobEditError(`the owner's chat could not be told (${(e as Error).message}), so ${failed ? `the change was not made, but the job file could not be put back (${failed})` : 'nothing changed'}; try again later`, 502);
       }
       sending.catch(() => {});
@@ -391,7 +395,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   } catch (e) {
     const failed = undoFile();
     try { if (had) w.timers?.put(label, had); else w.timers?.drop(label); } catch (e2) { w.log?.(`jobs: could not put timer ${label} back: ${(e2 as Error).message}`); }
-    if (told.includes(owner!)) w.notify(owner!, `Job ${req.name} of ${profile}: the change in the line above was not made (its timer could not be installed), ${asItWas(failed)}.`).catch(() => {});
+    if (told.includes(owner!)) w.notify(owner!, chatLines(cfg, owner!).jobTimerFailed(req.name, profile, failed)).catch(() => {});
     throw new JobEditError(`the timer could not be installed (${(e as Error).message}); ${failed ? `the job file could not be put back (${failed})` : 'nothing changed'}`, 500);
   }
 
@@ -399,7 +403,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const quiet = cfg.profiles[profile]?.jobs?.tell_chat === false && told.includes(owner!);
   const chats = quiet ? [] : [...new Set([...(agent ? [by.key] : []), chat, ...(oldChat ? [oldChat] : [])])].filter((k) => k !== owner);
   for (const here of chats) {
-    try { await w.notify(here, said); told.push(here); }
+    try { await w.notify(here, said(here)); told.push(here); }
     catch (e) { warnings.push(`chat ${here} was not told: ${(e as Error).message}`); }
   }
   const message = `Job ${req.name} ${req.action === 'add' ? 'added' : req.action === 'rm' ? 'removed' : 'changed'} in ${profile} by ${agent ? 'its agent' : 'the owner'}`;
@@ -488,26 +492,27 @@ function checkAgentJob(w: JobEditWiring, profile: string, name: string, j: Job, 
  *  What the agent wrote is quoted on one line, its own quote marks replaced, so it cannot pass for
  *  more of Angelia's line or for a line of its own; past QUOTE_MAX only its start, and `angelia jobs`
  *  show has the rest. */
-function line(profile: string, req: JobEditRequest, by: JobCaller, now: Job | undefined, old: Job | undefined, chat: string, oldChat: string | undefined): string {
-  const who = by.kind === 'chat' ? `profile ${profile}'s agent` : 'the owner';
+function line(L: LineTable, profile: string, req: JobEditRequest, by: JobCaller, now: Job | undefined, old: Job | undefined, chat: string, oldChat: string | undefined): string {
+  const who = L.jobWho(profile, by.kind === 'chat');
   const desc = (j: Job, to: string) => {
-    const [kind, text] = j.turn ? ['turn', j.turn] : j.send ? ['send', j.send] : ['run', j.run!];
-    const extra = `${j.tools?.length ? `, tools ${quote(j.tools.join(', '), profile, req.name)}` : ''}${j.session ? ', in a session of its own' : ''}`;
-    return `${oneLine(jobWhen(j))}, ${kind} in ${to}: ${quote(text, profile, req.name)}${extra}${j.by === 'agent' ? ' (the agent\'s words)' : ''}`;
+    const [kind, text] = j.turn ? ['turn' as const, j.turn] : j.send ? ['send' as const, j.send] : ['run' as const, j.run!];
+    return L.jobDesc({
+      when: oneLine(jobWhen(j)), kind, to, text: quote(L, text, profile, req.name),
+      ...(j.tools?.length ? { tools: quote(L, j.tools.join(', '), profile, req.name) } : {}), session: !!j.session, agent: j.by === 'agent',
+    });
   };
   const was = old ? desc(old, oldChat ?? chat) : '';
-  if (req.action === 'rm') return `Job ${req.name} of ${profile} removed by ${who}. It was: ${was}.`;
-  const off = now!.enabled ? '' : ' It is disabled.';
-  if (req.action === 'add') return `Job ${req.name} of ${profile} added by ${who}: ${desc(now!, chat)}.${off}`;
-  return `Job ${req.name} of ${profile} changed by ${who}: now ${desc(now!, chat)}; was ${was}.${off}`;
+  if (req.action === 'rm') return L.jobRemoved(req.name, profile, who, was);
+  if (req.action === 'add') return L.jobAdded(req.name, profile, who, desc(now!, chat), now!.enabled);
+  return L.jobChanged(req.name, profile, who, desc(now!, chat), was, now!.enabled);
 }
 
 /** How much of a job's text or command its announcement quotes. */
 export const QUOTE_MAX = 150;
 const oneLine = (t: string): string => t.replace(/[\s\p{Cf}]+/gu, ' ').trim();
-function quote(text: string, profile: string, name: string): string {
+function quote(L: LineTable, text: string, profile: string, name: string): string {
   const t = oneLine(text).replace(/["«»“”]/g, "'");
-  return t.length > QUOTE_MAX ? `«${t.slice(0, QUOTE_MAX)}…» (the start; angelia jobs show ${profile} ${name} shows all)` : `«${t}»`;
+  return t.length > QUOTE_MAX ? L.jobQuoteCut(t.slice(0, QUOTE_MAX), profile, name) : `«${t}»`;
 }
 
 const run = promisify(execFile);
