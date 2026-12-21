@@ -45,7 +45,7 @@ not a model.
 Security-review choices:
 
 - **One filter.** `ChatNotes.sentOf` and `mergeSent` drop sources that start with `relay ` unless
-  `includeRelay` is set. Only `angelia export` sets it. Every reader goes through these two functions.
+  `includeRelay` is set. Only `angelia export` sets it; export is the only reader of relayed text. Every reader goes through these two functions.
 - **Own note budget.** A relayed line is a note of the chat, marked seen, with its own source. It does
   not use the budget of the daemon's other lines, so a flood of relays cannot push them out.
 - **Quote removal (`↩️`).** A reply that quotes a relayed line has its quote cleared before any other
