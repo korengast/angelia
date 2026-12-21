@@ -947,7 +947,7 @@ export class Orchestrator {
       }
       case 'status': return this.reply(i, this.statusOf(key, profileName, owner));
       case 'new': { const n = this.queue.drop(key); const r = this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '')); }
-      case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends.length ? 'Stopped.' + (sends.length ? ` Notification${sends.length > 1 ? 's' : ''} ${sends.map((x) => x.id).join(', ')}: the recipients not reached yet are skipped.` : '') + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
+      case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends.length ? 'Stopped.' + (sends.length ? ` ${this.lineTable(key).stopAll(sends.map((x) => x.id))}` : '') + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
       case 'model': return this.modelCommand(i, key, profileName, cmd.value);
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
       case 'router': return this.routerCommand(i, key, profileName, cmd.value);

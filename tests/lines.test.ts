@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LINES, ltr } from '../src/core/lines.js';
 import { parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
-import { parsePermissionReply } from '../src/core/deliver/text.js';
+import { parseDenyReason, parsePermissionReply } from '../src/core/deliver/text.js';
 import { Config } from '../src/instance/config/schema.js';
 import { configNotes } from '../src/instance/config/load.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
@@ -24,7 +24,7 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
   preview: l.preview(n, 600_000, 'dm'), previewGroup: l.preview(n, 600_000, 'group'), previewTag: l.preview(n, 60_000, 'tag'),
   report: l.report(n, [{ target: n.targets[0], status: 'acked' }, { target: n.targets[1], status: 'skipped', error: 'stopped' }]),
   expired: l.expired(n), cancel: l.cancel(n), cancelBare: l.cancel(n, true), taken: l.taken(n, false), takenBare: l.taken(n, true),
-  stopped: l.stopped(n), readFirst: l.readFirst(), noTime: l.noTime(n.id), afterClose: l.afterClose(n.id), spokenAfter: l.spokenAfter(n.id),
+  stopped: l.stopped(n), stopAll: l.stopAll([n.id]), stopAllMany: l.stopAll([n.id, 'ef56ab78']), readFirst: l.readFirst(), noTime: l.noTime(n.id), afterClose: l.afterClose(n.id), spokenAfter: l.spokenAfter(n.id),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
 });
 
@@ -40,6 +40,13 @@ test('Hebrew: numbers held left to right, ids and yes <id> / no <id> literal, th
   assert.ok(p.includes(`yes ${n.id}`) && p.includes(`no ${n.id}`) && p.includes(`כן ${n.id}`), p);
   assert.ok(p.endsWith('┃ hi\n┃ there\n┗ סוף הטקסט'), p);
   assert.ok(LINES.he.report(n, [{ target: parseTargets(['whatsapp:15551234567'], undefined, false, 30)[0], status: 'sent' }]).includes('\u2066+15551234567\u2069'));
+  // A platform's own error in the report: its numbers held left to right too; the daemon's own reasons in Hebrew.
+  const one = parseTargets(['whatsapp:15551234567'], undefined, false, 30)[0];
+  assert.ok(LINES.he.report(n, [{ target: one, status: 'failed', error: 'refused by +15551234567' }]).includes('(refused by \u2066+15551234567\u2069)'));
+  assert.ok(LINES.he.report(n, [{ target: one, status: 'unreachable', error: 'a chat Angelia routes' }]).includes("(צ'אט ש-Angelia מנתבת)"));
+  // /stop's note, English as 0.4.42 wrote it.
+  assert.equal(LINES.en.stopAll(['a1', 'b2']), 'Notifications a1, b2: the recipients not reached yet are skipped.');
+  assert.equal(LINES.en.stopAll(['a1']), 'Notification a1: the recipients not reached yet are skipped.');
   assert.equal(ltr('a +123 b +45'), 'a \u2066+123\u2069 b \u2066+45\u2069');
   // English shows the number bare, as 0.4.42 did.
   assert.ok(!LINES.en.preview(n, 600_000, 'dm').includes('\u2066'));
@@ -49,6 +56,8 @@ test('כן <id> and לא <id> answer as yes <id> and no <id>', () => {
   assert.deepEqual(parsePermissionReply('כן ab12cd34'), { id: 'ab12cd34', allow: true });
   assert.deepEqual(parsePermissionReply('לא ab12cd34'), { id: 'ab12cd34', allow: false });
   assert.equal(parsePermissionReply('כן בבקשה'), null);
+  assert.deepEqual(parseDenyReason('לא ab12cd34 לא השבוע'), { id: 'ab12cd34', reason: 'לא השבוע' });
+  assert.equal(parseDenyReason('לא ab12cd34'), null, 'a plain no is an answer, not a refusal with a reason');
 });
 
 test('config: language on a profile and in defaults, en or he only; check-config notes Hebrew', () => {
@@ -85,9 +94,9 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   assert.equal(to()[0], LINES.he.preview({ id, targets: parseTargets(['whatsapp:15551234567'], ['Dana'], false, 30), text: 'hi' }, 600_000, 'dm'));
   await o.handle({ platform: 'whatsapp', chat: '111@s.whatsapp.net', sender: '111', text: `כן ${id}`, isGroup: false, mentioned: false, media: [], at: Date.now() });
   const end = Date.now() + 3000;
-  while (!to().some((l) => l.startsWith(`📨 הודעה ${id}: נשלחה`))) { if (Date.now() > end) throw new Error(to().join(' | ')); await new Promise((r) => setTimeout(r, 5)); }
-  assert.ok(to().includes(`📨 הודעה ${id}: כן. שולח עכשיו ל-1; כתבו no ${id} (או לא ${id}) כדי לעצור את השאר.`), to().join(' | '));
-  assert.ok(to().includes(`📨 הודעה ${id}: נשלחה ל-1 מתוך 1. Dana: נשלחה ✓.`), to().join(' | '));
+  while (!to().some((l) => l.startsWith(`📨 התראה ${id}: נשלחה`))) { if (Date.now() > end) throw new Error(to().join(' | ')); await new Promise((r) => setTimeout(r, 5)); }
+  assert.ok(to().includes(`📨 התראה ${id}: כן. שולח עכשיו ל-1; כתבו no ${id} (או לא ${id}) כדי לעצור את השאר.`), to().join(' | '));
+  assert.ok(to().includes(`📨 התראה ${id}: נשלחה ל-1 מתוך 1. Dana: נשלחה ✓.`), to().join(' | '));
   assert.deepEqual(sent.filter((s) => s.chat === '15551234567@s.whatsapp.net').map((s) => s.text), ['hi'], 'the text goes as written, no marks added');
   assert.equal(o.langFor(D), 'he');
   assert.equal(o.langFor('whatsapp:222@s.whatsapp.net'), 'en');
