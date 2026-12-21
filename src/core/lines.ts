@@ -30,8 +30,6 @@ const firstLine = (why: string): string => why.split('\n')[0].slice(0, 120);
 /** Every line of the text marked with BAR, so nothing in it can pass for a line of Angelia's. */
 const body = (text: string): string => text.split('\n').map((l) => BAR + l).join('\n');
 
-/** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
- *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
 /** Every line that carries a recipient's message starts with it (the orchestrator clears the quote of a reply to one). */
 export const RELAY_MARK = '↩️';
 /** A recipient as the relay lines name them: the name, and always the number. */
@@ -43,6 +41,8 @@ export type RelayKind = 'image' | 'document' | 'audio' | 'video';
 const KIND_EN: Record<RelayKind, string> = { audio: 'a voice note', image: 'an image', video: 'a video', document: 'a file' };
 const KIND_HE: Record<RelayKind, string> = { audio: 'הודעה קולית', image: 'תמונה', video: 'סרטון', document: 'קובץ' };
 
+/** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
+ *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
 const HOW: Record<AnswerForm, (id: string) => string> = {
   dm: (id) => `Reply yes to send, or no to cancel (or yes ${id}, no ${id}).`,
   group: (id) => `Reply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}.`,
@@ -139,7 +139,7 @@ const BARE_HE = '"כן" או "לא" בלי מזהה';
 
 // A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
 const HE_KIND: Record<JobDesc['kind'], string> = { turn: 'הנחיה לסוכן', send: 'שליחה', run: 'הרצת פקודה' };
-const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${failed}); בדקו אותו` : 'והמשימה נשארה כפי שהייתה';
+const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${ltr(failed)}); בדקו אותו` : 'והמשימה נשארה כפי שהייתה';
 const heOff = (enabled: boolean): string => enabled ? '' : ' היא מושבתת.';
 
 const he: LineTable = {
@@ -180,33 +180,33 @@ const he: LineTable = {
   relayEmpty: () => '↪️ לא נשלח: בתשובה אין טקסט.',
   relayTooLong: (w, max) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: תשובה יכולה להכיל עד ${max} תווים.`,
 
-  // The parts (jobQuoteCut, jobWho, jobDesc, jobBack) go into a whole line, which holds numbers left to right once.
+  // Only the daemon's own parts are held left to right: never the agent's quoted words, nor a command's output.
   jobQuoteCut: (start, profile, name) => `«${start}…» (ההתחלה; angelia jobs show ${profile} ${name} מציג הכול)`,
   jobWho: (profile, agent) => agent ? `הסוכן של פרופיל ${profile}` : 'הבעלים',
   jobDesc: (d) =>
-    `${d.when}, ${HE_KIND[d.kind]} ב-${d.to}: ${d.text}${d.tools ? `, כלים ${d.tools}` : ''}${d.session ? ', בסשן משלה' : ''}${d.agent ? ' (המילים של הסוכן)' : ''}`,
-  jobAdded: (name, profile, who, now, enabled) => ltr(`משימה ${name} של ${profile} נוספה על ידי ${who}: ${now}.${heOff(enabled)}`),
-  jobChanged: (name, profile, who, now, was, enabled) => ltr(`משימה ${name} של ${profile} שונתה על ידי ${who}: עכשיו ${now}; קודם ${was}.${heOff(enabled)}`),
-  jobRemoved: (name, profile, who, was) => ltr(`משימה ${name} של ${profile} הוסרה על ידי ${who}. היא הייתה: ${was}.`),
+    `${ltr(d.when)}, ${HE_KIND[d.kind]} ב-${ltr(d.to)}: ${d.text}${d.tools ? `, כלים ${d.tools}` : ''}${d.session ? ', בסשן משלה' : ''}${d.agent ? ' (המילים של הסוכן)' : ''}`,
+  // Job and profile names hold no `+`: nothing in them to hold left to right.
+  jobAdded: (name, profile, who, now, enabled) => `משימה ${name} של ${profile} נוספה על ידי ${who}: ${now}.${heOff(enabled)}`,
+  jobChanged: (name, profile, who, now, was, enabled) => `משימה ${name} של ${profile} שונתה על ידי ${who}: עכשיו ${now}; קודם ${was}.${heOff(enabled)}`,
+  jobRemoved: (name, profile, who, was) => `משימה ${name} של ${profile} הוסרה על ידי ${who}. היא הייתה: ${was}.`,
   jobWaiting: (tools, name, profile) =>
-    ltr(` היא כבויה עד שהבעלים יאשרו את הכלים שלה ${tools}: הבעלים מפעילים אותה עם angelia jobs edit ${name} --profile ${profile} --enable (הכלים שלה ניתנים רק עם --session new, שיש לה).`),
+    ` היא כבויה עד שהבעלים יאשרו את הכלים שלה ${tools}: הבעלים מפעילים אותה עם angelia jobs edit ${name} --profile ${profile} --enable (הכלים שלה ניתנים רק עם --session new, שיש לה).`,
   jobBack: (b) =>
-    'why' in b ? `הוסר; לא ניתן היה להחזיר את הקודם (${b.why})` : b.kind === 'other' ? 'נשאר כפי שהוא (קובץ אחר נמצא במקומו עכשיו)' : b.kind === 'removed' ? 'הוסר' : 'הוחזר כפי שהיה',
+    'why' in b ? `הוסר; לא ניתן היה להחזיר את הקודם (${ltr(b.why)})` : b.kind === 'other' ? 'נשאר כפי שהוא (קובץ אחר נמצא במקומו עכשיו)' : b.kind === 'removed' ? 'הוסר' : 'הוחזר כפי שהיה',
   jobNotPlain: (name, profile, file, back) =>
-    ltr(`משימה ${name} של ${profile}: ${file} לא היה קובץ רגיל משלו מיד אחרי שהדמון כתב אותו (קישור או שם שני שנוצרו בתיקיית הפרופיל), ולכן הקובץ ${back}. בדקו את תיקיית הפרופיל.`),
-  jobTooLate: (name, profile, failed) => ltr(`משימה ${name} של ${profile}: השינוי בשורה שלמעלה לא בוצע (השורה הגיעה מאוחר מדי), ${heAsItWas(failed)}.`),
-  jobTimerFailed: (name, profile, failed) => ltr(`משימה ${name} של ${profile}: השינוי בשורה שלמעלה לא בוצע (לא ניתן היה להתקין את הטיימר שלה), ${heAsItWas(failed)}.`),
+    `משימה ${name} של ${profile}: ${file} לא היה קובץ רגיל משלו מיד אחרי שהדמון כתב אותו (קישור או שם שני שנוצרו בתיקיית הפרופיל), ולכן הקובץ ${back}. בדקו את תיקיית הפרופיל.`,
+  jobTooLate: (name, profile, failed) => `משימה ${name} של ${profile}: השינוי בשורה שלמעלה לא בוצע (השורה הגיעה מאוחר מדי), ${heAsItWas(failed)}.`,
+  jobTimerFailed: (name, profile, failed) => `משימה ${name} של ${profile}: השינוי בשורה שלמעלה לא בוצע (לא ניתן היה להתקין את הטיימר שלה), ${heAsItWas(failed)}.`,
   runFailed: (name, why, last) =>
-    ltr(`המשימה המתוזמנת ${name} נכשלה (${'seconds' in why ? `נעצרה אחרי ${why.seconds} שניות` : `קוד יציאה ${why.code}`})${last ? `: ${last}` : ''}`),
-  runMissed: (name, at) => ltr(`המשימה המתוזמנת ${name} החמיצה את הזמן שלה, ${at}: המחשב היה במצב שינה, כבוי או התנתק אז, ולכן היא לא תרוץ.`),
-  runNotRun: (name, why) => ltr(`המשימה המתוזמנת ${name} לא הורצה: ${why}`),
-  runWorksAgain: (name, since) => ltr(`המשימה המתוזמנת ${name} עובדת שוב (היא נכשלה מאז ${since}).`),
+    `המשימה המתוזמנת ${name} נכשלה (${'seconds' in why ? `נעצרה אחרי ${why.seconds} שניות` : `קוד יציאה ${why.code}`})${last ? `: ${last}` : ''}`,
+  runMissed: (name, at) => `המשימה המתוזמנת ${name} החמיצה את הזמן שלה, ${ltr(`${at}`)}: המחשב היה במצב שינה, כבוי או התנתק אז, ולכן היא לא תרוץ.`,
+  runNotRun: (name, why) => `המשימה המתוזמנת ${name} לא הורצה: ${ltr(why)}`,
+  runWorksAgain: (name, since) => `המשימה המתוזמנת ${name} עובדת שוב (היא נכשלה מאז ${ltr(since)}).`,
 };
 
 export const LINES: Record<Lang, LineTable> = { en, he };
-export const lines = (lang: Lang): LineTable => LINES[lang];
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>
   (profile ? cfg.profiles[profile]?.language : undefined) ?? cfg.defaults.language ?? 'en';
 /** The lines of a chat by its key, from the routing table alone (a process with no daemon: jobs). */
-export const chatLines = (cfg: Config, key: string): LineTable => lines(langOf(cfg, matchRoute(cfg, parseSessionKey(key))?.profile));
+export const chatLines = (cfg: Config, key: string): LineTable => LINES[langOf(cfg, matchRoute(cfg, parseSessionKey(key))?.profile)];

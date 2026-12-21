@@ -97,8 +97,8 @@ test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to
   assert.equal(E.runFailed('bad', { code: 3 }, 'nope'), 'Scheduled job bad failed (exit 3): nope');
   assert.equal(E.runFailed('slow', { seconds: 0.3 }, ''), 'Scheduled job slow failed (stopped after 0.3 s)');
   assert.equal(E.jobTooLate('d', 'a', undefined), 'Job d of a: the change in the line above was not made (that line came too late), and the job is as it was.');
-  // The part holds no isolate: the whole line it goes into holds the number left to right, once.
-  assert.ok(jobs(LINES.he).jobAdded.includes('\u2066+15551234567\u2069'));
+  // The agent's quoted words are never held left to right, in the part or in the whole line.
+  assert.ok(!jobs(LINES.he).jobAdded.includes('\u2066'));
   assert.ok(!jobs(LINES.he).jobDesc.includes('\u2066'));
   assert.ok(!jobs(LINES.en).jobAdded.includes('\u2066'));
   const cfg = Config.parse({
@@ -113,7 +113,20 @@ test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to
   assert.equal(chatLines(cfg, 'telegram:2'), LINES.he, 'a profile with no language: defaults.language');
 });
 
-test('a notify flow in a language: he profile posts the Hebrew preview, taken line and report; langFor falls back to defaults, then en', async (t) => {
+test('Hebrew jobs lines: only the daemon\'s own parts are held left to right, never a command\'s output or the agent\'s words', () => {
+  const H = LINES.he;
+  const failed = H.runFailed('bad', { code: 3 }, 'call +15551234567 failed');
+  assert.ok(failed.endsWith(': call +15551234567 failed'), failed);
+  assert.ok(!failed.includes('\u2066'), failed);
+  // A daemon error in the same kind of line is the daemon's: held.
+  assert.ok(H.runNotRun('bad', 'no route for +15551234567').endsWith('\u2066+15551234567\u2069'));
+  assert.ok(H.jobTooLate('d', 'a', 'EIO +15551234567').includes('(EIO \u2066+15551234567\u2069)'));
+  const d = H.jobDesc({ when: 'at 2030-06-01 09:00+02', kind: 'send', to: 'telegram:1', text: '«Call +15551234567.»', session: false, agent: true });
+  assert.ok(d.includes('09:00\u2066+02\u2069') && d.includes('«Call +15551234567.»'), d);
+  assert.ok(!H.jobWaiting('«+15551234567»', 'd', 'a').includes('\u2066'));
+});
+
+test('a notify flow in a language: he profile posts the Hebrew preview, taken line and report; the table falls back to defaults, then en', async (t) => {
   const cfg = Config.parse({
     profiles: { h: { cwd: here, language: 'he', notify: { enabled: true } }, e: { cwd: here } },
     routes: [{ platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'h' }, { platform: 'whatsapp', chat: '222@s.whatsapp.net', profile: 'e' }],
@@ -138,9 +151,10 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   assert.ok(to().includes(`📨 התראה ${id}: כן. שולח עכשיו ל-1; כתבו no ${id} (או לא ${id}) כדי לעצור את השאר.`), to().join(' | '));
   assert.ok(to().includes(`📨 התראה ${id}: נשלחה ל-1 מתוך 1. Dana: נשלחה ✓.`), to().join(' | '));
   assert.deepEqual(sent.filter((s) => s.chat === '15551234567@s.whatsapp.net').map((s) => s.text), ['hi'], 'the text goes as written, no marks added');
-  assert.equal(o.langFor(D), 'he');
-  assert.equal(o.langFor('whatsapp:222@s.whatsapp.net'), 'en');
-  assert.equal(o.langFor('whatsapp:999@s.whatsapp.net'), 'en');
+  const table = (k: string) => (o as unknown as { lineTable(k: string): unknown }).lineTable(k);
+  assert.equal(table(D), LINES.he);
+  assert.equal(table('whatsapp:222@s.whatsapp.net'), LINES.en);
+  assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.en);
   (o as unknown as { cfg: Config }).cfg.defaults.language = 'he';
-  assert.equal(o.langFor('whatsapp:999@s.whatsapp.net'), 'he', 'a chat with no route: defaults.language');
+  assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.he, 'a chat with no route: defaults.language');
 });

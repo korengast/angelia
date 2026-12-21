@@ -18,8 +18,8 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { RELAY_MARK, langOf, lines, type Lang, type LineTable } from './lines.js';
-import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
+import { LINES, RELAY_MARK, langOf, type LineTable } from './lines.js';
+import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
@@ -30,7 +30,7 @@ import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { connectorDownLine, connectorLabel, connectorStartLine, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
-import { ChatNotes, sentPreface, type DeliveryStatus } from './session/notes.js';
+import { ChatNotes, relaySource, sentPreface, type DeliveryStatus } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
@@ -570,8 +570,6 @@ export class Orchestrator {
   /** The reply relay's posts into the chats of the requests, one after another, so a recipient's lines keep their order. */
   // ponytail: one chain for every relay; per-chat chains if a slow chat ever holds the others up.
   private relayChain: Promise<void> = Promise.resolve();
-  /** When a chat was last told a recipient is over relay_per_hour, by `<digits> <chat>`. */
-  private relayOverTold = new Map<string, number>();
   private readonly chatCommands: ChatCommands;
   private readonly senders: Partial<Record<string, Sender>>;
   private readonly turnOverrides = new Map<string, { model?: string; effort?: Profile['effort']; system?: string }>();
@@ -617,7 +615,7 @@ export class Orchestrator {
     this.notices = new NoticeBook({
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap, profileCap: (p) => this.cfg.profiles[p]?.notify?.daily_cap ?? nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
-      replyMs: nd.reply_hours * 3600_000, relayPerHour: nd.relay_per_hour,
+      replyMs: nd.reply_hours * HOUR_MS, relayPerHour: nd.relay_per_hour,
       onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
       log: (l) => this.log(l),
     });
@@ -788,8 +786,8 @@ export class Orchestrator {
     this.questioner.spoke(i, matched);
     // A notify recipient's DM, while a reply window is open: relayed into the chat of the request as
     // code, never a route, a session, an agent or a command. First: before an armed connect or onboard.
-    // An instance owner's DM is never relayed: it keeps connect and onboard.
-    if (!matched && i.platform === 'whatsapp' && !i.isGroup && !this.cfg.onboard?.owners.includes(i.sender) && this.relayIn(i, key)) return;
+    // An instance owner's DM (by phone or by lid) is never relayed: it keeps connect and onboard.
+    if (!matched && i.platform === 'whatsapp' && !i.isGroup && !(this.cfg.onboard?.owners ?? []).some((o) => this.waIs(String(o), i.sender)) && this.relayIn(i, key)) return;
     // Only a file, not downloaded because no route knows the chat (adapters): nothing for a turn; the
     // hold for unknown chats keeps a note of it.
     if (!i.text && !i.media.length) {
@@ -3607,9 +3605,7 @@ export class Orchestrator {
    *  of the request (the window its quote names, else the one open window), or, with two or more open
    *  and no quote of one, relayed to none. Never awaited by the caller's paths: posts in order (relayChain). */
   private relayIn(i: Inbound, key: string): boolean {
-    const wa = this.senders.whatsapp, same = this.samePerson('whatsapp');
-    // By phone and by lid, both ways: the window keeps the number; a DM may come by either.
-    const mine = this.notices.openWindows().filter((w) => this.relayOpen(w) && (w.recipient === i.sender || wa?.lidFor?.(w.recipient) === i.sender || same(w.recipient, i.sender)));
+    const mine = this.notices.openWindows().filter((w) => this.relayOpen(w) && this.waIs(w.recipient, i.sender));
     if (!mine.length) return false;
     const quoted = i.reply?.id;
     const w = (quoted !== undefined ? mine.find((x) => x.msgIds.includes(quoted)) : undefined) ?? (mine.length === 1 ? mine[0] : undefined);
@@ -3618,11 +3614,10 @@ export class Orchestrator {
     const media = i.media.length > 0 || !!i.mediaNotFetched, text = noticeText(i.text);
     if (!media && !text.trim()) return true;
     let line: string;
-    if (!this.notices.relayAllowed(w.recipient)) {
+    const allowed = this.notices.relayAllowed(w.recipient);
+    if (allowed !== 'ok') {
       this.log(`notify ${w.id} relay=over-hour key=${mask(key)} to=${mask(w.chat)}`);
-      const k = `${w.recipient} ${w.chat}`, told = this.relayOverTold.get(k);
-      if (told !== undefined && this.now() - told < 3600_000) return true;
-      this.relayOverTold.set(k, this.now());
+      if (allowed === 'over') return true;
       line = L.relayOverHour(w, this.cfg.defaults.notify.relay_per_hour);
     } else if (media) {
       // Nothing is downloaded for a chat no route knows (adapters): the kind is named, the file (and its caption) is not passed on.
@@ -3643,6 +3638,11 @@ export class Orchestrator {
     return true;
   }
 
+  /** A WhatsApp sender is this phone (digits): by phone or by lid, both ways (a DM may come by either). */
+  private waIs(phone: string, sender: string): boolean {
+    return phone === sender || this.senders.whatsapp?.lidFor?.(phone) === sender || this.samePerson('whatsapp')(phone, sender);
+  }
+
   /** A window is usable while its chat still has a route and that profile still has notify.enabled. */
   private relayOpen(w: ReplyWindow): boolean { return !!this.profileFor(w.chat)?.notify?.enabled; }
 
@@ -3650,7 +3650,7 @@ export class Orchestrator {
    *  taken after it: spoke), and kept as `relay <digits>` with its ids, for a reply to it and for
    *  `angelia export` only. Never told (told/noticeTold): no agent ever reads it (session/notes.ts isRelay). */
   private async relayPost(chat: Inbound, w: ReplyWindow, line: string): Promise<void> {
-    const keep = (made: Sent[]) => this.notes.add(w.chat, this.map.getActive(w.chat)?.id ?? null, line, `relay ${w.recipient}`, new Date(), { seen: true, ids: made.flatMap((m) => (m.id ? [m.id] : [])) });
+    const keep = (made: Sent[]) => this.notes.add(w.chat, this.map.getActive(w.chat)?.id ?? null, line, relaySource(w.recipient), new Date(), { seen: true, ids: made.flatMap((m) => (m.id ? [m.id] : [])) });
     let made: Sent[];
     // A post cut after some parts went out: those parts are kept too, so a reply to one is known.
     try { made = await this.outbound.post(chat, line, false, false, undefined, false, false, true, false); }
@@ -3716,11 +3716,8 @@ export class Orchestrator {
     const w = this.notices.waitingIn(key);
     if (w) w.spokenAfter = true;
   }
-  /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
-  langFor(key: string): Lang {
-    return langOf(this.cfg, this.resolveRoute(key)?.profile);
-  }
-  private lineTable(key: string): LineTable { return lines(this.langFor(key)); }
+  /** A chat's lines: its route's profile's language, else defaults.language, else English. */
+  private lineTable(key: string): LineTable { return LINES[langOf(this.cfg, this.resolveRoute(key)?.profile)]; }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
   private noticeTold(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text, true); }
   private async noticeReply(i: Inbound, text: string): Promise<void> { await this.outbound.post(i, text, false, false, undefined, false, false, false, true); }

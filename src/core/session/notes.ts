@@ -166,7 +166,7 @@ export class ChatNotes {
   relayLine(id: string): { key: string; recipient: string } | undefined {
     for (const [key, list] of Object.entries(this.read())) {
       const n = list.find((x) => isRelay(x) && x.ids?.includes(id));
-      if (n) return { key, recipient: n.source.slice('relay '.length) };
+      if (n) return { key, recipient: n.source.slice(RELAY_SOURCE.length) };
     }
     return undefined;
   }
@@ -209,8 +209,11 @@ export class ChatNotes {
   }
 }
 
-/** A notify recipient's line relayed into the chat (core/orchestrator.ts): never told to an agent. */
-export const isRelay = (n: { source: string }): boolean => n.source.startsWith('relay ');
+/** The source of a notify recipient's line relayed into the chat (core/orchestrator.ts): `relay <digits>`. */
+const RELAY_SOURCE = 'relay ';
+export const relaySource = (digits: string): string => RELAY_SOURCE + digits;
+/** A relayed line: never told to an agent. */
+export const isRelay = (n: { source: string }): boolean => n.source.startsWith(RELAY_SOURCE);
 
 const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
   !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'string' && STATUSES.has(v));

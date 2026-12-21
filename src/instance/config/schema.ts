@@ -432,11 +432,11 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
+      /** The language of the daemon's notify and jobs lines in a chat whose profile sets none. Unset: en. */
+      language: Language.optional(),
       /** `angelia notify` limits, instance-wide. `daily_cap`: messages sent in a local day, over all
        *  profiles. `gap_seconds`: least wait between two sends, across requests. `approve_minutes`: how
        *  long a request waits for the requester's answer. `reply_hours`, `relay_per_hour`: the reply relay. */
-      /** The language of the daemon's notify and jobs lines in a chat whose profile sets none. Unset: en. */
-      language: Language.optional(),
       notify: z.object({
         daily_cap: z.number().int().min(1).max(1000).default(30),
         gap_seconds: z.number().int().min(0).max(3600).default(20),

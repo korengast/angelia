@@ -9,6 +9,7 @@ import { notifyCall } from '../src/daemon/api/notify-cli.js';
 import { NoticeError, type LedgerRow } from '../src/core/notices.js';
 
 const ROW: LedgerRow = { id: 'ab12cd34', at: Date.parse('2026-12-21T10:00:00Z'), profile: 'managers', chat: 'whatsapp:1@g.us', requester: '9725@s.whatsapp.net', sha256: 'f'.repeat(64), length: 12, answer: 'yes', target: 'whatsapp:15551234567', status: 'acked' };
+const WINDOW: LedgerRow = { id: ROW.id, at: ROW.at, profile: ROW.profile, chat: ROW.chat, requester: '', sha256: '', length: 0, answer: 'window', recipient: '15551234567', until: ROW.at + 3600_000, msgIds: ['m1'] };
 
 /** The API on a real socket, with stub deps: `requestNotice` records its calls and does what `next` says. */
 async function setup(t: { after(fn: () => unknown): void }) {
@@ -19,7 +20,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const deps: ApiDeps = {
     send: async () => {}, turn: async () => {}, sendMedia: async () => {}, routed: (k) => k === 'whatsapp:1@g.us' || k === 'telegram:2',
     requestNotice: (key, req) => { calls.push({ key, req }); return s.next(); },
-    notices: (limit) => [ROW].slice(-limit),
+    notices: (limit) => [ROW, WINDOW].slice(-limit),
   };
   const api = new ApiServer(deps, token);
   const socket = join(dir, API_SOCKET);
@@ -83,7 +84,7 @@ test('POST /notify: a NoticeError keeps its status and message; an unrouted key 
 
 test('GET /notify: the owner\'s token reads the ledger; a chat\'s token is refused', async (t) => {
   const { token, socket, mine } = await setup(t);
-  assert.deepEqual(await call(socket, 'GET', '/notify?limit=50', token), { status: 200, body: { rows: [ROW] } });
+  assert.deepEqual(await call(socket, 'GET', '/notify?limit=50', token), { status: 200, body: { rows: [ROW, WINDOW] } });
   assert.equal((await call(socket, 'GET', '/notify', mine)).status, 403);
 });
 
@@ -110,6 +111,7 @@ test('angelia notify: prints "waiting for yes" and never the id; one --name a ta
   assert.equal(out[0], 'waiting for yes');
   assert.ok(!out[0].includes('ab12cd34'), 'L1: the agent never gets the id');
   assert.equal(out.length, 2);
+  assert.equal(out[1].split('\n').length, 1, 'the window row is left out of --list');
   assert.match(out[1], /^2026-12-21T10:00:00\.000Z ab12cd34 managers whatsapp:1@g\.us yes whatsapp:15551234567 acked/);
 });
 

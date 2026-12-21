@@ -55,7 +55,7 @@ export interface Inbound {
   /** A file came with it and was not downloaded because no route matches the chat at all (adapters;
    *  a routed chat whose gate fails is never marked): the message may then have no text. Only the hold for unknown chats (held-unmatched.ts) uses it. */
   mediaNotFetched?: boolean;
-  /** With mediaNotFetched: the kind of the file not fetched (a notify recipient's file is named by it, core/relay). */
+  /** With mediaNotFetched: the kind of the file not fetched (a notify recipient's file is named by it: Orchestrator.relayIn). */
   mediaKind?: 'image' | 'document' | 'audio' | 'video';
   /** A file was sent but not downloaded (failed, too big, over the quota): the text carries a note. */
   mediaFailed?: boolean;

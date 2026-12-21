@@ -37,12 +37,12 @@ function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown>
     ],
     defaults: { max_out_per_min: 1000, burst_ms: 0, ...defaults },
   });
-  const sent: { chat: string; text: string; o?: SendOptions }[] = [], ids = new Map<string, string>(), logs: string[] = [], lids: Record<string, string> = {};
+  const sent: { chat: string; text: string; o?: SendOptions; at: number }[] = [], ids = new Map<string, string>(), logs: string[] = [], lids: Record<string, string> = {};
   let n = 0;
   const alias = new Map<string, string>();
   const sender = {
     send: async (chat: string, text: string, _t?: string, o?: SendOptions) => {
-      sent.push({ chat, text, o }); const id = `m${++n}-${Math.random().toString(36).slice(2, 6)}`; ids.set(text, id); return { id, status: 'acked' as const };
+      sent.push({ chat, text, o, at: Date.now() }); const id = `m${++n}-${Math.random().toString(36).slice(2, 6)}`; ids.set(text, id); return { id, status: 'acked' as const };
     },
     noticeTarget: async (chat: string) => ({ jid: chat }),
     lidFor: (phone: string) => lids[phone],
@@ -429,4 +429,29 @@ test('a recipient who is an onboard owner: the DM is not relayed, it goes the un
   assert.equal(s.sent.length, before);
   assert.ok(!s.logs.some((l) => l.includes('relay key=')), s.logs.join('\n'));
   assert.ok(s.logs.some((l) => l.includes('reason=unmatched')), s.logs.join('\n'));
+  // The same owner by @lid, when onboard.owners lists the phone: by lidFor, and by samePerson.
+  s.lids[DANA_D] = DANA_LID;
+  await s.o.handle({ ...fromDana('OWNER-BY-LID'), chat: `${DANA_LID}@lid`, sender: DANA_LID });
+  delete s.lids[DANA_D];
+  s.alias.set('15551112223334', DANA_D);
+  await s.o.handle({ ...fromDana('OWNER-BY-ALIAS'), chat: '15551112223334@lid', sender: '15551112223334' });
+  await sleep(30);
+  assert.equal(s.sent.length, before);
+  assert.ok(!s.logs.some((l) => l.includes('relay key=')), s.logs.join('\n'));
+});
+
+test('two relay answers in a row keep the notify gap between them', async (t) => {
+  const GAP = 150;
+  const s = setup({ noticeGapMs: GAP }); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  await s.o.handle(fromDana('ok'));
+  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
+  await sleep(20); // the line's ids are kept once its post returned
+  const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
+  await s.o.handle(swipe('a@g.us', 'first answer', 'u7', s.ids.get(line)!, line));
+  await s.o.handle(swipe('a@g.us', 'second answer', 'u7', s.ids.get(line)!, line));
+  await until(() => s.to(DANA_JID).includes('second answer'), 'both answers', 3000);
+  const at = (text: string) => s.sent.find((x) => x.chat === DANA_JID && x.text === text)!.at;
+  assert.ok(at('first answer') - at('hi') >= GAP - 5, 'the gap after the notification');
+  assert.ok(at('second answer') - at('first answer') >= GAP - 5, 'the gap between the answers');
 });

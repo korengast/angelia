@@ -33,6 +33,9 @@ export type Result = { target: Target; status: NoticeStatus; error?: string };
  *  `msgIds`: the daemon's messages to the recipient under it (the last WINDOW_MSG_IDS), for a quoted reply. */
 export type ReplyWindow = { recipient: string /* digits */; chat: string; profile: string; name?: string; until: number; id: string; msgIds: string[] };
 const WINDOW_MSG_IDS = 20;
+/** A window's key: one recipient and one chat. */
+const winKey = (recipient: string, chat: string): string => `${recipient} ${chat}`;
+export const HOUR_MS = 3600_000;
 export type LedgerRow = {
   id: string; at: number; profile: string; chat: string; requester: string;
   sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window' | 'relay';
@@ -138,19 +141,20 @@ export class NoticeBook {
   private held = new Map<Notice, number>();
   /** Reply windows by `<digits> <chat>`, expired ones included (the reads skip them). */
   private windows = new Map<string, ReplyWindow>();
-  /** Relayed lines of the last hour, by recipient digits. In memory: a restart starts the hour over. */
-  private relays = new Map<string, number[]>();
-  /** `replyMs`: how long a window stays open (0, the default: none opens). `relayPerHour`: default 30. */
+  /** Relayed lines of the last hour, by recipient digits, and whether the cap was hit since the last one
+   *  let through. In memory: a restart starts the hour over. */
+  private relays = new Map<string, { at: number[]; over: boolean }>();
+  /** `replyMs`: how long a window stays open (0: none opens). `relayPerHour`: relayed lines of one recipient in an hour. */
   constructor(private o: {
     file: string; now?: () => number; dailyCap: number; profileCap?: (profile: string) => number; gapMs: number; approveMs: number;
-    onExpire: (n: Notice) => void; log?: (l: string) => void; maxBytes?: number; replyMs?: number; relayPerHour?: number;
+    onExpire: (n: Notice) => void; log?: (l: string) => void; maxBytes?: number; replyMs: number; relayPerHour: number;
   }) {
     this.now = o.now ?? Date.now;
     for (const r of this.rows()) {
       if (r.answer !== 'window' || !r.recipient || r.until === undefined) continue;
       // A lower reply_hours than the one the window was opened under holds from the next start.
-      const until = Math.min(r.until, r.at + (o.replyMs ?? 0));
-      this.windows.set(`${r.recipient} ${r.chat}`, { recipient: r.recipient, chat: r.chat, profile: r.profile, ...(r.name ? { name: r.name } : {}), until, id: r.id, msgIds: r.msgIds ?? [] });
+      const until = Math.min(r.until, r.at + o.replyMs);
+      this.windows.set(winKey(r.recipient, r.chat), { recipient: r.recipient, chat: r.chat, profile: r.profile, ...(r.name ? { name: r.name } : {}), until, id: r.id, msgIds: r.msgIds ?? [] });
     }
     this.sentToday();
     // The gap holds across a restart: the newest send row is the last send.
@@ -375,7 +379,7 @@ export class NoticeBook {
    *  message `msgId` sent under it. A no-op when reply_hours is 0. */
   openWindow(w: Omit<ReplyWindow, 'until' | 'msgIds'>, msgId?: string): void {
     if (!this.o.replyMs) return;
-    const key = `${w.recipient} ${w.chat}`, old = this.windows.get(key);
+    const key = winKey(w.recipient, w.chat), old = this.windows.get(key);
     const msgIds = [...(old && old.until > this.now() ? old.msgIds : []), ...(msgId ? [msgId] : [])].slice(-WINDOW_MSG_IDS);
     const win: ReplyWindow = { recipient: w.recipient, chat: w.chat, profile: w.profile, ...(w.name ? { name: w.name } : {}), until: this.now() + this.o.replyMs, id: w.id, msgIds };
     this.windows.set(key, win);
@@ -384,24 +388,23 @@ export class NoticeBook {
 
   /** Every open window: none while reply_hours is 0, whatever the ledger holds. */
   openWindows(): ReplyWindow[] { return this.o.replyMs ? [...this.windows.values()].filter((w) => w.until > this.now()) : []; }
-  /** The open windows of a recipient (digits), one for each chat. */
-  windowsFor(digits: string): ReplyWindow[] { return this.openWindows().filter((w) => w.recipient === digits); }
   windowOf(digits: string, chat: string): ReplyWindow | undefined {
-    const w = this.windows.get(`${digits} ${chat}`);
+    const w = this.windows.get(winKey(digits, chat));
     return this.o.replyMs && w && w.until > this.now() ? w : undefined;
   }
-  /** The open window of a recipient under which the daemon sent message `msgId`. */
-  windowByMsg(digits: string, msgId: string): ReplyWindow | undefined {
-    return this.windowsFor(digits).find((w) => w.msgIds.includes(msgId));
-  }
 
-  /** Whether one more line of this recipient may be relayed this hour; a true counts it. */
-  relayAllowed(digits: string): boolean {
-    const since = this.now() - 3600_000, at = (this.relays.get(digits) ?? []).filter((t) => t > since);
-    const ok = at.length < (this.o.relayPerHour ?? 30);
-    if (ok) at.push(this.now());
-    if (at.length) this.relays.set(digits, at); else this.relays.delete(digits);
-    return ok;
+  /** Whether one more line of this recipient may be relayed this hour (`ok` counts it). `first-over`:
+   *  the first refusal since the last line let through, the one the chat is told of; `over`: the rest. */
+  relayAllowed(digits: string): 'ok' | 'first-over' | 'over' {
+    const since = this.now() - HOUR_MS, old = this.relays.get(digits), at = (old?.at ?? []).filter((t) => t > since);
+    if (at.length < this.o.relayPerHour) {
+      at.push(this.now());
+      this.relays.set(digits, { at, over: false });
+      return 'ok';
+    }
+    // Never empty here (relayPerHour is at least 1): the entry goes once a line is let through again or the hour is over.
+    this.relays.set(digits, { at, over: true });
+    return old?.over ? 'over' : 'first-over';
   }
 }
 

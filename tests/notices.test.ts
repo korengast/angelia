@@ -10,7 +10,10 @@ const { preview: previewLine, report: reportLine, expired: expiredLine, interrup
 
 const file = () => join(mkdtempSync(join(tmpdir(), 'notices-')), 'notify.jsonl');
 const mk = (f: string, o: Partial<ConstructorParameters<typeof NoticeBook>[0]> = {}) =>
-  new NoticeBook({ file: f, dailyCap: 30, gapMs: 0, approveMs: 60_000, onExpire: () => {}, ...o });
+  new NoticeBook({ file: f, dailyCap: 30, gapMs: 0, approveMs: 60_000, onExpire: () => {}, replyMs: 0, relayPerHour: 30, ...o });
+/** The open windows of a recipient, and the one a message of the daemon's went under: as relayIn reads them. */
+const windowsFor = (b: NoticeBook, digits: string) => b.openWindows().filter((w) => w.recipient === digits);
+const windowByMsg = (b: NoticeBook, digits: string, msgId: string) => windowsFor(b, digits).find((w) => w.msgIds.includes(msgId));
 const req = (n = 1, chat = 'c1') => ({
   chat, profile: 'p', requester: 'u1', text: 'hello secret',
   targets: parseTargets(Array.from({ length: n }, (_, i) => `whatsapp:97252123456${i}`), undefined, false, 30),
@@ -413,42 +416,42 @@ test('reply windows: open until reply_hours, per (recipient, chat), kept across 
   b.openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', name: 'Lital', id: 'aaaa1111' }, 'm1');
   assert.deepEqual(b.windowOf('15551234567', 'c1'), { recipient: '15551234567', chat: 'c1', profile: 'p', name: 'Lital', id: 'aaaa1111', until: 1_000_000 + 48 * H, msgIds: ['m1'] });
   assert.equal(b.windowOf('15551234567', 'c2'), undefined);
-  assert.deepEqual(b.windowsFor('15559999999'), []);
+  assert.deepEqual(windowsFor(b, '15559999999'), []);
   // Another chat: a second window, the first stays.
   t += 1000;
   b.openWindow({ recipient: '15551234567', chat: 'c2', profile: 'q', id: 'bbbb2222' }, 'm2');
-  assert.equal(b.windowsFor('15551234567').length, 2);
+  assert.equal(windowsFor(b, '15551234567').length, 2);
   assert.equal(b.windowOf('15551234567', 'c1')?.id, 'aaaa1111');
   // The same chat again: refreshed, not added; message ids kept and appended.
   t += 1000;
   b.openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', id: 'cccc3333' }, 'm3');
-  assert.equal(b.windowsFor('15551234567').length, 2);
+  assert.equal(windowsFor(b, '15551234567').length, 2);
   const w = b.windowOf('15551234567', 'c1')!;
   assert.equal(w.id, 'cccc3333');
   assert.equal(w.name, undefined);
   assert.equal(w.until, t + 48 * H);
   assert.deepEqual(w.msgIds, ['m1', 'm3']);
-  assert.equal(b.windowByMsg('15551234567', 'm1')?.chat, 'c1');
-  assert.equal(b.windowByMsg('15551234567', 'm2')?.chat, 'c2');
-  assert.equal(b.windowByMsg('15551234567', 'zz'), undefined);
-  assert.equal(b.windowByMsg('15559999999', 'm1'), undefined);
+  assert.equal(windowByMsg(b, '15551234567', 'm1')?.chat, 'c1');
+  assert.equal(windowByMsg(b, '15551234567', 'm2')?.chat, 'c2');
+  assert.equal(windowByMsg(b, '15551234567', 'zz'), undefined);
+  assert.equal(windowByMsg(b, '15559999999', 'm1'), undefined);
   // A restart reads the windows back, message ids included.
   const b2 = mk(f, { now: () => t, replyMs: 48 * H });
   assert.deepEqual(b2.windowOf('15551234567', 'c1'), w);
-  assert.equal(b2.windowsFor('15551234567').length, 2);
-  assert.equal(b2.windowByMsg('15551234567', 'm3')?.chat, 'c1');
+  assert.equal(windowsFor(b2, '15551234567').length, 2);
+  assert.equal(windowByMsg(b2, '15551234567', 'm3')?.chat, 'c1');
   // Window rows do not count as sends.
   assert.equal(b2.sentToday(), 0);
   // Open until `until`, not after.
   // c2 was opened 1 s before c1 was refreshed: it closes 1 s sooner.
   t = w.until - 1;
   assert.ok(b2.windowOf('15551234567', 'c1'));
-  assert.deepEqual(b2.windowsFor('15551234567').map((x) => x.chat), ['c1']);
-  assert.equal(b2.windowByMsg('15551234567', 'm2'), undefined);
+  assert.deepEqual(windowsFor(b2, '15551234567').map((x) => x.chat), ['c1']);
+  assert.equal(windowByMsg(b2, '15551234567', 'm2'), undefined);
   t = w.until;
   assert.equal(b2.windowOf('15551234567', 'c1'), undefined);
-  assert.equal(b2.windowByMsg('15551234567', 'm1'), undefined);
-  assert.deepEqual(b2.windowsFor('15551234567'), []);
+  assert.equal(windowByMsg(b2, '15551234567', 'm1'), undefined);
+  assert.deepEqual(windowsFor(b2, '15551234567'), []);
   // The ledger holds no text.
   const rows = readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(rows.length >= 3 && rows.every((r) => r.answer === 'window'));
@@ -461,26 +464,33 @@ test('reply windows: message ids keep the last 20', () => {
   const w = b.windowOf('15551234567', 'c1')!;
   assert.equal(w.msgIds.length, 20);
   assert.equal(w.msgIds[0], 'm5');
-  assert.equal(b.windowByMsg('15551234567', 'm4'), undefined);
-  assert.equal(b.windowByMsg('15551234567', 'm24')?.chat, 'c1');
+  assert.equal(windowByMsg(b, '15551234567', 'm4'), undefined);
+  assert.equal(windowByMsg(b, '15551234567', 'm24')?.chat, 'c1');
 });
 
 test('reply windows: reply_hours 0 opens nothing', () => {
   const f = file();
   const b = mk(f, { replyMs: 0 });
   b.openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', id: 'aaaa1111' }, 'm1');
-  assert.deepEqual(b.windowsFor('15551234567'), []);
+  assert.deepEqual(windowsFor(b, '15551234567'), []);
   assert.equal(existsSync(f), false);
 });
 
-test('relayAllowed: relay_per_hour for each recipient, counted on true', () => {
+test('relayAllowed: relay_per_hour for each recipient, counted on ok; the first refusal is first-over', () => {
   let t = 0;
   const b = mk(file(), { now: () => t, relayPerHour: 30 });
-  for (let i = 0; i < 30; i++) { assert.equal(b.relayAllowed('15551234567'), true); t += 1000; }
-  assert.equal(b.relayAllowed('15551234567'), false);
-  assert.equal(b.relayAllowed('15559999999'), true);
+  for (let i = 0; i < 30; i++) { assert.equal(b.relayAllowed('15551234567'), 'ok'); t += 1000; }
+  assert.equal(b.relayAllowed('15551234567'), 'first-over');
+  assert.equal(b.relayAllowed('15551234567'), 'over');
+  assert.equal(b.relayAllowed('15559999999'), 'ok');
   t = 3600_000 + 1000;
-  assert.equal(b.relayAllowed('15551234567'), true);
+  assert.equal(b.relayAllowed('15551234567'), 'ok');
+  // Over again after a line went through: told again.
+  for (let i = 0; i < 30; i++) b.relayAllowed('15551234567');
+  assert.equal(b.relayAllowed('15551234567'), 'over');
+  t += 3600_000;
+  for (let i = 0; i < 30; i++) assert.equal(b.relayAllowed('15551234567'), 'ok');
+  assert.equal(b.relayAllowed('15551234567'), 'first-over');
 });
 
 test('reply windows: reply_hours 0 after a restart closes the windows the ledger holds', () => {
@@ -490,8 +500,8 @@ test('reply windows: reply_hours 0 after a restart closes the windows the ledger
   const off = mk(f, { replyMs: 0 });
   assert.equal(off.windowOf('15551234567', 'c1'), undefined);
   assert.deepEqual(off.openWindows(), []);
-  assert.deepEqual(off.windowsFor('15551234567'), []);
-  assert.equal(off.windowByMsg('15551234567', 'm1'), undefined);
+  assert.deepEqual(windowsFor(off, '15551234567'), []);
+  assert.equal(windowByMsg(off, '15551234567', 'm1'), undefined);
 });
 
 test('reply windows: a lower reply_hours after a restart shortens the windows the ledger holds', () => {
