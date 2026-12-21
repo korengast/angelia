@@ -477,6 +477,35 @@ by: agent. It posts as this chat's agent, not as the owner, and its limits are c
 every run. When the owner's chat cannot be told within 20 seconds, nothing changes. The owner's
 terminal uses the same commands with --profile <p>, without the limits.`,
   },
+  notify: {
+    title: 'a WhatsApp text to a number or group, after the requester\'s yes',
+    body: `Only on a profile with notify.enabled: true (the owner sets it in the table; off by default).
+It sends a text to a WhatsApp number or group that has no route, from the bot's number. The
+recipient cannot answer you: replies from recipients never reach you.
+
+angelia notify <target>[,<target>...] [--name <name>[,<name>...]] <text | - | @file>
+  target   whatsapp:<digits>: the number in international form, no + and no leading 0. Convert a
+           local Israeli number yourself: 0521234567 is whatsapp:972521234567 (05... becomes 9725...).
+           Or whatsapp:<id>@g.us: a group the bot is a member of (only with notify.groups: true).
+  --name   right after the targets: one name for each target, in order, separated by commas.
+           The preview shows it beside the number, so get the number right, not only the name.
+  text     1 to 4000 characters, sent exactly as written. Text only, no files.
+At most notify.max_recipients targets (default 30) in one request.
+
+It works only in a turn of this chat whose every message is from one person (the requester): not
+in a job, another profile's task, angelia turn, the app, or a turn with messages from two people.
+It prints waiting for yes id=<id>. Then the daemon itself posts the preview in this chat and asks
+the requester for yes or no. So:
+- do not repeat the preview, and do not ask for the yes yourself;
+- do not answer for the person: only their own yes or no, in this chat, counts (in a group: a reply
+  to the preview, or yes <id>; in a DM also a bare yes), and you never see it;
+- do not say sent: the daemon posts the result (each target's status) in this chat, and you read
+  that line at your next turn. No answer within defaults.notify.approve_minutes cancels it.
+One request waits in a chat at a time. The whole instance sends at most defaults.notify.daily_cap
+messages a day (default 30) and waits defaults.notify.gap_seconds (default 20) between two sends, to
+keep the number from a WhatsApp ban: send what the person asked for, never more.
+A refusal prints why (not on WhatsApp, the bot is not in that group, the daily cap, notify off).`,
+  },
   plugins: {
     title: 'installing and configuring plugins (apiVersion: 1)',
     body: `Plugins extend the daemon in-process against the experimental angelia-gateway/plugin

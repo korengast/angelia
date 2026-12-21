@@ -109,3 +109,13 @@ test('angelia notify: prints "waiting for yes id=", and --list prints one row a 
   assert.equal(out.length, 2);
   assert.match(out[1], /^2026-12-21T10:00:00\.000Z ab12cd34 managers whatsapp:1@g\.us yes whatsapp:15551234567 acked/);
 });
+
+test('angelia guide notify: what an agent must know, and the help line points to it', async () => {
+  const { guideText } = await import('../src/instance/guide.js');
+  const { COMMANDS } = await import('../src/cli/cli-args.js');
+  const g = guideText('notify').replace(/\s+/g, ' ');
+  assert.match(g, /^notify: /);
+  for (const must of ['whatsapp:9725', '05', '@g.us', '--name', 'one person', 'preview', 'do not answer for', 'do not say', 'daily_cap', 'gap_seconds', 'never reach you'])
+    assert.ok(g.includes(must), must);
+  assert.match(COMMANDS.notify.line, /angelia guide notify/);
+});
