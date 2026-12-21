@@ -100,6 +100,9 @@ export interface Sender {
   /** A group's people (bare ids, as routes write owners; the instance's own account and bots left
    *  out), or undefined when the platform cannot tell everyone. Absent where it cannot ask. */
   people?(chat: string): Promise<string[] | undefined>;
+  /** Can a message reach this chat (a number is on the platform, or we are in the group)? Undefined
+   *  when the adapter cannot tell now (offline). Absent where it cannot ask. */
+  reachable?(chat: string): Promise<boolean | undefined>;
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */

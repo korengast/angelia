@@ -21,6 +21,9 @@ class FakeSocket {
   fetches: string[] = [];
   members: Record<string, { id: string; lid?: string; phoneNumber?: string }[]> = {};
   failFetch?: Error;
+  /** Numbers (bare) WhatsApp knows: the reachable() test reads them. */
+  registered = new Set<string>();
+  async onWhatsApp(...jids: string[]) { return jids.map((jid) => ({ jid, exists: this.registered.has(jid.split('@')[0]) })); }
   constructor(readonly config: Record<string, any>) {}
   async groupMetadata(jid: string) {
     this.fetches.push(jid);
@@ -700,6 +703,26 @@ test('people: a group\'s members by phone where known, this device\'s own accoun
   assert.equal(await a.people(GROUP), undefined, 'a list shorter than the group\'s count is missing someone');
   sockets[0].meta = { isCommunityAnnounce: true };
   assert.equal(await a.people(GROUP), undefined, 'a community\'s announcement group lists only part of its readers');
+  await a.stop();
+});
+
+test('reachable: a number WhatsApp knows, a group we are in; false otherwise; undefined offline', async () => {
+  const GROUP = '120363000000000001@g.us', OTHER = '120363000000000009@g.us';
+  const { a, sockets } = rig();
+  await a.start();
+  assert.equal(await a.reachable('15552222222@s.whatsapp.net'), undefined, 'not connected yet');
+  sockets[0].user = { id: '15550000000:12@s.whatsapp.net', lid: '11111111111111:3@lid' };
+  sockets[0].open();
+  sockets[0].registered.add('15552222222');
+  assert.equal(await a.reachable('15552222222@s.whatsapp.net'), true);
+  assert.equal(await a.reachable('15553333333@s.whatsapp.net'), false);
+  sockets[0].members[GROUP] = [{ id: '15551111111@s.whatsapp.net' }, { id: '11111111111111@lid' }];
+  assert.equal(await a.reachable(GROUP), true, 'we are a member');
+  sockets[0].members[OTHER] = [{ id: '15551111111@s.whatsapp.net' }];
+  assert.equal(await a.reachable(OTHER), false, 'readable but we are not in it');
+  sockets[0].failFetch = new Error('forbidden');
+  assert.equal(await a.reachable(GROUP), false, 'metadata fails: not a member');
+  assert.equal(await a.reachable('abc@lid'), undefined, 'a kind this check does not know');
   await a.stop();
 });
 

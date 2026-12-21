@@ -661,6 +661,21 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     return out;
   }
 
+  /** Can a notice reach this jid: a number is on WhatsApp, or we are in the group. Undefined when not
+   *  connected, for a jid of another kind, or when the number lookup itself fails (unknown, not "no"). */
+  async reachable(chat: string): Promise<boolean | undefined> {
+    if (!this.sock || !this.connected) return undefined;
+    if (chat.endsWith('@s.whatsapp.net')) {
+      try { return (await this.sock.onWhatsApp(chat))?.[0]?.exists === true; } catch { return undefined; }
+    }
+    if (!chat.endsWith('@g.us')) return undefined;
+    try {
+      const meta = await this.sock.groupMetadata(chat);
+      const ours = new Set(this.ourIds().map(bareId));
+      return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x))));
+    } catch { return false; } // not a member (or gone): WhatsApp refuses the metadata
+  }
+
   /** Attach a file. Baileys streams it from disk, so a large document never sits in this process's heap. */
   async sendMedia(chat: string, m: Media, _thread?: string, o: SendOptions = {}): Promise<Sent> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
