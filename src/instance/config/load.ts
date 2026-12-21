@@ -179,7 +179,7 @@ export function configNotes(cfg: Config): string[] {
     if (p.language && p.language !== lang) out.push(`profiles.${n}: language: ${p.language}: notify and jobs lines in its chats are in ${p.language}; every other line stays English`);
   }
   for (const [n, p] of Object.entries(cfg.profiles)) {
-    if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${p.notify.daily_cap} a day for it, ${cfg.defaults.notify.daily_cap} for the instance, ${cfg.defaults.notify.gap_seconds} s apart)`);
+    if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${p.notify.daily_cap} a day for it, ${cfg.defaults.notify.daily_cap} for the instance, ${cfg.defaults.notify.gap_seconds} s apart); ${cfg.defaults.notify.reply_hours > 0 ? `a number's replies are relayed into the chat that asked for ${cfg.defaults.notify.reply_hours} h after each send, as text the agent never reads (defaults.notify.reply_hours: 0 turns this off)` : 'replies of a number are not relayed (defaults.notify.reply_hours: 0)'}`);
   }
   return out;
 }

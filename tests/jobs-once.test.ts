@@ -58,10 +58,10 @@ test('language: he: the timer\'s own lines in the job\'s chat are Hebrew; the re
   r.cfg.profiles.p.language = 'he';
   const x = run(r, (t) => t === 'hi');
   await assert.rejects(x.go('once', hashOf(r, 'once'), plus(5_000), AT), /did not answer/);
-  assert.equal(x.events[1], 'send whatsapp:g@g.us המשימה המתוזמנת once לא רצה: the daemon did not answer');
+  assert.equal(x.events[1], 'send whatsapp:g@g.us המשימה המתוזמנת once לא הורצה: the daemon did not answer');
   const z = run(r);
   await assert.rejects(z.go('once', hashOf(r, 'once'), plus(13 * H), AT), /more than 12 h after that/);
-  assert.equal(z.events[0], `send whatsapp:g@g.us המשימה המתוזמנת once החמיצה את הזמן שלה, ${AT}: המחשב היה במצב שינה, כבוי או מנותק אז, ולכן היא לא רצה.`);
+  assert.equal(z.events[0], `send whatsapp:g@g.us המשימה המתוזמנת once החמיצה את הזמן שלה, ${AT}: המחשב היה במצב שינה, כבוי או התנתק אז, ולכן היא לא תרוץ.`);
 });
 
 test('a timer that fires before the date: logged only, timer kept; a minute early still runs', async () => {

@@ -779,7 +779,8 @@ export class Orchestrator {
     const relayed = i.reply?.id !== undefined ? this.notes.relayLine(i.reply.id) : undefined;
     // A reply to a line of ours that starts with the relay mark: the note may be gone (its own budget,
     // session/notes.ts) or not stored yet (a reply in the moment after the post): the quote goes all the same.
-    if (relayed || (i.reply?.ours && i.quoted?.startsWith(RELAY_MARK))) delete i.quoted;
+    // WhatsApp may give the quote back without the emoji's variation selector (U+FE0F): the arrow alone counts.
+    if (relayed || (i.reply?.ours && i.quoted?.startsWith(RELAY_MARK.replace('\uFE0F', '')))) delete i.quoted;
     const relayTo = relayed?.key === key ? relayed.recipient : undefined;
     const matched = matchRoute(this.cfg, i);
     const g = gate(i, matched);
@@ -787,7 +788,8 @@ export class Orchestrator {
     this.questioner.spoke(i, matched);
     // A notify recipient's DM, while a reply window is open: relayed into the chat of the request as
     // code, never a route, a session, an agent or a command. First: before an armed connect or onboard.
-    if (!matched && i.platform === 'whatsapp' && !i.isGroup && this.relayIn(i, key)) return;
+    // An instance owner's DM is never relayed: it keeps connect and onboard.
+    if (!matched && i.platform === 'whatsapp' && !i.isGroup && !this.cfg.onboard?.owners.includes(i.sender) && this.relayIn(i, key)) return;
     // Only a file, not downloaded because no route knows the chat (adapters): nothing for a turn; the
     // hold for unknown chats keeps a note of it.
     if (!i.text && !i.media.length) {
@@ -3607,7 +3609,7 @@ export class Orchestrator {
   private relayIn(i: Inbound, key: string): boolean {
     const wa = this.senders.whatsapp, same = this.samePerson('whatsapp');
     // By phone and by lid, both ways: the window keeps the number; a DM may come by either.
-    const mine = this.notices.openWindows().filter((w) => w.recipient === i.sender || wa?.lidFor?.(w.recipient) === i.sender || same(w.recipient, i.sender));
+    const mine = this.notices.openWindows().filter((w) => this.relayOpen(w) && (w.recipient === i.sender || wa?.lidFor?.(w.recipient) === i.sender || same(w.recipient, i.sender)));
     if (!mine.length) return false;
     const quoted = i.reply?.id;
     const w = (quoted !== undefined ? mine.find((x) => x.msgIds.includes(quoted)) : undefined) ?? (mine.length === 1 ? mine[0] : undefined);
@@ -3626,12 +3628,23 @@ export class Orchestrator {
       // Nothing is downloaded for a chat no route knows (adapters): the kind is named, the file (and its caption) is not passed on.
       line = L.relayMedia(w, i.mediaKind ?? 'document', !!text.trim());
     } else {
-      line = L.relayed(w, text.slice(0, NOTICE_TEXT_MAX), Math.max(0, text.length - NOTICE_TEXT_MAX));
+      // The whole line in one WhatsApp message: a second part would not start with the relay mark, and a
+      // reply to it with no note would hand the recipient's text to the agent (take).
+      let n = Math.min(text.length, NOTICE_TEXT_MAX);
+      for (;;) {
+        line = L.relayed(w, text.slice(0, n), text.length - n);
+        if (line.length <= LIMITS.whatsapp || n === 0) break;
+        n = Math.max(0, n - (line.length - LIMITS.whatsapp));
+        if (n > 0 && /[\uD800-\uDBFF]/.test(text[n - 1])) n -= 1;
+      }
     }
     this.log(`notify ${w.id} relay key=${mask(key)} to=${mask(w.chat)}`);
     this.relayChain = this.relayChain.then(() => this.relayPost(chat, w, line)).catch((e: Error) => this.log(`notify ${w.id} relay line failed key=${mask(w.chat)}: ${e.message}`));
     return true;
   }
+
+  /** A window is usable while its chat still has a route and that profile still has notify.enabled. */
+  private relayOpen(w: ReplyWindow): boolean { return !!this.profileFor(w.chat)?.notify?.enabled; }
 
   /** A relayed line: posted as written and not as notify's own (so a waiting preview's bare word is not
    *  taken after it: spoke), and kept as `relay <digits>` with its ids, for a reply to it and for
@@ -3653,7 +3666,7 @@ export class Orchestrator {
     const tell = (line: string) => this.noticeTold(i, line).catch((e: Error) => this.log(`notify relay line failed key=${mask(key)}: ${e.message}`));
     // Only this chat's own window: a window another chat holds with the same recipient is not this chat's to use.
     const w = this.notices.windowOf(digits, key);
-    if (!w) { this.log(`notify relay answer refused key=${mask(key)} reason=window-over`); return tell(L.relayClosed({ recipient: digits })); }
+    if (!w || !this.relayOpen(w)) { this.log(`notify relay answer refused key=${mask(key)} reason=window-over`); return tell(L.relayClosed({ recipient: digits })); }
     if (i.media.length || i.mediaNotFetched) { this.log(`notify ${w.id} relay answer refused key=${mask(key)} reason=media`); return tell(L.relayMediaRefused()); }
     let text = noticeText(i.text);
     for (const m of i.botMentions ?? []) text = text.replace(m, '');

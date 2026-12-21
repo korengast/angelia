@@ -23,8 +23,9 @@ const DANA = 'whatsapp:15551234567', DANA_JID = '15551234567@s.whatsapp.net', DA
 const DANA_LID = '99887766554433';
 const HE_WHO = 'Dana (\u2066+15551234567\u2069)';
 
-function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown> = {}) {
+function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown> = {}, top: Record<string, unknown> = {}) {
   const cfg = Config.parse({
+    ...top,
     profiles: {
       m: { cwd: here, language: 'he', notify: { enabled: true, daily_cap: 50 } },
       n: { cwd: here, notify: { enabled: true } },
@@ -366,4 +367,66 @@ test('an answer with no text once the tag is out, or one too long: one line, not
   await s.o.handle(swipe('a@g.us', 'x'.repeat(4001), 'u7', s.ids.get(line)!, line));
   await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: תשובה יכולה להכיל עד 4000 תווים.'), 'the too-long line');
   assert.equal(s.to(DANA_JID).length, n);
+});
+
+test('a relayed line longer than one WhatsApp message: cut to fit one, the cut counted; a reply to it with no note has no recipient text', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  await notifyDana(s, A, 'u2', 'hi');
+  const before = s.to('a@g.us').length;
+  await s.o.handle(fromDana('LONG-SECRET ' + 'x'.repeat(3988)));
+  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
+  await sleep(30);
+  const posted = s.to('a@g.us').slice(before);
+  assert.equal(posted.length, 1, posted.map((l) => l.slice(0, 40)).join(' | '));
+  assert.ok(posted[0].length <= 3500, String(posted[0].length));
+  assert.match(posted[0], /┗ עוד \d+ תווים לא מוצגים$/);
+  // WhatsApp may give the quote back without the emoji's variation selector: still taken for a relayed line.
+  await s.o.handle(swipe('a@g.us', 'what did she say?', 'u7', 'unknown-id', posted[0].replace('\uFE0F', '')));
+  await until(() => f.turns.length >= 1, 'the turn');
+  assert.ok(!f.turns.some((x) => x.includes('LONG-SECRET') || x.includes('xxxxxxxxxx')), f.turns[0].slice(0, 400));
+});
+
+test('the chat of the request lost its route: the recipient\'s DM goes the unmatched way, nothing relayed', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  s.cfg.routes.splice(s.cfg.routes.findIndex((r) => r.chat === 'a@g.us'), 1);
+  const before = s.sent.length;
+  await s.o.handle(fromDana('still there?'));
+  await sleep(30);
+  assert.equal(s.sent.length, before);
+  assert.ok(s.logs.some((l) => l.includes(DANA_D) && l.includes('reason=unmatched')), s.logs.join('\n'));
+});
+
+test('notify.enabled turned off for the profile: no relay in, and a reply to an old relayed line is not sent', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  await notifyDana(s, A, 'u2', 'hi');
+  await s.o.handle(fromDana('ok'));
+  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
+  await sleep(20);
+  const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
+  s.cfg.profiles.m.notify!.enabled = false;
+  const before = s.to('a@g.us').length;
+  await s.o.handle(fromDana('OFF-SECRET'));
+  await sleep(30);
+  assert.ok(!s.to('a@g.us').some((l) => l.includes('OFF-SECRET')));
+  assert.ok(s.logs.some((l) => l.includes(DANA_D) && l.includes('reason=unmatched')), s.logs.join('\n'));
+  const n = s.to(DANA_JID).length;
+  await s.o.handle(swipe('a@g.us', 'answer', 'u7', s.ids.get(line)!, line));
+  await until(() => s.to('a@g.us').length > before, 'the closed line');
+  assert.match(s.to('a@g.us').at(-1)!, /^↪️ לא נשלח: חלון התשובות/);
+  assert.equal(s.to(DANA_JID).length, n);
+  assert.deepEqual(f.turns, []);
+});
+
+test('a recipient who is an onboard owner: the DM is not relayed, it goes the unmatched way (connect, onboard)', async (t) => {
+  const s = setup({}, {}, { onboard: { owners: [DANA_D] } }); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  const before = s.sent.length;
+  await s.o.handle(fromDana('OWNER-TEXT'));
+  await sleep(30);
+  assert.equal(s.sent.length, before);
+  assert.ok(!s.logs.some((l) => l.includes('relay key=')), s.logs.join('\n'));
+  assert.ok(s.logs.some((l) => l.includes('reason=unmatched')), s.logs.join('\n'));
 });

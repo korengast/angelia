@@ -139,7 +139,7 @@ const BARE_HE = '"כן" או "לא" בלי מזהה';
 
 // A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
 const HE_KIND: Record<JobDesc['kind'], string> = { turn: 'הנחיה לסוכן', send: 'שליחה', run: 'הרצת פקודה' };
-const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${failed}); בדקו אותו` : 'והמשימה כפי שהייתה';
+const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${failed}); בדקו אותו` : 'והמשימה נשארה כפי שהייתה';
 const heOff = (enabled: boolean): string => enabled ? '' : ' היא מושבתת.';
 
 const he: LineTable = {
@@ -193,13 +193,13 @@ const he: LineTable = {
   jobBack: (b) =>
     'why' in b ? `הוסר; לא ניתן היה להחזיר את הקודם (${b.why})` : b.kind === 'other' ? 'נשאר כפי שהוא (קובץ אחר נמצא במקומו עכשיו)' : b.kind === 'removed' ? 'הוסר' : 'הוחזר כפי שהיה',
   jobNotPlain: (name, profile, file, back) =>
-    ltr(`משימה ${name} של ${profile}: ${file} לא היה קובץ רגיל משלו מיד אחרי שהדימון כתב אותו (קישור או שם שני שנוצרו בתיקיית הפרופיל), ולכן הקובץ ${back}. בדקו את תיקיית הפרופיל.`),
+    ltr(`משימה ${name} של ${profile}: ${file} לא היה קובץ רגיל משלו מיד אחרי שהדמון כתב אותו (קישור או שם שני שנוצרו בתיקיית הפרופיל), ולכן הקובץ ${back}. בדקו את תיקיית הפרופיל.`),
   jobTooLate: (name, profile, failed) => ltr(`משימה ${name} של ${profile}: השינוי בשורה שלמעלה לא בוצע (השורה הגיעה מאוחר מדי), ${heAsItWas(failed)}.`),
   jobTimerFailed: (name, profile, failed) => ltr(`משימה ${name} של ${profile}: השינוי בשורה שלמעלה לא בוצע (לא ניתן היה להתקין את הטיימר שלה), ${heAsItWas(failed)}.`),
   runFailed: (name, why, last) =>
     ltr(`המשימה המתוזמנת ${name} נכשלה (${'seconds' in why ? `נעצרה אחרי ${why.seconds} שניות` : `קוד יציאה ${why.code}`})${last ? `: ${last}` : ''}`),
-  runMissed: (name, at) => ltr(`המשימה המתוזמנת ${name} החמיצה את הזמן שלה, ${at}: המחשב היה במצב שינה, כבוי או מנותק אז, ולכן היא לא רצה.`),
-  runNotRun: (name, why) => ltr(`המשימה המתוזמנת ${name} לא רצה: ${why}`),
+  runMissed: (name, at) => ltr(`המשימה המתוזמנת ${name} החמיצה את הזמן שלה, ${at}: המחשב היה במצב שינה, כבוי או התנתק אז, ולכן היא לא תרוץ.`),
+  runNotRun: (name, why) => ltr(`המשימה המתוזמנת ${name} לא הורצה: ${why}`),
   runWorksAgain: (name, since) => ltr(`המשימה המתוזמנת ${name} עובדת שוב (היא נכשלה מאז ${since}).`),
 };
 

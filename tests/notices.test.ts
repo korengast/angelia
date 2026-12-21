@@ -482,3 +482,35 @@ test('relayAllowed: relay_per_hour for each recipient, counted on true', () => {
   t = 3600_000 + 1000;
   assert.equal(b.relayAllowed('15551234567'), true);
 });
+
+test('reply windows: reply_hours 0 after a restart closes the windows the ledger holds', () => {
+  const f = file();
+  const b = mk(f, { replyMs: 48 * 3600_000 });
+  b.openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', id: 'aaaa1111' }, 'm1');
+  const off = mk(f, { replyMs: 0 });
+  assert.equal(off.windowOf('15551234567', 'c1'), undefined);
+  assert.deepEqual(off.openWindows(), []);
+  assert.deepEqual(off.windowsFor('15551234567'), []);
+  assert.equal(off.windowByMsg('15551234567', 'm1'), undefined);
+});
+
+test('reply windows: a lower reply_hours after a restart shortens the windows the ledger holds', () => {
+  const f = file();
+  let t = 1_000_000;
+  const H = 3600_000;
+  mk(f, { now: () => t, replyMs: 48 * H }).openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', id: 'aaaa1111' }, 'm1');
+  const b = mk(f, { now: () => t, replyMs: 2 * H });
+  assert.equal(b.windowOf('15551234567', 'c1')?.until, 1_000_000 + 2 * H);
+  t += 2 * H;
+  assert.equal(b.windowOf('15551234567', 'c1'), undefined);
+});
+
+test('a relay answer counts the targets a waiting request of its profile holds: it cannot take the last of the cap', async () => {
+  const b = mk(file(), { profileCap: () => 1, replyMs: 3600_000 });
+  shown(b, req(1));
+  b.openWindow({ recipient: '15551234567', chat: 'c1', profile: 'p', id: 'aaaa1111' });
+  let sends = 0;
+  const r = await b.relay(b.windowOf('15551234567', 'c1')!, 'hi', 'u1', async () => { sends++; return 'acked'; });
+  assert.equal(r.status, 'skipped');
+  assert.equal(sends, 0);
+});

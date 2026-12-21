@@ -97,7 +97,9 @@ test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to
   assert.equal(E.runFailed('bad', { code: 3 }, 'nope'), 'Scheduled job bad failed (exit 3): nope');
   assert.equal(E.runFailed('slow', { seconds: 0.3 }, ''), 'Scheduled job slow failed (stopped after 0.3 s)');
   assert.equal(E.jobTooLate('d', 'a', undefined), 'Job d of a: the change in the line above was not made (that line came too late), and the job is as it was.');
-  assert.ok(jobs(LINES.he).jobDesc.includes('\u2066+15551234567\u2069') || jobs(LINES.he).jobAdded.includes('\u2066+15551234567\u2069'));
+  // The part holds no isolate: the whole line it goes into holds the number left to right, once.
+  assert.ok(jobs(LINES.he).jobAdded.includes('\u2066+15551234567\u2069'));
+  assert.ok(!jobs(LINES.he).jobDesc.includes('\u2066'));
   assert.ok(!jobs(LINES.en).jobAdded.includes('\u2066'));
   const cfg = Config.parse({
     profiles: { h: { cwd: '/x', language: 'he' }, e: { cwd: '/x' } },
