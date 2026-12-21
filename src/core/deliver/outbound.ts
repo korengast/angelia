@@ -51,6 +51,8 @@ export interface OutboundHost {
   chatOf(key: string): Inbound;
   emit(key: string, body: ChatEventBody): void;
   keepSent(key: string, text: string, fromKey?: string, source?: string | null, o?: OwnSend): void;
+  /** Something other than a notify line of its own goes to this chat (notify: a bare word may be meant for it). */
+  spoke?(key: string): void;
   log(line: string): void;
 }
 
@@ -98,6 +100,7 @@ export class Outbound {
     const m = resolveMedia(req, p, { stateDir: this.h.opts.stateDir, deny, privatePaths: this.h.cfg.defaults.private_paths });
     const snap = snapshotMedia(m, this.h.stateDir);
     const line = `[file: ${basename(req.path)}]${req.caption ? ` ${req.caption}` : ''}`;
+    this.h.spoke?.(key);
     let sent: Sent | void;
     try {
       await this.rateFor(p).acquire(true);
@@ -145,15 +148,18 @@ export class Outbound {
   }
 
   /** A line of Angelia's own that ends or replaces a turn's answer: said to the chat and recorded as `angelia`. */
-  async told(i: Inbound, text: string): Promise<void> {
-    await this.reply(i, text);
+  async told(i: Inbound, text: string, notice = false): Promise<void> {
+    await this.post(i, text, false, false, undefined, false, false, false, notice);
     this.h.keepSent(sessionKey(i), text, undefined, 'angelia');
   }
 
   /** `reply`, giving back what each part's send said of its message (nothing for a line that went to
-   *  no platform). `ask`: the line is that permission request's (SendOptions). */
-  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false): Promise<Sent[]> {
+   *  no platform). `ask`: the line is that permission request's (SendOptions). `asWritten`: the adapter
+   *  rewrites nothing (a notify preview, sent the way its text will be). `notice`: a line of notify's own,
+   *  which its caller marks; every other line, held progress included, is told to the host (spoke). */
+  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false, asWritten = false, notice = false): Promise<Sent[]> {
     const made: Sent[] = [];
+    if (!notice) this.h.spoke?.(sessionKey(i));
     // `held` is a batch of progress lines, which a client already saw as they came.
     if (!held) this.h.emit(sessionKey(i), { type: 'out', text });
     if (i.surface === 'app') return made;
@@ -178,7 +184,7 @@ export class Outbound {
       if (!(held && n === 0)) await this.rateFor(i.platform).acquire(n === 0);
       // After a part with no ack the rest go unconfirmed: each would wait the same 20 s or more, and a
       // long answer would outlast the agent's shell call (L-new-5). The line is not confirmed anyway.
-      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}) };
+      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}), ...(asWritten ? { asWritten } : {}) };
       try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
       catch (e) { throw failed(e, n); }
     }

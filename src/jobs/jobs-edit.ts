@@ -11,7 +11,7 @@ import { agentDenyRules } from '../capabilities/compile.js';
 import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
-import type { TurnOrigin } from '../core/turn-origin.js';
+import { NO_TASK_COUNT, personTurn, type TurnOrigin } from '../core/turn-origin.js';
 import { agentJobProblem, atDate, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
 import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
 import { NO_TIMERS, type JobTimers } from './timers.js';
@@ -438,20 +438,12 @@ function merged(old: Record<string, unknown>, patch: JobPatch, asked: { chat: st
  *  `angelia turn`, the app) or none at all is refused. */
 function askers(w: JobEditWiring, profile: string, key: string): { chat: string; by: string[] } {
   const no = (why: string) => new JobEditError(`${why}; an agent changes its jobs only in a turn of this chat whose every message is from one of its owners or from a sender in profiles.${profile}.jobs.ask_from`, 403);
-  const o = w.turnOrigin?.(key);
-  if (!o?.running) throw no('no turn of this chat runs now');
-  const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
-  if (other || !o.items.length) throw no(other ? `this turn holds a message that is not a person's in this chat (${other.kind})` : 'this turn holds no message');
-  // As grantRefusal: a prompt not yet shown typed into an idle session, or a background task an
-  // earlier turn left running, may be what calls, not this turn's asker.
-  if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
   // A CLI with no background work reads 0 (codex, pi, grok); only one that has some it cannot count
   // (agy) reads undefined, and stays refused: such a task may be what calls.
-  const tasks = w.openTasks ? w.openTasks(key) : undefined;
-  if (tasks === undefined) throw no('this session\'s CLI does not count its background commands (agy), so none can be ruled out; the owner changes this profile\'s jobs');
-  if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
+  const items = personTurn(w.turnOrigin?.(key), key, () => (w.openTasks ? w.openTasks(key) : undefined), `${NO_TASK_COUNT}; the owner changes this profile's jobs`);
+  if (typeof items === 'string') throw no(items);
   const platform = parseSessionKey(key).platform;
-  const who = [...new Set(o.items.map((x) => `${platform}:${x.sender}`))].sort();
+  const who = [...new Set(items.map((x) => `${platform}:${x.sender}`))].sort();
   const bad = who.find((x) => !mayAsk(w.cfg, profile, key, x));
   if (bad) throw no(`${bad} may not ask for jobs here`);
   return { chat: key, by: who };

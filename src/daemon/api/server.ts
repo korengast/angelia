@@ -13,7 +13,8 @@ import type { AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core
 import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
-import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, routeFor, TurnJobBody, TURN_FILES_MAX } from './routes.js';
+import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, NotifyBody, routeFor, TurnJobBody, TURN_FILES_MAX } from './routes.js';
+import { NoticeError, type LedgerRow, type NoticeRequest } from '../../core/notices.js';
 import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult } from '../../jobs/jobs-edit.js';
 import { openApiDocument } from './openapi.js';
 import type { ApiRouteEntry, PluginRegistry } from '../../plugin/registry.js';
@@ -69,6 +70,10 @@ export interface ApiDeps {
   turnGrantCheck?(key: string, grant: string, secret: string): { valid: true; turn: string } | { valid: false; reason: string };
   /** `angelia worktree add|list|remove` from a chat's agent (core/worktree.ts). Throws WorktreeError. */
   worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): Promise<unknown>;
+  /** `angelia notify` from a chat's agent (core/notices.ts): held until its requester's yes. Rejects with a NoticeError. */
+  requestNotice?(key: string, req: NoticeRequest): Promise<{ id: string }>;
+  /** The newest `limit` rows of the notify ledger. */
+  notices?(limit: number): LedgerRow[];
   profiles?(): unknown;
   sessions?(key: string): unknown;
   history?(key: string, session?: string, limit?: number, before?: string): unknown;
@@ -300,6 +305,24 @@ export class ApiServer {
       try { return json(res, await this.d.worktree(wk, { op, repo: str(body.repo), branch: str(body.branch), from: str(body.from), name: str(body.name) })); }
       catch (e) { if (e instanceof WorktreeError) return json(res, { error: e.message }, 400); throw e; }
     }
+    if (route === '/notify') {
+      // A chat's own token, for its own key: the requester is the person whose turn runs in that chat.
+      // Not the owner's: no person's turn runs behind it to own the yes.
+      const nk = typeof body.key === 'string' ? body.key : '';
+      if (!nk || !same(sessionToken(this.token, nk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks for a notification, with its own chat as key' }, 403);
+      if (!this.d.requestNotice) return json(res, { error: 'not found' }, 404);
+      if (!this.d.routed(nk)) return json(res, { error: 'not a routed chat' }, 404);
+      const parsed = NotifyBody.safeParse(body);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        return json(res, { error: issue.path.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message }, 400);
+      }
+      const { targets, names, text } = parsed.data;
+      if (names && names.length !== targets.length) return json(res, { error: 'names: one name for each target, or none' }, 400);
+      // Only { ok: true } to the chat's token: the id is the requester's to read in the preview, never the agent's.
+      try { await this.d.requestNotice(nk, { targets, ...(names ? { names } : {}), text }); return json(res, { ok: true }); }
+      catch (e) { if (e instanceof NoticeError) return json(res, { error: e.message }, e.status); throw e; }
+    }
     const key = String(body.key ?? '');
     const from = String(body.from ?? '');
     const who = this.who(given, key, from);
@@ -492,6 +515,7 @@ export class ApiServer {
       case '/status': return d.status ? json(res, d.status()) : json(res, { error: 'not found' }, 404);
       case '/profiles': return d.profiles ? json(res, d.profiles()) : json(res, { error: 'not found' }, 404);
       case '/permissions': return d.permissions ? json(res, { permissions: d.permissions() }) : json(res, { error: 'not found' }, 404);
+      case '/notify': return d.notices ? json(res, { rows: d.notices(Math.min(Number(url.searchParams.get('limit')) || 50, 1000)) }) : json(res, { error: 'not found' }, 404);
       case '/jobs': {
         if (!d.jobs) return json(res, { error: 'not found' }, 404);
         const page = d.jobs(url.searchParams.get('profile') ?? '');

@@ -1,4 +1,5 @@
 import { usageLines } from '../cli/cli-args.js';
+import { NOTICE_TEXT_MAX } from '../core/notices.js';
 /**
  * `angelia guide`: the manual an agent reads before it changes the setup. It describes how Angelia
  * is built, never one instance's contents (`angelia profiles` and `angelia status` do that), so it
@@ -476,6 +477,44 @@ remove the owner's jobs in its own file too; such a job then counts as its own. 
 by: agent. It posts as this chat's agent, not as the owner, and its limits are checked again at
 every run. When the owner's chat cannot be told within 20 seconds, nothing changes. The owner's
 terminal uses the same commands with --profile <p>, without the limits.`,
+  },
+  notify: {
+    title: 'a WhatsApp text to a number or group, after the requester\'s yes',
+    body: `Only on a profile with notify.enabled: true (the owner sets it in the table; off by default).
+It sends a text to a WhatsApp number or group that has no route, from the bot's number. The
+recipient cannot answer you: replies from recipients never reach you.
+
+angelia notify <target>[,<target>...] [--name <name>]... <text | - | @file>
+  target   whatsapp:<digits>: the number in international form without +. Convert a local number
+           yourself: drop the leading 0 and put the country code first (for example whatsapp:15551234567).
+           Or whatsapp:<id>@g.us: a group the bot is a member of (only with notify.groups: true).
+           Not a chat Angelia routes (this one or another profile's): those are refused.
+  --name   right after the targets, once for each target, in order (--name Dana --name "Course A"),
+           or not at all. A name is at most 30 characters: letters, spaces, - and '
+           only. The preview shows it beside the
+           number, so get the number right, not only the name.
+  text     1 to ${NOTICE_TEXT_MAX} characters, sent exactly as written. Text only, no files. The preview must
+           fit one message of this chat (about 3400 characters on WhatsApp): a refusal says how
+           much to cut.
+At most notify.max_recipients targets (default 20) in one request.
+
+It works only in a turn of this chat whose every message is from one person (the requester): not
+in a job, another profile's task, angelia turn, the app, or a turn with messages from two people.
+It prints waiting for yes. Then the daemon itself posts the preview in this chat and asks the
+requester for yes or no. So:
+- do not repeat the preview, and do not ask for the yes yourself;
+- do not answer for the person: only their own yes or no, in this chat, counts (in a group: a reply
+  to the preview, or yes <id>, which must tag the bot in a group with mention: required, as a
+  permission answer does; in a DM also a bare yes), and you never see it;
+- do not say sent: the daemon posts the result (each target's status) in this chat, and you read
+  that line at your next turn. No answer within defaults.notify.approve_minutes cancels it.
+One request waits in a chat at a time. The whole instance sends at most defaults.notify.daily_cap
+messages a day (default 30), this profile at most notify.daily_cap (default 20), and waits
+defaults.notify.gap_seconds (default 20) between two sends, to keep the number from a WhatsApp ban:
+send what the person asked for, never more.
+Whether a number is on WhatsApp, or the bot in a group, is found only after the yes: the report
+says unreachable for such a target. The person can stop the sends with no <id> or /stop.
+A refusal prints why (a bad target or name, a routed chat, the text too long, a daily cap, notify off).`,
   },
   plugins: {
     title: 'installing and configuring plugins (apiVersion: 1)',

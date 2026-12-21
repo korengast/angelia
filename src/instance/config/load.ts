@@ -141,6 +141,9 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
   }
   for (const [name, p] of Object.entries(cfg.profiles)) for (const w of selfDenyWarnings(name, p.cwd)) out.push(w);
   for (const k of removed.get(cfg) ?? []) out.push(`${k}: ${REMOVED_NOTE}`);
+  const nd = cfg.defaults.notify;
+  if (nd.daily_cap > 100) out.push(`defaults.notify.daily_cap: ${nd.daily_cap}: that many messages to other numbers a day may get the number banned by WhatsApp`);
+  if (nd.gap_seconds < 5) out.push(`defaults.notify.gap_seconds: ${nd.gap_seconds}: sends this close together may get the number banned by WhatsApp`);
   if (cfg.defaults.unmatched === 'reply') out.push('defaults.unmatched: reply answers strangers and confirms the bot is alive; drop is the quiet default');
   return out;
 }
@@ -170,6 +173,9 @@ export function configNotes(cfg: Config): string[] {
   }
   const hold = cfg.defaults.hold_unmatched_minutes;
   if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
+  for (const [n, p] of Object.entries(cfg.profiles)) {
+    if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${p.notify.daily_cap} a day for it, ${cfg.defaults.notify.daily_cap} for the instance, ${cfg.defaults.notify.gap_seconds} s apart)`);
+  }
   return out;
 }
 

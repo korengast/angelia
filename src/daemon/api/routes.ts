@@ -7,6 +7,7 @@ import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
 import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 import { ORIGIN_KINDS, type Grant, type OriginItem, type TurnOrigin } from '../../core/turn-origin.js';
+import { NOTICE_STATUSES, NOTICE_TEXT_MAX, type LedgerRow } from '../../core/notices.js';
 
 /**
  * Every route the local API answers, with what it takes and what it gives. The server serves a path
@@ -193,6 +194,23 @@ export const TurnJobBody = z.object({
   timeout_seconds: z.number().positive().max(86_400).optional().describe('With session: new, when it is stopped. Default 600.'),
 }).strict();
 
+/** POST /notify; the server reads the body through it (and checks that `names`, when given, is as long as `targets`). */
+export const NotifyBody = z.object({
+  key,
+  targets: z.array(z.string()).min(1).describe('Each `whatsapp:<8 to 15 digits>` (E.164 without +, for example `whatsapp:15551234567`) or `whatsapp:<id>@g.us`.'),
+  names: z.array(z.string()).optional().describe('A name for each target, in order (`\'\'` for none), shown in the preview beside the number; exactly as many as `targets`. No digits, `+` or parentheses.'),
+  text: z.string().describe(`1 to ${NOTICE_TEXT_MAX} characters, sent as written once bidi, zero-width and control characters are taken out; the preview must fit one message of the chat.`),
+  token: legacyToken,
+});
+export const LedgerRowSchema = z.object({
+  id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
+  requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
+  sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
+  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told.'),
+  target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
+  error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.'),
+});
+
 export const ROUTES: Route[] = [
   {
     method: 'GET', path: '/healthz', summary: 'Is the daemon up, and which API version and features it has', token: 'none', stability: 'stable',
@@ -354,6 +372,21 @@ export const ROUTES: Route[] = [
     errors: [400, 404], answer: { ok: true, path: '/Users/example/projects/app-fix-login', branch: 'fix-login', next: 'cd /Users/example/projects/app-fix-login && git reset -q --hard' },
   },
   {
+    method: 'POST', path: '/notify', summary: 'Ask to send a WhatsApp text to numbers or groups, after the requester\'s yes (`angelia notify`)', token: 'chat', stability: 'internal',
+    description: 'Only a chat\'s own token, with its own chat as key; the owner\'s token is refused, since no person\'s turn runs to own the yes. The profile needs `notify.enabled`. '
+      + 'The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. '
+      + 'WhatsApp is asked nothing before the yes: a number not on WhatsApp, or a group the bot is not in, shows as `unreachable` in the report. '
+      + '400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person\'s in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance\'s or the profile\'s daily cap. 503: the ledger cannot be written.',
+    body: NotifyBody, response: ok, // Not the id: the chat's agent has no use for it, and with it could write the answer itself.
+    errors: [400, 404, 429, 503], answer: { ok: true },
+  },
+  {
+    method: 'GET', path: '/notify', summary: 'The notify ledger, newest last (`angelia notify --list`)', token: 'owner', stability: 'internal',
+    description: 'One row for each target, one at the start of the sends, and one for a request answered no, expired or cut by a restart. Read from `~/.angelia/notify.jsonl` and the `notify.jsonl.1` it moves to past 1 MB.',
+    query: z.object({ limit: z.string().regex(/^\d+$/).optional().describe('Rows, the newest; default 50, at most 1000.') }),
+    response: z.object({ rows: z.array(LedgerRowSchema) }), errors: [404], example: {}, answer: { rows: [] },
+  },
+  {
     method: 'GET', path: '/status', summary: 'The daemon\'s own state', token: 'owner', stability: 'internal',
     response: view, errors: [404], example: {},
   },
@@ -407,3 +440,4 @@ same<Same<Omit<z.infer<typeof HandoffSchema>, 'ok'>, HandoffResult>>();
 same<Same<z.infer<typeof OriginItemSchema>, OriginItem>>();
 same<Same<z.infer<typeof TurnOriginSchema>, TurnOrigin>>();
 same<Same<z.infer<typeof GrantSchema>, Grant>>();
+same<Same<z.infer<typeof LedgerRowSchema>, LedgerRow>>();

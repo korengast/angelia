@@ -58,7 +58,7 @@ export function textArg(rest: string[]): string {
 }
 
 /** A failure as one short first line: what did not happen and why, never the whole message. */
-function failed(what: string, e: unknown): Error {
+export function failed(what: string, e: unknown): Error {
   const why = String((e as Error)?.message ?? e).split('\n')[0].slice(0, 200);
   return new Error(`${what}: ${why}`);
 }

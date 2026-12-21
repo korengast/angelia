@@ -528,11 +528,11 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
    * `mentions`: an agent's answer or `angelia send` may tag group members with `@<number>`; Angelia's own
    * lines and progress lines never do. Every group text with `@<digit>` is rewritten either way: a phone
    * the lid map knows goes out as the lid (withMentions). A group whose members cannot be fetched gets
-   * that text with no tags: the answer matters more than the tag.
+   * that text with no tags: the answer matters more than the tag. `asWritten` (a notify text) skips all of it.
    */
   async send(chat: string, text: string, _thread?: string, o: SendOptions = {}): Promise<Sent> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
-    if (chat.endsWith('@g.us') && /@\+?\d/.test(text)) {
+    if (!o.asWritten && chat.endsWith('@g.us') && /@\+?\d/.test(text)) {
       const meta = o.mentions ? await this.groupMeta(chat).catch((e) => {
         this.log(`whatsapp: group members not fetched, sent without tags chat=${chat.slice(0, 8)}…: ${String((e as Error).message ?? e).slice(0, 120)}`);
         return undefined;
@@ -660,6 +660,38 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     }
     return out;
   }
+
+  /** Where a notify text goes (Sender.noticeTarget), asked after the yes: a number WhatsApp knows goes
+   *  to the id WhatsApp gives it; a group from the group cache (groupMeta), if we are in it. Throws when
+   *  it cannot tell now: offline, the lookup failed, WhatsApp's rate limit. */
+  async noticeTarget(chat: string): Promise<{ jid: string } | { no: string }> {
+    if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
+    if (chat.endsWith('@s.whatsapp.net')) {
+      const r = (await this.sock.onWhatsApp(chat))?.[0];
+      if (!r?.exists) return { no: 'not on WhatsApp' };
+      return { jid: typeof r.jid === 'string' && r.jid.endsWith('@s.whatsapp.net') ? r.jid : chat };
+    }
+    if (!chat.endsWith('@g.us')) return { no: 'not a WhatsApp number or group' };
+    let meta: GroupMetadata;
+    try { meta = await this.groupMeta(chat); } catch (e) {
+      const err = e as { message?: string; output?: { statusCode?: number }; data?: unknown };
+      const code = err.output?.statusCode ?? (typeof err.data === 'number' ? err.data : undefined), why = String(err.message ?? e);
+      if (code === 429 || /rate-overlimit|rate limit/i.test(why)) throw new Error('WhatsApp rate limit: not checked');
+      // WhatsApp refuses a group's metadata to one not in it, or for a group that is gone.
+      if (code === 401 || code === 403 || code === 404 || /forbidden|not-authorized|item-not-found|not found|not a participant/i.test(why)) return { no: 'not a member' };
+      throw new Error(`group not checked: ${why.slice(0, 120)}`);
+    }
+    const ours = new Set(this.ourIds().map(bareId));
+    return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x)))) ? { jid: chat } : { no: 'not a member' };
+  }
+
+  /** A sender is named by phone once the lid map knows it, by lid before: two ids, one person. */
+  samePerson(a: string, b: string): boolean {
+    return a === b || this.lids.phoneFor(`${a}@lid`) === this.lids.phoneFor(`${b}@lid`);
+  }
+
+  /** The bare lid of a phone (bare digits), when the lid map knows it. */
+  lidFor(phone: string): string | undefined { return this.lids.lidFor(phone); }
 
   /** Attach a file. Baileys streams it from disk, so a large document never sits in this process's heap. */
   async sendMedia(chat: string, m: Media, _thread?: string, o: SendOptions = {}): Promise<Sent> {
