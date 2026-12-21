@@ -14,7 +14,7 @@ import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
 import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, NotifyBody, routeFor, TurnJobBody, TURN_FILES_MAX } from './routes.js';
-import { NoticeError, type LedgerRow } from '../../core/notices.js';
+import { NoticeError, type LedgerRow, type NoticeRequest } from '../../core/notices.js';
 import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult } from '../../jobs/jobs-edit.js';
 import { openApiDocument } from './openapi.js';
 import type { ApiRouteEntry, PluginRegistry } from '../../plugin/registry.js';
@@ -71,7 +71,7 @@ export interface ApiDeps {
   /** `angelia worktree add|list|remove` from a chat's agent (core/worktree.ts). Throws WorktreeError. */
   worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): Promise<unknown>;
   /** `angelia notify` from a chat's agent (core/notices.ts): held until its requester's yes. Rejects with a NoticeError. */
-  requestNotice?(key: string, req: { targets: string[]; names?: string[]; text: string }): Promise<{ id: string }>;
+  requestNotice?(key: string, req: NoticeRequest): Promise<{ id: string }>;
   /** The newest `limit` rows of the notify ledger. */
   notices?(limit: number): LedgerRow[];
   profiles?(): unknown;

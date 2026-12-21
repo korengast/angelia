@@ -22,7 +22,7 @@ const G = 'whatsapp:g@g.us', D = 'whatsapp:111@s.whatsapp.net', P = 'whatsapp:p@
 const ROUTED = 'whatsapp:15550000009@s.whatsapp.net';
 const DANA = 'whatsapp:15551234567', DANA_JID = '15551234567@s.whatsapp.net';
 
-function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown> = {}) {
+function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown> = {}, routes: Record<string, unknown>[] = []) {
   const cfg = Config.parse({
     profiles: { m: { cwd: here, notify: { enabled: true, groups: true } }, plain: { cwd: here }, other: { cwd: here } },
     routes: [
@@ -30,11 +30,12 @@ function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown>
       { platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'm' },
       { platform: 'whatsapp', chat: 'p@g.us', profile: 'plain', mention: 'required', owners: ['u1'], allow_from: ['*'] },
       { platform: 'whatsapp', chat: '15550000009@s.whatsapp.net', profile: 'other' },
+      ...routes,
     ],
     defaults: { max_out_per_min: 1000, ...defaults },
   });
   const sent: { chat: string; text: string; o?: SendOptions }[] = [], ids = new Map<string, string>();
-  const fail = new Set<string>(), reach: Record<string, boolean | undefined> = {};
+  const fail = new Set<string>(), reach: Record<string, boolean | undefined> = {}, lids: Record<string, string> = {};
   let n = 0;
   const sender = {
     send: async (chat: string, text: string, _t?: string, o?: SendOptions) => {
@@ -42,11 +43,13 @@ function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown>
       sent.push({ chat, text, o }); const id = `m${++n}`; ids.set(text, id); return { id, status: 'acked' as const };
     },
     reachable: async (chat: string) => (chat in reach ? reach[chat] : true),
+    lidFor: (phone: string) => lids[phone],
   };
   const dir = mkdtempSync(join(tmpdir(), 'angelia-notify-'));
-  const o = new Orchestrator(cfg, { whatsapp: sender }, { stateDir: dir, noticeGapMs: 0, bareAnswerMinMs: 0, ...opts });
+  const logs: string[] = [];
+  const o = new Orchestrator(cfg, { whatsapp: sender }, { stateDir: dir, noticeGapMs: 0, bareAnswerMinMs: 0, log: (l) => logs.push(l), ...opts });
   const to = (chat: string) => sent.filter((s) => s.chat === chat).map((s) => s.text);
-  return { o, sent, ids, fail, reach, dir, to };
+  return { o, sent, ids, fail, reach, lids, dir, to, logs };
 }
 
 /** The running turn of a chat, as the daemon's facts would say: these items, nothing pending, no task open. */
@@ -75,7 +78,8 @@ test('a member asks in the group: the preview goes there; only the requester\'s 
   turnOf(o, G, [['member', 'u2']]);
   const { id } = await o.requestNotice(G, { targets: [DANA], names: ['Dana'], text: 'Meeting at 18:00' });
   const preview = to('g@g.us')[0];
-  assert.equal(preview, `📨 Notification ${id} to Dana (+15551234567):\n"Meeting at 18:00"\nReply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}. It expires in 10 minutes.`);
+  // mention: required: a `yes <id>` that does not tag the bot never gets past the gate, so the preview says so.
+  assert.equal(preview, `📨 Notification ${id} to Dana (+15551234567):\n"Meeting at 18:00"\nReply to this message with yes to send or no to cancel, or tag me and write yes ${id} or no ${id}. It expires in 10 minutes.`);
   assert.notEqual(sent[0].o?.mentions, true);
   // A bare word in a group is no answer, even from the requester; an id from another member is none either.
   await o.handle(grp('yes', 'u2'));
@@ -210,4 +214,55 @@ test('a preview that cannot be posted: the request is dropped with a failed row,
   await assert.rejects(o.requestNotice(G, { targets: [DANA], text: 'hi' }));
   const rows = readFileSync(join(dir, 'notify.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(rows.map((r) => [r.answer, r.targets]), [['failed', [DANA]]]);
+});
+
+test('another member\'s yes <id> or no <id> does nothing: no send, no cancel, no turn for the agent; logged', async (t) => {
+  const { o, to, logs } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, G);
+  turnOf(o, G, [['member', 'u2']]);
+  const { id } = await o.requestNotice(G, { targets: [DANA], text: 'hi' });
+  await o.handle(grp(`yes ${id}`, 'u3'));
+  await o.handle(grp(`no ${id.toUpperCase()}`, 'u1'));
+  await sleep(30);
+  assert.deepEqual(f.turns, [], 'neither reached the agent');
+  assert.deepEqual(to(DANA_JID), []);
+  assert.equal(logs.filter((l) => l.includes(`notify ${id} answer ignored`) && l.includes('reason=not-requester')).length, 2, logs.join(' | '));
+  // Still waiting: the requester's own answer works.
+  await o.handle(grp(`yes ${id}`, 'u2'));
+  await until(() => to(DANA_JID).length === 1, 'the send');
+});
+
+test('a routed target whose DM route is its @lid gets the text in that chat\'s posted lines', async (t) => {
+  const { o, to, dir, lids } = setup({}, {}, [{ platform: 'whatsapp', chat: '77777777777777@lid', profile: 'other' }]);
+  t.after(() => o.shutdown());
+  lids['15550000077'] = '77777777777777';
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: ['whatsapp:15550000077'], text: 'see you' });
+  await o.handle(dm('yes'));
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 Notification ${id}: sent`)), 'the report');
+  assert.deepEqual(to('15550000077@s.whatsapp.net'), ['see you']);
+  const notes = new ChatNotes(join(dir, 'posted-lines.json')).unseen('whatsapp:77777777777777@lid').notes;
+  assert.deepEqual(notes.map((x) => [x.text, x.source]), [['see you', `notify ${id}`]]);
+});
+
+test('the daily cap counts targets of a request still waiting: two chats that together pass it, the second gets 429', async (t) => {
+  const { o, reach, logs } = setup({}, { notify: { daily_cap: 3 } }); t.after(() => o.shutdown());
+  turnOf(o, G, [['member', 'u2']]);
+  const { id } = await o.requestNotice(G, { targets: [DANA, 'whatsapp:15551234568'], text: 'hi' });
+  turnOf(o, D, [['owner', '111']]);
+  await refused(o.requestNotice(D, { targets: [DANA, 'whatsapp:15551234569'], text: 'hi' }), 429, /daily cap of 3/);
+  // A target check that refuses gives the hold back, with no ledger row.
+  reach['15551234569@s.whatsapp.net'] = false;
+  await refused(o.requestNotice(D, { targets: ['whatsapp:15551234569'], text: 'hi' }), 404, /not on WhatsApp/);
+  delete reach['15551234569@s.whatsapp.net'];
+  await o.requestNotice(D, { targets: ['whatsapp:15551234569'], text: 'hi' });
+  assert.ok(logs.some((l) => l.includes(`notify ${id} waiting`)));
+});
+
+test('a mention: any group: the preview asks for yes <id> with no tag', async (t) => {
+  const { o, to } = setup({}, {}, [{ platform: 'whatsapp', chat: 'a@g.us', profile: 'm', mention: 'any', owners: ['u1'], allow_from: ['*'] }]);
+  t.after(() => o.shutdown());
+  turnOf(o, 'whatsapp:a@g.us', [['member', 'u2']]);
+  const { id } = await o.requestNotice('whatsapp:a@g.us', { targets: [DANA], text: 'hi' });
+  assert.match(to('a@g.us')[0], new RegExp(`or write yes ${id} or no ${id}\\.`));
 });

@@ -1,11 +1,12 @@
 import type { LedgerRow } from '../../core/notices.js';
+import { COMMANDS } from '../../cli/cli-args.js';
 import { apiRequest, apiSocket, failed, post, textArg } from './client.js';
 
 /** `angelia notify <whatsapp:target>[,…] [--name <name>[,…]] <text | - | @file>`, from a chat's agent: the
  *  daemon posts a preview and sends after the requester's yes (POST /notify). `--list`: the ledger,
  *  for the owner (GET /notify). */
 export async function notifyCall(argv: string[], socket = apiSocket()): Promise<void> {
-  const usage = 'usage: angelia notify <whatsapp:target>[,<whatsapp:target>...] [--name <name>[,<name>...]] <text | - | @file>\n       angelia notify --list';
+  const usage = COMMANDS.notify.usage!;
   if (argv[0] === '--list' && argv.length === 1) {
     const r = await apiRequest({ method: 'GET', path: '/notify?limit=50', socket });
     const body = r.json as { rows?: LedgerRow[]; error?: string } | null;

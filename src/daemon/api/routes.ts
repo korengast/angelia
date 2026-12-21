@@ -7,7 +7,7 @@ import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
 import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 import { ORIGIN_KINDS, type Grant, type OriginItem, type TurnOrigin } from '../../core/turn-origin.js';
-import type { LedgerRow } from '../../core/notices.js';
+import { NOTICE_STATUSES, NOTICE_TEXT_MAX, type LedgerRow } from '../../core/notices.js';
 
 /**
  * Every route the local API answers, with what it takes and what it gives. The server serves a path
@@ -199,7 +199,7 @@ export const NotifyBody = z.object({
   key,
   targets: z.array(z.string()).min(1).describe('Each `whatsapp:<8 to 15 digits>` (E.164 without +, for example `whatsapp:15551234567`) or `whatsapp:<id>@g.us`.'),
   names: z.array(z.string()).optional().describe('A name for each target, in order, shown in the preview beside the number; at most as many as `targets`.'),
-  text: z.string().describe('1 to 4000 characters, sent as written.'),
+  text: z.string().describe(`1 to ${NOTICE_TEXT_MAX} characters, sent as written.`),
   token: legacyToken,
 });
 export const LedgerRowSchema = z.object({
@@ -207,7 +207,7 @@ export const LedgerRowSchema = z.object({
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
   answer: z.enum(['yes', 'no', 'expired', 'failed']).describe('`failed`: the preview could not be posted, so nobody could answer.'),
-  target: z.string().optional(), status: z.string().optional().describe('With `target`: sent, acked, delivered, read, failed or skipped.'),
+  target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: how far its send got, `failed`, or `skipped` (daily cap).'),
   error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `no`, `expired` or `failed` row: every target of the request.'),
 });
 

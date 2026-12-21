@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { NoticeBook, NoticeError, cancelLine, expiredLine, parseTargets, previewLine, reportLine, type LedgerRow, type Notice, type Target } from './notices.js';
+import { NOTICE_TEXT_MAX, NoticeBook, NoticeError, cancelLine, expiredLine, parseTargets, phoneOf, previewLine, reportLine, type LedgerRow, type Notice, type NoticeRequest, type Target } from './notices.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
 export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBackendBin } from './chat-commands.js';
@@ -59,7 +59,7 @@ import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
-import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
+import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, personTurn, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 /** Most text a queue-full merge lets one waiting turn grow to (mergeWaiting). */
@@ -105,6 +105,8 @@ export interface Sender {
   /** Can a message reach this chat (a number is on the platform, or we are in the group)? Undefined
    *  when the adapter cannot tell now (offline). Absent where it cannot ask. */
   reachable?(chat: string): Promise<boolean | undefined>;
+  /** The bare lid of a phone (bare digits), when the platform knows it: a DM may be routed by it. */
+  lidFor?(phone: string): string | undefined;
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
@@ -809,6 +811,7 @@ export class Orchestrator {
     const replayed = i.heldAt !== undefined;
     // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
     const notice = replayed ? undefined : this.noticeAnswer(i, key);
+    if (notice === 'ignored') return;
     if (notice) return this.noticeAnswered(key, notice.n, notice.allow);
     const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
@@ -3407,27 +3410,29 @@ export class Orchestrator {
 
   /** POST /notify: a send-only WhatsApp message the chat's agent asks for. It waits in the chat for the
    *  yes of the one person whose turn asked (noticeAsker), then goes out (noticeAnswered). */
-  async requestNotice(key: string, req: { targets: string[]; names?: string[]; text: string }): Promise<{ id: string }> {
+  async requestNotice(key: string, req: NoticeRequest): Promise<{ id: string }> {
     const name = this.profileName(key), p = this.profileFor(key);
     if (!name || !p?.notify?.enabled) throw new NoticeError(403, `profile ${name ?? '(none)'} does not have notify.enabled`);
     const requester = this.noticeAsker(key);
     const targets: Target[] = parseTargets(req.targets, p.notify.groups, p.notify.max_recipients)
       .map((t, k) => { const nm = cleanName(req.names?.[k] ?? '', 60); return nm ? { ...t, name: nm } : t; });
     if (!req.text.trim()) throw new NoticeError(400, 'the text is empty');
-    if (req.text.length > 4000) throw new NoticeError(400, 'the text is over 4000 characters');
-    // Before the lookups: a second request here, or one past the cap, would make them for nothing (open() checks again).
-    if (this.notices.waitingIn(key)) throw new NoticeError(429, 'a notification is already waiting for an answer in this chat');
-    this.notices.checkCap(targets.length);
-    const wa = this.senders.whatsapp;
-    for (const t of targets) {
-      const ok = wa?.reachable ? await wa.reachable(t.jid) : undefined;
-      if (ok === false) throw new NoticeError(404, t.group ? `the bot is not a member of group ${t.jid}` : `+${t.jid.split('@')[0]} is not on WhatsApp`);
-      if (ok === undefined) throw new NoticeError(404, `cannot check ${t.key} now: WhatsApp is not connected`);
-    }
+    if (req.text.length > NOTICE_TEXT_MAX) throw new NoticeError(400, `the text is over ${NOTICE_TEXT_MAX} characters`);
+    // Opened before the lookups: a second request here, or one past the cap (with what other requests
+    // hold), is refused before WhatsApp is asked anything.
     const n = this.notices.open({ chat: key, profile: name, requester, targets, text: req.text });
-    const line = previewLine(n, this.notices.approveMs, this.chatOf(key).isGroup);
+    const wa = this.senders.whatsapp;
     try {
-      for (const s of await this.outbound.post(this.chatOf(key), line)) if (s.id) this.notices.markLine(n.id, s.id);
+      for (const t of targets) {
+        const ok = wa?.reachable ? await wa.reachable(t.jid) : undefined;
+        if (ok === false) throw new NoticeError(404, t.group ? `the bot is not a member of group ${t.jid}` : `${phoneOf(t)} is not on WhatsApp`);
+        if (ok === undefined) throw new NoticeError(404, `cannot check ${t.key} now: WhatsApp is not connected`);
+      }
+    } catch (e) { this.notices.release(n); throw e; }
+    const chat = this.chatOf(key);
+    const line = previewLine(n, this.notices.approveMs, !chat.isGroup ? 'dm' : (this.resolveRoute(key)?.mention ?? 'required') === 'required' ? 'tag' : 'group');
+    try {
+      for (const s of await this.outbound.post(chat, line)) if (s.id) this.notices.markLine(n.id, s.id);
     } catch (e) {
       // Nobody saw it, so nobody can answer it.
       this.notices.cancel(n, 'failed');
@@ -3441,28 +3446,27 @@ export class Orchestrator {
   /** GET /notify: the newest `limit` ledger rows. */
   noticeRows(limit: number): LedgerRow[] { return this.notices.list(limit); }
 
-  /** The one person whose turn asks for a notify, by the rules askers() in jobs-edit.ts holds a job
-   *  edit to: a turn runs, every message in it is a person's in this chat, the CLI showed it typed, no
-   *  background task is open. One sender only, so the yes has one owner. */
+  /** The one person whose turn asks for a notify, by the rules a job edit holds its askers to
+   *  (personTurnRefusal). One sender only, so the yes has one owner. */
   private noticeAsker(key: string): string {
     const no = (why: string) => new NoticeError(403, `${why}; a notification is asked for only in a turn of this chat whose every message is from one person in it`);
-    const o = this.turnOrigin(key);
-    if (!o.running) throw no('no turn of this chat runs now');
-    const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
-    if (other || !o.items.length) throw no(other ? `this turn holds a message that is not a person's in this chat (${other.kind})` : 'this turn holds no message');
-    if (o.pending) throw no('the CLI has not shown yet that this turn\'s prompt was typed into an idle session');
-    const tasks = this.openTasks(key);
-    if (tasks === undefined) throw no('this session\'s CLI does not count its background commands, so none can be ruled out');
-    if (tasks) throw no(`${tasks} background task(s) of this session are still open`);
-    const who = new Set(o.items.map((x) => x.sender));
+    const items = personTurn(this.turnOrigin(key), key, () => this.openTasks(key));
+    if (typeof items === 'string') throw no(items);
+    const who = new Set(items.map((x) => x.sender));
     if (who.size !== 1) throw no(`this turn holds messages from ${who.size} senders`);
     return [...who][0];
   }
 
   /** The notify request this message answers, if it is the requester's answer to the one waiting here. */
-  private noticeAnswer(i: Inbound, key: string): { n: Notice; allow: boolean } | undefined {
-    if (!this.notices.waitingIn(key)) return undefined;
+  private noticeAnswer(i: Inbound, key: string): { n: Notice; allow: boolean } | 'ignored' | undefined {
+    const w = this.notices.waitingIn(key);
+    if (!w) return undefined;
     const id = parsePermissionReply(i.text);
+    // Someone else's yes or no naming it: not theirs to answer, and not a turn for the agent either.
+    if (id && id.id.toLowerCase() === w.id && i.sender !== w.requester) {
+      this.log(`notify ${w.id} answer ignored key=${key} sender=${i.sender} reason=not-requester`);
+      return 'ignored';
+    }
     const bare = id || i.media.length ? null : parseBareAnswer(i.text, i.botMentions);
     const allow = id?.allow ?? bare;
     if (allow === null || allow === undefined) return undefined;
@@ -3488,8 +3492,10 @@ export class Orchestrator {
       const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('timed out')), NOTICE_SEND_MS); });
       try {
         const s = await Promise.race([wa.send(t.jid, n.text, undefined, { confirm: true, asWritten: true }), late]);
-        const to = `whatsapp:${t.jid}`;
-        if (this.resolveRoute(to)) this.keepSent(to, n.text, undefined, `notify ${n.id}`);
+        // A DM is often routed by the person's lid, not the number: the line goes to whichever key has a route.
+        const lid = t.group ? undefined : wa.lidFor?.(t.jid.split('@')[0]);
+        const to = [`whatsapp:${t.jid}`, ...(lid ? [`whatsapp:${lid}@lid`] : [])].find((k) => this.resolveRoute(k));
+        if (to) this.keepSent(to, n.text, undefined, `notify ${n.id}`);
         return sentStatus(s);
       } finally { clearTimeout(timer); }
     };

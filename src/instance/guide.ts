@@ -1,4 +1,5 @@
 import { usageLines } from '../cli/cli-args.js';
+import { NOTICE_TEXT_MAX } from '../core/notices.js';
 /**
  * `angelia guide`: the manual an agent reads before it changes the setup. It describes how Angelia
  * is built, never one instance's contents (`angelia profiles` and `angelia status` do that), so it
@@ -489,7 +490,7 @@ angelia notify <target>[,<target>...] [--name <name>[,<name>...]] <text | - | @f
            Or whatsapp:<id>@g.us: a group the bot is a member of (only with notify.groups: true).
   --name   right after the targets: one name for each target, in order, separated by commas.
            The preview shows it beside the number, so get the number right, not only the name.
-  text     1 to 4000 characters, sent exactly as written. Text only, no files.
+  text     1 to ${NOTICE_TEXT_MAX} characters, sent exactly as written. Text only, no files.
 At most notify.max_recipients targets (default 30) in one request.
 
 It works only in a turn of this chat whose every message is from one person (the requester): not

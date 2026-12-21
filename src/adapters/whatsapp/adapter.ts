@@ -676,6 +676,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     } catch { return false; } // not a member (or gone): WhatsApp refuses the metadata
   }
 
+  /** The bare lid of a phone (bare digits), when the lid map knows it. */
+  lidFor(phone: string): string | undefined { return this.lids.lidFor(phone); }
+
   /** Attach a file. Baileys streams it from disk, so a large document never sits in this process's heap. */
   async sendMedia(chat: string, m: Media, _thread?: string, o: SendOptions = {}): Promise<Sent> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');

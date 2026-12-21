@@ -2669,8 +2669,16 @@
                             "type": "string"
                           },
                           "status": {
-                            "description": "With `target`: sent, acked, delivered, read, failed or skipped.",
-                            "type": "string"
+                            "description": "With `target`: how far its send got, `failed`, or `skipped` (daily cap).",
+                            "type": "string",
+                            "enum": [
+                              "sent",
+                              "acked",
+                              "delivered",
+                              "read",
+                              "failed",
+                              "skipped"
+                            ]
                           },
                           "error": {
                             "type": "string"

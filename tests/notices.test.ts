@@ -48,7 +48,7 @@ test('answer: only the requester; group needs reply or id; DM takes bare', () =>
 
 test('one waiting request per chat; cap counts targets; expiry calls onExpire', async () => {
   const expired: Notice[] = [];
-  const b = mk(file(), { dailyCap: 3, approveMs: 20, onExpire: (n) => expired.push(n) });
+  const b = mk(file(), { dailyCap: 5, approveMs: 20, onExpire: (n) => expired.push(n) });
   const n = b.open(req(2));
   assert.throws(() => b.open(req()), (e: NoticeError) => e.status === 429);
   assert.throws(() => b.open(req(4, 'c2')), (e: NoticeError) => e.status === 429);
@@ -59,19 +59,42 @@ test('one waiting request per chat; cap counts targets; expiry calls onExpire', 
   assert.equal(b.waitingIn('c1'), undefined);
 });
 
-test('dispatch: gap between sends across two requests; cap stops the rest as skipped', async () => {
+test('dispatch: gap between sends across two requests', async () => {
   const b = mk(file(), { gapMs: 40, dailyCap: 3 });
   const times: number[] = [];
   const send = async () => { times.push(Date.now()); return 'sent' as const; };
   const n1 = b.open(req(1, 'c1'));
-  const n2 = b.open(req(3, 'c2'));
+  const n2 = b.open(req(2, 'c2'));
   await b.dispatch(n1, send);
   const res = await b.dispatch(n2, send);
   assert.equal(times.length, 3);
   assert.ok(times[1] - times[0] >= 35 && times[2] - times[1] >= 35);
-  assert.deepEqual(res.map((r) => r.status), ['sent', 'sent', 'skipped']);
-  assert.equal(res[2].error, 'daily cap');
+  assert.deepEqual(res.map((r) => r.status), ['sent', 'sent']);
   assert.equal(b.sentToday(), 3);
+});
+
+test('cap: targets of requests waiting or being sent are held; no, expiry and release give them back', async () => {
+  const b = mk(file(), { dailyCap: 3, approveMs: 30 });
+  const n1 = b.open(req(2, 'c1'));
+  assert.throws(() => b.open(req(2, 'c2')), (e: NoticeError) => e.status === 429 && /daily cap of 3/.test(e.message), 'two held + two > 3');
+  b.cancel(n1);
+  const n2 = b.open(req(2, 'c2'));
+  b.release(n2);
+  b.open(req(3, 'c3')); // expires below
+  await new Promise((r) => setTimeout(r, 60));
+  const n4 = b.open(req(2, 'c4'));
+  assert.equal(b.answer('c4', { sender: 'u1', isGroup: false, bare: true }), n4);
+  assert.throws(() => b.open(req(2, 'c5')), (e: NoticeError) => e.status === 429, 'answered, not yet sent: still held');
+  let go!: () => void;
+  const gate = new Promise<void>((r) => { go = r; });
+  const sends = b.dispatch(n4, async () => { await gate; return 'sent'; });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.throws(() => b.open(req(2, 'c5')), (e: NoticeError) => e.status === 429, 'a send in flight still holds its target');
+  go();
+  await sends;
+  assert.equal(b.sentToday(), 2);
+  b.open(req(1, 'c5'));
+  assert.throws(() => b.open(req(1, 'c6')), (e: NoticeError) => e.status === 429, 'sent ones count, as the held one does');
 });
 
 test("ledger: a new book reads today's count from the file; no text in it; mode 600", async () => {
@@ -108,9 +131,10 @@ test('copy', () => {
   const b = mk(file(), { approveMs: 600_000 });
   const n = b.open({ ...req(1), targets: [...parseTargets(['whatsapp:15551234567'], false, 30), ...parseTargets(['whatsapp:120363000000000002@g.us'], true, 30)] });
   n.targets[0].name = 'Dana';
-  assert.equal(previewLine(n, 600_000, false), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
-  assert.equal(previewLine(n, 600_000, true), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply to this message with yes to send or no to cancel, or write yes ${n.id} or no ${n.id}. It expires in 10 minutes.`);
-  assert.match(previewLine(n, 20_000, false), /It expires in 1 minutes\.$/);
+  assert.equal(previewLine(n, 600_000, 'dm'), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(previewLine(n, 600_000, 'group'), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply to this message with yes to send or no to cancel, or write yes ${n.id} or no ${n.id}. It expires in 10 minutes.`);
+  assert.equal(previewLine(n, 600_000, 'tag'), `📨 Notification ${n.id} to Dana (+15551234567), 120363000000000002@g.us:\n"hello secret"\nReply to this message with yes to send or no to cancel, or tag me and write yes ${n.id} or no ${n.id}. It expires in 10 minutes.`);
+  assert.match(previewLine(n, 20_000, 'dm'), /It expires in 1 minutes\.$/);
   assert.equal(expiredLine(n), `📨 Notification ${n.id} expired with no answer. Nothing was sent.`);
   assert.equal(reportLine(n, [{ target: n.targets[0], status: 'sent' }, { target: n.targets[1], status: 'failed', error: 'boom' }]),
     `📨 Notification ${n.id}: sent to 1 of 2. Dana: sent. 120363000000000002@g.us: failed (boom).`);
@@ -120,21 +144,21 @@ test('copy: a named group shows its id too, so a wrong name cannot hide a wrong 
   const b = mk(file(), { approveMs: 600_000 });
   const n = b.open({ ...req(1), targets: parseTargets(['whatsapp:120363000000000002@g.us'], true, 30) });
   n.targets[0].name = 'Course 33';
-  assert.equal(previewLine(n, 600_000, false), `📨 Notification ${n.id} to Course 33 (120363000000000002):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
+  assert.equal(previewLine(n, 600_000, 'dm'), `📨 Notification ${n.id} to Course 33 (120363000000000002):\n"hello secret"\nReply yes to send, or no to cancel. It expires in 10 minutes.`);
   assert.equal(reportLine(n, [{ target: n.targets[0], status: 'acked' }]), `📨 Notification ${n.id}: sent to 1 of 1. Course 33 (120363000000000002): acked.`);
 });
 
-test('two dispatches at once: gap between every pair, cap holds across both', async () => {
-  const b = mk(file(), { gapMs: 40, dailyCap: 3 });
+test('two dispatches at once: gap between every pair', async () => {
+  const b = mk(file(), { gapMs: 40, dailyCap: 4 });
   const times: number[] = [];
   const send = async () => { times.push(Date.now()); return 'sent' as const; };
   const n1 = b.open(req(2, 'c1'));
   const n2 = b.open(req(2, 'c2'));
   const [r1, r2] = await Promise.all([b.dispatch(n1, send), b.dispatch(n2, send)]);
-  assert.equal(times.length, 3);
+  assert.equal(times.length, 4);
   for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 35);
-  assert.deepEqual([...r1, ...r2].map((r) => r.status), ['sent', 'sent', 'sent', 'skipped']);
-  assert.equal(b.sentToday(), 3);
+  assert.deepEqual([...r1, ...r2].map((r) => r.status), ['sent', 'sent', 'sent', 'sent']);
+  assert.equal(b.sentToday(), 4);
 });
 
 test('ledger: a no and an expired request get a row, not counted', async () => {
@@ -154,11 +178,10 @@ test('ledger: a no and an expired request get a row, not counted', async () => {
   assert.ok(!readFileSync(f, 'utf8').includes('hello secret'));
 });
 
-test('checkCap: the 429 of open(), before any request is opened', () => {
+test('open: 429 past the cap', () => {
   const b = mk(file(), { dailyCap: 2 });
-  b.checkCap(2);
-  assert.throws(() => b.checkCap(3), (e: NoticeError) => e.status === 429 && /daily cap of 2/.test(e.message));
   assert.throws(() => b.open(req(3)), (e: NoticeError) => e.status === 429 && /daily cap of 2/.test(e.message));
+  b.open(req(2));
 });
 
 test('ledger: a failed preview is a failed row, not no; not counted', () => {

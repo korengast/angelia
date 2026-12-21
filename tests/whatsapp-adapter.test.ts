@@ -735,6 +735,15 @@ test('reachable: a number WhatsApp knows, a group we are in; false otherwise; un
   await a.stop();
 });
 
+test('lidFor: the lid of a phone the lid map knows (a notify target routed by its lid)', () => {
+  const { authDir } = rig();
+  mkdirSync(authDir, { recursive: true });
+  writeFileSync(join(authDir, 'lid-mapping-15550003333.json'), JSON.stringify('33333333333333@lid'));
+  const { a } = rig({ authDir });
+  assert.equal(a.lidFor('15550003333'), '33333333333333');
+  assert.equal(a.lidFor('15550009999'), undefined);
+});
+
 test('members changed: the participants event tells core and drops the cache; a new socket tells core every group may have changed', async () => {
   const GROUP = '120363000000000002@g.us';
   const told: (string | undefined)[] = [];
