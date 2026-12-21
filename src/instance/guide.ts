@@ -484,7 +484,10 @@ terminal uses the same commands with --profile <p>, without the limits.`,
     title: 'a WhatsApp text to a number or group, after the requester\'s yes',
     body: `Only on a profile with notify.enabled: true (the owner sets it in the table; off by default).
 It sends a text to a WhatsApp number or group that has no route, from the bot's number. The
-recipient cannot answer you: replies from recipients never reach you.
+recipient cannot talk to you: a reply from a recipient comes straight to this chat as a line
+(↩️ name answered:), and the people in the chat can answer it from there. You do not see those
+replies: they never reach you (not in your turns), and you must not say that you read or know what a recipient
+answered. If the person asks what a recipient said, tell them to read the ↩️ line in the chat.
 
 angelia notify <target>[,<target>...] [--name <name>]... <text | - | @file>
   target   whatsapp:<digits>: the number in international form without +. Convert a local number
