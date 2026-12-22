@@ -38,7 +38,9 @@ import { addApproveRule as addProfileApproveRule } from '../instance/approve-rul
 import { setPluginConfig as setProfilePluginConfig } from '../instance/plugin-config.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend, readService } from './service.js';
-import { clearRunning, installWatchdog, markRunning, restartUnderWay, watchdogLoaded } from './watchdog.js';
+import { inServiceCgroup } from './systemd.js';
+import { cgroupOf, daemonOwner, mayAddWatchdog, yieldsToSystemUnit, type CgroupOf, type Owner } from './owner.js';
+import { clearRestart, clearRunning, installWatchdog, markRunning, offerRestartExit, restartUnderWay, stopExitCode, watchdogLoaded } from './watchdog.js';
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
 import { KEPT_DIR } from '../core/session/kept-file.js';
@@ -94,7 +96,13 @@ async function startPlatform(name: string, start: () => Promise<void>, n = 0): P
   }
 }
 
-export async function runDaemon(configPath: string): Promise<void> {
+export async function runDaemon(configPath: string, o: { owner?: () => Owner; cgroupOf?: CgroupOf } = {}): Promise<void> {
+  // A user unit left enabled beside the system unit: before the pid file, which is the system unit's daemon's to
+  // write. Exit 0, so the user unit's Restart=on-failure does not try again every ten seconds.
+  if (inServiceCgroup(() => (o.cgroupOf ?? cgroupOf)(process.pid)) && yieldsToSystemUnit((o.owner ?? daemonOwner)(), process.pid, o.cgroupOf)) {
+    console.log('a systemd system unit owns this daemon, so the one of the user unit does not start. Turn the user unit off: systemctl --user disable --now angelia.service');
+    process.exit(0);
+  }
   mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   // A folder that existed before keeps whatever mode it had; the secrets inside are only as private as it is.
   const mode = statSync(STATE_DIR).mode & 0o777;
@@ -315,10 +323,11 @@ export async function runDaemon(configPath: string): Promise<void> {
   // A stop no turn can cause (the WhatsApp self-exit, a restart or update the owner ran) does not count
   // toward a turn's recovery cap (Orchestrator.cutTurns).
   const counted = (sig: string) => sig !== 'whatsapp dead' && !restartUnderWay(STATE_DIR);
-  const earlyStop = (sig: string) => { logLine(`shutdown on ${sig} while starting`); orch.flushHeld(); try { orch.cutTurns(owedCut(), counted(sig)); } catch (e) { logLine(`shutdown: ${(e as Error).message}`); } clearRunning(STATE_DIR); process.exit(0); };
+  const earlyStop = (sig: string) => { logLine(`shutdown on ${sig} while starting`); orch.flushHeld(); try { orch.cutTurns(owedCut(), counted(sig)); } catch (e) { logLine(`shutdown: ${(e as Error).message}`); } clearRunning(STATE_DIR); process.exit(stopExitCode(STATE_DIR)); };
   const earlyTerm = () => earlyStop('SIGTERM'), earlyInt = () => earlyStop('SIGINT');
   process.on('SIGTERM', earlyTerm);
   process.on('SIGINT', earlyInt);
+  offerRestartExit(STATE_DIR);
   await orch.restoreTurns(whenUp, lost).catch((e) => { logLine(`turn restore failed: ${(e as Error).message}`); });
   // An agent's own jobs (angelia jobs add|edit|rm): the daemon writes the file and the timer, never the
   // agent's process (jobs/jobs-edit.ts).
@@ -479,13 +488,14 @@ export async function runDaemon(configPath: string): Promise<void> {
       await Promise.allSettled(adapters.map((a) => a.stop()));
       await orch.shutdown();
       try { unlinkSync(pidFile); } catch {}
-      // A stop through Angelia: the watchdog reads a clean exit as one on purpose. Not the self-exit (code 1).
+      // A stop through Angelia: the watchdog reads a clean exit as one on purpose. Not the self-exit (code 1),
+      // nor an exit the system unit must answer with a new daemon (RESTART_EXIT).
       if (code === 0) clearRunning(STATE_DIR);
     } finally { process.exit(code); }
   };
   process.off('SIGTERM', earlyTerm);
   process.off('SIGINT', earlyInt);
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM', stopExitCode(STATE_DIR)));
   process.on('SIGINT', () => void shutdown('SIGINT'));
   // WhatsApp paired and not connected for two windows, its own reopen included (adapter.ts, check()).
   // Under launchd: the same stop a restart does (orch.shutdown ends every running print turn, on every
@@ -502,7 +512,11 @@ export async function runDaemon(configPath: string): Promise<void> {
   // service started, and only when none is loaded.
   if (backend()?.startedByService()) {
     const svc = backend()!, prog = readService();
-    if (prog && cfg.defaults.daemon_down_alert_minutes && !watchdogLoaded(svc.name)) {
+    // Under a system unit no user timer is installed from here, whatever user unit was left on disk. The
+    // restarter died in the old daemon's cgroup, so the mark it left is cleared by the daemon it brought.
+    const owner = daemonOwner();
+    if (owner.kind === 'system') clearRestart(STATE_DIR);
+    if (prog && mayAddWatchdog(owner) && cfg.defaults.daemon_down_alert_minutes && !watchdogLoaded(svc.name)) {
       try { logLine(installWatchdog(svc.name, { node: prog.node, entry: prog.entry, stateDir: STATE_DIR, path: process.env.PATH ?? '', home: homedir() })); }
       catch (e) { logLine(`watchdog: not installed: ${(e as Error).message}`); }
     }

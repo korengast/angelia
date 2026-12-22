@@ -66,6 +66,30 @@ service's cgroup a detached restarter would die by its own `stop`, so without `s
   removes the plist regexes too, but every Mac install would need a two-step migration, and the
   record could disagree with the file the supervisor actually runs.
 
+## Amended 2026-12-22: a system unit someone else wrote
+
+Angelia still installs only a user unit. But an administrator may run the daemon from a system unit, so that
+root owns its code and a broker can trust its identity. Until now `angelia restart` did not see that unit and
+started the user unit beside it; the two daemons fought over one state folder.
+
+- **One check, `owner.ts`.** `systemctl show angelia.service` (no root). Enabled, or running, and the
+  same state folder: the system unit owns the daemon. The state folder decides, not the user, since it is what
+  two daemons would share. A failed check is "unknown", never "none", and stops
+  a restart and `service install`. `update`, `watchdog`, `service status` and `service uninstall` go on: none of
+  them starts a user unit. Where systemd is
+  not the init (`/run/systemd/system` is missing) there is no system unit.
+- **Restart by exit.** systemd does not bring back a unit after `systemctl stop`, but its `Restart=` answers an
+  exit. With `on-failure` a clean exit stays down, so the daemon exits with 75 when `kept/restart-exit.json`
+  names its pid. It says in `kept/daemon-running.json` that it knows this; an older daemon is not asked.
+- **Only the unit's own daemon counts as restarted.** The new pid must be in the system unit. A leftover user unit
+  that is enabled or running stops the restart first, and its daemon exits 0 at its start, so that unit's
+  `Restart=on-failure` does not loop. With an unknown owner it starts as before.
+- **sudo only as it is.** `sudo -n -l` asks whether the exact command is allowed. `sudo -n -v` first would not
+  help: it fails for a user whose one rule is this command among others that need a password. Angelia never prompts and
+  never writes sudoers. Else the daemon stays up and the message names the root command.
+- **Update refuses first** when the code the unit runs is not writable: a system unit with root-owned code is
+  that way on purpose, so no agent can change it.
+
 ## Also needed on Linux
 
 - **Symlink guard.** `O_NOFOLLOW_ANY` is macOS only. `openNoFollow` walks the path from `/`,
