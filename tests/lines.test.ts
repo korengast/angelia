@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,4 +166,11 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.en);
   (o as unknown as { cfg: Config }).cfg.defaults.language = 'he';
   assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.he, 'a chat with no route: defaults.language');
+});
+
+test('every line matches the golden file (the move to YAML keeps the words)', () => {
+  // Write first: a golden run against `{}` must not fail before the file exists.
+  if (process.env.WRITE_GOLDEN) writeFileSync(join(here, 'fixtures/lines-golden.json'), JSON.stringify({ en: all(LINES.en), he: all(LINES.he) }, null, 2) + '\n');
+  const golden = JSON.parse(readFileSync(join(here, 'fixtures/lines-golden.json'), 'utf8'));
+  assert.deepEqual({ en: all(LINES.en), he: all(LINES.he) }, golden);
 });
