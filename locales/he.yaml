@@ -79,3 +79,38 @@ notify:
   relayMediaRefused: "↪️ לא נשלח: לנמען אפשר לענות רק בטקסט."
   relayEmpty: "↪️ לא נשלח: בתשובה אין טקסט."
   relayTooLong: "↪️ לא נשלח אל {who}: הטקסט ארוך מדי. יש לקצר אותו ב-{over} תווים."
+jobs:
+  # A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
+  kind:
+    turn: הנחיה לסוכן
+    send: שליחה
+    run: הרצת פקודה
+  quoteCut: "«{start}…» (ההתחלה; angelia jobs show {profile} {name} מציג הכול)"
+  whoAgent: "הסוכן של פרופיל {profile}"
+  whoOwner: הבעלים
+  desc: "{when}, {kind} ב-{to}: {text}{tools}{session}{agent}"
+  descTools: ", כלים {tools}"
+  descSession: ", בסשן משלה"
+  descAgent: " (המילים של הסוכן)"
+  off: " היא כבויה."
+  added: "משימה {name} של {profile} נוספה על ידי {who}: {now}.{off}"
+  changed: "משימה {name} של {profile} שונתה על ידי {who}: עכשיו {now}; קודם {was}.{off}"
+  removed: "משימה {name} של {profile} הוסרה על ידי {who}. היא הייתה: {was}."
+  waiting: " היא כבויה עד שהבעלים יאשרו את הכלים שלה, {tools}. להפעלה, הבעלים מריצים angelia jobs edit {name} --profile {profile} --enable (הכלים ניתנים רק עם --session new, וההגדרה הזו כבר קיימת)."
+  back:
+    other: "נשאר כפי שהוא (קובץ אחר נמצא במקומו עכשיו)"
+    removed: הוסר
+    restored: הוחזר כפי שהיה
+    lost: "הוסר; לא ניתן היה להחזיר את הקודם ({why})"
+  notPlain: "משימה {name} של {profile}: מיד אחרי ש-Angelia כתבה את {file}, הקובץ היה קישור או שהיה לו שם נוסף בתיקיית הפרופיל. לכן הקובץ {back}. יש לבדוק את תיקיית הפרופיל."
+  asItWas: והמשימה נשארה כפי שהייתה
+  asItWasFailed: "אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה ({failed}); יש לבדוק אותו"
+  tooLate: "משימה {name} של {profile}: השינוי שבשורה הקודמת לא בוצע (השורה הגיעה מאוחר מדי), {asItWas}."
+  timerFailed: "משימה {name} של {profile}: השינוי שבשורה הקודמת לא בוצע (לא ניתן היה להתקין את הטיימר שלה), {asItWas}."
+  runWhy:
+    seconds: "נעצרה אחרי {seconds} שניות"
+    code: "קוד יציאה {code}"
+  runFailed: "המשימה המתוזמנת {name} נכשלה ({why}){last}"
+  runMissed: "המשימה המתוזמנת {name} החמיצה את הזמן שלה, {at}: באותו זמן המחשב היה כבוי או במצב שינה, או שהמשתמש לא היה מחובר, ולכן היא לא תרוץ."
+  runNotRun: "המשימה המתוזמנת {name} לא הורצה: {why}"
+  runWorksAgain: "המשימה המתוזמנת {name} עובדת שוב (היא נכשלה מאז {since})."

@@ -37,8 +37,16 @@ test('en and he have the same keys; a he line holds no placeholder en lacks', ()
 test('every literal key used in lines.ts exists in en', () => {
   const src = readFileSync(new URL('src/core/lines.ts', root), 'utf8');
   const keys = keysOf('en');
-  for (const m of src.matchAll(/\bt\([^,]+,\s*'([\w.]+)'/g)) {
-    const k = m[1]!;
+  // `t(<lang>, 'key'` is a full key; `n('key'` and `j('key'` are wrappers that add their prefix.
+  const calls: [string, string][] = [
+    ...[...src.matchAll(/\bt\([^,]+,\s*'([\w.]+)'/g)].map((m): [string, string] => ['', m[1]!]),
+    ...[...src.matchAll(/\bn\('([\w.]+)'/g)].map((m): [string, string] => ['notify.', m[1]!]),
+    ...[...src.matchAll(/\bj\('([\w.]+)'/g)].map((m): [string, string] => ['jobs.', m[1]!]),
+  ];
+  assert.ok(calls.length > 50, `found ${calls.length} keys`);
+  for (const [prefix, key] of calls) {
+    const k = prefix + key;
+    // A key ending in `.` is a map prefix: the rest is joined in code.
     const ok = k.endsWith('.') ? [...keys.keys()].some((x) => x.startsWith(k)) : keys.has(k) || keys.has(`${k}.one`);
     assert.ok(ok, `missing key ${k}`);
   }

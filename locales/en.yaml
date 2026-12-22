@@ -79,3 +79,37 @@ notify:
   relayMediaRefused: "↪️ Not sent: an answer to a recipient is text only."
   relayEmpty: "↪️ Not sent: the answer has no text."
   relayTooLong: "↪️ Not sent to {who}: the text is too long. Shorten it by {over} characters."
+jobs:
+  kind:
+    turn: turn
+    send: send
+    run: run
+  quoteCut: "«{start}…» (the start; angelia jobs show {profile} {name} shows all)"
+  whoAgent: "profile {profile}'s agent"
+  whoOwner: the owner
+  desc: "{when}, {kind} in {to}: {text}{tools}{session}{agent}"
+  descTools: ", tools {tools}"
+  descSession: ", in a session of its own"
+  descAgent: " (the agent's words)"
+  off: " It is disabled."
+  added: "Job {name} of {profile} added by {who}: {now}.{off}"
+  changed: "Job {name} of {profile} changed by {who}: now {now}; was {was}.{off}"
+  removed: "Job {name} of {profile} removed by {who}. It was: {was}."
+  waiting: " It is off until the owner says yes to its tools {tools}: the owner turns it on with angelia jobs edit {name} --profile {profile} --enable (its tools grant only with --session new, which it has)."
+  back:
+    other: left as it is (another file is in its place now)
+    removed: removed
+    restored: put back as it was
+    lost: "removed; the old one could not be put back ({why})"
+  notPlain: "Job {name} of {profile}: {file} was not a plain file of its own right after the daemon wrote it (a link or a second name made in the profile folder), so the file was {back}. Check the profile folder."
+  asItWas: and the job is as it was
+  asItWasFailed: "but the job file could not be put back as it was ({failed}); check it"
+  tooLate: "Job {name} of {profile}: the change in the line above was not made (that line came too late), {asItWas}."
+  timerFailed: "Job {name} of {profile}: the change in the line above was not made (its timer could not be installed), {asItWas}."
+  runWhy:
+    seconds: "stopped after {seconds} s"
+    code: "exit {code}"
+  runFailed: "Scheduled job {name} failed ({why}){last}"
+  runMissed: "Scheduled job {name} missed its time, {at}: the machine was asleep, off or logged out then, so it does not run."
+  runNotRun: "Scheduled job {name} did not run: {why}"
+  runWorksAgain: "Scheduled job {name} works again (it had failed since {since})."
