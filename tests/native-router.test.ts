@@ -355,6 +355,7 @@ test('Orchestrator /router on Claude Code: status, on, off, pairs, /model intera
 
   // /new clears router and /resume restores previous session's router.
   await o.handle(msg('/router sonnet+opus'));
+  await new Promise((r) => setTimeout(r, 5)); // /resume sorts by last use: two sessions of one millisecond have no order
   await o.handle(msg('/new'));
   await o.handle(msg('/router'));
   assert.match(sent.at(-1)!, /Router: off/);
