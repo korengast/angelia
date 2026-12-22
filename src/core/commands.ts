@@ -5,7 +5,7 @@ export type Command =
   | { name: 'new' } | { name: 'stop' } | { name: 'status' } | { name: 'help' } | { name: 'restart'; value?: string }
   | { name: 'resume'; selector?: string }
   | { name: 'model'; value?: string } | { name: 'effort'; value?: string } | { name: 'router'; value?: string } | { name: 'backend'; value?: string }
-  | { name: 'resend'; value?: string } | { name: 'log'; value?: string } | { name: 'always'; value?: string }
+  | { name: 'resend'; value?: string } | { name: 'log'; value?: string } | { name: 'always'; value?: string } | { name: 'role'; value?: string }
   | { name: 'sh'; script: string };
 
 /** The router commands the desk app has buttons for. */
@@ -19,14 +19,14 @@ export function parseCommand(text: string): Command | null {
   if (sh) return { name: 'sh', script: sh[1].trim() };
   const rt = /^\/router(?:@\w+)?(?:\s+([\s\S]+?))?\s*$/i.exec(trimmed);
   if (rt) return { name: 'router', value: rt[1] };
-  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart|resend|log|always)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(trimmed);
+  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart|resend|log|always|role)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(trimmed);
   if (!m) return null;
   const word = m[1].toLowerCase();
   // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
   const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh'>;
   if (name === 'resume') return { name, selector: m[2] };
   if (name === 'model' || name === 'effort' || name === 'backend') return { name, value: m[2] };
-  if (name === 'resend' || name === 'log' || name === 'always') return m[2] ? { name, value: m[2] } : { name };
+  if (name === 'resend' || name === 'log' || name === 'always' || name === 'role') return m[2] ? { name, value: m[2] } : { name };
   if (name === 'restart') return m[2] ? { name, value: m[2] } : { name };
   return { name };
 }
@@ -45,6 +45,7 @@ export const COMMANDS: { command: string; args?: string; description: string }[]
   { command: 'resend', args: '[off]', description: 'after a usage limit: send the message again once the limit resets (owner only)' },
   { command: 'log', args: '[N]', description: 'the last permission decisions in this chat: approved, refused, asked, answered (owner only)' },
   { command: 'always', args: '[code]', description: 'in your private chat: the approve rules you said yes to often enough, and add one (owner only)' },
+  { command: 'role', args: '[customer]', description: 'this profile\'s role; customer opens this chat to everyone in it, with the agent locked down (owner only)' },
   { command: 'restart', args: '[confirm]', description: 'check the routing table, then restart Angelia; confirm accepts new rights it lists (owner only)' },
   { command: 'help', description: 'this list' },
 ];

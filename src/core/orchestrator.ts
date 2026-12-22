@@ -62,6 +62,7 @@ import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, wr
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, personTurn, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
+import { RoleError, type MadeCustomer } from '../instance/set-role.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 /** Most text a queue-full merge lets one waiting turn grow to (mergeWaiting). */
 const MERGE_TEXT_MAX = 8000;
@@ -213,6 +214,9 @@ export interface OrchestratorOptions {
   /** /always: adds one approve rule to a profile's permissions in the table, accepted, and in the live
    *  config (instance/approve-rule.ts). False when the rule was there already. */
   addApproveRule?: (profile: string, rule: string) => boolean | Promise<boolean>;
+  /** /role customer: opens a profile's one chat to everyone in it, with the customer role's limits, in
+   *  the table, compiled, accepted and in the live config (instance/set-role.ts). */
+  makeCustomer?: (profile: string, route: Pick<Route, 'platform' | 'chat' | 'thread'>) => MadeCustomer | Promise<MadeCustomer>;
   /** What a backend offers for /model and /effort (catalog.ts); a test passes its own. */
   catalog?: (backend: BackendName, bin: string | undefined, env: NodeJS.ProcessEnv) => Promise<Catalog>;
   /** Loaded in-process plugin registry (P0 plugin loader). */
@@ -953,6 +957,7 @@ export class Orchestrator {
       case 'backend': return this.backendCommand(i, key, profileName, cmd.value);
       case 'resend': return this.reply(i, this.resendCommand(key, cmd.value));
       case 'log': return this.reply(i, this.logCommand(key, profileName, cmd.value));
+      case 'role': return this.roleCommand(i, key, profileName, cmd.value);
       case 'always': return this.reply(i, await this.alwaysCommand(i, key, profileName, cmd.value));
       case 'resume': {
         const curBackend = this.profileFor(key)?.backend ?? this.cfg.profiles[profileName]?.backend;
@@ -3104,6 +3109,38 @@ export class Orchestrator {
     this.offered.add(name, kind);
     this.log(`always offered key=${key} rule=${kind} yes=${c.yes} no=${c.no}`);
     void this.notify(key, offerLine(c), undefined, { source: null }).catch((e) => this.log(`always offer not sent key=${key}: ${(e as Error).message}`));
+  }
+
+  /**
+   * /role [customer]: the profile's role, or the owner's word that this chat is for customers. The
+   * instance's owner only: in a private chat the other person counts as an owner of that chat.
+   * The old session ends first and a new one starts, so nobody who can write here afterwards reaches
+   * what was said while it was the owner's. It all runs in the chat's queue: a message that arrives meanwhile waits,
+   * and finds the new role, session and rules.
+   */
+  private async roleCommand(i: Inbound, key: string, name: string, value?: string): Promise<void> {
+    if (i.surface !== 'app' && !this.instanceOwner(key, i.sender)) { this.log(`/role refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return this.reply(i, NOT_OWNER_LINE); }
+    const role = this.cfg.profiles[name]?.role;
+    if (!value) return this.reply(i, `Profile ${name}: ${role ? `role ${role}` : 'no role'}.${role === 'owner' ? ' If this chat is for customers, send /role customer: everyone in it can then talk to the agent, which loses its shell, tools and other folders.' : ''}`);
+    if (value.toLowerCase() !== 'customer') return this.reply(i, 'Only /role customer can be set from a chat. Change any other role in routing.yaml, then /restart confirm.');
+    const route = matchRoute(this.cfg, parseSessionKey(key));
+    if (!this.opts.makeCustomer || !route) return this.reply(i, `This daemon cannot change the routing table. Set role: customer under profiles.${name} in routing.yaml, then /restart confirm.`);
+    this.queue.drop(key);
+    this.dropResend(key, 'role change');
+    // Ends a running turn, which holds the queue.
+    await this.dropBrain(key);
+    await this.queue.enqueue(key, async () => {
+      let done: MadeCustomer;
+      try {
+        done = await this.opts.makeCustomer!(name, { platform: route.platform, chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) });
+      } catch (e) {
+        this.log(`role change failed key=${key} profile=${name} ${(e as Error).message}`);
+        return this.reply(i, e instanceof RoleError ? `Nothing changed: ${e.message}.` : 'Nothing changed: the role could not be set. The daemon log says why.');
+      }
+      this.log(`role changed key=${key} profile=${name} to=customer sender=${i.sender}${done.removed.length ? ` removed=${done.removed.join(',')}` : ''}`);
+      await this.startSession(key, 'new');
+      return this.reply(i, `${name} is a customer profile now. Everyone in this chat can talk to it${i.isGroup ? ' by mentioning it' : ''}, in a new session. It can edit its working files, not its instructions, and every other request is refused.${done.removed.length ? ` Taken off the profile: ${done.removed.join(', ')}.` : ''} To change its instructions, edit them on the computer or from an admin profile.`);
+    });
   }
 
   /** /always [code]: the offers this profile has earned, or the owner's yes to one. Private chats only. */

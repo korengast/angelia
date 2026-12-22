@@ -133,6 +133,8 @@ const ProfileSchema = z.object({
   tui: z.boolean(),
   model: z.string().nullable(),
   folder: z.string(),
+  role: z.enum(['admin', 'owner', 'customer']).optional().describe('The profile\'s role; absent when it has none.'),
+  over_role: z.array(z.string()).optional().describe('The role\'s settings this profile sets otherwise.'),
   chats: z.array(z.object({
     chat: z.string(), session: z.string().nullable(), sessions: z.array(z.string()),
     backend: z.string().optional(), tui: z.boolean().optional(), model: z.string().nullable().optional(),

@@ -55,7 +55,7 @@ export interface InitDeps {
 }
 
 type Backend = 'claude-code' | 'grok' | 'pi' | 'codex' | 'agy';
-export interface ProfileDraft { name: string; cwd: string; permission_mode: string; shell: boolean; model?: string; backend: Backend; add_dirs?: string[]; instructions?: string }
+export interface ProfileDraft { name: string; cwd: string; permission_mode?: string; role?: 'owner'; shell: boolean; model?: string; backend: Backend; add_dirs?: string[]; instructions?: string }
 interface RouteDraft { platform: App; chat: string; profile: string; mention?: 'required'; owners?: string[]; allow_from?: string[] }
 
 const SELF_DEV = 'angelia-dev';
@@ -75,6 +75,7 @@ const MODES = [
   { key: 'acceptEdits', label: 'acceptEdits — edits files freely, asks before shell and risky tools (recommended)' },
   { key: 'default', label: 'default — asks before every tool' },
   { key: 'bypassPermissions', label: 'bypassPermissions — never asks (only for a directory you trust the agent with)' },
+  { key: 'owner', label: 'role: owner — full access: never asks, with a shell, every capability and your other profiles (only for chats you alone write in)' },
 ] as const;
 
 /**
@@ -291,7 +292,7 @@ export async function runInit(d: InitDeps): Promise<{ configPath: string; envPat
     let another = true;
     while (another) {
       const chat = await pairChat(d, apps, link, kind === 'quick' ? undefined : name, first);
-      routes.push(routeFor(chat, name, await openGroup(d, chat)));
+      routes.push(routeFor(chat, name, profiles.find((p) => p.name === name)?.role !== 'owner' && await openGroup(d, chat)));
       first = false;
       another = kind === 'advanced' && await ask.confirm(`Another chat for "${name}"?`, false);
     }
@@ -312,7 +313,7 @@ export async function runInit(d: InitDeps): Promise<{ configPath: string; envPat
   }
 
   const cfg = {
-    profiles: Object.fromEntries(profiles.map((p) => [p.name, { cwd: p.cwd, ...(p.backend !== 'claude-code' ? { backend: p.backend } : {}), permission_mode: p.permission_mode, ...(p.model ? { model: p.model } : {}), ...(p.add_dirs?.length ? { add_dirs: p.add_dirs } : {}), ...(p.shell ? { shell: true } : {}) }])),
+    profiles: Object.fromEntries(profiles.map((p) => [p.name, { cwd: p.cwd, ...(p.backend !== 'claude-code' ? { backend: p.backend } : {}), ...(p.role ? { role: p.role } : { permission_mode: p.permission_mode }), ...(p.model ? { model: p.model } : {}), ...(p.add_dirs?.length ? { add_dirs: p.add_dirs } : {}), ...(p.shell ? { shell: true } : {}) }])),
     routes,
     ...(apps.includes('whatsapp') ? { whatsapp: { auth_dir: link.authDir } } : {}),
     ...(apps.includes('telegram') ? { telegram: { token_env: 'TELEGRAM_BOT_TOKEN' } } : {}),
@@ -512,12 +513,14 @@ async function profileQuestions(d: InitDeps, name: string, defCwd: string): Prom
   const backend = await backendQuestion(d, name);
   const instructions = BACKENDS.find((b) => b.key === backend)!.instructions;
   const cwd = await ask.text(`Directory for "${name}" (the agent's home: its ${instructions}, settings, memory live there)`, defCwd);
-  const permission_mode = await ask.choose('Permission mode', MODES.map((m) => ({ key: m.key, label: m.label })), 'acceptEdits');
+  const mode = await ask.choose('Permission mode', MODES.map((m) => ({ key: m.key, label: m.label })), 'acceptEdits');
   // pi falls back to its own default provider, which may be one the owner has no login for (or, for a
   // Claude subscription, one billed as extra usage), so its model is asked for.
   const model = backend === 'pi' ? (await ask.text('Model for pi, as provider/model (empty: pi\'s own default)', '')).trim() || undefined : undefined;
+  // The role sets the mode and the shell (config/roles.ts).
+  if (mode === 'owner') return { name, cwd, role: 'owner', shell: false, backend, ...(model ? { model } : {}) };
   const shell = await ask.confirm('Enable /sh (run raw shell commands from the chat, no agent)? Only for chats you alone can write to.', false);
-  return { name, cwd, permission_mode, shell, backend, ...(model ? { model } : {}) };
+  return { name, cwd, permission_mode: mode, shell, backend, ...(model ? { model } : {}) };
 }
 
 /**

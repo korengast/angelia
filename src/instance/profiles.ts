@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from './config/schema.js';
+import { overRole, type RoleName } from './config/roles.js';
 import { sessionKey, type SessionMapFile } from '../core/types.js';
 import { untilText } from './connect.js';
 
@@ -25,7 +26,7 @@ export function profilesText(cfg: Config, armed: { profile: string; platform: st
       const label = ov.backend === 'claude-code' && ov.tui ? 'claude-code (tui)' : ov.backend;
       return `${sessionKey(r)} [${[label, ...(ov.model ? [ov.model] : [])].join(' · ')}]`;
     });
-    return [`${name}`, `  backend  ${backend}${p.model ? ` · ${p.model}` : ''}`, `  folder   ${p.cwd}`, `  chats    ${chats.length ? chats.join(', ') : '(none: no route names it)'}`, ...waits].join('\n');
+    return [`${name}`, ...(p.role ? [`  role     ${p.role}${overRole(p).length ? ` (its own: ${overRole(p).join(', ')})` : ''}`] : []), `  backend  ${backend}${p.model ? ` · ${p.model}` : ''}`, `  folder   ${p.cwd}`, `  chats    ${chats.length ? chats.join(', ') : '(none: no route names it)'}`, ...waits].join('\n');
   });
   return rows.join('\n') || 'no profiles';
 }
@@ -36,6 +37,9 @@ export interface ProfileJson {
   tui: boolean;
   model: string | null;
   folder: string;
+  /** The profile's role, and the role's fields it sets otherwise; absent for a profile with none. */
+  role?: RoleName;
+  over_role?: string[];
   chats: { chat: string; session: string | null; sessions: string[]; backend?: string; tui?: boolean; model?: string | null }[];
 }
 
@@ -49,6 +53,7 @@ export function profilesJson(cfg: Config, sessions: SessionMapFile): { version: 
     tui: p.backend === 'claude-code' && !!p.tui,
     model: p.model ?? null,
     folder: p.cwd,
+    ...(p.role ? { role: p.role, over_role: overRole(p) } : {}),
     chats: cfg.routes.filter((r) => r.profile === name).map((r) => {
       const chat = sessionKey(r);
       const c = sessions.chats[chat];

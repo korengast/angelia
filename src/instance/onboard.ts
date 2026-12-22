@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseDocument, YAMLSeq } from 'yaml';
 import { loadConfig, expandHome } from './config/load.js';
 import type { Config } from './config/schema.js';
+import { rolesOn } from './config/roles.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { INSTANCE_DIR, buildSkeleton, commitFlags, initRepo, isRepo, profilesDir, workspaceDir } from './instance.js';
@@ -43,6 +44,11 @@ export function onboardingPrompt(file: string, vars: Record<string, string>): st
   const raw = readFileSync(file, 'utf8').replace(/^\s*<!--[\s\S]*?-->\s*/, '');
   return raw.replace(/\{(profile|folder|instructions|chat_name|chat)\}/g, (_, k: string) => vars[k] ?? '').trim();
 }
+
+/** Added to the onboarding prompt, the shipped one or an owner's own, while roles are on (Q: whose chat is it). */
+export const ROLE_PROMPT = `Before anything else, ask one question: is this chat for the owner, or for customers (people who are not the owner)?
+- For the owner: nothing to change; go on with the setup.
+- For customers: finish the setup with the owner first, and write your whole instruction file for the people who will write here, because once the chat is theirs you cannot edit your instructions. Leave nothing private in the folder: whoever writes here can ask you to read it out. Then tell the owner to send /role customer in this chat. Until the owner does, only the owner can talk to you. You cannot send that command yourself. After it you have no shell and no outside tools unless the owner grants them, so do not plan on them in the instructions.`;
 
 /** The starter file says setup is unfinished, so a later turn without the prompt still knows. */
 export function starterFile(name: string): string {
@@ -90,13 +96,16 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   const pending = pendingRefusal(loadConfig(o.table), instance);
   if (pending) throw new Error(`not onboarding: ${pending}`);
   const doc = parseDocument(readFileSync(o.table, 'utf8'));
+  // With roles, a new profile is the owner's until the owner says the chat is for customers (/role
+  // customer), whatever role is the default: it has full access, so nobody else talks to it yet.
+  const roles = rolesOn(o.cfg);
   // No anchors (&a1 / *a1) when two fields hold the same list: the table stays plain to read and edit.
   const plain = { aliasDuplicateObjects: false };
-  doc.setIn(['profiles', name], doc.createNode({ ...ob.profile, cwd: folder }, plain));
+  doc.setIn(['profiles', name], doc.createNode({ ...ob.profile, ...(roles ? { role: 'owner' } : {}), cwd: folder }, plain));
   const route: Record<string, unknown> = { platform: o.platform, chat: o.chat, profile: name };
   if (ob.mention) route.mention = ob.mention;
   route.owners = ob.owners;
-  route.allow_from = ob.allow_from ?? ob.owners;
+  if (!roles) route.allow_from = ob.allow_from ?? ob.owners;
   const routes = doc.get('routes', true);
   if (!(routes instanceof YAMLSeq)) throw new Error(`${o.table}: routes is not a list`);
   const node = doc.createNode(route, { ...plain, flow: true });
@@ -144,7 +153,7 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   const prompt = onboardingPrompt(ob.prompt ? resolve(expandHome(ob.prompt)) : DEFAULT_PROMPT, {
     profile: name, folder, instructions: INSTRUCTIONS, chat: `${o.platform}:${o.chat}`, chat_name: o.chatName ? cleanName(o.chatName, 80) : 'no name',
   });
-  return { name, folder, prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
+  return { name, folder, prompt: roles ? `${prompt}\n\n${ROLE_PROMPT}` : prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
 }
 
 /** One commit with the new folder only, pushed when the workspace has a remote (the owner chose one;
