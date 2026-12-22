@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
+import { NO_ANSWER_LINE } from '../src/core/deliver/text.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { ClaudeBrain } from '../src/brain/claude.js';
 import { DeadMcpTracker, MCP_RETRY_PREFACE, TimedMarks, connectorDownLine, connectorLabel, connectorRefusedLine, connectorStartLine, deadMcpServers, isDeadMcpText, mcpNameOf, mcpServerOf } from '../src/brain/mcp-dead.js';
@@ -203,6 +204,16 @@ test('the retry says nothing: the first answer goes (review M2)', async (t) => {
   const { o, sent, restore } = setup(1, { over: [{ text: 'posted the update' }, { text: '[SILENT]' }] }); t.after(() => { restore(); return o.shutdown(); });
   await o.handle(dm('post it'));
   assert.deepEqual(sent.map((s) => s.text), ['posted the update']);
+});
+
+test('the retry gives a reason and [SILENT]: the first answer goes; a first answer that is silent never does', async (t) => {
+  const why = 'Already done.\n\n[SILENT]';
+  const a = setup(1, { over: [{ text: 'posted the update' }, { text: why }] }); t.after(() => { a.restore(); return a.o.shutdown(); });
+  await a.o.handle(dm('post it'));
+  assert.deepEqual(a.sent.map((s) => s.text), ['posted the update']);
+  const b = setup(1, { over: [{ text: why }, { text: '' }] }); t.after(() => { b.restore(); return b.o.shutdown(); });
+  await b.o.handle(dm('post it'));
+  assert.deepEqual(b.sent.map((s) => s.text), [NO_ANSWER_LINE]);
 });
 
 test('/new during the relaunch: no retry and nothing posted', async (t) => {

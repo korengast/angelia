@@ -170,6 +170,8 @@ describe('tmux mode: a turn the agent started by itself, between turns', { concu
     await taken(p);
     p.mark(woke(' [SILENT]\n'));
     await taken(p);
+    p.mark(woke('Nothing new in the build.\n\n[SILENT]'));
+    await taken(p);
     // The API failed in the turn the task's end started: Claude Code wrote its own row, and the hook hands it on.
     p.rows(ROW.notification(), ROW.apiError('API Error: 500 Internal server error'));
     p.stop('API Error: 500 Internal server error');
@@ -177,7 +179,7 @@ describe('tmux mode: a turn the agent started by itself, between turns', { concu
     p.mark(woke("You've reached your usage limit. It resets at 9pm."));
     await taken(p);
     assert.deepEqual(c.sent, ['Started.']);
-    assert.deepEqual(c.lines().map((l) => /not delivered: (.*?); \d+ chars/.exec(l)?.[1]), ['no text', '[SILENT]', 'an API error of the CLI, not an answer', 'a usage limit of the CLI']);
+    assert.deepEqual(c.lines().map((l) => /not delivered: (.*?); \d+ chars/.exec(l)?.[1]), ['no text', '[SILENT]', '[SILENT]', 'an API error of the CLI, not an answer', 'a usage limit of the CLI']);
     // After the error row the session went on and answered: that is an answer again (its line, not its words).
     p.rows(ROW.notification('toolu_3'), ROW.text('The second build passed.'));
     p.stop('The second build passed.');

@@ -12,7 +12,7 @@ import type { Config, Profile, Route } from '../instance/config/schema.js';
 export const PLUGIN_API_VERSION = 1 as const;
 
 /** Core capability flags exposed on `PluginApi.features` so plugins can check runtime support cleanly. */
-export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call'] as const);
+export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent'] as const);
 export type CoreFeature = (typeof CORE_FEATURES)[number];
 
 export type PluginMode = 'daemon' | 'cli' | 'check';
@@ -231,7 +231,7 @@ export interface BeforeTurnResult {
   preface?: string;
   prompt?: string;
   system?: string;
-  /** Optional subtle footer appended to normal replies (omitted on [SILENT], usage limit, and status lines). */
+  /** Optional subtle footer appended to normal replies (omitted on a silent answer (its last line is [SILENT]), usage limit, and status lines). */
   replyFooter?: string;
   /** Cancel the turn before invoking the brain; if non-empty, posted back to the sender/chat. */
   cancel?: string;
@@ -239,8 +239,8 @@ export interface BeforeTurnResult {
    * Deliver the turn's final answer to another chat instead of this one. `key` must be a routed chat of
    * the same profile, not this chat; otherwise it is ignored and the answer comes here as usual. While it
    * runs, this chat's progress lines are kept back; they come here only when the answer does not move.
-   * When it moves, this chat gets `line` in place of the answer (nothing when empty). A [SILENT]
-   * answer, the usage-limit line and Angelia's own status lines are never moved. When the send to `key`
+   * When it moves, this chat gets `line` in place of the answer (nothing when empty). A silent
+   * answer (its last line is [SILENT]), the usage-limit line and Angelia's own status lines are never moved. When the send to `key`
    * fails, the answer comes here as usual. The first hook that sets it wins.
    */
   answerTo?: { key: string; line?: string };
@@ -248,7 +248,7 @@ export interface BeforeTurnResult {
 
 /** Why a turn asked to move its answer (answerTo) did not: `send-failed` (the send to the other chat
  *  failed; the answer came here), `refused` (not a routed chat of this profile), `shared` (a turn Claude
- *  Code ran for several typed messages), `limit` (the usage-limit line), `no-answer` (none, or [SILENT]),
+ *  Code ran for several typed messages), `limit` (the usage-limit line), `no-answer` (none, or a silent one: its last line is [SILENT]),
  *  `not-sent` (the delivery here failed first). */
 export type AnswerNotMoved = 'send-failed' | 'refused' | 'shared' | 'limit' | 'no-answer' | 'not-sent';
 
@@ -263,6 +263,8 @@ export interface AfterTurnContext {
   inbound: Inbound;
   ok: boolean;
   reason?: string;
+  /** The agent's words as it wrote them. One whose last line is `[SILENT]` was not posted: a plugin that
+   *  posts answers elsewhere skips it with `isSilent(answer)` (exported when `features` has 'is-silent'). */
   answer?: string;
   /** The answer went to another chat (answerTo), not this one. */
   answerMoved?: boolean;

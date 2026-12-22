@@ -269,13 +269,19 @@ test('session: new runs beside the chat\'s own session, with its grants and nobo
   // Its environment names no routed chat: the API takes nothing from it in the chat's name.
   await turn('SESSIONKEY', {});
   await until(() => s.sent.some(([, l]) => l === `key=job:${DM}`));
+  // An answer whose last line is [SILENT] posts nothing.
+  const log: string[] = [];
+  (s.orch as unknown as { log: (l: string) => void }).log = (l) => log.push(l);
+  await turn('WHYSILENT', {});
+  await until(() => log.some((l) => l === `silent key=${DM} job tidy3 (26 chars before it not posted)`));
+  assert.ok(!s.sent.some(([, l]) => l.includes('No change since')));
   // An ask no grant covers is refused, and said once.
   await turn('PERM do it', {});
   await until(() => s.sent.some(([, l]) => l === 'tool denyed'));
-  assert.ok(s.sent.some(([, l]) => l === 'Scheduled job tidy3: Bash was refused (not in its tools, and nobody to ask in its own session).'));
+  assert.ok(s.sent.some(([, l]) => l === 'Scheduled job tidy4: Bash was refused (not in its tools, and nobody to ask in its own session).'));
   // Past its time it is stopped, and the chat hears why.
   await turn('SLOW', { timeout_seconds: 0.2 });
-  await until(() => s.sent.some(([, l]) => /^Scheduled job tidy4 did not finish: stopped after 0 s$/.test(l)));
+  await until(() => s.sent.some(([, l]) => /^Scheduled job tidy5 did not finish: stopped after 0 s$/.test(l)));
 });
 
 test('session: new stops with the daemon and says so; one run of a job at a time', async (t) => {

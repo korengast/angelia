@@ -45,6 +45,7 @@ import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
 import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
 import { runShell } from './shell.js';
@@ -2457,7 +2458,11 @@ export class Orchestrator {
           // A client sees each line at once; the chat gets them through the rate limit. An app turn's
           // lines go to the client only, so they never reach the outbox.
           this.emit(key, { type: 'progress', text: e.text });
-          if (!app && profile.progress_lines !== false) progress.push(e.text);
+          // A line that ends with the mark is not for the chat either; kept, so a turn with no other
+          // answer ends silent and not with the no-answer line.
+          if (!app && isSilent(e.text)) { quietLast = e.text; this.log(`silent progress line key=${key}${silentNote(e.text)}`); }
+          // A later line for the chat is the agent's last word: the silent one before it no longer ends the turn.
+          else if (!app && profile.progress_lines !== false) { quietLast = undefined; progress.push(e.text); }
           // Kept back, not dropped: a turn that then ends with no answer of its own answers with it.
           else if (!app) quietLast = e.text;
         }
@@ -2657,7 +2662,7 @@ export class Orchestrator {
       // B062: the retry after a relaunch failed. The first try's answer was good: it goes before any
       // failure line, once (recheck M-new-2). The API ladder below types the turn again without it.
       const first = o.mcpFirstAnswer?.trim();
-      if (first && first !== '[SILENT]' && (this.era.get(key) ?? 0) === era) unsent.unshift(o.mcpFirstAnswer!);
+      if (first && !isSilent(first) && (this.era.get(key) ?? 0) === era) unsent.unshift(o.mcpFirstAnswer!);
       // Released while the message waited for the prompt: it was never typed. Every release moves the
       // era on first (clearForHandoff, dropBrain), so this comes before the check for a stop below, or
       // the message would be lost without a word. One fixed line (review fix L3).
@@ -2741,7 +2746,7 @@ export class Orchestrator {
       return result?.reason ?? 'exception';
     }
     // B062: the retry after a relaunch said nothing (the work was done in the first try): its answer goes.
-    if (o.mcpFirstAnswer?.trim() && o.mcpFirstAnswer.trim() !== '[SILENT]' && (!result.text?.trim() || result.text.trim() === '[SILENT]')) {
+    if (o.mcpFirstAnswer?.trim() && !isSilent(o.mcpFirstAnswer) && (!result.text?.trim() || isSilent(result.text))) {
       this.log(`dead connector key=${key}: the retry said nothing; the first answer goes`);
       result = { ...result, text: o.mcpFirstAnswer };
     }
@@ -2758,7 +2763,7 @@ export class Orchestrator {
     if (o.brief) { this.briefs.delete(key); this.map.setBrief(key, id, undefined); }
     // Kept for the brief of a later new session (session/recent.ts): the message and what the agent said.
     if (this.cfg.defaults.session_brief && !bare && !follow) {
-      const said = result.text?.trim() === '[SILENT]' || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
+      const said = isSilent(result.text) || (result.text && isLimitText(result.text)) ? '' : (result.text || unsent.join('\n\n'));
       // Sent again after a failure (/resend or typed again): the failed turn kept it alone; it is kept once, with its answer.
       // Typed again by hand after a failure, too.
       this.recent.dropLoneUser(key, i.text);
@@ -2778,10 +2783,10 @@ export class Orchestrator {
     const footer = pluginTurn.replyFooter?.trim();
     const withFooter = (body: string) => (footer ? `${body}\n\n${footer}` : body);
     try {
-      // The agent's "nothing to say" (an answer of exactly [SILENT], as a job run already takes it):
+      // The agent's "nothing to say" (an answer whose last line is [SILENT], as a job run takes it too):
       // nothing is posted, not even the no-answer line. Progress lines sent before it stay; unsent ones still go.
-      if (result.text?.trim() === '[SILENT]') {
-        this.log(`silent key=${key}`);
+      if (isSilent(result.text)) {
+        this.log(`silent key=${key}${silentNote(result.text)}`);
         if (tail.length) await this.replyFromAgent(i, tail.join('\n\n'), profile);
       } else if (result.text && isLimitText(result.text)) {
         limited = true;
@@ -2826,8 +2831,8 @@ export class Orchestrator {
       // later, under "An answer that could not be delivered earlier", it reads as the agent's answer.
       this.log(`deliver failed key=${key} ${(err as Error).message}${own ? ' (a status line of Angelia: dropped, not kept for later)' : ''}`);
       // A send that failed before any part went out says nothing of what is left: then it is the whole
-      // answer. Never the usage limit: of a limited turn only the agent's lines before it are kept.
-      const rest = (err as { unsent?: string }).unsent ?? (limited ? tail.join('\n\n') : result.text);
+      // answer. Never the usage limit or a silent answer: of such a turn only the agent's lines before it are kept.
+      const rest = (err as { unsent?: string }).unsent ?? (limited || isSilent(result.text) ? tail.join('\n\n') : result.text);
       if (rest && !own) this.keepOwed(key, rest);
     }
     this.turnAnswers.set(key, result.text);
@@ -2835,7 +2840,7 @@ export class Orchestrator {
     const wanted = pluginTurn.answerTo ?? i.answerTo;
     if (wanted && !this.turnMoved.has(key)) {
       const t = result.text?.trim();
-      this.turnNotMoved.set(key, !moveTo ? 'shared' : limited ? 'limit' : !t || t === '[SILENT]' ? 'no-answer' : how === 'send-failed' ? 'send-failed' : how === 'refused' ? 'refused' : 'not-sent');
+      this.turnNotMoved.set(key, !moveTo ? 'shared' : limited ? 'limit' : !t || isSilent(t) ? 'no-answer' : how === 'send-failed' ? 'send-failed' : how === 'refused' ? 'refused' : 'not-sent');
     }
     return undefined;
   }
@@ -2860,7 +2865,7 @@ export class Orchestrator {
     try {
       const profile = this.profileFor(key);
       if (!profile) return no('not-routed');
-      if (!text || text === '[SILENT]') return no(text ? 'silent' : 'empty');
+      if (!text || isSilent(text)) return no(text ? 'silent' : 'empty');
       const chat = this.chatOf(key);
       let to = chat;
       if (a.answer === 'late' && a.afterNoAnswer && (this.running.has(key) || this.queue.queued(key) > 0)) {
@@ -2933,7 +2938,7 @@ export class Orchestrator {
       await this.replyFromAgent(to, text, profile);
       this.log(`${what} delivered key=${key} chars=${text.length}`);
       // The chat saw it: a later brief carries it too.
-      if (text.trim() !== '[SILENT]') this.keepPost(sessionKey(to), text);
+      if (!isSilent(text)) this.keepPost(sessionKey(to), text);
     } catch (err) {
       // The platform was down: kept, and sent with the next thing this chat is told, as an answer is.
       this.log(`${what} deliver failed key=${key} ${(err as Error).message}`);
@@ -3950,7 +3955,8 @@ export class Orchestrator {
         if (why) throw new Error(why);
         if (!result || result.isError) throw new Error(result?.reason ?? 'no answer');
         const text = result.text.trim();
-        if (text && text !== '[SILENT]') await say(text);
+        if (isSilent(text)) this.log(`silent key=${key} ${source}${silentNote(text)}`);
+        else if (text) await say(text);
       } catch (e) {
         const reason = (e as Error).message.split('\n')[0].slice(0, 200);
         this.log(`job session failed key=${key} ${source}: ${(e as Error).message}`);

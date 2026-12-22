@@ -2,6 +2,7 @@
 // Fake `claude -p --input-format stream-json` for tests.
 // Per user message: system/init, optional progress, optional permission round-trip, result.
 //   text contains "PROGRESS" -> an assistant text block, then a tool_use block, then the result
+//   text contains "SILENTLINE" -> a text block whose last line is [SILENT], then a tool call, before the rest
 //   text contains "TAILTEXT" -> an assistant text block immediately followed by the result (must not be emitted as progress)
 //   text contains "PERM"     -> a can_use_tool control_request; result reports allow/deny
 //                               with "PERMQUIET" the result after the answer is empty (Grok Build ends a denied turn so)
@@ -126,6 +127,11 @@ rl.on('line', (line) => {
     out({ type: 'result', subtype: 'success', is_error: true, result: said, session_id: sid });
     return;
   }
+  if (text.includes('SILENTLINE')) {
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'nothing yet\n\n[SILENT]' }] } });
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't0', name: 'Bash', input: {} }] } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't0', content: 'ok' }] } });
+  }
   if (text.includes('PROGRESS')) {
     out({ type: 'assistant', message: { content: [{ type: 'text', text: 'working on it' }] } });
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } });
@@ -134,8 +140,9 @@ rl.on('line', (line) => {
   if (text.includes('BUSYTURN')) {
     // A busy turn: forty lines of commentary, then the answer, which the CLI also sends as text.
     for (let n = 1; n <= 40; n++) out({ type: 'assistant', message: { content: [{ type: 'text', text: `step ${n}` }] } });
-    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'final answer' }] } });
-    out({ type: 'result', subtype: 'success', is_error: false, result: 'final answer', session_id: sid });
+    const last = text.includes('WHYSILENT') ? 'No change since yesterday.\n\n[SILENT]' : 'final answer';
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: last }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, result: last, session_id: sid });
     return;
   }
   if (text.includes('TAILTEXT')) {
@@ -225,7 +232,7 @@ rl.on('line', (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, result: `env: ${seen.join(' ') || 'none'}`, session_id: sid });
     return;
   }
-  const result = text.includes('SAYSILENT') ? '[SILENT]' : text.includes('EMPTY') ? '' : process.env.FAKE_CLAUDE_ECHO_ARGV ? `argv: ${process.argv.slice(2).join(' ')}` : `echo: ${text}`;
+  const result = text.includes('SAYSILENT') ? '[SILENT]' : text.includes('WHYSILENT') ? 'No change since yesterday.\n\n[SILENT]\n' : text.includes('EMPTY') ? '' : process.env.FAKE_CLAUDE_ECHO_ARGV ? `argv: ${process.argv.slice(2).join(' ')}` : `echo: ${text}`;
   out({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } });
   out({ type: 'result', subtype: 'success', is_error: false, result, session_id: sid });
 });
