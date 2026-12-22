@@ -44,7 +44,7 @@ import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_R
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, permissionLine, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, STILL_WAITING_LINE, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, SELF_ASK_LINE, SELF_ASK_UNTIED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -271,10 +271,6 @@ const NOT_GRANTED = 'not granted';
 const JOB_SESSION_STOP_MS = 10_000;
 /** Requests one turn may have approved by the profile's levels; past it the rest of the turn is asked. */
 const AUTO_APPROVE_MAX = 50;
-/** The tail of a /stop or /new answer that also took back waiting messages. */
-function waitingDropped(n: number): string {
-  return n ? ` ${n} waiting message${n === 1 ? '' : 's'} dropped.` : '';
-}
 /** A bare "yes" or "no", and a press on a request's button, answers a request only when the request
  *  was in the chat this long before. Under it, the answer may have been meant for something else (a
  *  question from a person, the request before) while this request appeared under the owner's thumb.
@@ -907,7 +903,7 @@ export class Orchestrator {
       let res: Awaited<ReturnType<PluginRegistry['runChatCommand']>>;
       try { res = await this.opts.plugins!.runChatCommand(pluginCmd, ctx); }
       finally { active = false; await Promise.allSettled(drops); }
-      if (!res.ok) await this.reply(i, 'That command failed; check the daemon log.');
+      if (!res.ok) await this.reply(i, this.lineTable(key).commandFailed());
       else if (res.reply) await this.reply(i, res.reply);
       return;
     }
@@ -977,8 +973,8 @@ export class Orchestrator {
         return;
       }
       case 'status': return this.reply(i, this.statusOf(key, profileName, owner));
-      case 'new': { const n = this.queue.drop(key); const r = this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '')); }
-      case 'stop': { const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends.length ? 'Stopped.' + (sends.length ? ` ${this.lineTable(key).stopAll(sends.map((x) => x.id))}` : '') + waitingDropped(n) + (r ? ' The message set to go again at the limit\'s reset will not.' : '') : 'Nothing running.'); }
+      case 'new': { const L = this.lineTable(key); const n = this.queue.drop(key); const r = this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + L.waitingDropped(n) + (r ? L.resendDropped() : '')); }
+      case 'stop': { const L = this.lineTable(key); const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends.length ? L.stopDone() + (sends.length ? ` ${L.stopAll(sends.map((x) => x.id))}` : '') + L.waitingDropped(n) + (r ? L.resendDropped() : '') : L.nothingRunning()); }
       case 'model': return this.modelCommand(i, key, profileName, cmd.value);
       case 'effort': return this.effortCommand(i, key, profileName, cmd.value);
       case 'router': return this.routerCommand(i, key, profileName, cmd.value);
@@ -988,18 +984,19 @@ export class Orchestrator {
       case 'role': return this.roleCommand(i, key, profileName, cmd.value);
       case 'always': return this.reply(i, await this.alwaysCommand(i, key, profileName, cmd.value));
       case 'resume': {
+        const L = this.lineTable(key);
         const curBackend = this.profileFor(key)?.backend ?? this.cfg.profiles[profileName]?.backend;
         if (!cmd.selector) return this.reply(i, resumeListText(this.map, key, curBackend));
         const found = this.map.find(key, cmd.selector);
-        if (!found) return this.reply(i, 'No such session.');
+        if (!found) return this.reply(i, L.noSession());
         const foundBackend = curBackend ? rowBackend(found, curBackend) : found.backend;
         if (curBackend && foundBackend && foundBackend !== curBackend) {
-          return this.reply(i, `Session ${found.id.slice(0, 8)} belongs to ${LABELS[foundBackend as BackendName] ?? foundBackend}, not ${LABELS[curBackend]}. Switch back with /backend ${foundBackend} to resume it, or use /new for a fresh session.`);
+          return this.reply(i, L.resumeOtherBackend(found.id.slice(0, 8), LABELS[foundBackend as BackendName] ?? foundBackend, LABELS[curBackend], foundBackend));
         }
-        if (this.map.crossed(key, found)) return this.reply(i, `Session ${found.id.slice(0, 8)} is from ${found.customer ? 'when this was a customer profile' : 'before this chat was opened to customers'}, so it cannot be resumed here. Use /new for a fresh session.`);
+        if (this.map.crossed(key, found)) return this.reply(i, L.resumeCrossed(found.id.slice(0, 8), !!found.customer));
         await this.dropBrain(key);
         const row = this.map.setActive(key, cmd.selector);
-        if (!row) return this.reply(i, 'No such session.');
+        if (!row) return this.reply(i, L.noSession());
         // A brief set for another session (an idle reset whose first turn failed) is not this one's: an
         // unstarted row keeps its reason on disk (takeBrief), so going back to it brings the brief back.
         this.briefs.delete(key);
@@ -1010,14 +1007,14 @@ export class Orchestrator {
           if (profile) await this.opts.plugins.runSessionReset(this.cfg, { key, profileName, profile, route, reason: 'resume' });
         }
         const bg = this.background.get(row.id);
-        if (!bg || bg.key !== key || !bg.brain.follow) return this.reply(i, `Resumed ${row.id.slice(0, 8)} · ${row.label || '(no label)'}`);
+        if (!bg || bg.key !== key || !bg.brain.follow) return this.reply(i, L.resumed(row.id.slice(0, 8), row.label, false));
         // Its turn still runs: read it here again, so a waiting permission can be answered and the answer arrives.
         this.background.delete(row.id);
         this.map.setBackground(key, row.id, null);
         const follow = bg.brain.follow();
         this.brains.set(key, bg.brain);
         this.log(`background taken back key=${key} session=${row.id.slice(0, 8)}`);
-        await this.reply(i, `Resumed ${row.id.slice(0, 8)} · ${row.label || '(no label)'}. Its turn is still running; the answer comes here.`);
+        await this.reply(i, L.resumed(row.id.slice(0, 8), row.label, true));
         return this.queue.enqueue(key, () => this.turn(i, key, profileName, { follow }));
       }
     }
@@ -1500,7 +1497,7 @@ export class Orchestrator {
       this.answered(key, full, false, 'chat', why.reason, i.sender);
       // pi, grok and agy take no words with a no: the agent hears a plain denial.
       const backend = this.map.getActive(key)?.backend ?? this.profileFor(key)?.backend ?? this.cfg.profiles[route.profile]?.backend;
-      if (backend && backend !== 'claude-code' && backend !== 'codex') await this.reply(i, `Denied. The reason was not passed on: ${LABELS[backend as BackendName] ?? backend} takes no words with a no, so the agent heard a plain denial.`).catch(() => {});
+      if (backend && backend !== 'claude-code' && backend !== 'codex') await this.reply(i, this.lineTable(key).deniedNoReason(LABELS[backend as BackendName] ?? backend)).catch(() => {});
       return true;
     }
     await this.reply(i, LATE_ANSWER_LINE);
@@ -1525,8 +1522,8 @@ export class Orchestrator {
         const n = this.queue.drop(key);
         this.dropResend(key, 'new session from the desk app');
         const said = await this.newSession(key);
-        await tell(`${said.slice(0, -1)} from the desk app.${waitingDropped(n)}`);
-        return said + waitingDropped(n);
+        await tell(`${said.slice(0, -1)} from the desk app.${this.lineTable(key).waitingDropped(n)}`);
+        return said + this.lineTable(key).waitingDropped(n);
       }
       case 'stop': {
         const chatTurn = this.running.get(key)?.surface !== 'app' && this.running.has(key);
@@ -1534,9 +1531,9 @@ export class Orchestrator {
         const n = this.queue.drop(key);
         const r = this.dropResend(key, 'stopped from the desk app');
         const sends = this.notices.stop(key);
-        if (!await this.stop(key) && !n && !r && !sends.length) return 'Nothing running.';
-        if (chatTurn || n) await tell('Stopped from the desk app.' + waitingDropped(n));
-        return 'Stopped.' + waitingDropped(n);
+        if (!await this.stop(key) && !n && !r && !sends.length) return this.lineTable(key).nothingRunning();
+        if (chatTurn || n) await tell(this.lineTable(key).stopDoneApp() + this.lineTable(key).waitingDropped(n));
+        return this.lineTable(key).stopDone() + this.lineTable(key).waitingDropped(n);
       }
     }
   }
@@ -1968,7 +1965,7 @@ export class Orchestrator {
     b.on('self-permission-answered', (e: { id: string; allow: boolean }) => {
       if (!this.asks.get(key)?.has(e.id)) return;
       this.answered(key, e.id, e.allow, 'terminal');
-      void this.notify(key, `Permission ${e.allow ? 'allowed' : 'denied'} in the Claude app or the pane.`, undefined, { source: null }).catch((err) => this.log(`permission note failed key=${key} ${(err as Error).message}`));
+      void this.notify(key, this.lineTable(key).permAnswered(e.allow, 'pane'), undefined, { source: null }).catch((err) => this.log(`permission note failed key=${key} ${(err as Error).message}`));
     });
     return b;
   }
@@ -2033,8 +2030,9 @@ export class Orchestrator {
       this.shown.add(ask);
       const detail = e.detail && !was ? await this.post(chat, e.detail) : [];
       const cap = capped ? this.capLine(key, name, profile) : undefined;
-      const lead = was ? STILL_WAITING_LINE : `${cap ? `${cap}\n` : ''}${e.work === 'none' ? SELF_ASK_UNTIED_LINE : SELF_ASK_LINE}`;
-      const line = await this.post(chat, `${lead}\n${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
+      const L = this.lineTable(key);
+      const lead = was ? L.stillWaiting() : `${cap ? `${cap}\n` : ''}${L.selfAsk(e.work === 'none')}`;
+      const line = await this.post(chat, `${lead}\n${L.permission(shortId(e.id), e.tool, e.preview)}`, false, false, e.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
       this.warmMembers(key);
@@ -2444,7 +2442,7 @@ export class Orchestrator {
         void this.dropBrain(key);
       } else if (idle >= stallMs / 2 && !told) {
         told = true;
-        void this.reply(i, `Nothing new from the agent for ${Math.round(idle / 60_000)} minutes. It may be stuck; Angelia stops it at ${this.cfg.defaults.turn_stall_minutes} minutes, or send /stop now.`).catch(() => {});
+        void this.reply(i, this.lineTable(key).stall(Math.round(idle / 60_000), this.cfg.defaults.turn_stall_minutes)).catch(() => {});
       }
     }, tickMs) : undefined;
     watch?.unref?.();
@@ -2541,8 +2539,8 @@ export class Orchestrator {
             this.shown.add(ask);
             const detail = e.detail && !was ? await this.post(i, e.detail) : [];
             const cap = capped ? this.capLine(key, name, profile) : undefined;
-            const lead = was ? STILL_WAITING_LINE : cap;
-            const line = await this.post(i, `${lead ? `${lead}\n` : ''}${permissionLine(e.id, e.tool, e.preview)}`, false, false, e.id);
+            const lead = was ? this.lineTable(key).stillWaiting() : cap;
+            const line = await this.post(i, `${lead ? `${lead}\n` : ''}${this.lineTable(key).permission(shortId(e.id), e.tool, e.preview)}`, false, false, e.id);
             const platform = line.at(-1)?.at;
             this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
             this.warmMembers(key);
@@ -2553,7 +2551,7 @@ export class Orchestrator {
         else if (e.kind === 'permission-answered') {
           if (!this.asks.get(key)?.has(e.id)) continue;
           this.answered(key, e.id, e.allow, 'terminal');
-          if (!app) await this.reply(i, `Permission ${e.allow ? 'allowed' : 'denied'} in the Claude app or the pane.`).catch(() => {});
+          if (!app) await this.reply(i, this.lineTable(key).permAnswered(e.allow, 'pane')).catch(() => {});
         }
         // Found as this turn was typed: it goes out here, so the chat reads it before this turn's answer.
         else if (e.kind === 'unasked') await this.unasked(key, e);
@@ -3103,7 +3101,7 @@ export class Orchestrator {
     this.emit(key, { type: 'permission-answered', id, allow, by });
     const joined = this.answerJoined(key, id, allow, by, reason, meta || undefined);
     // The receipt says how many requests the one answer answered.
-    if (joined && (by === 'chat' || by === 'app')) void this.notify(key, `${allow ? 'Allowed' : 'Denied'} with request ${shortId(id)}: ${joined} identical request${joined === 1 ? '' : 's'} joined to it (${joined + 1} in all).`, undefined, { source: null }).catch((e) => this.log(`join receipt failed key=${key} ${(e as Error).message}`));
+    if (joined && (by === 'chat' || by === 'app')) void this.notify(key, this.lineTable(key).joinReceipt(allow, shortId(id), joined), undefined, { source: null }).catch((e) => this.log(`join receipt failed key=${key} ${(e as Error).message}`));
     if (allow && owner && meta?.kind && meta.plain) this.offerAlways(key, meta.name, meta.kind);
   }
 
@@ -3241,7 +3239,7 @@ export class Orchestrator {
     list.push({ id: e.id, tool: e.tool, preview: e.preview, meta });
     m.set(first.id, list);
     this.log(`permission joined key=${key} id=${shortId(e.id)} to=${shortId(first.id)}: the same request is open`);
-    if (to) await this.post(to, `The agent asked the same again: request ${shortId(first.id)} now stands for ${list.length + 1} identical requests, and one answer answers all of them.`).catch((err) => this.log(`join line failed key=${key} ${(err as Error).message}`));
+    if (to) await this.post(to, this.lineTable(key).permJoined(shortId(first.id), list.length + 1)).catch((err) => this.log(`join line failed key=${key} ${(err as Error).message}`));
     return true;
   }
 
@@ -3282,7 +3280,7 @@ export class Orchestrator {
     this.emit(key, { type: 'permission', id: j.id, tool: j.tool, preview: j.preview });
     try {
       this.shown.add(ask);
-      const line = await this.post(this.chatOf(key), permissionLine(j.id, j.tool, j.preview), false, false, j.id);
+      const line = await this.post(this.chatOf(key), this.lineTable(key).permission(shortId(j.id), j.tool, j.preview), false, false, j.id);
       const platform = line.at(-1)?.at;
       this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
       this.warmMembers(key);
@@ -3356,7 +3354,7 @@ export class Orchestrator {
     if (!b.answerPermission(id, allow)) return false;
     this.answered(key, full ?? id, allow, 'app');
     const i = this.running.get(key);
-    if (i && i.surface !== 'app') void this.reply(i, `Permission ${allow ? 'allowed' : 'denied'} from the desk app.`).catch((e) => this.log(`permission note failed key=${key} ${(e as Error).message}`));
+    if (i && i.surface !== 'app') void this.reply(i, this.lineTable(key).permAnswered(allow, 'app')).catch((e) => this.log(`permission note failed key=${key} ${(e as Error).message}`));
     return true;
   }
 
@@ -3949,7 +3947,7 @@ export class Orchestrator {
           const d = this.gateDecision(p, e.request, grants, true), allow = d.level === 'approve';
           b.answerPermission(e.id, allow, allow ? undefined : { message: AUTO_DENY_MESSAGE });
           this.log(`job session permission ${allow ? 'approved' : 'refused'} key=${key} ${source} tool=${e.tool} by=${d.rule ?? `default ${d.level}`}`);
-          if (d.rule === NOT_GRANTED && !told.has(e.tool)) { told.add(e.tool); await say(`Scheduled ${source}: ${e.tool} was refused (not in its tools, and nobody to ask in its own session).`); }
+          if (d.rule === NOT_GRANTED && !told.has(e.tool)) { told.add(e.tool); await say(this.lineTable(key).scheduledRefused(source, e.tool)); }
           if (!allow && ++denied > AUTO_DENY_MAX) stop(`refused ${AUTO_DENY_MAX} times`);
         }
         if (why) throw new Error(why);
@@ -3960,7 +3958,7 @@ export class Orchestrator {
       } catch (e) {
         const reason = (e as Error).message.split('\n')[0].slice(0, 200);
         this.log(`job session failed key=${key} ${source}: ${(e as Error).message}`);
-        await say(`Scheduled ${source} did not finish: ${reason}`);
+        await say(this.lineTable(key).scheduledFailed(source, reason));
       } finally {
         clearTimeout(timer);
         await b?.stop();

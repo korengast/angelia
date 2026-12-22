@@ -1,3 +1,5 @@
+import { LINES } from '../lines.js';
+import type { Lang } from '../locale.js';
 export const FAILURE_LINE = 'Something broke on my side. Try again, or /new.';
 
 /** The failure line with the reason the daemon logged, so the chat can tell a lost login from a
@@ -79,17 +81,17 @@ export const AUTO_DENY_FAILED_LINE = 'Claude asked for a permission this profile
 
 /** The request as the chat sees it. A bare "yes" or "no" answers it where that cannot land on another
  *  request (orchestrator.ts, bareAnswer); "yes <id>" names it outright and works in every case. */
-export function permissionLine(id: string, tool: string, preview: string): string {
-  return `🔐 ${tool}: ${preview}\nReply "yes" or "no". (request ${shortId(id)})`;
+export function permissionLine(id: string, tool: string, preview: string, lang: Lang = 'en'): string {
+  return LINES[lang].permission(shortId(id), tool, preview);
 }
 
 /** Above a request of a turn the agent started by itself between the chat's turns, tied to the chat's
  *  work (the end of its background task, its teammate's message): nobody in the chat asked for this turn. */
-export const SELF_ASK_LINE = 'The agent woke up by itself (a background task ended, or a message came) and asks:';
+export const SELF_ASK_LINE = LINES.en.selfAsk(false);
 /** Above a request between the chat's turns of a turn nothing ties to the chat's work (a scheduled
  *  prompt, another session's message, one the owner may have typed in the Claude app): asked, whatever
  *  the levels say. */
-export const SELF_ASK_UNTIED_LINE = 'A turn Angelia did not type in this session asks (the agent woke by itself, or someone typed in the Claude app):';
+export const SELF_ASK_UNTIED_LINE = LINES.en.selfAsk(true);
 
 /** A request's id as the chat is shown it. */
 export function shortId(id: string): string { return id.slice(0, 8); }
@@ -130,7 +132,7 @@ export function denyMessage(reason: string): string {
 }
 /** Above a request that was open when Angelia restarted, offered again by the session: a reply to its
  *  first message still answers it. */
-export const STILL_WAITING_LINE = 'Angelia restarted while this request waited. It still waits; a reply to its first message works too:';
+export const STILL_WAITING_LINE = LINES.en.stillWaiting();
 
 /**
  * yes / no / y / n / כן / לא and nothing else: true to allow, false to deny, null for any other text.

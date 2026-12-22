@@ -112,7 +112,7 @@ test('config: language on a profile and in defaults, en or he only; check-config
   const p = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' } }, routes: [] });
   assert.ok(configNotes(p).some((l) => l.startsWith('profiles.m: language: he')));
   assert.ok(!configNotes(Config.parse({ profiles: { m: { cwd: '/x' } }, routes: [] })).some((l) => l.includes('language')));
-  assert.ok(configNotes(c).some((l) => l.includes('notify and jobs lines')));
+  assert.ok(configNotes(c).some((l) => l.includes('chat lines')));
 });
 
 test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to right; chatLines picks by route, then defaults, then en', () => {
@@ -202,4 +202,20 @@ test('every line matches the golden file (the move to YAML keeps the words)', ()
   if (process.env.WRITE_GOLDEN) writeFileSync(join(here, 'fixtures/lines-golden.json'), JSON.stringify({ en: all(LINES.en), he: all(LINES.he) }, null, 2) + '\n');
   const golden = JSON.parse(readFileSync(join(here, 'fixtures/lines-golden.json'), 'utf8'));
   assert.deepEqual({ en: all(LINES.en), he: all(LINES.he) }, golden);
+});
+
+test('a he chat gets the Hebrew /stop line; an en chat the English one', async (t) => {
+  const cfg = Config.parse({
+    profiles: { h: { cwd: here, language: 'he' }, e: { cwd: here } },
+    routes: [{ platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'h' }, { platform: 'whatsapp', chat: '222@s.whatsapp.net', profile: 'e' }],
+    defaults: { max_out_per_min: 1000 },
+  });
+  const sent: { chat: string; text: string }[] = [];
+  const wa = { send: async (chat: string, text: string) => { sent.push({ chat, text }); return { id: `m${sent.length}`, status: 'acked' as const }; } };
+  const o = new Orchestrator(cfg, { whatsapp: wa }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-lines-')), noticeGapMs: 0, log: () => {} });
+  t.after(() => o.shutdown());
+  for (const [chat, L] of [['111@s.whatsapp.net', LINES.he], ['222@s.whatsapp.net', LINES.en]] as const) {
+    await o.handle({ platform: 'whatsapp', chat, sender: chat.slice(0, 3), text: '/stop', isGroup: false, mentioned: false, media: [], at: Date.now() });
+    assert.equal(sent.filter((s) => s.chat === chat).at(-1)?.text, L.nothingRunning());
+  }
 });
