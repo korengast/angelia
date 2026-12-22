@@ -113,3 +113,42 @@ jobs:
   runMissed: "Scheduled job {name} missed its time, {at}: the machine was asleep, off or logged out then, so it does not run."
   runNotRun: "Scheduled job {name} did not run: {why}"
   runWorksAgain: "Scheduled job {name} works again (it had failed since {since})."
+chat:
+  stopDone: "Stopped."
+  stopDoneApp: "Stopped from the desk app."
+  nothingRunning: "Nothing running."
+  waitingDropped:
+    one: " 1 waiting message dropped."
+    other: " {count} waiting messages dropped."
+  resendDropped: " The message set to go again at the limit's reset will not."
+  noSession: "No such session."
+  noLabel: "(no label)"
+  resumed: "Resumed {id} · {label}"
+  resumedRunning: "Resumed {id} · {label}. Its turn is still running; the answer comes here."
+  resumeOtherBackend: "Session {id} belongs to {found}, not {cur}. Switch back with /backend {foundKey} to resume it, or use /new for a fresh session."
+  resumeCrossedCustomer: "Session {id} is from when this was a customer profile, so it cannot be resumed here. Use /new for a fresh session."
+  resumeCrossed: "Session {id} is from before this chat was opened to customers, so it cannot be resumed here. Use /new for a fresh session."
+  commandFailed: "That command failed; check the daemon log."
+  stall: "Nothing new from the agent for {minutes} minutes. It may be stuck; Angelia stops it at {max} minutes, or send /stop now."
+  scheduledRefused: "Scheduled {source}: {tool} was refused (not in its tools, and nobody to ask in its own session)."
+  scheduledFailed: "Scheduled {source} did not finish: {reason}"
+perm:
+  request: "🔐 {tool}: {preview}\nReply \"yes\" or \"no\". (request {id})"
+  answered:
+    allowed:
+      pane: "Permission allowed in the Claude app or the pane."
+      app: "Permission allowed from the desk app."
+    denied:
+      pane: "Permission denied in the Claude app or the pane."
+      app: "Permission denied from the desk app."
+  deniedNoReason: "Denied. The reason was not passed on: {backend} takes no words with a no, so the agent heard a plain denial."
+  joined: "The agent asked the same again: request {id} now stands for {count} identical requests, and one answer answers all of them."
+  joinAllowed:
+    one: "Allowed with request {id}: {joined} identical request joined to it ({total} in all)."
+    other: "Allowed with request {id}: {joined} identical requests joined to it ({total} in all)."
+  joinDenied:
+    one: "Denied with request {id}: {joined} identical request joined to it ({total} in all)."
+    other: "Denied with request {id}: {joined} identical requests joined to it ({total} in all)."
+  selfAsk: "The agent woke up by itself (a background task ended, or a message came) and asks:"
+  selfAskUntied: "A turn Angelia did not type in this session asks (the agent woke by itself, or someone typed in the Claude app):"
+  stillWaiting: "Angelia restarted while this request waited. It still waits; a reply to its first message works too:"

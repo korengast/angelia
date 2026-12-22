@@ -1,5 +1,5 @@
 /**
- * The chat lines of notify and of jobs, in each language a profile can choose (`language`). One function a line,
+ * The chat lines of notify, of jobs and of the chat user's commands and permissions, in each language a profile can choose (`language`). One function a line,
  * keyed by name: every such line is built here and nowhere else. The words live in locales/<lang>.yaml (locale.ts); the values and the logic stay here. Ids stay as they are in every
  * language; the Hebrew lines say `כן <id>` and `לא <id>`, and `yes <id>` and `no <id>` work there too.
  */
@@ -128,8 +128,44 @@ const jobsLines = (lang: Lang) => {
   };
 };
 
-export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof jobsLines>;
-const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...jobsLines(lang) });
+/** The lines a chat user reads from commands and from the plumbing (stop, resume, stall, scheduled turns). */
+const chatUserLines = (lang: Lang) => {
+  const c = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `chat.${key}`, vars);
+  return {
+    stopDone: (): string => c('stopDone'),
+    stopDoneApp: (): string => c('stopDoneApp'),
+    nothingRunning: (): string => c('nothingRunning'),
+    /** The tail of a /stop or /new answer that also took back waiting messages; empty for none. */
+    waitingDropped: (n: number): string => n ? c('waitingDropped', { count: n }) : '',
+    resendDropped: (): string => c('resendDropped'),
+    noSession: (): string => c('noSession'),
+    resumed: (id: string, label: string, running: boolean): string => c(running ? 'resumedRunning' : 'resumed', { id, label: label || c('noLabel') }),
+    resumeOtherBackend: (id: string, found: string, cur: string, foundKey: string): string => c('resumeOtherBackend', { id, found, cur, foundKey }),
+    resumeCrossed: (id: string, customer: boolean): string => c(customer ? 'resumeCrossedCustomer' : 'resumeCrossed', { id }),
+    commandFailed: (): string => c('commandFailed'),
+    stall: (minutes: number, max: number): string => c('stall', { minutes, max }),
+    scheduledRefused: (source: string, tool: string): string => c('scheduledRefused', { source, tool }),
+    scheduledFailed: (source: string, reason: string): string => c('scheduledFailed', { source, reason }),
+  };
+};
+
+/** The permission lines a chat user reads. Ids and tool names are not held left to right: they hold no `+<digits>` from the daemon. */
+const permLines = (lang: Lang) => {
+  const p = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `perm.${key}`, vars);
+  return {
+    permission: (shortId: string, tool: string, preview: string): string => p('request', { id: shortId, tool, preview }),
+    permAnswered: (allow: boolean, where: 'pane' | 'app'): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where}`),
+    deniedNoReason: (backend: string): string => p('deniedNoReason', { backend }),
+    permJoined: (shortId: string, count: number): string => p('joined', { id: shortId, count }),
+    /** `joined` identical requests answered with the first: `joined + 1` in all. */
+    joinReceipt: (allow: boolean, shortId: string, joined: number): string => p(allow ? 'joinAllowed' : 'joinDenied', { id: shortId, joined, total: joined + 1, count: joined }),
+    selfAsk: (untied: boolean): string => p(untied ? 'selfAskUntied' : 'selfAsk'),
+    stillWaiting: (): string => p('stillWaiting'),
+  };
+};
+
+export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
+const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
 export const LINES: Record<Lang, LineTable> = { en: table('en'), he: table('he') };
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>

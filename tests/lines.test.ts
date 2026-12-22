@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chatLines, LINES, ltr } from '../src/core/lines.js';
 import { parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
-import { parseDenyReason, parsePermissionReply } from '../src/core/deliver/text.js';
+import { parseDenyReason, parsePermissionReply, SELF_ASK_UNTIED_LINE, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
 import { Config } from '../src/instance/config/schema.js';
 import { configNotes } from '../src/instance/config/load.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
@@ -30,7 +30,21 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
   relayFailed: l.relayFailed(who, 'boom'), relayClosed: l.relayClosed(who), relayOverCap: l.relayOverCap(who), relayWaiting: l.relayWaiting(), relayRouted: l.relayRouted(who),
   relayMediaRefused: l.relayMediaRefused(), relayEmpty: l.relayEmpty(), relayTooLong: l.relayTooLong(who, 5),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
-  ...jobs(l),
+  ...jobs(l), ...chat(l),
+});
+// The chat-user lines once each (both values of every flag), with the same arguments in both languages.
+const chat = (l: typeof LINES.en): Record<string, string> => ({
+  stopDone: l.stopDone(), stopDoneApp: l.stopDoneApp(), nothingRunning: l.nothingRunning(),
+  waitingDropped1: l.waitingDropped(1), waitingDropped3: l.waitingDropped(3), resendDropped: l.resendDropped(), noSession: l.noSession(),
+  resumed: l.resumed('ab12cd34', 'digest', false), resumedRunning: l.resumed('ab12cd34', 'digest', true), resumedNoLabel: l.resumed('ab12cd34', '', false),
+  resumeOtherBackend: l.resumeOtherBackend('ab12cd34', 'Codex', 'Claude Code', 'codex'),
+  resumeCrossedCustomer: l.resumeCrossed('ab12cd34', true), resumeCrossed: l.resumeCrossed('ab12cd34', false),
+  commandFailed: l.commandFailed(), stall: l.stall(5, 10), scheduledRefused: l.scheduledRefused('job digest', 'Bash'), scheduledFailed: l.scheduledFailed('job digest', 'boom'),
+  permission: l.permission('d640cc6a', 'Bash', 'touch x'),
+  permAllowedPane: l.permAnswered(true, 'pane'), permDeniedPane: l.permAnswered(false, 'pane'), permAllowedApp: l.permAnswered(true, 'app'), permDeniedApp: l.permAnswered(false, 'app'),
+  deniedNoReason: l.deniedNoReason('Codex'), permJoined: l.permJoined('d640cc6a', 2),
+  joinAllowed1: l.joinReceipt(true, 'ab12cd34', 1), joinDenied2: l.joinReceipt(false, 'ab12cd34', 2),
+  selfAsk: l.selfAsk(false), selfAskUntied: l.selfAsk(true), stillWaiting: l.stillWaiting(),
 });
 // The jobs lines once each, with the same arguments in both languages.
 const jobs = (l: typeof LINES.en): Record<string, string> => {
@@ -166,6 +180,21 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.en);
   (o as unknown as { cfg: Config }).cfg.defaults.language = 'he';
   assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.he, 'a chat with no route: defaults.language');
+});
+
+test('the chat-user lines in English are the 0.4.46 literals', () => {
+  const E = LINES.en;
+  assert.equal(E.stopDone() + E.waitingDropped(2), 'Stopped. 2 waiting messages dropped.');
+  assert.equal(E.waitingDropped(0), '');
+  assert.equal(LINES.he.waitingDropped(0), '');
+  assert.equal(E.resumed('ab12cd34', '', true), 'Resumed ab12cd34 · (no label). Its turn is still running; the answer comes here.');
+  assert.equal(E.permission('d640cc6a', 'Bash', 'touch x'), '🔐 Bash: touch x\nReply "yes" or "no". (request d640cc6a)');
+  assert.equal(E.joinReceipt(false, 'ab12cd34', 1), 'Denied with request ab12cd34: 1 identical request joined to it (2 in all).');
+  assert.equal(E.selfAsk(false), 'The agent woke up by itself (a background task ended, or a message came) and asks:');
+  assert.equal(E.selfAsk(true), SELF_ASK_UNTIED_LINE);
+  assert.equal(E.stillWaiting(), STILL_WAITING_LINE);
+  assert.equal(E.permAnswered(false, 'app'), 'Permission denied from the desk app.');
+  assert.equal(E.stall(5, 10), 'Nothing new from the agent for 5 minutes. It may be stuck; Angelia stops it at 10 minutes, or send /stop now.');
 });
 
 test('every line matches the golden file (the move to YAML keeps the words)', () => {
