@@ -118,11 +118,13 @@ export function serviceStop(): void {
 }
 
 /** Load the service from the file on disk (so a rewritten file takes effect), and start the daemon. Every start
- *  of the user unit goes through here, so a system unit that owns the daemon is refused here too. */
-export function serviceStart(home = homedir(), owner: Owner = daemonOwner()): void {
+ *  of the user unit goes through here, so a system unit that owns the daemon is refused here too.
+ *  The caller passes the owner it already found: a second check after the daemon is stopped could fail and leave
+ *  it down. */
+export function serviceStart(owner: Owner, home = homedir(), svc = backend()): void {
   const no = userUnitRefusal(owner);
   if (no) throw new Error(no);
-  backend()?.start(home);
+  svc?.start(home);
 }
 
 function readPid(): number {
@@ -140,7 +142,7 @@ export async function serviceCommand(argv: string[], findOwner: () => Owner = da
     case 'install': {
       // Before anything is written, and --force does not override it: that flag replaces another instance's
       // user unit, and this one is not Angelia's to replace.
-      const no = userUnitRefusal(findOwner());
+      const owner = findOwner(), no = userUnitRefusal(owner);
       if (no) throw new Error(no);
       if (svc.name === 'systemd' && !systemdAvailable()) {
         throw new Error('angelia service needs systemd --user here (systemctl --user does not answer). Run angelia daemon under your own supervisor.');
@@ -168,7 +170,7 @@ export async function serviceCommand(argv: string[], findOwner: () => Owner = da
         if (svc.name === 'systemd') systemdEnable();
         console.log(`A daemon started by hand is running (pid ${pid}). angelia restart, or /restart from a chat, moves it onto the service.`);
       } else {
-        serviceStart();
+        serviceStart(owner);
         console.log(`Service loaded: the daemon starts now and at every ${svc.name === 'systemd' ? 'boot' : 'login'}.`);
       }
       if (svc.name === 'systemd') {

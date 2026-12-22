@@ -60,8 +60,9 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${escXml(v)}</
 export const domain = (): string => `gui/${userInfo().uid}`;
 
 /** Run a command, its output and errors as one trimmed string; a missing command is exit 1. */
-export function exec(cmd: string, args: string[]): { code: number; out: string } {
-  const r = spawnSync(cmd, args, { encoding: 'utf8' });
+export function exec(cmd: string, args: string[], timeoutMs?: number): { code: number; out: string } {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' as const } : {}) });
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') return { code: 1, out: `no answer from ${cmd} in ${timeoutMs! / 1000}s` };
   return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
 }
 

@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { STATE_DIR } from './daemon.js';
 import { exec } from './launchd.js';
 import { serviceInstalled, type ServiceProgram } from './service.js';
-import { UNIT, type Run } from './systemd.js';
+import { readUnit, systemctl, unitPath, UNIT, type Run } from './systemd.js';
 
 /**
  * Which unit owns this instance's daemon. `angelia service install` writes a user unit (or a LaunchAgent),
@@ -22,6 +22,8 @@ export interface SystemUnit {
   /** `User=`; root when it has none. */
   user: string;
   mainPid: number;
+  /** ControlGroup=, empty while it does not run. */
+  cgroup: string;
   activeState: string;
   /** `systemctl show` as printed, for cleanlyStopped(). */
   show: string;
@@ -48,18 +50,38 @@ export interface OwnerDeps {
   /** The home folder of another user, or undefined. */
   homeOf?: (user: string) => string | undefined;
   userInstalled?: () => boolean;
+  cgroupOf?: CgroupOf;
 }
 
-const PROPS = ['LoadState', 'UnitFileState', 'ActiveState', 'Result', 'MainPID', 'FragmentPath', 'User', 'Environment', 'EnvironmentFiles',
+/** `/proc/<pid>/cgroup`, or '' when it cannot be read. */
+export type CgroupOf = (pid: number) => string;
+export const cgroupOf: CgroupOf = (pid) => { try { return readFileSync(`/proc/${pid}/cgroup`, 'utf8'); } catch { return ''; } };
+
+/** This pid belongs to the system unit: its main process, or one in its cgroup (ExecStart= is a wrapper that
+ *  does not exec, so the daemon is a child of the main process). */
+export function unitHolds(u: Pick<SystemUnit, 'mainPid' | 'cgroup'>, pid: number, of: CgroupOf = cgroupOf): boolean {
+  return pid > 0 && (pid === u.mainPid || (u.cgroup !== '' && of(pid).split('\n').some((l) => l.endsWith(`:${u.cgroup}`))));
+}
+
+/** A process of the user manager's angelia.service (`…/user@1001.service/app.slice/angelia.service`). */
+export const inUserUnit = (cgroup: string): boolean => cgroup.split('\n').some((l) => l.includes('/user@') && l.endsWith(`/${UNIT}`));
+
+
+const PROPS = ['LoadState', 'UnitFileState', 'ActiveState', 'Result', 'MainPID', 'ControlGroup', 'FragmentPath', 'User', 'Environment', 'EnvironmentFiles',
   'ExecStart', 'Restart', 'RestartUSec', 'RestartPreventExitStatus', 'SuccessExitStatus'];
 export const SHOW_ARGS = ['show', UNIT, ...PROPS.flatMap((p) => ['-p', p])];
 
-export const systemSystemctl: Run = (args) => exec('systemctl', args);
+/** The daemon asks this too, on its event loop: a bus that hangs must not hold it. */
+export const ASK_TIMEOUT_MS = 10_000;
+export const systemSystemctl: Run = (args) => exec('systemctl', args, ASK_TIMEOUT_MS);
 
-/** A systemd time span as `systemctl show` prints it ("10s", "1min 30s", "100ms"), in ms; 0 when it is none. */
+/** A systemd time span as `systemctl show` prints it ("10s", "1min 30s", "100ms"), in ms; 0 when it is none,
+ *  Infinity for "infinity". */
 export function spanMs(s: string): number {
-  const unit: Record<string, number> = { us: 0.001, ms: 1, s: 1000, min: 60_000, h: 3_600_000 };
-  return [...s.matchAll(/([\d.]+)(us|ms|min|s|h)\b/g)].reduce((n, m) => n + Number(m[1]) * unit[m[2]], 0);
+  if (s.trim() === 'infinity') return Infinity;
+  const day = 86_400_000;
+  const unit: Record<string, number> = { us: 0.001, ms: 1, s: 1000, min: 60_000, h: 3_600_000, d: day, w: 7 * day, month: 30.44 * day, y: 365.25 * day };
+  return [...s.matchAll(/([\d.]+)(us|ms|month|min|s|h|d|w|y)\b/g)].reduce((n, m) => n + Number(m[1]) * unit[m[2]], 0);
 }
 
 /** The variables of `Environment=` as `systemctl show` prints them: words, quoted where they hold a space. */
@@ -88,9 +110,10 @@ const same = (a: string, b: string): boolean => {
   return resolve(a) === resolve(b) || real(a) === real(b);
 };
 
-/** `getent passwd`, which also knows users that are not in /etc/passwd. */
+/** `getent passwd`, which also knows users that are not in /etc/passwd. Throws when it gives no answer. */
 function homeOf(user: string): string | undefined {
-  const r = spawnSync('getent', ['passwd', user], { encoding: 'utf8' });
+  const r = spawnSync('getent', ['passwd', user], { encoding: 'utf8', timeout: ASK_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  if (r.error) throw r.error;
   return r.status === 0 ? r.stdout.split(':')[5] || undefined : undefined;
 }
 
@@ -114,15 +137,22 @@ function systemOwner(stateDir: string, d: OwnerDeps): Owner | undefined {
   const mine = user === me.username || user === String(me.uid);
   const env = shownEnv(p.Environment ?? '');
   const named = env.ANGELIA_STATE_DIR ?? /(?:^|[\s=])ANGELIA_STATE_DIR=(\S+)/.exec(p.ExecStart ?? '')?.[1];
-  const home = env.HOME ?? (mine ? me.homedir : (d.homeOf ?? homeOf)(user));
+  let home: string | undefined = env.HOME ?? (mine ? me.homedir : undefined);
+  if (!named && home === undefined) {
+    try { home = (d.homeOf ?? homeOf)(user); } catch (e) { return { kind: 'unknown', why: `the home folder of ${user}, who runs the system unit ${file}, is not known (${(e as Error).message})` }; }
+  }
+  const main = { mainPid: Number(p.MainPID) || 0, cgroup: p.ControlGroup ?? '' };
+  // The daemon of this folder runs in the unit: proof, wherever the unit sets its folder (a wrapper script).
+  let pid = 0;
+  try { pid = Number(readFileSync(join(stateDir, 'daemon.pid'), 'utf8').trim()) || 0; } catch { /* none */ }
   const theirs = named ?? (home && join(home, '.angelia'));
-  if (!theirs || !same(theirs, stateDir)) {
+  if ((!theirs || !same(theirs, stateDir)) && !unitHolds(main, pid, d.cgroupOf)) {
     // Its folder may be set in a file Angelia does not read (it can hold secrets).
     if (mine && !named && p.EnvironmentFiles) return { kind: 'unknown', why: `the system unit ${file} runs as ${user} and does not say in Environment= which ANGELIA_STATE_DIR it serves` };
     return undefined;
   }
   return { kind: 'system', unit: {
-    file, user, mainPid: Number(p.MainPID) || 0, activeState: p.ActiveState, show: r.out,
+    file, user, ...main, activeState: p.ActiveState, show: r.out,
     restart: p.Restart || 'no', restartMs: spanMs(p.RestartUSec ?? ''), exitRules: !!(p.RestartPreventExitStatus || p.SuccessExitStatus),
     program: shownProgram(p.ExecStart ?? '', stateDir),
   } };
@@ -140,4 +170,27 @@ export function userUnitRefusal(o: Owner): string | undefined {
   if (o.kind === 'unknown') return `could not tell whether a systemd system unit runs this daemon (${o.why}), so nothing was changed: a second daemon beside it would break both. Check: systemctl status ${UNIT}`;
   if (o.kind !== 'system') return undefined;
   return `the systemd system unit ${o.unit.file} (User=${o.unit.user}) runs this instance's daemon, so the user unit is not installed or started beside it. To restart the daemon: angelia restart, or as root: ${ROOT_RESTART}\nTo use the user unit instead, first run as root: sudo systemctl disable --now ${UNIT}`;
+}
+
+/** Must this daemon give way? Only one the user manager started, and only when a system unit surely owns the
+ *  folder and does not hold this process. "unknown" is no reason: a healthy daemon must not stop for it. */
+export function yieldsToSystemUnit(o: Owner, pid = process.pid, of: CgroupOf = cgroupOf): boolean {
+  return o.kind === 'system' && !unitHolds(o.unit, pid, of) && inUserUnit(of(pid));
+}
+
+/** The daemon sets up the user watchdog timer by itself: not beside a system unit, nor when nobody can tell. */
+export const mayAddWatchdog = (o: Owner): boolean => userUnitRefusal(o) === undefined;
+
+/** Command for the daemon's own user, not for root: root's `systemctl --user` asks root's manager. */
+export const USER_DISABLE = `systemctl --user disable --now ${UNIT}`;
+
+/** A user unit of this instance that is enabled or running: beside a system unit it would take the state folder
+ *  in the moment a restart leaves it free. Enabled is read from the link on disk, since a daemon in a system unit
+ *  often has no user bus to ask. */
+export function userUnitOn(stateDir = STATE_DIR, home = homedir(), run: Run = systemctl): boolean {
+  let theirs: string | undefined;
+  try { theirs = readUnit(readFileSync(unitPath(home), 'utf8'))?.stateDir; } catch { return false; }
+  if (!theirs || !same(theirs, stateDir)) return false;
+  try { lstatSync(join(unitPath(home), '..', 'default.target.wants', UNIT)); return true; } catch { /* not enabled */ }
+  return /^(active|activating)$/m.test(run(['is-active', UNIT]).out);
 }

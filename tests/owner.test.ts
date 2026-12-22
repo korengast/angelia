@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 const state = mkdtempSync(join(tmpdir(), 'angelia-owner-'));
 process.env.ANGELIA_STATE_DIR = state;
 delete process.env.ANGELIA_SESSION_KEY;
-const { daemonOwner, shownEnv, spanMs, SHOW_ARGS } = await import('../src/daemon/owner.js');
+const { daemonOwner, inUserUnit, mayAddWatchdog, shownEnv, spanMs, unitHolds, userUnitOn, yieldsToSystemUnit, SHOW_ARGS } = await import('../src/daemon/owner.js');
 const { serviceCommand, serviceStart } = await import('../src/daemon/service.js');
 const { chatRestartWay, launchChatRestart, restartCommand, selfRestart } = await import('../src/daemon/restart.js');
 const { rootOwnedCode, updateCommand } = await import('../src/daemon/update.js');
@@ -26,8 +26,8 @@ const show = (o: Record<string, string> = {}): string => Object.entries({
   FragmentPath: '/etc/systemd/system/angelia.service', UnitFileState: 'enabled', ...o,
 }).map(([k, v]) => `${k}=${v}`).join('\n');
 const NONE = 'Restart=no\nMainPID=0\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nUnitFileState=';
-const own = (out: string, o: { code?: number; user?: boolean; dir?: string; homeOf?: (u: string) => string | undefined; booted?: boolean; platform?: NodeJS.Platform } = {}): Owner =>
-  daemonOwner(o.dir ?? state, { platform: o.platform ?? 'linux', booted: () => o.booted ?? true, me, homeOf: o.homeOf ?? (() => undefined), userInstalled: () => o.user ?? false,
+const own = (out: string, o: { code?: number; user?: boolean; dir?: string; homeOf?: (u: string) => string | undefined; booted?: boolean; platform?: NodeJS.Platform; cgroupOf?: (pid: number) => string } = {}): Owner =>
+  daemonOwner(o.dir ?? state, { platform: o.platform ?? 'linux', booted: () => o.booted ?? true, me, homeOf: o.homeOf ?? (() => undefined), userInstalled: () => o.user ?? false, cgroupOf: o.cgroupOf ?? (() => ''),
     run: (args) => { assert.deepEqual(args, SHOW_ARGS); return { code: o.code ?? 0, out }; } });
 
 test('owner: a system unit owns the daemon while active, failed, restarting or stopped but enabled, also beside a user unit', () => {
@@ -76,7 +76,7 @@ test('owner: macOS never asks systemctl', () => {
 
 test('what systemctl show prints is read back: quoted variables and time spans', () => {
   assert.deepEqual(shownEnv(`A=1 "B=two words" C="x y" 'D=q'`), { A: '1', B: 'two words', C: 'x y', D: 'q' });
-  assert.deepEqual([spanMs('10s'), spanMs('1min 30s'), spanMs('100ms'), spanMs('infinity')], [10_000, 90_000, 100, 0]);
+  assert.deepEqual([spanMs('10s'), spanMs('1min 30s'), spanMs('100ms'), spanMs('infinity'), spanMs('1d 2h'), spanMs('1month'), spanMs('1w'), spanMs('')], [10_000, 90_000, 100, Infinity, 93_600_000, 30.44 * 86_400_000, 604_800_000, 0]);
 });
 
 const sys = (o: Record<string, string> = {}): Owner => own(show(o));
@@ -87,8 +87,8 @@ test('service install and every start of the user unit refuse beside a system un
     await assert.rejects(serviceCommand(args, () => sys()), /system unit \/etc\/systemd\/system\/angelia\.service .*not installed or started/);
     await assert.rejects(serviceCommand(args, () => unknown), /could not tell .*no bus/);
   }
-  assert.throws(() => serviceStart('/nowhere', sys()), /not installed or started/);
-  assert.throws(() => serviceStart('/nowhere', unknown), /could not tell/);
+  assert.throws(() => serviceStart(sys(), '/nowhere'), /not installed or started/);
+  assert.throws(() => serviceStart(unknown, '/nowhere'), /could not tell/);
 });
 
 test('/restart from a chat: never a user unit under a system owner, refused when the check fails', () => {
@@ -103,9 +103,10 @@ test('/restart from a chat: never a user unit under a system owner, refused when
 });
 
 test('which exits a unit answers with a new daemon', () => {
-  const by = (restart: string, exitRules = false) => selfRestart({ restart, exitRules });
+  const by = (restart: string, exitRules = false, restartMs = 10_000) => selfRestart({ restart, exitRules, restartMs });
   assert.deepEqual(['always', 'on-success', 'on-failure', 'no', 'on-abnormal'].map((r) => by(r)), ['clean', 'clean', 'code', undefined, undefined]);
   assert.equal(by('always', true), undefined);
+  assert.deepEqual([by('always', false, Infinity), by('always', false, 86_400_000)], [undefined, undefined], 'nobody waits a day for the daemon');
 });
 
 test('the restart exit code is for the pid that was asked, for a short while', () => {
@@ -141,7 +142,7 @@ async function daemon(old = false): Promise<ChildProcess> {
   throw new Error('the stand-in daemon did not start');
 }
 /** Runs `angelia restart` under a unit with this Restart=, where `allow` says what sudo permits. */
-async function rig(o: { restart: string; allow?: boolean; uid?: number; old?: boolean; stopped?: boolean; stray?: boolean; exitRules?: string }) {
+async function rig(o: { restart: string; allow?: boolean; uid?: number; old?: boolean; stopped?: boolean; stray?: boolean; exitRules?: string; leftover?: boolean; thief?: boolean; wrapper?: boolean; cgroup?: string }) {
   const calls: string[] = [];
   const kids: ChildProcess[] = [];
   let exit: number | null | undefined;
@@ -160,9 +161,11 @@ async function rig(o: { restart: string; allow?: boolean; uid?: number; old?: bo
   };
   let error = '';
   try {
-    await restartCommand([table], { exec, uid: o.uid ?? 1001, owner: () => own(show({
-      Restart: o.restart, RestartUSec: '100ms', MainPID: o.stray || !first ? '0' : String(first.pid), SuccessExitStatus: o.exitRules ?? '',
-      ActiveState: o.stopped ? 'failed' : 'active', ExecStart: `{ path=/usr/bin/node ; argv[]=/usr/bin/node /opt/cli.js daemon ${table} ; ignore_errors=no }` })) });
+    await restartCommand([table], { exec, uid: o.uid ?? 1001, userUnitOn: () => o.leftover ?? false, cgroupOf: () => o.cgroup ?? '', owner: () => own(show({
+      Restart: o.restart, RestartUSec: '100ms', ControlGroup: o.wrapper ? '/system.slice/angelia.service' : '',
+      // systemd's main process: the first one, then the one it started (not a thief's).
+      MainPID: o.stray || !first && kids.length === 0 ? '0' : o.wrapper ? '1' : o.thief && kids.length > 1 ? '0' : String(kids.at(-1)!.pid), SuccessExitStatus: o.exitRules ?? '',
+      ActiveState: o.stopped ? 'failed' : 'active', ExecStart: `{ path=/usr/bin/node ; argv[]=/usr/bin/node /opt/cli.js daemon ${table} ; ignore_errors=no }` }), { cgroupOf: () => o.cgroup ?? '' }) });
   } catch (e) { error = (e as Error).message; }
   const same = !!first && first.exitCode === null && first.signalCode === null;
   for (const k of kids) { k.removeAllListeners('exit'); k.kill('SIGKILL'); }
@@ -230,7 +233,7 @@ test('update: root-owned code is refused with the exact root steps; a copy the u
   const said = rootOwnedCode(theirs, o, 'linux', locked)!;
   assert.match(said, /cannot write to .*Nothing was changed\. As root:/);
   const lines = said.split('\n');
-  assert.match(lines[1], /^sudo env "PATH=\/usr\/bin:\$PATH" npm_config_prefix=\S+\/opt \/usr\/bin\/node \S+cli\.js update$/);
+  assert.match(lines[1], /^sudo env PATH=\/usr\/bin:"\$PATH" npm_config_prefix=\S+\/opt \/usr\/bin\/node \S+cli\.js update$/);
   assert.equal(lines[2], 'sudo systemctl restart angelia.service');
   assert.match(rootOwnedCode(mine, o, 'linux', locked)!, /cannot write to .*\/opt\//, 'the copy the unit runs decides, not the one on PATH');
   assert.match(rootOwnedCode(mine, o, 'linux', () => true)!, /runs the copy in .*\/opt\/.*would go to .*\/home\//);
@@ -259,4 +262,131 @@ test('angelia update under a system unit with root-owned code stops before it fe
     Object.defineProperty(process, 'platform', { value: was.platform });
     for (const d of [modules, code]) chmodSync(d, 0o755);
   }
+});
+
+// ---- the review of PR #117 ----
+
+const SYSTEM_CG = '0::/system.slice/angelia.service', USER_CG = '0::/user.slice/user-1001.slice/user@1001.service/app.slice/angelia.service';
+
+test('M1: a new daemon that is not the system unit\'s is no restart: it fails and says how to stop it', async () => {
+  const r = await rig({ restart: 'always', thief: true, cgroup: USER_CG });
+  assert.match(r.error, /another daemon \(pid \d+\) took the place/);
+  assert.match(r.error, /As angelia:\nsystemctl --user disable --now angelia\.service\nThen as root:\nsudo systemctl restart angelia\.service$/);
+});
+
+test('M1: an enabled user unit beside the system unit stops the restart before the daemon does', async () => {
+  const r = await rig({ restart: 'always', leftover: true, allow: true });
+  assert.match(r.error, /Nothing was stopped\. As angelia: systemctl --user disable --now angelia\.service/);
+  assert.deepEqual([r.same, r.calls], [true, []]);
+});
+
+test('M1: a user-unit daemon gives way only to a system unit that surely owns the folder and does not hold it', () => {
+  const up = sys({ MainPID: '42', ControlGroup: '/system.slice/angelia.service' });
+  assert.equal(yieldsToSystemUnit(up, 7, () => USER_CG), true);
+  assert.equal(yieldsToSystemUnit(up, 42, () => SYSTEM_CG), false, 'the unit\'s main process');
+  assert.equal(yieldsToSystemUnit(up, 43, () => SYSTEM_CG), false, 'its child behind a wrapper');
+  assert.equal(yieldsToSystemUnit(up, 7, () => '0::/user.slice/session-1.scope'), false, 'started by hand: as before');
+  assert.equal(yieldsToSystemUnit(sys({ MainPID: '7' }), 7, () => USER_CG), false);
+  for (const o of [unknown, { kind: 'user' }, { kind: 'none' }] as Owner[]) assert.equal(yieldsToSystemUnit(o, 7, () => USER_CG), false, o.kind);
+});
+
+test('M1: runDaemon exits 0 there and leaves the pid file alone; with an unknown owner it starts as before', () => {
+  const src = (f: string) => JSON.stringify(join(root, 'src', 'daemon', f));
+  const start = (owner: Owner) => {
+    const dir = mkdtempSync(join(tmpdir(), 'angelia-y-'));
+    const script = join(dir, 'go.mts');
+    writeFileSync(script, `import { runDaemon } from ${src('daemon.ts')};\nawait runDaemon('/no/table.yaml', { owner: () => (${JSON.stringify(owner)}), cgroupOf: () => ${JSON.stringify(USER_CG)} });\n`);
+    const r = spawnSync(process.execPath, ['--import', 'tsx', script], { cwd: root, encoding: 'utf8', timeout: 15_000, env: { ...process.env, ANGELIA_STATE_DIR: dir } });
+    return { code: r.status, out: r.stdout + r.stderr, pid: existsSync(join(dir, 'daemon.pid')) };
+  };
+  const y = start(sys({ MainPID: '1' }));
+  assert.deepEqual([y.code, y.pid], [0, false], y.out);
+  assert.match(y.out, /user unit does not start/);
+  const n = start(unknown);
+  assert.equal(n.pid, true, 'it went on to its own start');
+  assert.doesNotMatch(n.out, /user unit does not start/);
+});
+
+test('M1: a user unit counts when it is enabled on disk (no bus needed) or running, and only for this instance', () => {
+  const home = mkdtempSync(join(tmpdir(), 'angelia-h-')), dir = join(home, '.config', 'systemd', 'user');
+  const no = () => ({ code: 1, out: 'Failed to connect to bus' });
+  assert.equal(userUnitOn(state, home, no), false, 'no unit');
+  mkdirSync(join(dir, 'default.target.wants'), { recursive: true });
+  writeFileSync(join(dir, 'angelia.service'), `# angelia: ${JSON.stringify({ config: '/c', node: '/n', entry: '/e', stateDir: state })}\n`);
+  assert.equal(userUnitOn(state, home, no), false, 'on disk only');
+  for (const [out, on] of [['active', true], ['activating', true], ['inactive', false]] as const) assert.equal(userUnitOn(state, home, (a) => { assert.deepEqual(a, ['is-active', 'angelia.service']); return { code: 3, out }; }), on, out);
+  symlinkSync(join(dir, 'angelia.service'), join(dir, 'default.target.wants', 'angelia.service'));
+  assert.equal(userUnitOn(state, home, no), true);
+  assert.equal(userUnitOn('/srv/other', home, no), false);
+});
+
+test('M2: the user-unit restart decides the owner once: a check that would fail after the stop cannot leave it down', async () => {
+  const first = await daemon();
+  const asked: string[] = [];
+  let next: ChildProcess | undefined;
+  const owner = (): Owner => { asked.push('owner'); return asked.length === 1 ? { kind: 'user' } : unknown; };
+  const svc = { start: () => { void daemon().then((c) => { next = c; }); } } as unknown as Parameters<typeof serviceStart>[2];
+  try {
+    await restartCommand([table], { owner, service: {
+      program: () => ({ node: '/n', entry: '/e', config: table, stateDir: state }), stop: () => { first.kill('SIGTERM'); }, start: (o) => serviceStart(o, '/nowhere', svc), loaded: () => true,
+    } });
+    assert.deepEqual(asked, ['owner']);
+    assert.notEqual(readFileSync(pidFile, 'utf8'), String(first.pid), 'a new daemon came up');
+  } finally { first.kill('SIGKILL'); await new Promise((r) => setTimeout(r, 200)); next?.kill('SIGKILL'); }
+});
+
+test('L1: a unit that sets its folder in a wrapper script is known by the daemon that runs in it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-p-'));
+  writeFileSync(join(dir, 'daemon.pid'), '77');
+  const wrap = { Environment: 'PATH=/usr/bin', ControlGroup: '/system.slice/angelia.service' };
+  assert.equal(own(show({ ...wrap, MainPID: '77' }), { dir, user: true }).kind, 'system', 'its main process');
+  assert.equal(own(show({ ...wrap, MainPID: '70' }), { dir, user: true, cgroupOf: () => SYSTEM_CG }).kind, 'system', 'a child in its cgroup');
+  assert.equal(own(show({ ...wrap, MainPID: '70' }), { dir, user: true, cgroupOf: () => USER_CG }).kind, 'user');
+  assert.equal(unitHolds({ mainPid: 0, cgroup: '' }, 0), false, 'nothing runs');
+});
+
+test('L4: the extra daemon\'s command is for the user, and is kill unless the user unit runs it; a wrapped daemon is not extra', async () => {
+  const hand = await rig({ restart: 'always', stray: true });
+  assert.match(hand.error, /As angelia:\nkill \d+\nThen as root:\nsudo systemctl restart/);
+  assert.doesNotMatch(hand.error, /--user/);
+  assert.match((await rig({ restart: 'always', stray: true, cgroup: USER_CG })).error, /As angelia:\nsystemctl --user disable --now angelia\.service\nThen as root:/);
+  const wrapped = await rig({ restart: 'always', wrapper: true, cgroup: SYSTEM_CG });
+  assert.match(wrapped.error, /through another process.*Nothing was stopped/);
+  assert.equal(wrapped.same, true);
+});
+
+test('L5: a systemctl that hangs is an unknown owner, not a hung daemon; so is a home folder nobody can look up', async () => {
+  const { exec } = await import('../src/daemon/launchd.js');
+  const t = Date.now(), r = exec('sleep', ['30'], 200);
+  assert.deepEqual([r.code, r.out], [1, 'no answer from sleep in 0.2s']);
+  assert.ok(Date.now() - t < 10_000);
+  const o = own(r.out, { code: r.code });
+  assert.ok(o.kind === 'unknown' && /no answer from sleep/.test(o.why));
+  assert.equal(own(show({ User: 'bob', Environment: '' }), { homeOf: () => { throw new Error('timed out'); } }).kind, 'unknown');
+});
+
+test('L7: the daemon adds the user watchdog timer only when no system unit is there, for sure', () => {
+  assert.deepEqual(([sys(), unknown, { kind: 'user' }, { kind: 'none' }] as Owner[]).map(mayAddWatchdog), [false, false, true, true]);
+  assert.deepEqual([inUserUnit(USER_CG), inUserUnit(SYSTEM_CG), inUserUnit('')], [true, false, false]);
+});
+
+test('L2, L3: the root steps fit the copy: by hand outside git and npm, the running entry when none is there, folder names quoted', () => {
+  const base = mkdtempSync('/tmp/angelia-u-'), opt = join(base, 'opt', 'angelia');
+  mkdirSync(join(opt, 'dist', 'cli'), { recursive: true });
+  writeFileSync(join(opt, 'package.json'), '{"name":"angelia-gateway"}');
+  writeFileSync(join(opt, 'dist', 'cli', 'cli.js'), '');
+  const at = (node: string, entry: string) => sys({ ExecStart: `{ path=${node} ; argv[]=${node} ${entry} daemon /etc/r.yaml ; ignore_errors=no }` });
+  const said = rootOwnedCode(join(base, 'lib', 'node_modules', 'angelia-gateway'), at('/usr/bin/node', join(opt, 'dist', 'cli', 'cli.js')), 'linux', () => false)!;
+  assert.match(said, /cannot update that copy.*As root, replace it by hand: .*sudo systemctl restart angelia\.service$/);
+  assert.doesNotMatch(said, /cli\.js update/);
+  const modules = join(base, 'lib', 'node_modules');
+  mkdirSync(modules, { recursive: true });
+  const none = rootOwnedCode(join(modules, 'angelia-gateway'), { kind: 'none' }, 'linux', () => false)!;
+  assert.ok(none.includes(` ${process.argv[1]} update`), none);
+  const npm = join(modules, 'angelia-gateway');
+  mkdirSync(join(npm, 'dist', 'cli'), { recursive: true });
+  writeFileSync(join(npm, 'package.json'), '{}');
+  writeFileSync(join(npm, 'dist', 'cli', 'cli.js'), '');
+  const odd = rootOwnedCode(npm, at('/opt/no$(id)de/bin/node', join(npm, 'dist', 'cli', 'cli.js')), 'linux', () => false)!;
+  assert.ok(odd.includes(`sudo env PATH='/opt/no$(id)de/bin':"$PATH" npm_config_prefix=`), odd);
 });

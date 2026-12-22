@@ -38,7 +38,8 @@ import { addApproveRule as addProfileApproveRule } from '../instance/approve-rul
 import { setPluginConfig as setProfilePluginConfig } from '../instance/plugin-config.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
 import { backend, readService } from './service.js';
-import { daemonOwner } from './owner.js';
+import { inServiceCgroup } from './systemd.js';
+import { cgroupOf, daemonOwner, mayAddWatchdog, yieldsToSystemUnit, type CgroupOf, type Owner } from './owner.js';
 import { clearRestart, clearRunning, installWatchdog, markRunning, offerRestartExit, restartUnderWay, stopExitCode, watchdogLoaded } from './watchdog.js';
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
@@ -95,7 +96,13 @@ async function startPlatform(name: string, start: () => Promise<void>, n = 0): P
   }
 }
 
-export async function runDaemon(configPath: string): Promise<void> {
+export async function runDaemon(configPath: string, o: { owner?: () => Owner; cgroupOf?: CgroupOf } = {}): Promise<void> {
+  // A user unit left enabled beside the system unit: before the pid file, which is the system unit's daemon's to
+  // write. Exit 0, so the user unit's Restart=on-failure does not try again every ten seconds.
+  if (inServiceCgroup(() => (o.cgroupOf ?? cgroupOf)(process.pid)) && yieldsToSystemUnit((o.owner ?? daemonOwner)(), process.pid, o.cgroupOf)) {
+    console.log('a systemd system unit owns this daemon, so the one of the user unit does not start. Turn the user unit off: systemctl --user disable --now angelia.service');
+    process.exit(0);
+  }
   mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   // A folder that existed before keeps whatever mode it had; the secrets inside are only as private as it is.
   const mode = statSync(STATE_DIR).mode & 0o777;
@@ -509,7 +516,7 @@ export async function runDaemon(configPath: string): Promise<void> {
     // restarter died in the old daemon's cgroup, so the mark it left is cleared by the daemon it brought.
     const owner = daemonOwner();
     if (owner.kind === 'system') clearRestart(STATE_DIR);
-    if (prog && owner.kind !== 'system' && owner.kind !== 'unknown' && cfg.defaults.daemon_down_alert_minutes && !watchdogLoaded(svc.name)) {
+    if (prog && mayAddWatchdog(owner) && cfg.defaults.daemon_down_alert_minutes && !watchdogLoaded(svc.name)) {
       try { logLine(installWatchdog(svc.name, { node: prog.node, entry: prog.entry, stateDir: STATE_DIR, path: process.env.PATH ?? '', home: homedir() })); }
       catch (e) { logLine(`watchdog: not installed: ${(e as Error).message}`); }
     }

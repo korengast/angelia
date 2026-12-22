@@ -18,7 +18,10 @@ test('a real system unit: found without root, restarted by a daemon exit, never 
   writeFileSync(join(state, 'angelia-fake.mjs'), `
 import { writeFileSync } from 'node:fs';
 import { offerRestartExit, stopExitCode } from ${JSON.stringify(join(root, 'dist', 'daemon', 'watchdog.js'))};
+import { launchChatRestart } from ${JSON.stringify(join(root, 'dist', 'daemon', 'restart.js'))};
 process.on('SIGTERM', () => process.exit(stopExitCode(${JSON.stringify(state)})));
+// /restart from a chat: the restarter is this process's child, in the unit's cgroup.
+process.on('SIGUSR2', () => launchChatRestart('telegram:1', ${JSON.stringify(table)}, (why) => writeFileSync(${JSON.stringify(join(state, 'failed'))}, why)));
 offerRestartExit(${JSON.stringify(state)});
 writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 setInterval(() => {}, 1000);
@@ -65,6 +68,18 @@ setInterval(() => {}, 1000);
     const bySudo = angelia(['restart']);
     assert.equal(bySudo.code, 0, `the runner may use sudo: ${bySudo.out}`);
     assert.notEqual(pid(), before);
+    // The chat path. With Restart=no it goes through the runner's sudo, else the daemon stops itself.
+    for (const restart of ['no', 'on-failure']) {
+      await install(restart);
+      const was = pid();
+      process.kill(Number(was), 'SIGUSR2');
+      const why = () => { try { return readFileSync(join(state, 'failed'), 'utf8'); } catch { return ''; } };
+      await until(() => why() !== '' || pid() !== was, `/restart, Restart=${restart}`);
+      assert.equal(why(), '');
+      process.kill(Number(pid()), 0);
+      assert.match(angelia(['service', 'status']).out, /loaded {2}yes/);
+      assert.ok(existsSync(join(state, 'restart-note.json')), 'the note waits for the new daemon');
+    }
     // Stopped, and still the owner while it is enabled.
     sudo('systemctl', 'stop', 'angelia.service');
     assert.match(angelia(['service', 'install', table]).out, /not installed or started beside it/);

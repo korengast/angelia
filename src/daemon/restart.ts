@@ -10,7 +10,7 @@ import { configPath } from '../instance/instance.js';
 import { loadConfig } from '../instance/config/load.js';
 import { effectiveTable } from '../instance/accepted.js';
 import { inServiceCgroup, UNIT } from './systemd.js';
-import { daemonOwner, ROOT_RESTART, userUnitRefusal, type Owner, type SystemUnit } from './owner.js';
+import { cgroupOf, daemonOwner, inUserUnit, ROOT_RESTART, unitHolds, USER_DISABLE, userUnitOn, userUnitRefusal, type CgroupOf, type Owner, type SystemUnit } from './owner.js';
 import { exec } from './launchd.js';
 import { DEFERRED_LINE } from './deferred-restart.js';
 import { apiSocket, post } from './api/client.js';
@@ -38,6 +38,10 @@ export interface RestartDeps {
   owner?: () => Owner;
   exec?: (cmd: string, args: string[]) => { code: number; out: string };
   uid?: number;
+  cgroupOf?: CgroupOf;
+  /** A user unit is enabled or running beside the system unit. */
+  userUnitOn?: () => boolean;
+  service?: { program(): ServiceProgram | undefined; stop(): void; start(owner: Owner): void; loaded(): boolean };
 }
 
 async function restart(argv: string[], deps: RestartDeps): Promise<void> {
@@ -55,7 +59,8 @@ async function restart(argv: string[], deps: RestartDeps): Promise<void> {
 
   // The unit that owns the daemon: the user's own, or a system unit this command may only ask (owner.ts).
   const owner = (deps.owner ?? daemonOwner)();
-  const program = (): ServiceProgram | undefined => owner.kind === 'system' ? owner.unit.program : serviceInstalled() ? readService() : undefined;
+  const service = deps.service ?? { program: () => serviceInstalled() ? readService() : undefined, stop: serviceStop, start: (o: Owner) => serviceStart(o), loaded: serviceLoaded };
+  const program = (): ServiceProgram | undefined => owner.kind === 'system' ? owner.unit.program : service.program();
 
   // The agent of a chat, with a daemon running: the restart waits for this turn to end (and, a while,
   // for other chats' turns), so the answer of the turn that asked reaches its chat (deferred-restart.ts).
@@ -129,15 +134,15 @@ async function restart(argv: string[], deps: RestartDeps): Promise<void> {
     // For the watchdog: a stop that a start does not follow within a few minutes is an outage. For the
     // daemon that stops: this stop is the owner's, and does not count against a running turn.
     markRestart(STATE_DIR);
-    serviceStop();
+    service.stop();
     if (running) signal(running);
     for (let i = 0; i < 80 && running && pidAlive(running); i++) await wait(250);
     if (running && pidAlive(running)) throw new Error(`daemon ${running} did not stop; not starting a second one`);
     if (running) console.log(`stopped ${running}`);
-    serviceStart();
+    service.start(owner);
     for (let i = 0; i < 60; i++) {
       const now = readPid(pidFile);
-      if (now && now !== old && pidAlive(now) && serviceLoaded()) { clearRestart(STATE_DIR); console.log(`angelia is up under ${backend()!.name}, pid ${now}`); return; }
+      if (now && now !== old && pidAlive(now) && service.loaded()) { clearRestart(STATE_DIR); console.log(`angelia is up under ${backend()!.name}, pid ${now}`); return; }
       await wait(250);
     }
     throw new Error(`the service did not bring the daemon up within 15s. Last lines are in ${join(STATE_DIR, 'daemon.out')}`);
@@ -172,10 +177,13 @@ async function restart(argv: string[], deps: RestartDeps): Promise<void> {
   throw new Error(`the new daemon did not come up within 10s. Last lines are in ${join(STATE_DIR, 'daemon.out')}`);
 }
 
+/** A RestartSec= past this (or `infinity`) leaves the chats without a daemon for too long. */
+const LONGEST_GAP_MS = 5 * 60_000;
+
 /** How systemd answers when the daemon stops itself: `clean` when it starts again after exit 0, `code` when only
  *  after a failure, undefined when it does not, or when exit rules of the unit's own decide. */
-export function selfRestart(u: Pick<SystemUnit, 'restart' | 'exitRules'>): 'clean' | 'code' | undefined {
-  if (u.exitRules) return undefined;
+export function selfRestart(u: Pick<SystemUnit, 'restart' | 'exitRules' | 'restartMs'>): 'clean' | 'code' | undefined {
+  if (u.exitRules || u.restartMs > LONGEST_GAP_MS) return undefined;
   return u.restart === 'always' || u.restart === 'on-success' ? 'clean' : u.restart === 'on-failure' ? 'code' : undefined;
 }
 
@@ -188,15 +196,26 @@ export function selfRestart(u: Pick<SystemUnit, 'restart' | 'exitRules'>): 'clea
  */
 async function restartSystemUnit(unit: SystemUnit, running: number, deps: RestartDeps): Promise<void> {
   const run = deps.exec ?? exec, root = (deps.uid ?? process.getuid?.()) === 0;
-  const pidFile = join(STATE_DIR, 'daemon.pid');
+  const pidFile = join(STATE_DIR, 'daemon.pid'), of = deps.cgroupOf ?? cgroupOf;
+  // Root cannot ask for the user's own units; the check after the start covers it.
+  const leftover = !root && (deps.userUnitOn ?? userUnitOn)();
+  // Whose commands these are matters: root's `systemctl --user` would ask root's own manager.
+  const cleanUp = (pid: number) => {
+    const byUnit = inUserUnit(of(pid));
+    return [`As ${unit.user}:`, ...(byUnit || leftover ? [USER_DISABLE] : []), ...(pid && !byUnit ? [`kill ${pid}`] : []), 'Then as root:', ROOT_RESTART].join('\n');
+  };
   // A daemon beside the unit (an old user unit, or one started by hand) holds the state folder, and the unit
   // cannot start until it is gone. Stopping it is only safe with the right to start the unit, so root decides.
-  if (running && running !== unit.mainPid) {
-    throw new Error(`the daemon that runs (pid ${running}) is not the one of the system unit ${unit.file} (${unit.mainPid ? `pid ${unit.mainPid}` : `not running, ${unit.activeState}`}), which owns this instance. Nothing was stopped. Stop the extra one, then restart the unit as root:\n${serviceInstalled() ? `systemctl --user disable --now ${UNIT}` : `kill ${running}`}\n${ROOT_RESTART}`);
+  if (running && !unitHolds(unit, running, of)) {
+    throw new Error(`the daemon that runs (pid ${running}) is not the one of the system unit ${unit.file} (${unit.mainPid ? `pid ${unit.mainPid}` : `not running, ${unit.activeState}`}), which owns this instance. Nothing was stopped. Stop the extra one, then restart the unit.\n${cleanUp(running)}`);
   }
+  if (leftover) throw new Error(`a user unit is enabled or running beside the system unit ${unit.file}, and would take the daemon's place during a restart. Nothing was stopped. As ${unit.user}: ${USER_DISABLE}\nThen restart again.`);
   // A mark written by root would be a file the daemon's own user cannot read.
   const mark = () => { if (!root || unit.user === 'root' || unit.user === '0') markRestart(STATE_DIR); };
-  const how = running ? selfRestart(unit) : undefined;
+  // Behind a wrapper the exit code systemd sees is the wrapper's, so only a main process stops itself.
+  const wrapped = running !== unit.mainPid;
+  const how = running && !wrapped ? selfRestart(unit) : undefined;
+  let gapMs = 0;
   if (root) {
     mark();
     const r = run('systemctl', ['restart', UNIT]);
@@ -205,6 +224,7 @@ async function restartSystemUnit(unit: SystemUnit, running: number, deps: Restar
     mark();
     if (how === 'code') askRestartExit(STATE_DIR, running);
     signal(running);
+    gapMs = unit.restartMs;
     // Past the 20 s after which a stop that hangs exits anyway (daemon.ts).
     for (let i = 0; i < 100 && pidAlive(running); i++) await wait(250);
     if (pidAlive(running)) throw new Error(`daemon ${running} did not stop within 25s. As root: ${ROOT_RESTART}`);
@@ -219,14 +239,21 @@ async function restartSystemUnit(unit: SystemUnit, running: number, deps: Restar
       if (allowed) clearRestart(STATE_DIR);
       const why = !running ? 'the daemon is not running, and only root can start it'
         : how === 'code' ? 'the running daemon is of a version that cannot ask systemd for a restart by itself'
+          : wrapped ? 'the unit starts the daemon through another process, so its exit code might not reach systemd'
+          : unit.restartMs > LONGEST_GAP_MS ? 'the unit waits too long (RestartSec=) before it starts a stopped daemon again'
           : unit.exitRules ? 'the unit has exit status rules of its own, so a daemon that stops might not come back'
             : `the unit has Restart=${unit.restart}, so a daemon that stops does not come back`;
       throw new Error(`the systemd system unit ${unit.file} runs this daemon, and this user may not restart it: ${why}. Nothing was stopped. As root: ${ROOT_RESTART}`);
     }
   }
-  for (let end = Date.now() + unit.restartMs + 30_000; Date.now() < end;) {
+  for (let end = Date.now() + gapMs + 30_000; Date.now() < end;) {
     const now = readPid(pidFile);
-    if (now && now !== running && pidAlive(now)) { clearRestart(STATE_DIR); console.log(`angelia is up under the system unit ${UNIT}, pid ${now}`); return; }
+    if (now && now !== running && pidAlive(now)) {
+      // Only the unit's own daemon is a restart: systemd knows the main pid before that process can write its file.
+      const o = (deps.owner ?? daemonOwner)();
+      if (o.kind === 'system' && unitHolds(o.unit, now, of)) { clearRestart(STATE_DIR); console.log(`angelia is up under the system unit ${UNIT}, pid ${now}`); return; }
+      if (o.kind === 'system' && pidAlive(now)) throw new Error(`another daemon (pid ${now}) took the place of the one of the system unit ${unit.file} during the restart. Stop it, then restart the unit.\n${cleanUp(now)}`);
+    }
     await wait(250);
   }
   throw new Error(`the system unit did not bring the daemon up. See: systemctl status ${UNIT}. As root: ${ROOT_RESTART}`);

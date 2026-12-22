@@ -162,13 +162,19 @@ export function rootOwnedCode(target: string, owner: Owner, platform: NodeJS.Pla
   const why = locked
     ? `this user cannot write to ${locked}, where the code of ${unit ? `the system unit ${unit.file}` : 'angelia'} is`
     : `the system unit ${unit!.file} runs the copy in ${runs}, and this update would go to ${target}`;
-  const node = prog?.node ?? process.execPath, entry = prog?.entry ?? join(runs, 'dist', 'cli', 'cli.js');
+  const node = prog?.node ?? process.execPath, own = join(runs, 'dist', 'cli', 'cli.js');
+  // npm's global folder may hold no copy yet: then the one that runs now.
+  const entry = prog?.entry ?? (existsSync(own) ? own : process.argv[1] ?? own);
   // npm's prefix, so that root's npm writes to this copy and not to a global folder of its own.
   const prefix = /^(.*)\/lib\/node_modules\/[^/]+$/.exec(runs)?.[1];
   const sudo = locked ? 'sudo ' : '';
+  // Neither git nor npm put it there, so no `angelia update` can replace it: root's would go to root's own npm folder.
+  if (!checkout && !prefix) {
+    return `${why}. Nothing was changed. angelia update cannot update that copy: it is no git checkout and not in an npm global folder. ${locked ? 'As root, replace' : 'Replace'} it by hand: get the new release (npm pack angelia-gateway), unpack it into a new folder, put that folder in place of ${runs}, then restart the daemon: ${unit ? ROOT_RESTART : 'angelia restart'}`;
+  }
   const steps = checkout
     ? [`cd ${sh(runs)}`, `${sudo}git pull`, `${sudo}npm ci --ignore-scripts`, `${sudo}npm run build`]
-    : [`${sudo}env "PATH=${dirname(node)}:$PATH"${prefix ? ` npm_config_prefix=${sh(prefix)}` : ''} ${sh(node)} ${sh(entry)} update`];
+    : [`${sudo}env PATH=${sh(dirname(node))}:"$PATH" npm_config_prefix=${sh(prefix!)} ${sh(node)} ${sh(entry)} update`];
   return `${why}. Nothing was changed. ${locked ? 'As root' : 'Update that copy'}:\n${[...steps, ...(unit ? [ROOT_RESTART] : [])].join('\n')}${unit ? '' : '\nThen restart the daemon: /restart in a chat, or angelia restart'}`;
 }
 
