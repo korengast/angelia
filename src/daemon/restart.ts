@@ -9,10 +9,12 @@ import { backend, entry, readService, serviceInstalled, serviceLoaded, serviceSt
 import { configPath } from '../instance/instance.js';
 import { loadConfig } from '../instance/config/load.js';
 import { effectiveTable } from '../instance/accepted.js';
-import { inServiceCgroup } from './systemd.js';
+import { inServiceCgroup, UNIT } from './systemd.js';
+import { daemonOwner, ROOT_RESTART, userUnitRefusal, type Owner, type SystemUnit } from './owner.js';
+import { exec } from './launchd.js';
 import { DEFERRED_LINE } from './deferred-restart.js';
 import { apiSocket, post } from './api/client.js';
-import { clearRestart, markRestart } from './watchdog.js';
+import { askRestartExit, clearRestart, markRestart, restartExitOffered } from './watchdog.js';
 
 /**
  * Stop the running daemon and start a new one in its OWN session.
@@ -22,8 +24,8 @@ import { clearRestart, markRestart } from './watchdog.js';
  * shutdown reaps the process group, and the new daemon never starts — the gateway stays down and
  * the chat goes silent. So: detach, and refuse outright when the caller is the daemon's own agent.
  */
-export async function restartCommand(argv: string[]): Promise<void> {
-  try { await restart(argv); } catch (e) {
+export async function restartCommand(argv: string[], deps: RestartDeps = {}): Promise<void> {
+  try { await restart(argv, deps); } catch (e) {
     // Launched for /restart, nobody reads this process's stderr: leave the reason where the daemon
     // that launched it looks when it sees a failed exit (watchChatRestart).
     if (argv.includes('--from-daemon')) try { writeFileSync(join(STATE_DIR, RESTART_ERROR), (e as Error).message); } catch {}
@@ -31,7 +33,14 @@ export async function restartCommand(argv: string[]): Promise<void> {
   }
 }
 
-async function restart(argv: string[]): Promise<void> {
+/** What a restart asks the system, replaced in tests. */
+export interface RestartDeps {
+  owner?: () => Owner;
+  exec?: (cmd: string, args: string[]) => { code: number; out: string };
+  uid?: number;
+}
+
+async function restart(argv: string[], deps: RestartDeps): Promise<void> {
   // --from-daemon: launched by the daemon itself for /restart, already detached into its own session
   // (launchChatRestart), so the guards below would refuse the one caller that is safe.
   const fromDaemon = argv.includes('--from-daemon');
@@ -44,6 +53,10 @@ async function restart(argv: string[]): Promise<void> {
   // The daemon the pid file names, if it really is one: a file left by a crash can name a stranger.
   const running = isDaemonPid(old) ? old : 0;
 
+  // The unit that owns the daemon: the user's own, or a system unit this command may only ask (owner.ts).
+  const owner = (deps.owner ?? daemonOwner)();
+  const program = (): ServiceProgram | undefined => owner.kind === 'system' ? owner.unit.program : serviceInstalled() ? readService() : undefined;
+
   // The agent of a chat, with a daemon running: the restart waits for this turn to end (and, a while,
   // for other chats' turns), so the answer of the turn that asked reaches its chat (deferred-restart.ts).
   // The daemon is asked with the agent's own token, which names its chat; it holds the restart only
@@ -52,8 +65,8 @@ async function restart(argv: string[]): Promise<void> {
   const agentKey = fromDaemon ? undefined : process.env.ANGELIA_SESSION_KEY;
   const agentToken = process.env.ANGELIA_API_TOKEN;
   if (agentKey && agentToken && running) {
-    const progNow = serviceInstalled() ? readService() : undefined;
-    const mismatch = progNow !== undefined ? tableMismatch(rest[0], progNow, false) : undefined;
+    const progNow = program();
+    const mismatch = progNow !== undefined ? tableMismatch(rest[0], progNow, false, owner.kind === 'system' ? 'system' : undefined) : undefined;
     if (mismatch) throw new Error(mismatch);
     // The same check as below, by the code the new daemon will run, before anything is promised.
     try { loadConfig(startTable(rest[0], progNow, lastConfig())); } catch (e) {
@@ -84,9 +97,11 @@ async function restart(argv: string[]): Promise<void> {
     }
   }
 
-  const prog = serviceInstalled() ? readService() : undefined;
+  // After the refusals above, which hold whoever owns the daemon. A failed check stops nothing.
+  if (owner.kind === 'unknown') throw new Error(userUnitRefusal(owner));
+  const prog = program();
   if (prog !== undefined) {
-    const mismatch = tableMismatch(rest[0], prog, fromDaemon);
+    const mismatch = tableMismatch(rest[0], prog, fromDaemon, owner.kind === 'system' ? 'system' : undefined);
     if (mismatch) throw new Error(mismatch);
   }
   const config = startTable(rest[0], prog, lastConfig());
@@ -104,6 +119,8 @@ async function restart(argv: string[]): Promise<void> {
       if (pending.length) console.log(`note: ${pending.length} change(s) to the routing table are not accepted, so the daemon keeps the accepted table. angelia accept --check lists them; angelia accept takes them.`);
     } catch { /* the daemon says so in its log */ }
   }
+
+  if (owner.kind === 'system') return restartSystemUnit(owner.unit, running, deps);
 
   // Under launchd the service owns the daemon: stop the job, then load it again from the plist on
   // disk, so a rewritten plist takes effect. A daemon still started by hand is stopped first, which
@@ -155,6 +172,66 @@ async function restart(argv: string[]): Promise<void> {
   throw new Error(`the new daemon did not come up within 10s. Last lines are in ${join(STATE_DIR, 'daemon.out')}`);
 }
 
+/** How systemd answers when the daemon stops itself: `clean` when it starts again after exit 0, `code` when only
+ *  after a failure, undefined when it does not, or when exit rules of the unit's own decide. */
+export function selfRestart(u: Pick<SystemUnit, 'restart' | 'exitRules'>): 'clean' | 'code' | undefined {
+  if (u.exitRules) return undefined;
+  return u.restart === 'always' || u.restart === 'on-success' ? 'clean' : u.restart === 'on-failure' ? 'code' : undefined;
+}
+
+/**
+ * Restart a daemon that a systemd system unit owns. The user unit is never touched. As root: systemctl. As
+ * the daemon's own user, first what needs no right at all: the daemon stops itself and the unit's Restart=
+ * brings it back (never a `systemctl stop`, after which systemd does not). Else sudo, only where a rule
+ * already allows this very command without a password (`-n` never asks). Else nothing is stopped, and the
+ * error names the command for root.
+ */
+async function restartSystemUnit(unit: SystemUnit, running: number, deps: RestartDeps): Promise<void> {
+  const run = deps.exec ?? exec, root = (deps.uid ?? process.getuid?.()) === 0;
+  const pidFile = join(STATE_DIR, 'daemon.pid');
+  // A daemon beside the unit (an old user unit, or one started by hand) holds the state folder, and the unit
+  // cannot start until it is gone. Stopping it is only safe with the right to start the unit, so root decides.
+  if (running && running !== unit.mainPid) {
+    throw new Error(`the daemon that runs (pid ${running}) is not the one of the system unit ${unit.file} (${unit.mainPid ? `pid ${unit.mainPid}` : `not running, ${unit.activeState}`}), which owns this instance. Nothing was stopped. Stop the extra one, then restart the unit as root:\n${serviceInstalled() ? `systemctl --user disable --now ${UNIT}` : `kill ${running}`}\n${ROOT_RESTART}`);
+  }
+  // A mark written by root would be a file the daemon's own user cannot read.
+  const mark = () => { if (!root || unit.user === 'root' || unit.user === '0') markRestart(STATE_DIR); };
+  const how = running ? selfRestart(unit) : undefined;
+  if (root) {
+    mark();
+    const r = run('systemctl', ['restart', UNIT]);
+    if (r.code !== 0) throw new Error(`systemctl restart ${UNIT} failed: ${r.out || `exit ${r.code}`}`);
+  } else if (how === 'clean' || (how === 'code' && restartExitOffered(STATE_DIR, running))) {
+    mark();
+    if (how === 'code') askRestartExit(STATE_DIR, running);
+    signal(running);
+    // Past the 20 s after which a stop that hangs exits anyway (daemon.ts).
+    for (let i = 0; i < 100 && pidAlive(running); i++) await wait(250);
+    if (pidAlive(running)) throw new Error(`daemon ${running} did not stop within 25s. As root: ${ROOT_RESTART}`);
+    console.log(`stopped ${running}; systemd starts it again${unit.restartMs ? ` in ${Math.ceil(unit.restartMs / 1000)}s` : ''}`);
+  } else {
+    // The rule must name the command as it is run here. `-l` only asks; sudo's own refusal starts with "sudo:".
+    const allowed = run('sudo', ['-n', '-l', 'systemctl', 'restart', UNIT]).code === 0;
+    if (allowed) mark();
+    const r = allowed ? run('sudo', ['-n', 'systemctl', 'restart', UNIT]) : undefined;
+    if (r && r.code !== 0 && !/^sudo:/m.test(r.out)) throw new Error(`${ROOT_RESTART} failed: ${r.out || `exit ${r.code}`}`);
+    if (!r || r.code !== 0) {
+      if (allowed) clearRestart(STATE_DIR);
+      const why = !running ? 'the daemon is not running, and only root can start it'
+        : how === 'code' ? 'the running daemon is of a version that cannot ask systemd for a restart by itself'
+          : unit.exitRules ? 'the unit has exit status rules of its own, so a daemon that stops might not come back'
+            : `the unit has Restart=${unit.restart}, so a daemon that stops does not come back`;
+      throw new Error(`the systemd system unit ${unit.file} runs this daemon, and this user may not restart it: ${why}. Nothing was stopped. As root: ${ROOT_RESTART}`);
+    }
+  }
+  for (let end = Date.now() + unit.restartMs + 30_000; Date.now() < end;) {
+    const now = readPid(pidFile);
+    if (now && now !== running && pidAlive(now)) { clearRestart(STATE_DIR); console.log(`angelia is up under the system unit ${UNIT}, pid ${now}`); return; }
+    await wait(250);
+  }
+  throw new Error(`the system unit did not bring the daemon up. See: systemctl status ${UNIT}. As root: ${ROOT_RESTART}`);
+}
+
 /** Written by the daemon before a /restart, read and removed by the daemon that replaces it, so the
  *  chat that asked hears the restart finished. Older than ten minutes is stale and ignored. */
 export const RESTART_NOTE = 'restart-note.json';
@@ -162,13 +239,23 @@ export const RESTART_NOTE = 'restart-note.json';
 export const RESTART_ERROR = 'restart-error.txt';
 const NOTE_TTL_MS = 10 * 60_000;
 
+/** Who runs the restarter of a /restart. `user-unit`: a transient unit of its own. `system-unit`: a plain child
+ *  in the daemon's cgroup; it dies with the daemon it stops, and by then systemd holds the restart. */
+export type ChatRestartWay = { kind: 'user-unit' | 'system-unit' | 'detached' } | { kind: 'refuse'; why: string };
+export function chatRestartWay(owner: Owner, inService = inServiceCgroup()): ChatRestartWay {
+  if (owner.kind === 'unknown') return { kind: 'refuse', why: userUnitRefusal(owner)! };
+  if (owner.kind === 'system') return { kind: 'system-unit' };
+  return { kind: inService && owner.kind === 'user' ? 'user-unit' : 'detached' };
+}
+
 /**
  * /restart from a chat. The one thing that must not happen is what `/sh angelia restart` would do:
  * run the restart as a child of the daemon it stops, so it dies with it and nothing starts again.
  * So the restart runs in its own session (detached: setsid), and survives its parent's exit. The
  * caller has already checked the routing table; a table that does not load never gets this far.
  */
-export function launchChatRestart(key: string, configPath: string, onFail: (why: string) => void, stateDir = STATE_DIR, viaSystemd = inServiceCgroup() && serviceInstalled()): void {
+export function launchChatRestart(key: string, configPath: string, onFail: (why: string) => void, stateDir = STATE_DIR, way: ChatRestartWay = chatRestartWay(daemonOwner(stateDir))): void {
+  if (way.kind === 'refuse') { onFail(way.why); return; }
   writeFileSync(join(stateDir, RESTART_NOTE), JSON.stringify({ key, at: new Date().toISOString() }));
   try { unlinkSync(join(stateDir, RESTART_ERROR)); } catch {}
   const env = { ...process.env };
@@ -183,13 +270,13 @@ export function launchChatRestart(key: string, configPath: string, onFail: (why:
         cwd: stateDir, env, detached: true, stdio: ['ignore', out, out],
       });
     } finally { closeSync(out); }
-    watchChatRestart(child, onFail, stateDir);
+    watchChatRestart(child, onFail, stateDir, { signalIsSuccess: way.kind === 'system-unit' });
     child.unref();
     return child;
   };
   // Only the service's own daemon: one started by hand from an agent's shell is in that shell's scope,
   // and a restarter unit would kill the detached daemon it starts when that scope ends.
-  if (!viaSystemd) { detached(); return; }
+  if (way.kind !== 'user-unit') { detached(); return; }
   // Under systemd the service's KillMode kills every process it started, setsid or not, so the
   // restarter is a transient unit of its own. --wait: the client exits with the restart's own code,
   // so a failed restart still reaches the chat; a successful one kills the client with the daemon.

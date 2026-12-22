@@ -61,6 +61,33 @@ export function markRunning(stateDir: string, pid = process.pid): void {
 export function clearRunning(stateDir: string): void {
   try { unlinkSync(join(stateDir, KEPT_DIR, RUNNING_MARK)); } catch { /* none */ }
 }
+
+/**
+ * A restart with no rights over the service manager: the daemon stops itself, and a system unit's Restart=
+ * brings it back. With `Restart=on-failure` a clean exit 0 stays down, so the caller asks for this exit code
+ * instead. The daemon says in its running mark that it knows the request (an older one would exit 0 and stay
+ * down), and the request names the pid it is for, so it never touches the next daemon.
+ */
+export const RESTART_EXIT = 75;
+const EXIT_MARK = 'restart-exit.json';
+const pidMark = (stateDir: string, name: string): { pid: number; at?: number; restartExit?: number } | undefined =>
+  readKept(join(stateDir, KEPT_DIR, name), 1024, (x) => !!x && typeof (x as { pid?: unknown }).pid === 'number', () => {}) as { pid: number } | undefined;
+/** Said once the daemon's signal handlers are in place. */
+export function offerRestartExit(stateDir: string, pid = process.pid): void {
+  try { writeKept(join(stateDir, KEPT_DIR, RUNNING_MARK), { pid, restartExit: RESTART_EXIT }); } catch { /* a restart then needs root */ }
+}
+export function restartExitOffered(stateDir: string, pid: number): boolean {
+  const m = pidMark(stateDir, RUNNING_MARK);
+  return m?.pid === pid && m.restartExit === RESTART_EXIT;
+}
+export function askRestartExit(stateDir: string, pid: number, now = Date.now()): void {
+  writeKept(join(stateDir, KEPT_DIR, EXIT_MARK), { pid, at: now });
+}
+/** The code a daemon stopped by a signal exits with: RESTART_EXIT when a restart just asked this pid for it. */
+export function stopExitCode(stateDir: string, pid = process.pid, now = Date.now()): number {
+  const m = pidMark(stateDir, EXIT_MARK);
+  return m?.pid === pid && now - (m.at ?? 0) <= RESTART_GRACE_MS ? RESTART_EXIT : 0;
+}
 export function runningMarked(stateDir: string): boolean {
   return existsSync(join(stateDir, KEPT_DIR, RUNNING_MARK));
 }

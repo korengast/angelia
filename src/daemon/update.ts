@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { STATE_DIR } from './daemon.js';
 import { readService, serviceInstalled, type ServiceProgram } from './service.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
+import { daemonOwner, ROOT_RESTART, type Owner } from './owner.js';
 
 /**
  * `angelia update`: replace the installed package with the newest signed release of its source, and
@@ -137,6 +138,40 @@ export function refusal(root: string, globalRoot: string, stateDir = STATE_DIR, 
   return undefined;
 }
 
+/** A word for a shell command shown to the user: quoted only when it needs it. */
+const sh = (s: string): string => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Linux: why this user cannot update the code that runs, with the steps for root, or undefined when they can.
+ * Under a system unit the code usually belongs to root on purpose, so that no agent can change it. Asked
+ * before anything is fetched: `npm i -g` would find out only at the end. A system unit that runs another copy
+ * than npm's global one is refused as well: the update would land where nothing runs it.
+ */
+export function rootOwnedCode(target: string, owner: Owner, platform: NodeJS.Platform = process.platform,
+  writable: (p: string) => boolean = (p) => { try { accessSync(p, constants.W_OK); return true; } catch { return false; } }): string | undefined {
+  if (platform !== 'linux') return undefined;
+  const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const unit = owner.kind === 'system' ? owner.unit : undefined;
+  const prog = unit?.program;
+  const runs = (prog && packageOf(prog.entry)) ?? real(target);
+  const other = runs !== real(target);
+  // The package folder, and for npm the one it sits in too: npm renames the old copy there.
+  const checkout = existsSync(join(runs, '.git'));
+  const locked = (checkout ? [runs] : [runs, dirname(runs)]).find((p) => existsSync(p) && !writable(p));
+  if (!locked && !other) return undefined;
+  const why = locked
+    ? `this user cannot write to ${locked}, where the code of ${unit ? `the system unit ${unit.file}` : 'angelia'} is`
+    : `the system unit ${unit!.file} runs the copy in ${runs}, and this update would go to ${target}`;
+  const node = prog?.node ?? process.execPath, entry = prog?.entry ?? join(runs, 'dist', 'cli', 'cli.js');
+  // npm's prefix, so that root's npm writes to this copy and not to a global folder of its own.
+  const prefix = /^(.*)\/lib\/node_modules\/[^/]+$/.exec(runs)?.[1];
+  const sudo = locked ? 'sudo ' : '';
+  const steps = checkout
+    ? [`cd ${sh(runs)}`, `${sudo}git pull`, `${sudo}npm ci --ignore-scripts`, `${sudo}npm run build`]
+    : [`${sudo}env "PATH=${dirname(node)}:$PATH"${prefix ? ` npm_config_prefix=${sh(prefix)}` : ''} ${sh(node)} ${sh(entry)} update`];
+  return `${why}. Nothing was changed. ${locked ? 'As root' : 'Update that copy'}:\n${[...steps, ...(unit ? [ROOT_RESTART] : [])].join('\n')}${unit ? '' : '\nThen restart the daemon: /restart in a chat, or angelia restart'}`;
+}
+
 /** Release tags (`v1.2.3`), newest first. Anything else is not a release. */
 export function releaseTags(tags: string[]): string[] {
   const parts = (t: string) => t.slice(1).split('.').map(Number);
@@ -247,7 +282,7 @@ function run(cmd: string, args: string[], cwd?: string): string {
   return (r.stdout ?? '').trim();
 }
 
-export async function updateCommand(argv: string[]): Promise<void> {
+export async function updateCommand(argv: string[], findOwner: () => Owner = daemonOwner): Promise<void> {
   const check = argv.includes('--check'), head = argv.includes('--head'), force = argv.includes('--force');
   const open = nodeFixProblem();
   if (open) console.log(`Warning: ${open}. Updating anyway: install a fixed Node too.`);
@@ -262,8 +297,13 @@ export async function updateCommand(argv: string[]): Promise<void> {
 
   const root = packageRoot();
   const globalRoot = run('npm', ['root', '-g']);
+  const owner = findOwner();
+  const locked = rootOwnedCode(join(globalRoot, packageName(root)), owner);
   const no = refusal(root, globalRoot);
-  if (no) throw new Error(no);
+  // --check writes nothing, so it still lists what root's update would bring.
+  const stop = check ? no : owner.kind === 'system' ? locked ?? no : no ?? locked;
+  if (stop) throw new Error(stop);
+  if (locked) console.log(`Note: ${locked}`);
 
   const installed = readBuild(root);
   const tmp = mkdtempSync(join(tmpdir(), 'angelia-update-'));
@@ -294,8 +334,8 @@ export async function updateCommand(argv: string[]): Promise<void> {
     if (now?.commit !== target.commit) throw new Error(`installed, but the global copy reports ${now?.commit ?? 'no build stamp'}, not ${target.commit}`);
     console.log(`Updated to ${target.tag ? `${target.tag} (${target.commit.slice(0, 7)})` : target.commit.slice(0, 7)}. The instance (${STATE_DIR}) was not touched.`);
     console.log('The running daemon still has the old code: send /restart in a chat, or run angelia restart.');
-    if (serviceInstalled()) {
-      const prog = readService(); // undefined: no service file to compare with
+    if (owner.kind === 'system' || serviceInstalled()) {
+      const prog = owner.kind === 'system' ? owner.unit.program : readService(); // undefined: no service file to compare with
       const off = prog && serviceMismatch(join(globalRoot, name), prog);
       if (off) console.log(`Warning: ${off}`);
       const node = prog && serviceNodeProblem(prog);

@@ -109,7 +109,7 @@ test('a systemd-run that cannot be started (not ENOENT) fails the /restart and d
   const path = process.env.PATH;
   process.env.PATH = b;
   try {
-    const why = await new Promise<string>((res) => launchChatRestart('k', '/c.yaml', res, s, true));
+    const why = await new Promise<string>((res) => launchChatRestart('k', '/c.yaml', res, s, { kind: 'user-unit' }));
     assert.match(why, /could not start the restart: .*EACCES/);
     assert.equal(existsSync(join(s, 'restart-note.json')), false);
   } finally { process.env.PATH = path; }
@@ -122,14 +122,14 @@ test('under systemd without systemd-run the /restart fails and the daemon stays 
   const path = process.env.PATH;
   process.env.PATH = b;
   try {
-    const why = await new Promise<string>((res) => launchChatRestart('k', '/c.yaml', res, s, true));
+    const why = await new Promise<string>((res) => launchChatRestart('k', '/c.yaml', res, s, { kind: 'user-unit' }));
     assert.match(why, /^systemd-run not found/);
     assert.equal(existsSync(join(s, 'restart-note.json')), false, 'no "back up" is announced for a restart that never ran');
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(readFileSync(join(s, 'daemon.out'), 'utf8'), '', 'no detached restarter was started');
     if (existsSync('/dev/fd')) {
       const before = readdirSync('/dev/fd').length;
-      await new Promise<string>((res) => launchChatRestart('k', '/c.yaml', res, s, true));
+      await new Promise<string>((res) => launchChatRestart('k', '/c.yaml', res, s, { kind: 'user-unit' }));
       assert.equal(readdirSync('/dev/fd').length, before, 'a failed /restart leaves no descriptor open');
     }
   } finally { process.env.PATH = path; }

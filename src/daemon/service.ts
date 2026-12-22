@@ -9,7 +9,8 @@ import { loadConfig } from '../instance/config/load.js';
 import { STATE_DIR } from './daemon.js';
 import { configPath } from '../instance/instance.js';
 import { launchd } from './launchd.js';
-import { linger, systemd, systemdAvailable, systemdEnable } from './systemd.js';
+import { daemonOwner, userUnitRefusal, type Owner } from './owner.js';
+import { linger, systemd, systemdAvailable, systemdEnable, UNIT } from './systemd.js';
 import { installWatchdog, removeWatchdog } from './watchdog.js';
 
 export { LABEL } from './launchd.js';
@@ -91,10 +92,11 @@ export function entry(self = fileURLToPath(new URL('../cli/cli.js', import.meta.
  *  /restart) is not: under the service the plist is the authority, and after `angelia service
  *  install <new table>` the running daemon still carries the old path - which is exactly the restart
  *  that has to go through. */
-export function tableMismatch(given: string | undefined, prog: ServiceProgram | undefined, fromDaemon = false, file = backend()?.name === 'systemd' ? 'unit' : 'plist'): string | undefined {
+export function tableMismatch(given: string | undefined, prog: ServiceProgram | undefined, fromDaemon = false, file: 'unit' | 'plist' | 'system' = backend()?.name === 'systemd' ? 'unit' : 'plist'): string | undefined {
   if (!given || fromDaemon) return undefined;
   const runs = prog?.config;
   if (runs && resolve(given) === resolve(runs)) return undefined;
+  if (file === 'system') return `the system unit ${UNIT} runs ${runs ?? 'the table in its ExecStart='}, not ${resolve(given)}. To change it, root edits the unit.`;
   return `the service runs ${runs ?? `the table in its ${file}`}, not ${resolve(given)}. To change it: angelia service install <routing.yaml>`;
 }
 
@@ -115,8 +117,11 @@ export function serviceStop(): void {
   backend()?.stop();
 }
 
-/** Load the service from the file on disk (so a rewritten file takes effect), and start the daemon. */
-export function serviceStart(home = homedir()): void {
+/** Load the service from the file on disk (so a rewritten file takes effect), and start the daemon. Every start
+ *  of the user unit goes through here, so a system unit that owns the daemon is refused here too. */
+export function serviceStart(home = homedir(), owner: Owner = daemonOwner()): void {
+  const no = userUnitRefusal(owner);
+  if (no) throw new Error(no);
   backend()?.start(home);
 }
 
@@ -125,7 +130,7 @@ function readPid(): number {
 }
 
 
-export async function serviceCommand(argv: string[]): Promise<void> {
+export async function serviceCommand(argv: string[], findOwner: () => Owner = daemonOwner): Promise<void> {
   const [sub, ...rest] = argv;
   const svc = backend();
   if (!svc) throw new Error('angelia service supports macOS (launchd) and Linux (systemd --user). Here, run angelia daemon under your own supervisor.');
@@ -133,6 +138,10 @@ export async function serviceCommand(argv: string[]): Promise<void> {
   const args = rest.filter((a) => a !== '--force');
   switch (sub) {
     case 'install': {
+      // Before anything is written, and --force does not override it: that flag replaces another instance's
+      // user unit, and this one is not Angelia's to replace.
+      const no = userUnitRefusal(findOwner());
+      if (no) throw new Error(no);
       if (svc.name === 'systemd' && !systemdAvailable()) {
         throw new Error('angelia service needs systemd --user here (systemctl --user does not answer). Run angelia daemon under your own supervisor.');
       }
@@ -185,11 +194,23 @@ export async function serviceCommand(argv: string[]): Promise<void> {
       removeWatchdog(svc.name);
       serviceStop();
       svc.remove();
-      console.log('Service removed. The daemon is stopped; start it by hand with angelia daemon, or install the service again.');
+      const owner = findOwner();
+      console.log(owner.kind === 'system'
+        ? `User service removed. The system unit ${owner.unit.file} still runs this instance's daemon and was not touched.`
+        : 'Service removed. The daemon is stopped; start it by hand with angelia daemon, or install the service again.');
       break;
     }
     case 'status': {
       const pid = readPid();
+      const owner = findOwner();
+      if (owner.kind === 'system') {
+        console.log(`unit    ${owner.unit.file} (system unit, User=${owner.unit.user})`);
+        console.log(`loaded  ${owner.unit.activeState === 'active' ? 'yes' : `no (${owner.unit.activeState})`}`);
+        console.log(`daemon  ${isDaemonPid(pid) ? `pid ${pid}` : 'not running'}`);
+        if (serviceInstalled()) console.log(`note    a user unit is on disk too (${svc.filePath()}). Turn it off, or both start at boot: systemctl --user disable --now ${UNIT}`);
+        break;
+      }
+      if (owner.kind === 'unknown') console.log(`note    could not check for a system unit: ${owner.why}`);
       // The first word stays `plist` on macOS, as before the systemd backend: scripts parse this output.
       console.log(`${svc.name === 'launchd' ? 'plist ' : 'unit  '}  ${serviceInstalled() ? svc.filePath() : 'not installed'}`);
       console.log(`loaded  ${serviceLoaded() ? 'yes' : 'no'}`);
