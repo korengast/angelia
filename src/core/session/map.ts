@@ -90,6 +90,12 @@ export class SessionMap {
     return now !== undefined && now !== !!row.customer;
   }
 
+  /** Is the chat's last session from the other side of a role change (crossed), with none made since? */
+  crossedNow(key: string): boolean {
+    const c = this.data.chats[key], row = c?.active ? c.history.find((r) => r.id === c.active) : undefined;
+    return !!row && this.crossed(key, row);
+  }
+
   /** The sessions no turn may go on in any more (crossed) of the chats a customer profile serves now. */
   closed(): { key: string; row: SessionRow }[] {
     return Object.entries(this.data.chats).flatMap(([key, c]) => (this.customer(key) ? c.history.filter((r) => !r.customer).map((row) => ({ key, row })) : []));

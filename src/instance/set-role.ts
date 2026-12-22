@@ -5,7 +5,7 @@ import { loadConfig, loadConfigText } from './config/load.js';
 import { overRole } from './config/roles.js';
 import type { Config, Route } from './config/schema.js';
 import { backupConfig, DAEMON_LOCK_WAIT_MS, withTableLock, writeTable } from './init.js';
-import { customerGrants, customerLock, planProfile, readRecord } from '../capabilities/compile.js';
+import { customerGrants, customerLock, planProfile, readRecord, userLoginKeys, userLoginLine } from '../capabilities/compile.js';
 import { readJobs } from '../jobs/jobs.js';
 import { INSTANCE_DIR } from './instance.js';
 import { effectivePluginConfig } from '../plugin/config.js';
@@ -79,10 +79,13 @@ function makeLocked(o: MakeCustomerOpts): MadeCustomer {
   // Left out, so the role decides them: everyone in the chat, when the bot is mentioned.
   for (const k of ['allow_from', 'mention', 'dm_owner', 'plugins']) route.delete(k);
   // The folder last: it takes reading, and the table's own reasons are plainer.
-  const locks = customerLock({ ...was, role: 'customer' }, o.home);
+  // The skills its capabilities linked in come off with the role.
+  const locks = customerLock({ ...was, role: 'customer' }, o.home, 'claude-code', { dirs: [], skills: Object.values(readRecord(was.cwd)?.links ?? {}) });
   if (locks.problems.length) throw new RoleError(locks.problems[0]!);
+  if (locks.grants.length) throw new RoleError(`files in the profile's folder have rights of their own: ${locks.grants.join('; ')}; take those lines out or remove the files first`);
   folderGrants(live, o.profile, state);
-  const stays = leftovers(live, o.profile);
+  const stays = leftovers(live, o.profile), login = userLoginKeys(o.home);
+  if (login.length) stays.push(`Check that it still answers: ${userLoginLine(login)}.`);
   if (o.check) return { removed, notes: [], stays };
   const text2 = doc.toString({ lineWidth: 0, flowCollectionPadding: false });
 

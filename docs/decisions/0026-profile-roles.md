@@ -36,7 +36,8 @@ forgetting one of them (`isolated`, `sandbox`, a default capability) opens it wi
 
 10. **What the folder and the home say does not count.** An allowed tool raises no request, so nothing refuses it.
    The profile folder's Claude settings may hold only what is on a list, checked before every start, and the owner's own
-   `~/.claude` settings and CLAUDE.md are not loaded (`--setting-sources project,local`).
+   `~/.claude` settings and CLAUDE.md are not loaded (`--setting-sources project,local`). Nor may its skill, command and
+   agent files bring rights: a `hooks:` block in an agent file ran a command outside the sandbox with `Bash` denied (measured).
 11. **A session belongs to one side.** Each session row says whether it was made in a customer profile. One from the other
    side is never resumed, so a role changed by hand, or a daemon stopped halfway, leaks nothing either.
 
@@ -56,4 +57,5 @@ and `sub/claude.md` was refused by the rule for `CLAUDE.md`.
 - All chats of one customer profile share its folder: what one person has it write, it can read to another.
 - The rule for `CLAUDE.md` also holds `claude.md` for the file tools (measured on Linux). On macOS, whether it does for a
   sandboxed command was not measured; it matters only for a customer given a command.
-- A customer's agent does not see what the owner keeps in `~/.claude/settings.json`, an `env` block with a login included.
+- A customer's agent does not see what the owner keeps in `~/.claude/settings.json`, an `env` block with a login included. `/role customer`, compile and check-config name the keys that look like one.
+- The instructions are looked up before each start, one folder listing each: under 100 ms for 3000 folders.

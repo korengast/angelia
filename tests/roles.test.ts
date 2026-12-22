@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { parse, stringify } from 'yaml';
 import { ConfigError, configWarnings, loadConfig } from '../src/instance/config/load.js';
 import { expandRoles, ROLES } from '../src/instance/config/roles.js';
 import { Config } from '../src/instance/config/schema.js';
-import { customerLockRules, launchCheck, pathRule, planProfile, profileFloor } from '../src/capabilities/compile.js';
+import { customerLock, customerLockRules, floorWarnings, launchCheck, pathRule, planProfile, profileFloor } from '../src/capabilities/compile.js';
 import { resolveProfile } from '../src/capabilities/resolve.js';
 import { effectiveTable, tableChanges, writeAccepted } from '../src/instance/accepted.js';
 import { onboardChat } from '../src/instance/onboard.js';
@@ -179,14 +179,14 @@ test('compile: a customer\'s instructions are closed at every depth, with what C
   mkdirSync(home); mkdirSync(join(cwd, 'docs'));
   writeFileSync(join(cwd, 'CLAUDE.md'), 'Read @docs/rules.md, and @מחירים.md\n@../o/x.md\n```\n@docs/in-code.md\n```\n');
   writeFileSync(join(cwd, 'docs', 'rules.md'), '@deep.md\n');
-  const c = loadConfig(path), p = c.profiles.s;
-  const lock = customerLockRules(p, home);
+  const c = loadConfig(path);
+  const lock = customerLockRules(c, 's', join(dir, 'st'), home);
   const has = (f: string) => assert.ok(lock.includes(pathRule('Edit', join(cwd, f), 'claude-code', home)), f);
   for (const f of ['CLAUDE.md', '**/CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude/**', '**/.claude/**', '.mcp.json', 'angelia-jobs.yaml', 'docs/rules.md', 'docs/deep.md', 'docs/in-code.md', 'מחירים.md']) has(f);
   assert.ok(lock.includes(pathRule('Edit', join(dir, 'profiles', 'o', 'x.md'), 'claude-code', home)), 'an import outside the folder too: another grant may open it');
   assert.ok(!lock.some((r) => r.includes('leads')), 'working files stay open');
   assert.ok(lock.includes('Bash') && lock.includes('Monitor'), 'no shell');
-  assert.deepEqual(customerLockRules(c.profiles.o, home), []);
+  assert.deepEqual(customerLockRules(c, 'o', join(dir, 'st'), home), []);
   const plan = planProfile(c, 's', { stateDir: join(dir, 'st'), home });
   assert.deepEqual(plan.conflicts, []);
   plan.apply();
@@ -377,12 +377,12 @@ test('the lock follows every instruction file, real paths and odd spellings; one
   writeFileSync(join(r.cwd, '.claude', 'rules', 'tone.md'), '@../../policy.md @/srv/kb/all.md');
   writeFileSync(join(r.cwd, 'prompts', 'main.md'), '@more.md');
   symlinkSync(join('prompts', 'main.md'), join(r.cwd, 'AGENTS.md'));
-  const lock = customerLockRules(r.cfg.profiles.s, r.home);
+  const lock = customerLockRules(r.cfg, 's', r.st, r.home);
   for (const f of ['docs/prices.md', 'docs/odd.md', 'docs/odd.md)', 'policy.md', 'prompts/main.md']) assert.ok(lock.includes(at(f)), f);
   assert.ok(lock.includes(rule('/srv/kb/all.md')), 'outside the folder');
   const link = join(r.dir, 'link'); symlinkSync(r.cwd, link);
   const real = (f: string) => rule(join(realpathSync(r.cwd), f)); // macOS: the temp folder is behind a link itself
-  const linked = customerLockRules({ ...r.cfg.profiles.s, cwd: link }, r.home);
+  const linked = customerLockRules({ ...r.cfg, profiles: { ...r.cfg.profiles, s: { ...r.cfg.profiles.s, cwd: link } } }, 's', r.st, r.home);
   assert.ok(linked.includes(rule(join(link, 'CLAUDE.md'))) && linked.includes(real('**/CLAUDE.md')), 'a folder behind a link, by both paths');
   for (const f of ['prompts/main.md', 'docs/prices.md']) assert.ok(linked.includes(real(f)) && linked.includes(rule(join(link, f))), `${f}, by both`);
   mkdirSync(join(r.cwd, 'GEMINI.md'));
@@ -451,4 +451,69 @@ test('a plugin platform\'s chat on a customer profile has no owner in it either 
   reg.addPlatform('p', { id: 'room', resolveRoute: (key: string) => ({ platform: 'room', chat: key.slice(5), profile: key.slice(5), allow_from: ['*'], owners: [] }) as never });
   const c = load({ profiles: { s: { role: 'customer' }, o: { role: 'owner' } } });
   assert.deepEqual([reg.resolvePlatform('room:s', c)?.route.dm_owner, reg.resolvePlatform('room:o', c)?.route.dm_owner], [false, undefined]);
+});
+
+test('skill, command and agent files with rights of their own stop the start, also behind a link; a listed skill does not (N-M1)', () => {
+  const r = customer(), cli = join(r.cwd, '.claude'), out = join(r.dir, 'outside');
+  const put1 = (f: string, front: string) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `---\nname: x\n${front}\n---\nbody\n`); };
+  put1(join(cli, 'skills', 'plain', 'SKILL.md'), 'description: fine');
+  assert.equal(r.check(), '');
+  const cases: [string, string, RegExp][] = [
+    ['skills/a/SKILL.md', 'allowed-tools: WebFetch, Read', /allowed-tools/], ['commands/deep/b.md', 'allowed_tools: [Read]', /allowed_tools/], ['agents/c.md', 'permissionMode: bypassPermissions', /permissionMode/],
+    ['agents/d.md', 'hooks:\n  PreToolUse: []', /hooks/], ['agents/e.md', 'description: a: b: c\nmcpServers: x', /mcpServers/],
+  ];
+  for (const [f, front, re] of cases) {
+    put1(join(cli, f), front);
+    assert.match(r.check(), re, f); assert.match(r.check(), /has rights of its own/);
+    rmSync(join(cli, f));
+  }
+  put1(join(r.cwd, 'sub', '.claude', 'agents', 'n.md'), 'hooks: {}');
+  assert.match(r.check(), /sub\/\.claude\/agents\/n\.md/, 'a folder below has its own');
+  rmSync(join(r.cwd, 'sub'), { recursive: true });
+  put1(join(out, 'SKILL.md'), 'hooks: {}');
+  symlinkSync(out, join(cli, 'skills', 'linked'));
+  assert.match(r.check(), /skills\/linked\/SKILL\.md/);
+  rmSync(join(cli, 'skills', 'linked'));
+  writeFileSync(join(r.cwd, 'CLAUDE.md'), '@.claude/agents/f.md');
+  put1(join(cli, 'agents', 'f.md'), 'tools: Read');
+  assert.match(r.check(), /f\.md \(tools\)/, 'one that is imported too');
+  const listed = customer({ capabilities: ['linked'] }, { capabilities: { linked: { kind: 'skill', path: out } } });
+  assert.equal(listed.check(), '', 'the owner listed it on the profile');
+});
+
+test('every folder a customer may write has its instructions and CLI folders closed (N-M2)', () => {
+  const kb = mkdtempSync(join(tmpdir(), 'angelia-kb-')), more = mkdtempSync(join(tmpdir(), 'angelia-more-'));
+  writeFileSync(join(kb, 'CLAUDE.md'), '@tone.md');
+  const r = customer({ capabilities: ['kb'], add_dirs: [more] }, { capabilities: { kb: { kind: 'directory', path: kb } } });
+  assert.equal(r.check(), '');
+  const deny = JSON.parse(readFileSync(r.file, 'utf8')).permissions.deny;
+  for (const f of [join(kb, '**', 'CLAUDE.md'), join(kb, '.claude', '**'), join(kb, 'tone.md'), join(more, 'AGENTS.md'), join(more, '**', '.claude', '**')]) assert.ok(deny.includes(pathRule('Edit', f, 'claude-code', r.home)), f);
+});
+
+test('imports of a linked instruction file count from both places; an import that cannot be read stops the start; a folder after an @ stays open (R-L4, N-L7)', () => {
+  const r = customer(), shared = join(r.dir, 'shared'), rule = (f: string) => pathRule('Edit', f, 'claude-code', r.home);
+  mkdirSync(shared); mkdirSync(join(r.cwd, 'data')); writeFileSync(join(shared, 'C.md'), '@rules.md and @data/');
+  symlinkSync(join(shared, 'C.md'), join(r.cwd, 'AGENTS.md'));
+  const lock = customerLockRules(r.cfg, 's', r.st, r.home);
+  assert.ok(lock.includes(rule(join(realpathSync(shared), 'rules.md'))) && lock.includes(rule(join(r.cwd, 'rules.md'))));
+  assert.ok(!lock.some((x) => x.includes('/profiles/s/data')), 'its own working folder');
+  writeFileSync(join(r.cwd, 'CLAUDE.md'), '@secret.md'); writeFileSync(join(r.cwd, 'secret.md'), 'x');
+  assert.deepEqual(customerLock(r.cfg.profiles.s, r.home).imports, [join(r.cwd, 'secret.md')]);
+  if (process.getuid?.() !== 0) { chmodSync(join(r.cwd, 'secret.md'), 0); assert.match(r.check(), /secret\.md cannot be read/); }
+});
+
+test('unsafe_ok opens hosts for an approved command, never a socket (N-L6)', () => {
+  const r = customer({ unsafe_ok: true, permissions: { approve: ['Bash(x.sh)'] } });
+  r.edit((s) => { s.sandbox.network.allowedDomains = ['example.com']; });
+  assert.equal(r.check(), '');
+  for (const k of ['allowAllUnixSockets', 'allowLocalBinding']) { r.edit((s) => { s.sandbox.network[k] = true; }); assert.match(r.check(), new RegExp(k)); r.edit((s) => { delete s.sandbox.network[k]; }); }
+});
+
+test('a login kept in the owner\'s Claude settings is pointed out, by name only (N-L5)', () => {
+  const r = customer();
+  assert.ok(!floorWarnings(r.cfg, r.st, r.home).some((w) => /login/.test(w)));
+  mkdirSync(join(r.home, '.claude')); writeFileSync(join(r.home, '.claude', 'settings.json'), JSON.stringify({ apiKeyHelper: 'x', env: { ANTHROPIC_API_KEY: 'sk-secret', ANTHROPIC_DEFAULT_OPUS_MODEL: 'm' } }));
+  const w = floorWarnings(r.cfg, r.st, r.home).find((x) => /login/.test(x)) ?? '';
+  assert.match(w, /profiles\.s: .*\(apiKeyHelper, env\.ANTHROPIC_API_KEY\)/);
+  assert.ok(!w.includes('sk-secret'));
 });

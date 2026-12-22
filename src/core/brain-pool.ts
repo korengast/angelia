@@ -72,6 +72,8 @@ export class BrainPool {
     const backend = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name].backend;
     const row = this.h.map.ensureActive(key, '', backend);
     const prepared = await this.h.prepareBrain?.(key, name, row);
+    // The role changed while a plugin prepared: that session is closed now, and so is what was prepared for it.
+    if (this.h.map.crossed(key, row)) return this.brainFor(key, name);
     const again = this.brains.get(key);
     if (again?.alive) return again;
     const next = this.h.makeBrain(key, name, row, prepared);

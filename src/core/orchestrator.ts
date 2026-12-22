@@ -738,6 +738,8 @@ export class Orchestrator {
     });
     // session_brief off: messages kept by an earlier run go too.
     if (!cfg.defaults.session_brief) this.recent.drop();
+    // A role changed by hand (a restart takes it up): the messages of the other side go with its session.
+    for (const k of this.recent.keys()) if (this.map.crossedNow(k)) this.recent.forget(k);
     for (const a of this.asksFile.load()) {
       let m = this.restoredAsks.get(a.key);
       if (!m) this.restoredAsks.set(a.key, m = new Map());
@@ -2347,6 +2349,8 @@ export class Orchestrator {
     // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).
     const cold = !this.brains.get(key)?.alive;
     const b = await this.brainFor(key, name);
+    // The role changed meanwhile (/role customer in another topic): the turn starts over, in the new session.
+    if (!follow && this.map.crossed(key, row)) return this.runTurn(i, key, name, o);
     // What was posted into the chat past its agent since its last turn: told before the envelope, as
     // data. They count as told once the turn reached the agent (given, below): a turn that never did
     // leaves them for the next one. A bare CLI command goes as typed and leaves them, and so does a prompt Angelia wrote
@@ -3162,7 +3166,8 @@ export class Orchestrator {
     const keys = () => new Set([key, ...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...[...this.background.values()].map((e) => e.key)].filter((k) => this.profileName(k) === name));
     this.queue.drop(key);
     for (const k of keys()) this.dropResend(k, 'role change');
-    for (const [id, j] of this.jobSessions) if (this.profileName(id.split(' ', 1)[0]!) === name) j.stop('the profile became a customer one');
+    const stopJobs = () => { for (const [id, j] of this.jobSessions) if (this.profileName(id.split(' ', 1)[0]!) === name) j.stop('the profile became a customer one'); };
+    stopJobs();
     // Ends the running turns; this chat's holds the queue.
     await this.pool.endAll(keys());
     await this.queue.enqueue(key, async () => {
@@ -3171,11 +3176,19 @@ export class Orchestrator {
       try { done = change(); } catch (e) { return failed(e); }
       // At once, before any wait: what a topic started since runs with the old rights.
       const ended = this.pool.endAll(all);
+      stopJobs();
+      for (const k of all) this.forgetTalk(k);
       this.log(`role changed key=${key} profile=${name} to=customer sender=${i.sender}${done.removed.length ? ` removed=${done.removed.join(',')}` : ''}`);
       await ended;
-      for (const k of all) await this.startSession(k, 'new').catch((e) => this.log(`role change: new session failed key=${k} ${(e as Error).message}`));
+      // Not a topic where someone wrote meanwhile: its session is a customer one already, and runs their turn.
+      for (const k of all) if (!this.map.getActive(k)) await this.startSession(k, 'new').catch((e) => this.log(`role change: new session failed key=${k} ${(e as Error).message}`));
       return this.reply(i, `${name} is a customer profile now. Everyone in this chat can talk to it${i.isGroup ? ' by mentioning it' : ''}, in a new session. It can edit its working files, not its instructions, and every other request is refused.${done.removed.length ? ` Taken off the profile: ${done.removed.join(', ')}.` : ''}${done.stays.map((x) => ` ${x}`).join('')} To change its instructions, edit them on the computer or from an admin profile.`);
     });
+  }
+
+  /** What is kept of a chat's messages, for a brief or for later: gone, so no new session gets it. */
+  private forgetTalk(key: string): void {
+    this.recent.forget(key); this.briefs.delete(key); this.postsDuringTurn.delete(this.chatKey(key) ?? key); this.held.delete(key);
   }
 
   /** /always [code]: the offers this profile has earned, or the owner's yes to one. Private chats only. */

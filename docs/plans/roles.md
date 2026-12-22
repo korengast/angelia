@@ -50,7 +50,10 @@ prompt, model or shared lessons file from `defaults.memory`.
   do the other profiles' launch files (LAUNCH_FILES: settings, .mcp.json, angelia-jobs.yaml).
 - Customer locked files: Edit deny on CLAUDE.md, CLAUDE.local.md, AGENTS.md, GEMINI.md at any depth, every file one of them or a
   file in .claude/ imports (wherever it is, and by its real path too), .claude/**, .agents/**, .codex/**, .pi/**, and the launch
-  files. In the sandbox they hold for commands too. An instruction file that cannot be read stops the start.
+  files, in every folder the profile may write (`add_dirs`, directory capabilities), not only its own. In the sandbox they hold for
+  commands too. An instruction file or an import that cannot be read stops the start, and so do more than 20,000 folders to look through.
+- Skill, command and agent files in the CLI folders may not name `allowed-tools`, `tools`, `permissionMode`, `hooks` or `mcpServers`, and
+  no plugin may sit there: refused at `/role customer` and before every start. A skill capability listed on the profile is the owner's choice.
 - Customer tools: started with a fixed list of built-in tools (`--tools`), so none that reaches other sessions; `Bash` and
   `Monitor` are denied by rule as well. `.claude/settings.json` and `settings.local.json` may hold nothing that grants: checked
   against a list of what is allowed, at `/role customer` and before every start.
@@ -102,10 +105,10 @@ Applies only when defaults.role or onboard.profile.role is set. Otherwise onboar
 4. `/role customer` is a chat command, so an agent cannot give it. Only an owner of the instance can (as for /always). The daemon first checks
    that it can be done, and a refusal cuts nothing. It then ends every agent of the profile (a forum group has one per topic), writes the role, takes off the profile every setting that could grant something (and lists them), compiles, records the
    accepted table and starts NEW sessions with no brief. A failure puts the table and the compiled rules back; what ran was ended.
-5. It goes owner -> customer only, for a profile with exactly one route, on Claude Code, whose folder's Claude settings grant nothing
+5. It goes owner -> customer only, for a profile with exactly one route, on Claude Code, whose folder's Claude settings and skill, command and agent files grant nothing
    and whose scheduled jobs run no command and name no tools. The reply names what stays: other jobs, notes in memory/, plugins of the whole instance. Every other role change is a table edit plus /restart confirm.
 6. A session never crosses between an owner's time and a customer's (`SessionRow.customer`), either way and however the role changed: by
-   command, by hand, or by a daemon that died halfway. The old one is not resumed, by a message or by /resume, and its pane is ended.
+   command, by hand, or by a daemon that died halfway. The old one is not resumed, by a message or by /resume, and its pane is ended. The messages kept for a brief go with it.
 
 `angelia init` offers `role: owner` as a fourth permission mode; its default stays acceptEdits.
 
