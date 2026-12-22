@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { denyMessage, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
-import { KEPT_NOT_AGAIN_LINE } from '../src/core/orchestrator.js';
 import { AsksFile } from '../src/core/session/asks-file.js';
 import { HOOK_GIVE_UP_MS } from '../src/brain/tui-permissions.js';
 import type { Inbound } from '../src/core/types.js';
@@ -292,6 +291,19 @@ test('after a restart, before the pane offers a kept request again: a bare word 
   let typed = false;
   (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
   await o.handle(dm('yes'));
-  assert.equal(sent.at(-1), KEPT_NOT_AGAIN_LINE);
+  assert.equal(sent.at(-1), LINES.en.keptNotAgain());
+  assert.equal(typed, false);
+});
+
+test('after a restart, before the pane offers a kept request again: a Hebrew chat is told so in Hebrew', async (t) => {
+  const { first } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }]);
+  const cfg = Config.parse({ profiles: { a: { cwd: here, permissions: 'ask', language: 'he' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: first.stateDir, bareAnswerMinMs: 0 });
+  t.after(() => o.shutdown());
+  let typed = false;
+  (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
+  await o.handle(dm('yes'));
+  assert.equal(sent.at(-1), LINES.he.keptNotAgain());
   assert.equal(typed, false);
 });

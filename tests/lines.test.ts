@@ -56,6 +56,8 @@ const chat = (l: typeof LINES.en): Record<string, string> => ({
   followsClose: l.followsClose(false), followsCloseButtons: l.followsClose(true),
   offer: l.offer('WebSearch', 'abc123', 30, 0, false), offerNoMcp: l.offer('mcp__gmail__send', 'abc123', 30, 3, true),
   buttonYes: l.buttons().yes, buttonNo: l.buttons().no,
+  keptNotAgain: l.keptNotAgain(), notOwner: l.notOwner(), resumeNone: l.resumeNone(),
+  resumeRow1: l.resumeRow(1, 'ab12cd34', true, 1, '', 'digest'), resumeRow2: l.resumeRow(2, 'ef56ab78', false, 3, ' · codex', ''),
 });
 // The jobs lines once each, with the same arguments in both languages.
 const jobs = (l: typeof LINES.en): Record<string, string> => {

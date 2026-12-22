@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator, type OrchestratorOptions } from '../src/core/orchestrator.js';
-import { NOT_OWNER_LINE, parseBareAnswer, parsePermissionReply, permissionLine } from '../src/core/deliver/text.js';
+import { parseBareAnswer, parsePermissionReply, permissionLine } from '../src/core/deliver/text.js';
 import type { Inbound } from '../src/core/types.js';
 import { asker, openAsks } from './asker.js';
 
@@ -352,7 +352,7 @@ test('a bare word from a member who is no owner is a message, as it always was; 
   assert.deepEqual(f.answers, [], 'never reached the brain');
   assert.deepEqual(sent, [LINE_A], 'no line: it was no attempt to answer');
   await o.handle(grp('yes aaaa1111', 'intruder'));
-  assert.equal(sent.at(-1), NOT_OWNER_LINE);
+  assert.equal(sent.at(-1), LINES.en.notOwner());
   assert.equal(logs.filter((l) => l === `permission reply ignored key=${GROUP} sender=intruder reason=not-owner`).length, 1, logs.join('\n'));
   assert.deepEqual(openAsks(o, GROUP), [A]);
   // Without a mention the group's messages do not reach Angelia at all, the owner's bare yes included.

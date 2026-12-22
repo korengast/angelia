@@ -17,7 +17,7 @@ import { asker } from './asker.js';
  */
 const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-claude.mjs');
-const HE = 'telegram:1', EN = 'telegram:2';
+const HE = 'telegram:1', EN = 'telegram:2', GROUP = 'whatsapp:g@g.us';
 const A = 'aaaa1111-0000-4000-8000-000000000001', B = 'bbbb2222-0000-4000-8000-000000000002';
 const ASK_A = { id: A, tool: 'Bash', preview: 'touch aaaa' }, ASK_B = { id: B, tool: 'Bash', preview: 'touch bbbb' };
 const BOTH: [string, LineTable][] = [[HE, LINES.he], [EN, LINES.en]];
@@ -25,12 +25,12 @@ const BOTH: [string, LineTable][] = [[HE, LINES.he], [EN, LINES.en]];
 function rig(defaults: Record<string, unknown> = {}, opts: { stallTickMs?: number; bareAnswerMinMs?: number } = {}) {
   const cfg = Config.parse({
     profiles: { h: { cwd: here, language: 'he' }, e: { cwd: here } },
-    routes: [{ platform: 'telegram', chat: 1, profile: 'h' }, { platform: 'telegram', chat: 2, profile: 'e' }],
+    routes: [{ platform: 'telegram', chat: 1, profile: 'h' }, { platform: 'telegram', chat: 2, profile: 'e' }, { platform: 'whatsapp', chat: 'g@g.us', profile: 'h', mention: 'required', owners: ['u1'], allow_from: ['*'] }],
     defaults: { max_out_per_min: 1000, ...defaults },
   });
-  const sent: Record<string, string[]> = { [HE]: [], [EN]: [] };
-  const sender = { send: async (chat: string, text: string) => { sent[`telegram:${chat}`].push(text); return { id: `m${Math.random()}` }; } };
-  const o = new Orchestrator(cfg, { telegram: sender }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-chatlang-')), bins: { 'claude-code': FAKE }, log: () => {}, ...opts });
+  const sent: Record<string, string[]> = { [HE]: [], [EN]: [], [GROUP]: [] };
+  const via = (platform: string) => ({ send: async (chat: string, text: string) => { sent[`${platform}:${chat}`].push(text); return { id: `m${Math.random()}` }; } });
+  const o = new Orchestrator(cfg, { telegram: via('telegram'), whatsapp: via('whatsapp') }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-chatlang-')), bins: { 'claude-code': FAKE }, log: () => {}, ...opts });
   return { o, sent };
 }
 const dm = (key: string, text: string): Inbound => ({ platform: 'telegram', chat: key.split(':')[1], sender: '1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [], at: Date.now() });
@@ -78,12 +78,12 @@ test('a bare answer\'s receipt and "which one" are in the chat\'s language', asy
 });
 
 test('a print-mode turn that gives no output: the stall warning and the stall stop are in the chat\'s language', async (t) => {
-  const { o, sent } = rig({ turn_stall_minutes: 0.01 }, { stallTickMs: 50 });
+  const { o, sent } = rig({ turn_stall_minutes: 0.03 }, { stallTickMs: 50 });
   t.after(() => o.shutdown());
   for (const [key, L] of BOTH) {
     await o.handle(dm(key, 'HANG forever'));
-    assert.equal(sent[key][0], L.stall(0, 0.01), key);
-    assert.equal(sent[key].at(-1), L.stallStop(0.01), key);
+    assert.equal(sent[key][0], L.stall(0, 0.03), key);
+    assert.equal(sent[key].at(-1), L.stallStop(0.03), key);
   }
 });
 
@@ -100,4 +100,34 @@ test('/resume (no such session, a resumed one) and /new answer in the chat\'s la
     await o.handle(dm(key, '/new'));
     assert.equal(sent[key].at(-1), L.newSession(o.map.getActive(key)!.id.slice(0, 8), false), key);
   }
+});
+
+test('/resume with no argument lists in the chat\'s language', async (t) => {
+  const { o, sent } = rig();
+  t.after(() => o.shutdown());
+  for (const [key, L] of BOTH) {
+    await o.handle(dm(key, '/resume'));
+    assert.equal(sent[key].at(-1), L.resumeNone(), key);
+    const first = o.map.startNew(key, 'first work');
+    const second = o.map.startNew(key, '');
+    await o.handle(dm(key, '/resume'));
+    const row = (n: number, id: string, active: boolean, label: string) => L.resumeRow(n, id.slice(0, 8), active, 0, '', label);
+    assert.equal(sent[key].at(-1), [row(1, second.id, true, ''), row(2, first.id, false, 'first work')].join('\n'), key);
+  }
+  assert.match(sent[HE].at(-1)!, /סבבים/);
+  assert.match(sent[EN].at(-1)!, /0 turns · \(no label\)/);
+});
+
+test('"yes <id>" from a member who is no owner is refused in the chat\'s language', async (t) => {
+  const { o, sent } = rig({}, { bareAnswerMinMs: 0 });
+  t.after(() => o.shutdown());
+  const f = asker(o, GROUP);
+  const grp = (text: string, sender: string): Inbound => ({ platform: 'whatsapp', chat: 'g@g.us', sender, text: `@bot ${text}`, isGroup: true, mentioned: true, botMentions: ['@bot'], media: [], at: Date.now() });
+  const turn = o.handle(grp(`ASK:${A}`, 'u1'));
+  await until(() => sent[GROUP].some((x) => x.includes('🔐')), 'the request line');
+  await o.handle(grp('yes aaaa1111', 'intruder'));
+  assert.equal(sent[GROUP].at(-1), LINES.he.notOwner());
+  assert.deepEqual(f.answers, []);
+  f.end();
+  await turn;
 });

@@ -146,6 +146,10 @@ const chatUserLines = (lang: Lang) => {
     resumeCrossed: (id: string, customer: boolean): string => c(customer ? 'resumeCrossedCustomer' : 'resumeCrossed', { id }),
     commandFailed: (): string => c('commandFailed'),
     stall: (minutes: number, max: number): string => c('stall', { minutes, max }),
+    resumeNone: (): string => c('resumeNone'),
+    /** One row of the /resume list; `turns` and `label` as the row has them, `diff`: the row's other backend, if any. */
+    resumeRow: (n: number, id: string, active: boolean, turns: number, diff: string, label: string): string =>
+      c('resumeRow', { n, id, star: active ? ' *' : '', turns: c('resumeTurns', { turns, count: turns }), diff, label: label || c('noLabel') }),
     stallStop: (max: number): string => c('stallStop', { max }),
     /** A background turn waits for a permission only the screen shows: `id` is the session's short id. */
     bgPermission: (id: string): string => c('bgPermission', { id }),
@@ -175,6 +179,8 @@ const permLines = (lang: Lang) => {
     selfAsk: (untied: boolean): string => p(untied ? 'selfAskUntied' : 'selfAsk'),
     stillWaiting: (): string => p('stillWaiting'),
     /** `shortId`: the request that timed out. */
+    keptNotAgain: (): string => p('keptNotAgain'),
+    notOwner: (): string => p('notOwner'),
     permTimeout: (shortId: string): string => p('timeout', { id: shortId }),
     /** A turn that ended well with nothing new for the chat after a denial (Grok Build ends its turn so; Claude Code, Codex and pi can too): one line, so the chat knows the turn is over. */
     denied: (): string => p('denied'),

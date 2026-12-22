@@ -44,7 +44,7 @@ import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_R
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -245,9 +245,8 @@ export interface OrchestratorOptions {
 type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
 
 const DROP_LOG_MS = 10 * 60_000;
-/** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
-export const KEPT_NOT_AGAIN_LINE = 'Angelia restarted while a request waited, and the session has not asked it again yet, so your word was not taken. Answer when it asks again, or with its id ("yes <id>").';
 export const ALWAYS_FAILED_LINE = 'Nothing changed: the rule could not be added. The daemon log says why; you can add it under the profile\'s permissions.approve in routing.yaml by hand, then /restart confirm.';
+/** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
 export const CONNECT_FAILED_LINE = 'Could not connect this chat to its agent. The daemon log says why.';
 /** How far before the arm an add's time may say it was and still use it (see joined). */
 const JOIN_CLOCK_SLACK_MS = 60_000;
@@ -854,7 +853,7 @@ export class Orchestrator {
     if (perm) {
       const b = this.brains.get(key);
       if (b?.hasPendingPermission(perm.id)) {
-        if (!isOwner(i, route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return this.reply(i, NOT_OWNER_LINE); }
+        if (!isOwner(i, route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return this.reply(i, this.lineTable(key).notOwner()); }
         const full = this.askId(key, perm.id);
         if (b.answerPermission(perm.id, perm.allow)) this.answered(key, full ?? perm.id, perm.allow, 'chat', undefined, i.sender);
         else return this.reply(i, this.lineTable(key).lateAnswer());
@@ -874,7 +873,7 @@ export class Orchestrator {
     const cmd = replayed ? null : parseCommand(i.text);
     if (cmd && OWNER_COMMANDS.has(cmd.name) && !isOwner(i, route)) {
       this.log(`${cmd.name} refused key=${key} sender=${i.sender} reason=not-owner`);
-      return this.reply(i, NOT_OWNER_LINE);
+      return this.reply(i, this.lineTable(key).notOwner());
     }
     if (cmd?.name === 'sh') return this.shell(i, key, route.profile, profile, cmd.script);
     if (cmd) return this.command(i, key, route.profile, cmd, isOwner(i, route));
@@ -883,7 +882,7 @@ export class Orchestrator {
       const owner = isOwner(i, route);
       if (pluginCmd.command.ownerOnly !== false && !owner) {
         this.log(`${pluginCmd.command.name} refused key=${key} sender=${i.sender} reason=not-owner`);
-        return this.reply(i, NOT_OWNER_LINE);
+        return this.reply(i, this.lineTable(key).notOwner());
       }
       const pluginCfg = effectivePluginConfig(this.cfg, route.profile, pluginCmd.pluginId, route);
       let active = true;
@@ -987,7 +986,7 @@ export class Orchestrator {
       case 'resume': {
         const L = this.lineTable(key);
         const curBackend = this.profileFor(key)?.backend ?? this.cfg.profiles[profileName]?.backend;
-        if (!cmd.selector) return this.reply(i, resumeListText(this.map, key, curBackend));
+        if (!cmd.selector) return this.reply(i, resumeListText(this.map, key, curBackend, L));
         const found = this.map.find(key, cmd.selector);
         if (!found) return this.reply(i, L.noSession());
         const foundBackend = curBackend ? rowBackend(found, curBackend) : found.backend;
@@ -1447,7 +1446,7 @@ export class Orchestrator {
       const all = [...open(), ...kept];
       if (all.length > 1) return done(this.reply(i, this.lineTable(key).whichOne(all)));
       this.log(`permission reply ignored key=${key} reason=kept-request-not-offered-again id=${shortId(kept[0].id)}`);
-      return done(this.reply(i, KEPT_NOT_AGAIN_LINE));
+      return done(this.reply(i, this.lineTable(key).keptNotAgain()));
     }
     const now = open();
     if (recent()) {
@@ -1489,7 +1488,7 @@ export class Orchestrator {
     if (!isOwner(i, route)) {
       if (why.id === undefined) return false;
       this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`);
-      await this.reply(i, NOT_OWNER_LINE);
+      await this.reply(i, this.lineTable(key).notOwner());
       return true;
     }
     const full = this.askId(key, id) ?? id;
@@ -3065,7 +3064,7 @@ export class Orchestrator {
     if (id === undefined) return { text: this.lineTable(key).buttonGone(), over: true };
     const b = this.brains.get(key), ask = this.asks.get(key)?.get(id);
     if (!ask || !b?.hasPendingPermission(id)) return { text: this.lineTable(key).buttonGone(), over: true };
-    if (!isOwner(i, g.route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return { text: NOT_OWNER_LINE, over: false }; }
+    if (!isOwner(i, g.route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return { text: this.lineTable(key).notOwner(), over: false }; }
     const at = this.posted.get(ask);
     if (!at || Date.now() - at.local < (this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS)) {
       this.log(`permission reply ignored key=${key} reason=request-just-posted id=${shortId(id)}`);
@@ -3157,7 +3156,7 @@ export class Orchestrator {
    * old sessions closed (SessionMap.getActive).
    */
   private async roleCommand(i: Inbound, key: string, name: string, value?: string): Promise<void> {
-    if (!this.instanceOwner(key, i.sender)) { this.log(`/role refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return this.reply(i, NOT_OWNER_LINE); }
+    if (!this.instanceOwner(key, i.sender)) { this.log(`/role refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return this.reply(i, this.lineTable(key).notOwner()); }
     const role = this.cfg.profiles[name]?.role;
     if (!value) return this.reply(i, `Profile ${name}: ${role ? `role ${role}` : 'no role'}.${role === 'owner' ? ' If this chat is for customers, send /role customer: everyone in it can then talk to the agent, which loses its shell, tools and other folders.' : ''}`);
     if (value.toLowerCase() !== 'customer') return this.reply(i, 'Only /role customer can be set from a chat. Change any other role in routing.yaml, then /restart confirm.');
@@ -3202,7 +3201,7 @@ export class Orchestrator {
     if (i.isGroup || isGroupChat(i.platform, i.chat)) return 'Not in a group: send /always in your private chat with the bot.';
     // The instance's owner only (or the desk app): a private chat a route gives someone else is theirs,
     // and the rule would act on the owner's profile.
-    if (i.surface !== 'app' && !this.instanceOwner(key, i.sender)) { this.log(`/always refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return NOT_OWNER_LINE; }
+    if (i.surface !== 'app' && !this.instanceOwner(key, i.sender)) { this.log(`/always refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return this.lineTable(key).notOwner(); }
     const profile = this.cfg.profiles[name];
     const list = alwaysCandidates(name, this.decisions.read(name), this.cfg.defaults.always_offer_after, permissionPolicy(profile), profile.cwd, Date.now(), this.offered.of(name));
     if (!value) {

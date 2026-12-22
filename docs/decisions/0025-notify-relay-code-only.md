@@ -85,6 +85,6 @@ Security-review choices:
 - The Hebrew wording needs a person to review it. No verb is said of a recipient, so no line guesses a gender.
 
 Note, 2026-12-22: `language` now covers more than the decision above says. It also sets the language of the permission
-requests and their answers, the answers to `/stop`, `/new` and `/resume`, the stall warning and stop, and the errors of
+requests and their answers, the answers to `/stop`, `/new` and `/resume` (the list too), the "only an owner" refusal, the stall warning and stop, and the errors of
 scheduled turns. Every other daemon line (failures, limits, `/help`, `/status`, the other commands, the CLI and the
 logs) stays English. The decision itself, notify and relay lines from code, is unchanged.

@@ -7,7 +7,7 @@ import { writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { setPluginConfig } from '../src/instance/plugin-config.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { NOT_OWNER_LINE } from '../src/core/deliver/text.js';
+import { LINES } from '../src/core/lines.js';
 import { loadPlugins } from '../src/plugin/loader.js';
 import { pinPlugins } from '../src/plugin/pins.js';
 import { PluginRegistry } from '../src/plugin/registry.js';
@@ -215,7 +215,7 @@ test('plugin chat commands, /help, /status, catalog, owner-only gating, setConfi
 
   // 1. Non-owner blocked on ownerOnly (default) command, allowed on ownerOnly: false without setConfig.
   await orch.handle(groupMsg('15550000002', '/demo'));
-  assert.equal(sent.at(-1)?.text, NOT_OWNER_LINE);
+  assert.equal(sent.at(-1)?.text, LINES.en.notOwner());
 
   await orch.handle(groupMsg('15550000002', '/ping'));
   assert.equal(sent.at(-1)?.text, 'pong:owner=false:hasSet=false');

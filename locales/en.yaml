@@ -125,6 +125,11 @@ chat:
   resendDropped: " The message set to go again at the limit's reset will not."
   noSession: "No such session."
   noLabel: "(no label)"
+  resumeNone: "No sessions yet."
+  resumeTurns:
+    one: "{turns} turns"
+    other: "{turns} turns"
+  resumeRow: "{n}. {id}{star} · {turns}{diff} · {label}"
   resumed: "Resumed {id} · {label}"
   resumedRunning: "Resumed {id} · {label}. Its turn is still running; the answer comes here."
   resumeOtherBackend: "Session {id} belongs to {found}, not {cur}. Switch back with /backend {foundKey} to resume it, or use /new for a fresh session."
@@ -177,3 +182,5 @@ perm:
   offer: "You said yes to {kind} {yes} times in this profile{no}. Send /always {code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml.{mcp} This is offered once; /always lists the offers."
   offerNo: " (no {no} times)"
   offerMcp: " The rule passes any input to that tool, not only what you said yes to."
+  keptNotAgain: "Angelia restarted while a request waited, and the session has not asked it again yet, so your word was not taken. Answer when it asks again, or with its id (\"yes <id>\")."
+  notOwner: "Only an owner of this chat can do that."

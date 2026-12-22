@@ -55,7 +55,6 @@ export function heldLine(answers: string[], dropped: number): string {
   return [`Held back by the hourly limit, sent now (${answers.length}).${lost}`, ...answers].join('\n\n———\n\n');
 }
 export const UNMATCHED_LINE = '[Angelia] This chat is not routed to a profile.';
-export const NOT_OWNER_LINE = 'Only an owner of this chat can do that.';
 /** What the agent hears when a `permission_prompts: deny` profile refuses a request without asking.
  *  A chat "no", the app and a timeout keep the CLI's plain "Denied from chat": after those the owner
  *  may well say "run it again", and a tool result that says "do not retry" would stand in the way. */

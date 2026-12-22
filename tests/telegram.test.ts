@@ -256,7 +256,7 @@ test('reply facts and the bot\'s own mention: a reply to the bot\'s message is o
  * for them (`lineDate`, in seconds; default two seconds behind this machine's clock, as a platform a
  * little behind would give).
  */
-async function asking(t: { after(fn: () => unknown): void }, opts: Record<string, unknown> = {}, rigged: { route?: Record<string, unknown>; chatKind?: string; lineDate?: () => number; hold?: Promise<void> } = {}) {
+async function asking(t: { after(fn: () => unknown): void }, opts: Record<string, unknown> = {}, rigged: { route?: Record<string, unknown>; chatKind?: string; language?: 'en' | 'he'; lineDate?: () => number; hold?: Promise<void> } = {}) {
   const { Config } = await import('../src/instance/config/schema.js');
   const { Orchestrator } = await import('../src/core/orchestrator.js');
   const { asker, openAsks } = await import('./asker.js');
@@ -275,7 +275,7 @@ async function asking(t: { after(fn: () => unknown): void }, opts: Record<string
     if (method === 'getChat') return { ok: true, result: { id: route.chat, type: rigged.chatKind ?? 'supergroup', title: 'Trip' } } as never;
     return { ok: true, result: true } as never;
   });
-  const cfg = Config.parse({ profiles: { a: { cwd: mkdtempSync(join(tmpdir(), 'angelia-tg-ask-')) } }, routes: [route], defaults: { max_out_per_min: 1000 } });
+  const cfg = Config.parse({ profiles: { a: { cwd: mkdtempSync(join(tmpdir(), 'angelia-tg-ask-')), ...(rigged.language ? { language: rigged.language } : {}) } }, routes: [route], defaults: { max_out_per_min: 1000 } });
   o = new Orchestrator(cfg, { telegram: tg }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-tg-orch-')), bareAnswerMinMs: 0, log: (l) => logs.push(l), ...opts });
   t.after(async () => { await o!.shutdown(); await tg.stop(); });
   const key = `telegram:${route.chat}`;
@@ -355,7 +355,6 @@ test('a bare answer is held to Telegram\'s own clock: the request\'s line by the
 });
 
 test('a permission request goes out with Yes and No buttons; the owner\'s press answers it and the buttons go; anyone else\'s, a forged one and one too soon do not', async (t) => {
-  const { NOT_OWNER_LINE } = await import('../src/core/deliver/text.js');
   const { tg, f, calls, logs, texts, until, open } = await asking(t, { bareAnswerMinMs: 150 });
   await tg.bot.handleUpdate(toBot(`ASK:${A}`));
   await until(() => texts().length === 1, 'the request line');
@@ -368,7 +367,7 @@ test('a permission request goes out with Yes and No buttons; the owner\'s press 
   assert.equal(await pressed(press('ask:y:aaaa1111')), LINES.en.permReadFirst());
   await pause(170);
   // A member who is no owner: told so in the press's own answer.
-  assert.equal(await pressed(press('ask:y:aaaa1111', ANN)), NOT_OWNER_LINE);
+  assert.equal(await pressed(press('ask:y:aaaa1111', ANN)), LINES.en.notOwner());
   // An anonymous admin stands for many people. Data that is not one of this message's two buttons: of
   // some other kind, none, another request's id, a shorter id that a prefix match would take.
   assert.equal(await pressed(press('ask:y:aaaa1111', { id: 1087968824, is_bot: true, first_name: 'Group' })), undefined);
@@ -397,6 +396,18 @@ test('a permission request goes out with Yes and No buttons; the owner\'s press 
   assert.equal(of(calls, 'editMessageReplyMarkup').length, 3);
 });
 
+test('a Hebrew profile\'s request goes out with כן and לא buttons, through the real outbound and adapter; the press is answered in Hebrew', async (t) => {
+  const { tg, calls, until, texts } = await asking(t, { bareAnswerMinMs: 0 }, { language: 'he' });
+  await tg.bot.handleUpdate(toBot(`ASK:${A}`));
+  await until(() => texts().length === 1, 'the request line');
+  const sent = of(calls, 'sendMessage')[0];
+  assert.deepEqual(sent.reply_markup, { inline_keyboard: [[{ text: 'כן', callback_data: 'ask:y:aaaa1111' }, { text: 'לא', callback_data: 'ask:n:aaaa1111' }]] });
+  assert.equal(sent.text, LINES.he.permission('aaaa1111', 'Bash', 'touch aaaa'));
+  await tg.bot.handleUpdate(press('ask:y:aaaa1111'));
+  await until(() => of(calls, 'answerCallbackQuery').length === 1, 'the press answered');
+  assert.equal(of(calls, 'answerCallbackQuery')[0].text, LINES.he.pressed(true, { tool: 'Bash', preview: 'touch aaaa' }));
+});
+
 test('unknown buttons in a routed chat go only at a press by someone the chat hears', async (t) => {
   // This group hears its owner only (no allow_from).
   const { tg, calls, until } = await asking(t, {}, { route: { allow_from: [] } });
@@ -412,7 +423,6 @@ test('unknown buttons in a routed chat go only at a press by someone the chat he
 });
 
 test('a channel gets no buttons, and a press there is nobody\'s yes: every subscriber is not an owner', async (t) => {
-  const { NOT_OWNER_LINE } = await import('../src/core/deliver/text.js');
   // A channel routed for a job's lines: nobody writes there, a scheduled turn asks.
   const { tg, o, f, calls, until, open } = await asking(t, {}, { route: { chat: -1005 }, chatKind: 'channel' });
   const turn = o.injectTurn('telegram:-1005', `ASK:${A}`, false, undefined, 'job nightly');
@@ -426,20 +436,19 @@ test('a channel gets no buttons, and a press there is nobody\'s yes: every subsc
   assert.deepEqual(open(), [A]);
   // And were there buttons on a channel's message, the one who pressed is held to the owners list: a
   // channel is no private chat, where the chat's own user is the owner.
-  assert.deepEqual(o.pressed({ platform: 'telegram', chat: '-1005', sender: '666', isGroup: true }, A, true), { text: NOT_OWNER_LINE, over: false });
+  assert.deepEqual(o.pressed({ platform: 'telegram', chat: '-1005', sender: '666', isGroup: true }, A, true), { text: LINES.en.notOwner(), over: false });
   f.end();
   await turn;
 });
 
 test('a press in a chat that is not private is held to the owners list whatever kind the chat is', async (t) => {
-  const { NOT_OWNER_LINE } = await import('../src/core/deliver/text.js');
   const { tg, f, calls, texts, until } = await asking(t);
   await tg.bot.handleUpdate(toBot(`ASK:${A}`));
   await until(() => texts().length === 1, 'the request line');
   // The message with the buttons is in a chat Telegram calls a channel.
   await tg.bot.handleUpdate(press('ask:y:aaaa1111', ANN, 501, { id: -100, type: 'channel', title: 'Trip' }));
   await until(() => of(calls, 'answerCallbackQuery').length === 1, 'the press answered');
-  assert.equal(of(calls, 'answerCallbackQuery')[0].text, NOT_OWNER_LINE);
+  assert.equal(of(calls, 'answerCallbackQuery')[0].text, LINES.en.notOwner());
   assert.deepEqual(f.answers, []);
   await tg.bot.handleUpdate(press('ask:y:aaaa1111', SAM, 501, { id: -100, type: 'channel', title: 'Trip' }));
   await until(() => f.answers.length === 1, 'the owner\'s press');
