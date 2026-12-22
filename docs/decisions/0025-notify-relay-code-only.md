@@ -32,8 +32,9 @@ not a model.
    Telegram request chat, no group target.
 4. **One window for each recipient and chat.** A send opens or renews it. A second chat that notified
    the same number gets its own window, so one chat's reply does not go to the other. Routing: a reply
-   that quotes a notification goes to its chat; else the one chat with an open window gets it; else no chat is
-   guessed (`relay=ambiguous`): each gets one line, at most once an hour, without the text or another chat's name.
+   that quotes a notification goes to its chat and no other, so when that window is not open it is shown
+   nowhere; a message that quotes nothing of ours goes to the one chat with an open window; else (two chats, or
+   a quote the daemon does not know) no chat is guessed (`relay=ambiguous`): each gets one line, at most once an hour, without the text or another chat's name.
 5. **Check first.** The relay check runs first in `take()`, before `connectable()` and `unmatched:
    onboard`. A number with an open window therefore does not onboard from its own DM until the window
    closes. `angelia profile connect` is the other way.

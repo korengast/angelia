@@ -140,17 +140,17 @@ const HE_REASON: Record<string, string> = {
 /** The answer with its id, in Hebrew; the English words work too and are not said. */
 const heIds = (id: string): string => `"כן ${id}" או "לא ${id}"`;
 const HE_HOW: Record<AnswerForm, (id: string) => string> = {
-  dm: (id) => `ענו "כן" כדי לשלוח או "לא" כדי לבטל. אפשר גם לכתוב ${heIds(id)}.`,
-  group: (id) => `השיבו להודעה הזו "כן" כדי לשלוח או "לא" כדי לבטל. אפשר גם לכתוב ${heIds(id)}.`,
-  tag: (id) => `השיבו להודעה הזו "כן" כדי לשלוח או "לא" כדי לבטל. אפשר גם לתייג אותי ולכתוב ${heIds(id)}.`,
+  dm: (id) => `כדי לשלוח יש לענות "כן", וכדי לבטל "לא". אפשר גם לכתוב ${heIds(id)}.`,
+  group: (id) => `כדי לשלוח יש להשיב להודעה הזו "כן", וכדי לבטל "לא". אפשר גם לכתוב ${heIds(id)}.`,
+  tag: (id) => `כדי לשלוח יש להשיב להודעה הזו "כן", וכדי לבטל "לא". אפשר גם לתייג אותי ולכתוב ${heIds(id)}.`,
 };
-const heWrite = (id: string): string => `כדי לענות, השיבו להודעה של התראה ${id}, או כתבו ${heIds(id)}.`;
+const heWrite = (id: string): string => `כדי לענות יש להשיב להודעה של התראה ${id}, או לכתוב ${heIds(id)}.`;
 const BARE_HE = '"כן" או "לא" בלי מזהה';
 const heTo = (n: number): string => n === 1 ? 'לנמען אחד' : `ל-${n} נמענים`;
 
 // A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
 const HE_KIND: Record<JobDesc['kind'], string> = { turn: 'הנחיה לסוכן', send: 'שליחה', run: 'הרצת פקודה' };
-const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${ltr(failed)}); בדקו אותו` : 'והמשימה נשארה כפי שהייתה';
+const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${ltr(failed)}); יש לבדוק אותו` : 'והמשימה נשארה כפי שהייתה';
 const heOff = (enabled: boolean): string => enabled ? '' : ' היא כבויה.';
 
 const he: LineTable = {
@@ -166,13 +166,13 @@ const he: LineTable = {
     `📨 התראה ${n.id}: נשלחה ל-${reached(r)} מתוך ${r.length}. `
     + r.map((x) => `${ltr(short(x.target))}: ${HE_STATUS[x.status]}${x.error ? ` (${HE_REASON[x.error] ?? ltr(x.error)})` : ''}.`).join(' '),
   expired: (n) => `📨 התראה ${n.id} פגה בלי תשובה. שום דבר לא נשלח.`,
-  cancel: (n, bare) => `📨 ${bare ? `ה"לא" שלך נקלט עבור התראה ${n.id}, והיא בוטלה` : `התראה ${n.id} בוטלה`}. שום דבר לא נשלח.`,
+  cancel: (n, bare) => `📨 ${bare ? `התשובה "לא" נקלטה עבור התראה ${n.id}, והיא בוטלה` : `התראה ${n.id} בוטלה`}. שום דבר לא נשלח.`,
   taken: (n, bare) =>
-    `📨 ${bare ? `ה"כן" שלך נקלט עבור התראה ${n.id}` : `התראה ${n.id}: כן`}. היא נשלחת עכשיו ${heTo(n.targets.length)}. כדי לעצור את השאר, כתבו "לא ${n.id}".`,
+    `📨 ${bare ? `התשובה "כן" נקלטה עבור התראה ${n.id}` : `התראה ${n.id}: כן`}. היא נשלחת עכשיו ${heTo(n.targets.length)}. כדי לעצור את השאר יש לכתוב "לא ${n.id}".`,
   stopped: (n) => `📨 התראה ${n.id} נעצרה. היא לא תישלח לנמענים שנותרו.`,
   stopAll: (ids) => ids.length > 1 ? `התראות ${ids.join(', ')} נעצרו. הן לא יישלחו לנמענים שנותרו.` : `התראה ${ids.join(', ')} נעצרה. היא לא תישלח לנמענים שנותרו.`,
-  readFirst: () => '📨 ההתראה הגיעה רק עכשיו, או שאין חותמת זמן על התשובה שלך, ולכן התשובה לא נקלטה. קראו את ההתראה וענו שוב.',
-  noTime: (id) => `📨 אין חותמת זמן על התשובה שלך, ולכן ${BARE_HE} לא נקלט. ${heWrite(id)}`,
+  readFirst: () => '📨 ההתראה הגיעה רק עכשיו, או שאין חותמת זמן על התשובה, ולכן התשובה לא נקלטה. יש לקרוא את ההתראה ולענות שוב.',
+  noTime: (id) => `📨 אין חותמת זמן על התשובה, ולכן ${BARE_HE} לא נקלט. ${heWrite(id)}`,
   afterClose: (id) => `📨 בקשה אחרת הסתיימה כאן הרגע, ולכן ${BARE_HE} לא נקלט עכשיו. ${heWrite(id)}`,
   spokenAfter: (id) => `📨 אחרי התראה ${id} נשלחו כאן עוד הודעות, וייתכן שהתשובה מיועדת להן. לכן ${BARE_HE} לא נקלט עבור ההתראה. ${heWrite(id)}`,
   dropped: (r) => `📨 התראה ${r.id} בוטלה בהפעלה מחדש, לפני שהתקבלה תשובה. שום דבר לא נשלח. אפשר לבקש שוב אם עדיין צריך.`,
@@ -184,15 +184,15 @@ const he: LineTable = {
   relayMedia: (w, kind, caption) => `${RELAY_MARK} ${KIND_HE[kind]}${caption ? ' עם כיתוב' : ''} מאת ${ltr(whoFull(w))}. ${caption ? 'התוכן והכיתוב לא מועברים' : 'התוכן לא מועבר'} לכאן.`,
   relayOverHour: (w, n) => `${RELAY_MARK} יותר מ-${n} הודעות בשעה הזו מאת ${ltr(whoFull(w))}: שאר ההודעות של השעה הזו לא מועברות.`,
   relayChatOverHour: (n) => `${RELAY_MARK} יותר מ-${n} תשובות מנמענים הגיעו לצ'אט הזה בשעה הזו: שאר התשובות של השעה הזו לא מועברות.`,
-  relayUnclear: (w) => `${RELAY_MARK} התקבלה תשובה להתראה מאת ${ltr(whoFull(w))}, אבל לא ברור לאיזו התראה, ולכן התשובה לא מוצגת. בקשו תשובה חוזרת כתגובה להודעת ההתראה עצמה.`,
+  relayUnclear: (w) => `${RELAY_MARK} התקבלה מ-${ltr(whoFull(w))} תשובה להתראה, אבל לא ברור לאיזו התראה, ולכן התשובה לא מוצגת. כדאי לבקש תשובה חוזרת כתגובה להודעת ההתראה עצמה.`,
   relayFailed: (w, why) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: ${ltr(firstLine(why))}.`,
-  relayClosed: (w) => `↪️ לא נשלח: חלון התשובות של ${ltr(whoShort(w))} נסגר. כדי לכתוב שוב, שלחו התראה חדשה.`,
+  relayClosed: (w) => `↪️ לא נשלח: חלון התשובות של ${ltr(whoShort(w))} נסגר. כדי לכתוב שוב יש לשלוח התראה חדשה.`,
   relayOverCap: (w) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: המכסה היומית של ההתראות נוצלה.`,
-  relayWaiting: () => '↪️ לא נשלח: התראה אחרת מחכה כאן לתשובה. ענו עליה קודם, ואז השיבו שוב.',
+  relayWaiting: () => '↪️ לא נשלח: התראה אחרת מחכה כאן לתשובה. יש לענות עליה קודם, ואז להשיב שוב.',
   relayRouted: (w) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: ל-Angelia יש עכשיו צ'אט עם המספר הזה.`,
   relayMediaRefused: () => '↪️ לא נשלח: לנמען אפשר לענות רק בטקסט.',
   relayEmpty: () => '↪️ לא נשלח: בתשובה אין טקסט.',
-  relayTooLong: (w, over) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: הטקסט ארוך מדי. קצרו אותו ב-${over} תווים.`,
+  relayTooLong: (w, over) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: הטקסט ארוך מדי. יש לקצר אותו ב-${over} תווים.`,
 
   // Only the daemon's own parts are held left to right: never the agent's quoted words, nor a command's output.
   jobQuoteCut: (start, profile, name) => `«${start}…» (ההתחלה; angelia jobs show ${profile} ${name} מציג הכול)`,
@@ -208,7 +208,7 @@ const he: LineTable = {
   jobBack: (b) =>
     'why' in b ? `הוסר; לא ניתן היה להחזיר את הקודם (${ltr(b.why)})` : b.kind === 'other' ? 'נשאר כפי שהוא (קובץ אחר נמצא במקומו עכשיו)' : b.kind === 'removed' ? 'הוסר' : 'הוחזר כפי שהיה',
   jobNotPlain: (name, profile, file, back) =>
-    `משימה ${name} של ${profile}: ${file} לא היה קובץ רגיל משלו מיד אחרי ש-Angelia כתבה אותו (נוצר לו קישור או שם שני בתיקיית הפרופיל), ולכן הקובץ ${back}. בדקו את תיקיית הפרופיל.`,
+    `משימה ${name} של ${profile}: מיד אחרי ש-Angelia כתבה את ${file}, הקובץ היה קישור או שהיה לו שם נוסף בתיקיית הפרופיל. לכן הקובץ ${back}. יש לבדוק את תיקיית הפרופיל.`,
   jobTooLate: (name, profile, failed) => `משימה ${name} של ${profile}: השינוי שבשורה הקודמת לא בוצע (השורה הגיעה מאוחר מדי), ${heAsItWas(failed)}.`,
   jobTimerFailed: (name, profile, failed) => `משימה ${name} של ${profile}: השינוי שבשורה הקודמת לא בוצע (לא ניתן היה להתקין את הטיימר שלה), ${heAsItWas(failed)}.`,
   runFailed: (name, why, last) =>

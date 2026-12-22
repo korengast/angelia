@@ -366,12 +366,15 @@ export class NoticeBook {
   }
   markDropped(r: LedgerRow): void { this.write({ ...r, at: this.now(), answer: 'dropped' }); }
 
+  /** Every window, the ones that are over too: a quote of a message sent under one names its chat, open or not. */
+  allWindows(): ReplyWindow[] { return [...this.windows.values()]; }
+
   /** Open or refresh the window of this recipient and chat (another chat's stays as it is), with the
    *  message `msgId` sent under it. A no-op when reply_hours is 0. */
   openWindow(w: Omit<ReplyWindow, 'until' | 'msgIds'>, msgId?: string): void {
     if (!this.o.replyMs) return;
     const key = winKey(w.recipient, w.chat), old = this.windows.get(key);
-    const msgIds = [...(old && old.until > this.now() ? old.msgIds : []), ...(msgId ? [msgId] : [])].slice(-WINDOW_MSG_IDS);
+    const msgIds = [...(old?.msgIds ?? []), ...(msgId ? [msgId] : [])].slice(-WINDOW_MSG_IDS);
     const win: ReplyWindow = { recipient: w.recipient, chat: w.chat, profile: w.profile, requester: w.requester, ...(w.name ? { name: w.name } : {}), until: this.now() + this.o.replyMs, id: w.id, msgIds };
     this.windows.set(key, win);
     this.write({ id: win.id, at: this.now(), profile: win.profile, chat: win.chat, requester: win.requester, sha256: '', length: 0, answer: 'window', recipient: win.recipient, until: win.until, ...(win.name ? { name: win.name } : {}), msgIds });

@@ -3620,13 +3620,22 @@ export class Orchestrator {
 
   /** A WhatsApp DM from a notify recipient whose reply window is open: false when it has none (it goes
    *  on as an unmatched chat). Otherwise it is taken here, whatever the text says: relayed into the chat
-   *  of the request (the window its quote names, else the one chat with an open window). With two or more
-   *  chats and no quote of one, no chat is guessed: each is told, once an hour, without the text. */
+   *  of the request: the window its quote names, or, for a message that quotes nothing of ours, the one chat
+   *  with an open window. A quote of a message sent for a chat whose window is not open is shown nowhere
+   *  (false: the unmatched way). A quote of something not known (an id the window no longer keeps, a ledger
+   *  that moved on), and two or more chats with no quote: no chat is guessed, each is told, once an hour,
+   *  without the text. */
   private relayIn(i: Inbound, key: string): boolean {
     const mine = this.notices.openWindows().filter((w) => this.relayOpen(w) && this.waIs(w.recipient, i.sender));
     if (!mine.length) return false;
-    const quoted = i.reply?.id;
-    const w = (quoted !== undefined ? mine.find((x) => x.msgIds.includes(quoted)) : undefined) ?? (new Set(mine.map((x) => x.chat)).size === 1 ? mine[0] : undefined);
+    const quoted = i.reply?.id, names = (x: ReplyWindow) => quoted !== undefined && x.msgIds.includes(quoted);
+    let w = mine.find(names);
+    if (!w) {
+      const over = this.notices.allWindows().find((x) => names(x) && this.waIs(x.recipient, i.sender));
+      if (over) { this.log(`notify ${over.id} relay=quoted-window-over key=${mask(key)} to=${mask(over.chat)}`); return false; }
+      // Only a reply to their own message is surely no notification of ours: it counts as no quote.
+      if ((!i.reply || i.reply.own) && new Set(mine.map((x) => x.chat)).size === 1) w = mine[0];
+    }
     const media = i.media.length > 0 || !!i.mediaNotFetched, text = noticeText(i.text);
     if (!media && !text.trim()) return true;
     if (!w) {

@@ -61,6 +61,8 @@ test('Hebrew: numbers held left to right, the answer with its id in Hebrew, the 
   assert.ok(p.includes('\u2066+15551234567\u2069'), p);
   assert.ok(p.includes(`אפשר גם לכתוב "כן ${n.id}" או "לא ${n.id}".`), p);
   for (const [k, l] of Object.entries(all(LINES.he))) assert.ok(!/\b(yes|no) [0-9a-f]{8}/.test(l), k);
+  // One form in the whole table: no plural commands, no "your".
+  for (const [k, l] of Object.entries(all(LINES.he))) assert.ok(!/(^|[^\u05d0-\u05ea])ו?(ענו|השיבו|כתבו|קראו|שלחו|בקשו|קצרו|בדקו|שלך|שלכם)(?![\u05d0-\u05ea])/.test(l), `${k}: ${l}`);
   // No verb with two gender forms, and nothing said of a recipient by gender.
   for (const [k, l] of Object.entries(all(LINES.he))) assert.ok(!/[\u05d0-\u05ea]\/[\u05d0-\u05ea]/.test(l), k);
   assert.ok(p.endsWith('┃ hi\n┃ there\n┗ סוף הטקסט'), p);
@@ -155,7 +157,7 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   await o.handle({ platform: 'whatsapp', chat: '111@s.whatsapp.net', sender: '111', text: `כן ${id}`, isGroup: false, mentioned: false, media: [], at: Date.now() });
   const end = Date.now() + 3000;
   while (!to().some((l) => l.startsWith(`📨 התראה ${id}: נשלחה`))) { if (Date.now() > end) throw new Error(to().join(' | ')); await new Promise((r) => setTimeout(r, 5)); }
-  assert.ok(to().includes(`📨 התראה ${id}: כן. היא נשלחת עכשיו לנמען אחד. כדי לעצור את השאר, כתבו "לא ${id}".`), to().join(' | '));
+  assert.ok(to().includes(`📨 התראה ${id}: כן. היא נשלחת עכשיו לנמען אחד. כדי לעצור את השאר יש לכתוב "לא ${id}".`), to().join(' | '));
   assert.ok(to().includes(`📨 התראה ${id}: נשלחה ל-1 מתוך 1. Dana: נשלחה ✓.`), to().join(' | '));
   assert.deepEqual(sent.filter((s) => s.chat === '15551234567@s.whatsapp.net').map((s) => s.text), ['hi'], 'the text goes as written, no marks added');
   const table = (k: string) => (o as unknown as { lineTable(k: string): unknown }).lineTable(k);

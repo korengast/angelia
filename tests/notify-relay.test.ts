@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -526,7 +526,7 @@ test('an answer with nothing to see in it, or one too long: one line, nothing se
   await s.o.handle(swipe('a@g.us', '\u200b', 'u2', s.ids.get(line)!, line));
   await until(() => s.to('a@g.us').includes('↪️ לא נשלח: בתשובה אין טקסט.'), 'the empty line');
   await s.o.handle(swipe('a@g.us', 'x'.repeat(4001), 'u2', s.ids.get(line)!, line));
-  await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: הטקסט ארוך מדי. קצרו אותו ב-1 תווים.'), 'the too-long line');
+  await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: הטקסט ארוך מדי. יש לקצר אותו ב-1 תווים.'), 'the too-long line');
   assert.equal(s.to(DANA_JID).length, n);
 });
 
@@ -741,3 +741,89 @@ test('the chat moved to another profile with notify on: the answer is that profi
   assert.ok(s.to('a@g.us').at(-1)!.includes('daily cap'), s.to('a@g.us').at(-1));
 });
 
+/** Every line and every ledger or note file of a chat: where a text of Dana's could have come out. */
+const nowhere = (s: S, text: string) => { for (const x of s.sent) assert.ok(!x.text.includes(text), `${text} in ${x.chat}: ${x.text}`); };
+const quoting = (s: S, of: string, text: string, extra: Partial<Inbound> = {}) => fromDana(text, { reply: { id: s.ids.get(of) ?? of, ours: true }, quoted: of, ...extra });
+const book = (s: S) => (s.o as unknown as { notices: { windows: Map<string, { until: number; msgIds: string[]; chat: string }> } }).notices;
+async function bothNotify(s: S) { await notifyDana(s, A, 'u2', 'from A'); await notifyDana(s, B, 'u3', 'from B'); }
+
+test('a quote of A\'s notification never shows in B: A over, notify off in A, A with no route; text, file, by lid', async (t) => {
+  for (const what of ['over', 'off', 'no route'] as const) {
+    const s = setup(); t.after(() => s.o.shutdown());
+    await bothNotify(s);
+    if (what === 'over') for (const w of book(s).windows.values()) { if (w.chat === A) w.until = Date.now() - 1; }
+    if (what === 'off') s.cfg.profiles.m.notify!.enabled = false;
+    if (what === 'no route') s.cfg.routes.splice(s.cfg.routes.findIndex((r) => r.chat === 'a@g.us'), 1);
+    const before = s.sent.length;
+    await s.o.handle(quoting(s, 'from A', 'FOR-A-ONLY'));
+    // `ours` can be wrong in a DM by lid, and a sender can claim the quote is their own: the id decides.
+    await s.o.handle(quoting(s, 'from A', 'FOR-A-ONLY', { reply: { id: s.ids.get('from A')!, ours: false } }));
+    await s.o.handle(quoting(s, 'from A', 'FOR-A-ONLY', { reply: { id: s.ids.get('from A')!, ours: false, own: true } }));
+    await s.o.handle(quoting(s, 'from A', 'FOR-A-ONLY', { mediaNotFetched: true, mediaKind: 'image' }));
+    s.lids[DANA_D] = DANA_LID;
+    await s.o.handle(quoting(s, 'from A', 'FOR-A-ONLY', { chat: `${DANA_LID}@lid`, sender: DANA_LID }));
+    await sleep(40);
+    assert.equal(s.sent.length, before, `${what}: nothing posted anywhere`);
+    assert.ok(s.logs.filter((l) => l.includes('relay=quoted-window-over')).length === 5, `${what}: ${s.logs.join('\n')}`);
+    // B still works: its own quote, no quote, and a quote of Dana's own message.
+    await s.o.handle(quoting(s, 'from B', 'quoted B'));
+    await s.o.handle(fromDana('no quote'));
+    await s.o.handle(fromDana('own quote', { reply: { id: 'HERS', ours: false, own: true }, quoted: 'mine' }));
+    await until(() => ['quoted B', 'no quote', 'own quote'].every((x) => s.to('b@g.us').some((l) => l.includes(`┃ ${x}`))), `${what}: B's own`);
+    nowhere(s, 'FOR-A-ONLY');
+  }
+});
+
+test('a quote of A\'s notification after a restart, A over: not shown in B', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await bothNotify(s);
+  const w = rows(s.dir).filter((r) => r.answer === 'window' && r.chat === A).at(-1);
+  appendFileSync(join(s.dir, 'notify.jsonl'), JSON.stringify({ ...w, until: Date.now() - 1 }) + '\n');
+  s.o.shutdown();
+  const again = setup({ stateDir: s.dir }); t.after(() => again.o.shutdown());
+  await again.o.handle(quoting(again, s.ids.get('from A')!, 'FOR-A-ONLY'));
+  await sleep(40);
+  assert.deepEqual(again.sent, []);
+  assert.ok(again.logs.some((l) => l.includes('relay=quoted-window-over')));
+});
+
+test('a quote of a notification the ledger no longer holds (moved twice), or with no id: B gets the unclear line, never the text', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await bothNotify(s);
+  s.o.shutdown();
+  // As two moves of the ledger leave it: A's rows gone, B's newest window kept.
+  const path = join(s.dir, 'notify.jsonl');
+  writeFileSync(path, rows(s.dir).filter((r) => r.chat !== A).map((r) => JSON.stringify(r)).join('\n') + '\n');
+  for (const reply of [{ id: s.ids.get('from A')!, ours: true }, { id: s.ids.get('from A')!, ours: false }, { ours: true }]) {
+    const again = setup({ stateDir: s.dir }); t.after(() => again.o.shutdown());
+    await again.o.handle(fromDana('FOR-A-ONLY', { reply, quoted: 'from A' }));
+    await until(() => again.sent.length > 0, 'the unclear line');
+    await sleep(20);
+    assert.deepEqual(again.sent.map((x) => [x.chat, x.text]), [['b@g.us', LINES.en.relayUnclear({ recipient: DANA_D, name: 'Dana' })]]);
+    again.o.shutdown();
+  }
+});
+
+test('a window that closed and opened again still knows its old messages; one pushed out of the last 20 is unclear, not B\'s', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await bothNotify(s);
+  for (const w of book(s).windows.values()) if (w.chat === A) w.until = Date.now() - 1;
+  await notifyDana(s, A, 'u2', 'A again');
+  await s.o.handle(quoting(s, 'from A', 'old one'));
+  await until(() => s.to('a@g.us').some((l) => l.includes('┃ old one')), 'to A');
+  for (const w of book(s).windows.values()) if (w.chat === A) { w.msgIds = w.msgIds.slice(1); w.until = Date.now() - 1; }
+  await s.o.handle(quoting(s, 'from A', 'PUSHED-OUT'));
+  await until(() => s.to('b@g.us').some((l) => l.includes('not clear which one')), 'unclear in B');
+  nowhere(s, 'PUSHED-OUT');
+  assert.ok(!s.to('b@g.us').some((l) => l.includes('old one')));
+});
+
+test('a relayed line kept by a build before the relay field: still never the agent\'s, and purged; a job with that label and no mark is a line', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'angelia-relay-')), 'posted-lines.json');
+  const n = (text: string, source: string) => ({ at: new Date().toISOString(), kind: 'sent', text, source, session: null });
+  writeFileSync(path, JSON.stringify({ version: 1, chats: { [A]: [n('↩️ Dana answered:\n┃ OLD\n┗', `relay ${DANA_D}`), n('job line', 'relay 123'), n('↩️ job', 'relay x')] } }));
+  const notes = new ChatNotes(path);
+  assert.deepEqual(notes.sentOf(A).map((x) => x.text), ['job line', '↩️ job']);
+  assert.deepEqual(notes.unseen(A).notes.map((x) => x.text), ['job line', '↩️ job']);
+  assert.equal(notes.dropRelays((_k, who) => who !== DANA_D), 1);
+});

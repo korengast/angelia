@@ -208,7 +208,7 @@ export class ChatNotes {
             ...(Array.isArray(n.ids) && n.ids.every((x) => typeof x === 'string') && n.ids.length ? { ids: n.ids } : {}),
             ...(typeof n.status === 'string' && STATUSES.has(n.status) ? { status: n.status } : {}),
             ...(okStatuses(n.statuses) ? { statuses: n.statuses } : {}), ...(n.lost === true ? { lost: true as const } : {}),
-            ...(n.seen === true ? { seen: true as const } : {}), ...(typeof n.relay === 'string' ? { relay: n.relay } : {}),
+            ...(n.seen === true ? { seen: true as const } : {}), ...(relayOf(n) !== undefined ? { relay: relayOf(n) } : {}),
           }));
       }
     } catch (e) {
@@ -238,6 +238,10 @@ export type RelayShow = 'count' | 'text';
 export const relaySource = (digits: string): string => `relay ${digits}`;
 /** A relayed line: never told to an agent. */
 export const isRelay = (n: { relay?: string }): boolean => n.relay !== undefined;
+
+/** A kept note's relay field. A line written before the field was: known by its label and the relay mark. */
+const relayOf = (n: Kept): string | undefined =>
+  typeof n.relay === 'string' ? n.relay : typeof n.source === 'string' && /^\s*\u21a9/.test(n.text) ? /^relay (\d+)$/.exec(n.source)?.[1] : undefined;
 
 const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
   !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'string' && STATUSES.has(v));

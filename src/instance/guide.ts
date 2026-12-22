@@ -491,7 +491,8 @@ to this chat as a line (↩️ name answered:). The person who asked for the not
 there: their swipe-reply to that line, without a tag of the bot, becomes a notification request to
 that recipient. The daemon posts its preview and waits for their yes, with no turn of yours. A
 swipe-reply from anyone else, or one that tags you, comes to you as a normal message, without the
-recipient's text.
+recipient's text. In a DM too, a swipe-reply to a ↩️ line makes a preview for that recipient: to ask
+you something, the person writes a normal message or tags the bot.
 Otherwise the recipient's replies are not shown anywhere. You do not see those replies: they never
 reach you (not in your turns), and you must not say that you read or know what a recipient answered.
 If the person asks what a recipient said, tell them to read the ↩️ line in the chat. Do not look for
