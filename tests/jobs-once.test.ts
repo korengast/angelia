@@ -53,6 +53,17 @@ test('a one-time timer removes itself after its run, last, and only from a timer
   assert.deepEqual(x.events, ['send whatsapp:g@g.us hi', 'send whatsapp:g@g.us tock'], 'by hand, or not an at: job: no unload');
 });
 
+test('language: he: the timer\'s own lines in the job\'s chat are Hebrew; the reason stays as it came', async () => {
+  const r = rig(`jobs:\n  once: {at: "${AT}", send: hi}\n`);
+  r.cfg.profiles.p.language = 'he';
+  const x = run(r, (t) => t === 'hi');
+  await assert.rejects(x.go('once', hashOf(r, 'once'), plus(5_000), AT), /did not answer/);
+  assert.equal(x.events[1], 'send whatsapp:g@g.us המשימה המתוזמנת once לא הורצה: the daemon did not answer');
+  const z = run(r);
+  await assert.rejects(z.go('once', hashOf(r, 'once'), plus(13 * H), AT), /more than 12 h after that/);
+  assert.equal(z.events[0], `send whatsapp:g@g.us המשימה המתוזמנת once החמיצה את הזמן שלה, ${AT}: באותו זמן המחשב היה כבוי או במצב שינה, או שהמשתמש לא היה מחובר, ולכן היא לא תרוץ.`);
+});
+
 test('a timer that fires before the date: logged only, timer kept; a minute early still runs', async () => {
   const r = rig(`jobs:\n  once: {at: "${AT}", send: hi}\n`);
   const x = run(r);

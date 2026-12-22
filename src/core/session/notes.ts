@@ -41,9 +41,13 @@ interface Kept extends SentNote {
   kind: 'sent';
   /** The chat's agent was given it at a turn's start. */
   seen?: true;
+  /** A notify recipient's line relayed into the chat (isRelay): the recipient's digits. A field, not the
+   *  source: a job may name its source anything, `relay x` too, and its line is the agent's to read. */
+  relay?: string;
 }
 
-/** Lines kept per chat: the newest only. A busy chat's jobs and peers over a few days. */
+/** Lines kept per chat: the newest only. A busy chat's jobs and peers over a few days. Relayed lines
+ *  (isRelay) have the same budgets, apart (newest). */
 export const SENT_PER_CHAT = 200;
 /** A line keeps this much of its text; the agent's preface and the export say it was cut. */
 export const SENT_TEXT_MAX = 2000;
@@ -87,14 +91,14 @@ export class ChatNotes {
    *  `o.ids` / `o.status`: the platform's message ids and delivery status (SentNote). */
   /** `o.statuses` / `o.lost`: each id's own status, and whether a part never went out; `ids` and
    *  `status` then follow from them. */
-  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean } = {}): void {
+  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean; relay?: string } = {}): void {
     if (o.statuses) o = { ...o, ids: Object.keys(o.statuses), status: lineStatus(o.statuses, o.lost) };
     const cut = text.length > SENT_TEXT_MAX ? `${text.slice(0, SENT_TEXT_MAX)} [... ${text.length - SENT_TEXT_MAX} more characters not kept]` : text;
     const all = this.read();
     all[key] = newest([...(all[key] ?? []), {
       at: at.toISOString(), kind: 'sent', text: cut, source, session,
       ...(o.ids?.length ? { ids: o.ids } : {}), ...(o.status ? { status: o.status } : {}),
-      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}),
+      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}), ...(o.relay !== undefined ? { relay: o.relay } : {}),
     }]);
     this.save();
   }
@@ -144,7 +148,7 @@ export class ChatNotes {
   /** The chat's lines the agent has not been given yet, oldest first. They stay unseen until `given`
    *  is called, once the turn that carries them reached the agent. */
   unseen(key: string): { notes: SentNote[]; given: () => void } {
-    const list = (this.read()[key] ?? []).filter((n) => !n.seen);
+    const list = (this.read()[key] ?? []).filter((n) => !n.seen && !isRelay(n));
     return {
       notes: list.map(pub),
       given: () => {
@@ -156,8 +160,38 @@ export class ChatNotes {
     };
   }
 
-  /** Every line of the chat kept, oldest first (export). */
-  sentOf(key: string): SentNote[] { return (this.read()[key] ?? []).map(pub); }
+  /** Every line of the chat kept, oldest first (export). A notify recipient's relayed line (source
+   *  `relay <digits>`) only for the `angelia export` CLI: `count` gives its length in place of its text,
+   *  `text` the line itself. Every reader that feeds an agent (the dream, session notes) gets none. */
+  sentOf(key: string, relay?: RelayShow): SentNote[] {
+    return (this.read()[key] ?? []).filter((n) => relay || !isRelay(n)).map((n) => (relay !== 'text' && isRelay(n) ? { ...pub(n), text: `[relayed line, ${n.text.length} characters]` } : pub(n)));
+  }
+
+  /** Relayed lines `keep` says no to go, in every chat. Written only when one went. */
+  dropRelays(keep: (key: string, recipient: string, at: number) => boolean): number {
+    const all = this.read();
+    let gone = 0;
+    for (const [key, list] of Object.entries(all)) {
+      const left = list.filter((n) => !isRelay(n) || keep(key, n.relay!, Date.parse(n.at)));
+      if (left.length === list.length) continue;
+      gone += list.length - left.length;
+      all[key] = left;
+    }
+    if (gone) this.save();
+    return gone;
+  }
+
+  /** Is message `id` a line the chat's own agent sent here (`angelia send`)? */
+  agentSent(key: string, id: string): boolean { return (this.read()[key] ?? []).some((n) => !isRelay(n) && n.source === 'agent send' && !!n.ids?.includes(id)); }
+
+  /** The relayed line (isRelay) that message `id` is, in any chat: its chat, and its recipient's digits. */
+  relayLine(id: string): { key: string; recipient: string } | undefined {
+    for (const [key, list] of Object.entries(this.read())) {
+      const n = list.find((x) => isRelay(x) && x.ids?.includes(id));
+      if (n) return { key, recipient: n.relay! };
+    }
+    return undefined;
+  }
 
   private read(): Record<string, Kept[]> {
     if (this.data) return this.data;
@@ -174,7 +208,7 @@ export class ChatNotes {
             ...(Array.isArray(n.ids) && n.ids.every((x) => typeof x === 'string') && n.ids.length ? { ids: n.ids } : {}),
             ...(typeof n.status === 'string' && STATUSES.has(n.status) ? { status: n.status } : {}),
             ...(okStatuses(n.statuses) ? { statuses: n.statuses } : {}), ...(n.lost === true ? { lost: true as const } : {}),
-            ...(n.seen === true ? { seen: true as const } : {}),
+            ...(n.seen === true ? { seen: true as const } : {}), ...(relayOf(n) !== undefined ? { relay: relayOf(n) } : {}),
           }));
       }
     } catch (e) {
@@ -197,13 +231,30 @@ export class ChatNotes {
   }
 }
 
+/** The source an export shows for a notify recipient's line relayed into the chat: `relay <digits>`. The
+ *  `relay` field makes it one, never this label. */
+/** How a reader gets relayed lines: their length only, or the text. */
+export type RelayShow = 'count' | 'text';
+export const relaySource = (digits: string): string => `relay ${digits}`;
+/** A relayed line: never told to an agent. */
+export const isRelay = (n: { relay?: string }): boolean => n.relay !== undefined;
+
+/** A kept note's relay field. A line written before the field was: known by its label and the relay mark. */
+const relayOf = (n: Kept): string | undefined =>
+  typeof n.relay === 'string' ? n.relay : typeof n.source === 'string' && /^\s*\u21a9/.test(n.text) ? /^relay (\d+)$/.exec(n.source)?.[1] : undefined;
+
 const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
   !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'string' && STATUSES.has(v));
 
 const pub = (n: Kept): SentNote => ({ at: n.at, text: n.text, source: n.source, session: n.session, ...(n.ids ? { ids: [...n.ids] } : {}), ...(n.status ? { status: n.status } : {}) });
 
-/** The newest lines within both limits: the count, and the characters they hold together. */
+/** The newest lines within both limits. A notify recipient's relayed lines (isRelay) have a budget of
+ *  their own, the same size: they never push out a line the agent reads, nor are pushed out by them. */
 function newest(list: Kept[]): Kept[] {
+  const keep = new Set([...budget(list.filter((n) => !isRelay(n))), ...budget(list.filter(isRelay))]);
+  return list.filter((n) => keep.has(n));
+}
+function budget(list: Kept[]): Kept[] {
   let chars = 0, from = list.length;
   while (from > 0 && from > list.length - SENT_PER_CHAT && chars + list[from - 1].text.length <= SENT_CHARS_PER_CHAT) chars += list[--from].text.length;
   return list.slice(from);

@@ -96,8 +96,8 @@ export function shortId(id: string): string { return id.slice(0, 8); }
 
 // Ids are not all hex: Grok Build's are `call-…`, and the chat is shown their first eight characters.
 // A digit or a dash marks an id, so "yes please" stays a message. A comma, full stop or exclamation
-// mark may follow the id ("yes d640cc6a.").
-export const PERMISSION_REPLY_RE = /^\s*(y|yes|n|no)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,!]*\s*$/i;
+// mark may follow the id ("yes d640cc6a."). Hebrew כן / לא answer as yes / no.
+export const PERMISSION_REPLY_RE = /^\s*(y|yes|n|no|כן|לא)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,!]*\s*$/i;
 /** An answer with no id: the word alone, a full stop or exclamation mark after it at most. */
 export const BARE_ANSWER_RE = /^\s*(y|yes|n|no|כן|לא)[.!]*\s*$/i;
 
@@ -107,12 +107,12 @@ export function parsePermissionReply(text: string): { id: string; allow: boolean
   // a word goes: "no 12345@s.whatsapp.net" is not an answer to request 12345.
   const m = PERMISSION_REPLY_RE.exec(text.replace(/(^|\s)@\S+/g, ' '));
   if (!m) return null;
-  return { id: m[2], allow: /^y/i.test(m[1]) };
+  return { id: m[2], allow: /^(y|כן)/i.test(m[1]) };
 }
 
-/** "no <id> <reason>": a refusal with words for the agent. `id` is absent for a bare "no, <reason>",
+/** "no <id> <reason>" (or "לא <id> <reason>"): a refusal with words for the agent. `id` is absent for a bare "no, <reason>",
  *  which answers only as a reply to a request's own message (orchestrator.ts). */
-const DENY_WITH_ID_RE = /^\s*(?:n|no)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,:;!-]*\s+(\S[\s\S]*)$/i;
+const DENY_WITH_ID_RE = /^\s*(?:n|no|לא)\s+((?=[0-9a-z_-]*[0-9-])[0-9a-z_-]{5,40})[.,:;!-]*\s+(\S[\s\S]*)$/i;
 // A comma or a colon after the bare word: "no, run the tests first". "No problem, go ahead" is no refusal.
 const DENY_BARE_RE = /^\s*(?:no|לא)\s*[,:]\s*(\S[\s\S]*)$/i;
 export const REASON_MAX = 400;

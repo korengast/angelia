@@ -27,7 +27,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
  * Profiles: a (the agent under test, bypassPermissions, shell), b (another one), c (asks before
  * commands), iso (isolated), off (no jobs: setting, so its agent may not edit), master (keeps the instance). The owner's chat is telegram:9, master's.
  */
-async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean; turnOrigin?: (key: string) => TurnOrigin } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: string | null; failChat?: string; slowChat?: { chat: string; ms: number }; ownerLineMs?: number; realPlist?: boolean; afterRename?: (file: string) => void; failTimer?: boolean; turnOrigin?: (key: string) => TurnOrigin; lang?: Record<string, 'en' | 'he'> } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobedit-'));
   const ws = join(inst, 'workspace');
   const dirs: Record<string, string> = {};
@@ -39,7 +39,7 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
   git(ws, 'add', '-A');
   git(ws, 'commit', '-q', '-m', 'start');
   const cfg = Config.parse({
-    profiles: {
+    profiles: Object.fromEntries(Object.entries({
       a: { cwd: dirs.a, shell: true, permission_mode: 'bypassPermissions', jobs: { agent_edit: true } },
       b: { cwd: dirs.b, jobs: { agent_edit: true, tell_chat: false } },
       c: { cwd: dirs.c, shell: true, jobs: { agent_edit: true } },
@@ -47,7 +47,7 @@ async function setup(t: { after(fn: () => unknown): void }, o: { handoff?: strin
       iso: { cwd: dirs.iso, isolated: true },
       off: { cwd: dirs.off },
       master: { cwd: dirs.master, shell: true, shared_write: true, jobs: { agent_edit: true } },
-    },
+    }).map(([n, p]) => [n, o.lang?.[n] ? { ...p, language: o.lang[n] } : p])),
     routes: [
       { platform: 'telegram', chat: 1, profile: 'a' }, { platform: 'telegram', chat: 2, profile: 'b' },
       { platform: 'telegram', chat: 3, profile: 'c' }, { platform: 'telegram', chat: 4, profile: 'iso' }, { platform: 'telegram', chat: 5, profile: 'off' },
@@ -114,6 +114,17 @@ test('jobs edit: an agent adds a job to its own profile: written, marked, instal
   const calls: [string, boolean | undefined][] = [];
   await runJob(s.cfg, 'a', 'digest', async (kind, _k, _t, _asChat, _source, turn) => { calls.push([kind, turn?.byAgent]); }, { hash: jobPin(j, s.cfg.profiles.a) });
   assert.deepEqual(calls, [['turn', true]]);
+});
+
+test('jobs edit: language: each chat is told in its own language, in one edit; JobEditError stays English', async (t) => {
+  const s = await setup(t, { lang: { master: 'he' } });
+  const r = await s.as('telegram:1', { action: 'add', name: 'digest', job: { every: '8h', turn: 'Summarise the new mail.' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const en = 'Job digest of a added by profile a\'s agent: every 8h, turn in telegram:1: «Summarise the new mail.» (the agent\'s words).';
+  const he = 'משימה digest של a נוספה על ידי הסוכן של פרופיל a: every 8h, הנחיה לסוכן ב-telegram:1: «Summarise the new mail.» (המילים של הסוכן).';
+  assert.deepEqual(s.sent, [['9', he], ['1', en]]);
+  const bad = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '8h' } });
+  assert.ok(bad.status >= 400 && bad.body.error && !/[\u0590-\u05ff]/.test(bad.body.error), JSON.stringify(bad.body));
 });
 
 test('jobs edit: tell_chat: false tells only the owner\'s chat, not the chat that asked', async (t) => {

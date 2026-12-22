@@ -2661,9 +2661,10 @@
                               "expired",
                               "failed",
                               "interrupted",
-                              "dropped"
+                              "dropped",
+                              "window"
                             ],
-                            "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told."
+                            "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify."
                           },
                           "target": {
                             "type": "string"
@@ -2686,6 +2687,29 @@
                           },
                           "targets": {
                             "description": "A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "msg": {
+                            "description": "An `open` row of a request that a person's reply to a relayed line made: that reply's platform message id.",
+                            "type": "string"
+                          },
+                          "recipient": {
+                            "description": "A `window` row: the recipient, digits only.",
+                            "type": "string"
+                          },
+                          "until": {
+                            "description": "A `window` row: when it closes, epoch milliseconds.",
+                            "type": "number"
+                          },
+                          "name": {
+                            "description": "A `window` row: the name the request gave the recipient.",
+                            "type": "string"
+                          },
+                          "msgIds": {
+                            "description": "A `window` row: the platform ids of the daemon's messages to the recipient under it, at most 20.",
                             "type": "array",
                             "items": {
                               "type": "string"

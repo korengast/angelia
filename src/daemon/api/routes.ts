@@ -206,9 +206,12 @@ export const LedgerRowSchema = z.object({
   id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
-  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told.'),
+  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
   target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
   error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.'),
+  msg: z.string().optional().describe('An `open` row of a request that a person\'s reply to a relayed line made: that reply\'s platform message id.'),
+  recipient: z.string().optional().describe('A `window` row: the recipient, digits only.'), until: z.number().optional().describe('A `window` row: when it closes, epoch milliseconds.'),
+  name: z.string().optional().describe('A `window` row: the name the request gave the recipient.'), msgIds: z.array(z.string()).optional().describe('A `window` row: the platform ids of the daemon\'s messages to the recipient under it, at most 20.'),
 });
 
 export const ROUTES: Route[] = [

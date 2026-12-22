@@ -18,6 +18,9 @@ export type Notice = {
   /** A line other than notify's own went to the chat after the preview (the agent's question, say): a
    *  bare word may be meant for it, so only a reply to the preview or the id answers from then on. */
   spokenAfter?: boolean;
+  /** Asked for by a swipe-reply to a recipient's relayed line (Orchestrator.relayAsk), not by the agent:
+   *  sent only while the reply window is still open. `msg`: that reply's message id. */
+  relay?: { msg?: string };
 };
 /** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. */
 export type NoticeRequest = { targets: string[]; names?: string[]; text: string };
@@ -29,19 +32,34 @@ export type NoticeStatus = (typeof NOTICE_STATUSES)[number];
 export const NOTICE_TEXT_MAX = 4000;
 export const WAITING_ERROR = 'a notification is already waiting for an answer in this chat';
 export type Result = { target: Target; status: NoticeStatus; error?: string };
+/** A recipient's replies go to `chat` until `until`. `id`, `requester`: the notice that opened or renewed
+ *  it last, and who asked for it: only that person's swipe-reply to a relayed line asks for an answer.
+ *  `msgIds`: the daemon's messages to the recipient under it (the last WINDOW_MSG_IDS), for a quoted reply. */
+export type ReplyWindow = { recipient: string /* digits */; chat: string; profile: string; requester: string; name?: string; until: number; id: string; msgIds: string[] };
+const WINDOW_MSG_IDS = 20;
+/** A window's key: one recipient and one chat. */
+const winKey = (recipient: string, chat: string): string => `${recipient} ${chat}`;
+export const HOUR_MS = 3600_000;
 export type LedgerRow = {
   id: string; at: number; profile: string; chat: string; requester: string;
-  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped';
+  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window';
   /** A send row has `target` and `status`. A `yes` row with `targets` only is the start of a dispatch;
    *  a `no`, `expired`, `failed` (the preview could not be posted) or `interrupted` (a restart cut the
    *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
    *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat. */
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
+  /** An `open` row of a request a swipe-reply to a relayed line made: that reply's message id, so the same
+   *  message delivered again makes no second request (askedBy). */
+  msg?: string;
+  /** A `window` row: the window as opened (sha256 and length are empty). The newest row of a
+   *  recipient and chat is the window. Never a send: it has no `target`. */
+  recipient?: string; until?: number; name?: string; msgIds?: string[];
 };
 type Send = (t: Target) => Promise<Exclude<NoticeStatus, 'skipped' | 'unreachable'>>;
 
 export class NoticeError extends Error {
-  constructor(public status: 400 | 403 | 404 | 429 | 503, message: string) { super(message); }
+  /** `why`: a refusal the relay says in the chat's language (Orchestrator.relayAsk); `over`: the characters too many. */
+  constructor(public status: 400 | 403 | 404 | 429 | 503, message: string, public why?: 'waiting' | 'cap' | 'long' | 'routed' | 'empty', public over = 0) { super(message); }
 }
 /** A target the send found it cannot reach (not on WhatsApp, not a member): nothing went out, the cap is not used. */
 export class Unreachable extends Error {}
@@ -103,48 +121,14 @@ export function parseTargets(raw: string[], names: string[] | undefined, groups:
 /** An id or a number in a log line: its start only, as the adapters log a chat. */
 export const mask = (s: string): string => { const k = s.indexOf(':') + 1; return s.length - k > 4 ? `${s.slice(0, k + 4)}…` : s; };
 
-// A named group always shows its id too, as a named person shows the number: a wrong name cannot hide a wrong target.
-const group = (t: Target): string => t.name ? `${t.name} (${t.jid.replace(/@g\.us$/, '')})` : t.jid;
 /** A number target as people write it: `+<digits>`. */
 export const phoneOf = (t: Pick<Target, 'jid'>): string => `+${t.jid.split('@')[0]}`;
-const label = (t: Target): string => t.group ? group(t) : t.name ? `${t.name} (${phoneOf(t)})` : phoneOf(t);
-const short = (t: Target): string => t.group ? group(t) : t.name ?? phoneOf(t);
 
-/** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
- *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
+/** How the chat of the request answers (the preview says it: lines.ts). */
 export type AnswerForm = 'dm' | 'group' | 'tag';
-const HOW: Record<AnswerForm, (id: string) => string> = {
-  dm: (id) => `Reply yes to send, or no to cancel (or yes ${id}, no ${id}).`,
-  group: (id) => `Reply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}.`,
-  tag: (id) => `Reply to this message with yes to send or no to cancel, or tag me and write yes ${id} or no ${id}.`,
-};
 /** Every line of the text starts with it, so nothing in the text can end the block or pass for a line of Angelia's. */
 export const BAR = '┃ ';
-const END = '┗ end of the text';
-
-/** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
-export const previewLine = (n: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
-  `📨 Notification ${n.id} to ${n.targets.length} recipient${n.targets.length === 1 ? '' : 's'}: ${n.targets.map(label).join(', ')}.\n`
-  + HOW[form](n.id)
-  + ` It expires in ${Math.max(1, Math.round(approveMs / 60_000))} minutes.\n`
-  + `The text, ${n.text.length} characters, each line marked ${BAR.trim()}:\n`
-  + n.text.split('\n').map((l) => BAR + l).join('\n') + `\n${END}`;
-export const reportLine = (n: Notice, r: Result[]): string =>
-  `📨 Notification ${n.id}: sent to ${r.filter((x) => !['failed', 'skipped', 'unreachable'].includes(x.status)).length} of ${r.length}. `
-  + r.map((x) => `${short(x.target)}: ${x.status}${x.error ? ` (${x.error})` : ''}.`).join(' ');
-export const expiredLine = (n: Notice): string => `📨 Notification ${n.id} expired with no answer. Nothing was sent.`;
-export const cancelLine = (n: Notice, bare = false): string => `📨 ${bare ? `Your "no" was taken for notification ${n.id}: cancelled` : `Notification ${n.id} cancelled`}. Nothing was sent.`;
-export const takenLine = (n: Notice, bare: boolean): string =>
-  `📨 ${bare ? `Your "yes" was taken for notification ${n.id}` : `Notification ${n.id}: yes`}. Sending to ${n.targets.length} now; write no ${n.id} to stop the rest.`;
-export const stoppedLine = (n: Notice): string => `📨 Notification ${n.id}: stopped. The recipients not reached yet are skipped.`;
-export const READ_FIRST_NOTICE = '📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.';
-export const noTimeNoticeLine = (id: string): string => `📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
-export const afterCloseNoticeLine = (id: string): string => `📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification ${id}, or write yes ${id} or no ${id}.`;
-export const spokenAfterLine = (id: string): string => `📨 More messages came after notification ${id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes ${id} or no ${id}.`;
-export const droppedLine = (r: Pick<LedgerRow, 'id'>): string => `📨 Notification ${r.id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.`;
-export const dispatchFailedLine = (n: Notice, why: string): string => `📨 Notification ${n.id}: the sends stopped on an error (${why.split('\n')[0].slice(0, 120)}). The recipients not reached yet were not sent to.`;
-export const interruptedLine = (x: Interrupted): string =>
-  `📨 Notification ${x.id}: a restart cut the sends. Reached ${x.done} of ${x.total}; the other ${x.total - x.done} were not sent.`;
+// The chat lines are in lines.ts.
 export type Interrupted = { id: string; chat: string; done: number; total: number; rest: string[]; row: LedgerRow };
 
 /** Over this the ledger moves to `<file>.1` (the one before is dropped): every read is of two bounded files. */
@@ -162,11 +146,23 @@ export class NoticeBook {
   private perProfile = new Map<string, number>();
   /** Targets of requests waiting or being sent, not yet counted: the caps count them (a send moves one into the count). */
   private held = new Map<Notice, number>();
+  /** Reply windows by `<digits> <chat>`, expired ones included (the reads skip them). */
+  private windows = new Map<string, ReplyWindow>();
+  /** Relayed lines of the last hour, by recipient and by chat (hourly), and when the chat was last told of the cap.
+   *  In memory: a restart starts the hour over. */
+  private relays = new Map<string, { at: number[]; toldAt?: number }>();
+  /** `replyMs`: how long a window stays open (0: none opens). `relayPerHour`, `relayPerChatHour`: relayed lines of one recipient, and into one chat, in an hour. */
   constructor(private o: {
     file: string; now?: () => number; dailyCap: number; profileCap?: (profile: string) => number; gapMs: number; approveMs: number;
-    onExpire: (n: Notice) => void; log?: (l: string) => void; maxBytes?: number;
+    onExpire: (n: Notice) => void; log?: (l: string) => void; maxBytes?: number; replyMs: number; relayPerHour: number; relayPerChatHour: number;
   }) {
     this.now = o.now ?? Date.now;
+    for (const r of this.rows()) {
+      if (r.answer !== 'window' || !r.recipient || r.until === undefined) continue;
+      // A lower reply_hours than the one the window was opened under holds from the next start.
+      const until = Math.min(r.until, r.at + o.replyMs);
+      this.windows.set(winKey(r.recipient, r.chat), { recipient: r.recipient, chat: r.chat, profile: r.profile, requester: r.requester, ...(r.name ? { name: r.name } : {}), until, id: r.id, msgIds: r.msgIds ?? [] });
+    }
     this.sentToday();
     // The gap holds across a restart: the newest send row is the last send.
     this.lastSend = this.rows().reduce((m, r) => (r.target && r.status !== 'skipped' && r.at > m ? r.at : m), 0);
@@ -206,21 +202,23 @@ export class NoticeBook {
   private checkCap(targets: number, profile: string): void {
     // A request not answered yet holds its targets against its own profile only: unanswered requests
     // of one profile cannot use up the number's day for the others.
-    const held = (p: string) => [...this.held].reduce((a, [n, k]) => a + (n.profile === p ? k : 0), 0);
-    if (this.sentToday() + targets > this.o.dailyCap) throw new NoticeError(429, `daily cap of ${this.o.dailyCap} notifications reached`);
+    if (this.sentToday() + targets > this.o.dailyCap) throw new NoticeError(429, `daily cap of ${this.o.dailyCap} notifications reached`, 'cap');
     const cap = this.o.profileCap?.(profile);
-    if (cap !== undefined && this.sentToday(profile) + held(profile) + targets > cap) throw new NoticeError(429, `this profile's daily cap of ${cap} notifications reached`);
+    if (cap !== undefined && this.sentToday(profile) + this.heldBy(profile) + targets > cap) throw new NoticeError(429, `this profile's daily cap of ${cap} notifications reached`, 'cap');
   }
 
+  /** Targets that requests of `profile` hold, not sent yet. */
+  private heldBy(p: string): number { return [...this.held].reduce((a, [n, k]) => a + (n.profile === p ? k : 0), 0); }
+
   open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'shownAt' | 'stopped'>): Notice {
-    if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR);
+    if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR, 'waiting');
     this.checkCap(r.targets.length, r.profile);
     let id: string;
     do id = randomBytes(4).toString('hex'); while (!/\d/.test(id)); // the permission-reply pattern needs a digit
     const n: Notice = { ...r, id, at: this.now(), lineIds: new Set() };
     // Every request is on the ledger from the start (a restart drops it: the next start says so); none
     // is opened while the ledger cannot be written.
-    try { appendFileSync(this.o.file, JSON.stringify(this.rowOf(n, 'open', { targets: n.targets.map((t) => t.key) })) + '\n', { mode: 0o600 }); }
+    try { appendFileSync(this.o.file, JSON.stringify(this.rowOf(n, 'open', { targets: n.targets.map((t) => t.key), ...(n.relay?.msg ? { msg: n.relay.msg } : {}) })) + '\n', { mode: 0o600 }); }
     catch (e) { throw new NoticeError(503, `the notify ledger cannot be written (${(e as Error).message.split('\n')[0]}), so no notification is asked for now`); }
     const timer = setTimeout(() => this.expire(n), this.o.approveMs);
     timer.unref();
@@ -293,31 +291,33 @@ export class NoticeBook {
 
   private async runAll(n: Notice, send: Send, log?: (l: string) => void): Promise<Result[]> {
     const out: Result[] = [];
-    const cap = this.o.profileCap?.(n.profile);
     for (const t of n.targets) {
-      let r: Result;
-      if (n.stopped) r = { target: t, status: 'skipped', error: 'stopped' };
-      else if (this.sentToday() >= this.o.dailyCap || (cap !== undefined && this.sentToday(n.profile) >= cap)) r = { target: t, status: 'skipped', error: 'daily cap' };
-      else {
-        const wait = this.lastSend + this.o.gapMs - this.now();
-        if (this.lastSend && wait > 0) await new Promise((res) => setTimeout(res, wait));
-        if (n.stopped) r = { target: t, status: 'skipped', error: 'stopped' };
-        else {
-          try { r = { target: t, status: await send(t) }; } catch (e) { r = { target: t, status: e instanceof Unreachable ? 'unreachable' : 'failed', error: (e as Error).message }; }
-          // The lookup touched WhatsApp too: the gap holds after an unreachable target, the cap does not count it.
-          this.lastSend = this.now(); // set after the ack wait, so the real gap is at least gapMs
-          if (r.status !== 'unreachable') {
-            this.count++;
-            this.perProfile.set(n.profile, (this.perProfile.get(n.profile) ?? 0) + 1);
-          }
-        }
-      }
+      const r = await this.sendOne(n.profile, t, send, () => !!n.stopped);
       this.held.set(n, (this.held.get(n) ?? 1) - 1); // counted now (or skipped): no longer held
       this.row(n, 'yes', { target: t.key, status: r.status, ...(r.error ? { error: r.error } : {}) });
       log?.(`notify ${n.id} ${mask(t.key)}: ${r.status}${r.error ? ` (${r.error})` : ''}`);
       out.push(r);
     }
     return out;
+  }
+
+  /** One send under the daily caps (the instance's and `profile`'s) and the gap, counted. Called in the chain only. */
+  private async sendOne(profile: string, t: Target, send: Send, stopped: () => boolean): Promise<Result> {
+    const cap = this.o.profileCap?.(profile);
+    if (stopped()) return { target: t, status: 'skipped', error: 'stopped' };
+    if (this.sentToday() >= this.o.dailyCap || (cap !== undefined && this.sentToday(profile) >= cap)) return { target: t, status: 'skipped', error: 'daily cap' };
+    const wait = this.lastSend + this.o.gapMs - this.now();
+    if (this.lastSend && wait > 0) await new Promise((res) => setTimeout(res, wait));
+    if (stopped()) return { target: t, status: 'skipped', error: 'stopped' };
+    let r: Result;
+    try { r = { target: t, status: await send(t) }; } catch (e) { r = { target: t, status: e instanceof Unreachable ? 'unreachable' : 'failed', error: (e as Error).message }; }
+    // The lookup touched WhatsApp too: the gap holds after an unreachable target, the cap does not count it.
+    this.lastSend = this.now(); // set after the ack wait, so the real gap is at least gapMs
+    if (r.status !== 'unreachable') {
+      this.count++;
+      this.perProfile.set(profile, (this.perProfile.get(profile) ?? 0) + 1);
+    }
+    return r;
   }
 
   /** The ledger before and after its last move, each at most about maxBytes. */
@@ -338,7 +338,8 @@ export class NoticeBook {
     return profile === undefined ? this.count : this.perProfile.get(profile) ?? 0;
   }
 
-  list(n: number): LedgerRow[] { return this.rows().slice(-n); }
+  /** The last `n` rows for `angelia notify --list`: requests and sends; the relay's `window` rows are bookkeeping, left out. */
+  list(n: number): LedgerRow[] { return this.rows().filter((r) => r.answer !== 'window').slice(-n); }
 
   /** Dispatches a restart cut: started, not every target on the ledger, not told yet. */
   interrupted(): Interrupted[] {
@@ -364,6 +365,54 @@ export class NoticeBook {
     return rows.filter((r) => r.answer === 'open' && !later.has(r.id) && ![...this.waiting.values()].some((w) => w.n.id === r.id));
   }
   markDropped(r: LedgerRow): void { this.write({ ...r, at: this.now(), answer: 'dropped' }); }
+
+  /** Every window, the ones that are over too: a quote of a message sent under one names its chat, open or not. */
+  allWindows(): ReplyWindow[] { return [...this.windows.values()]; }
+
+  /** Open or refresh the window of this recipient and chat (another chat's stays as it is), with the
+   *  message `msgId` sent under it. A no-op when reply_hours is 0. */
+  openWindow(w: Omit<ReplyWindow, 'until' | 'msgIds'>, msgId?: string): void {
+    if (!this.o.replyMs) return;
+    const key = winKey(w.recipient, w.chat), old = this.windows.get(key);
+    const msgIds = [...(old?.msgIds ?? []), ...(msgId ? [msgId] : [])].slice(-WINDOW_MSG_IDS);
+    const win: ReplyWindow = { recipient: w.recipient, chat: w.chat, profile: w.profile, requester: w.requester, ...(w.name ? { name: w.name } : {}), until: this.now() + this.o.replyMs, id: w.id, msgIds };
+    this.windows.set(key, win);
+    this.write({ id: win.id, at: this.now(), profile: win.profile, chat: win.chat, requester: win.requester, sha256: '', length: 0, answer: 'window', recipient: win.recipient, until: win.until, ...(win.name ? { name: win.name } : {}), msgIds });
+  }
+
+  /** Every open window: none while reply_hours is 0, whatever the ledger holds. */
+  openWindows(): ReplyWindow[] { return this.o.replyMs ? [...this.windows.values()].filter((w) => w.until > this.now()) : []; }
+  windowOf(digits: string, chat: string): ReplyWindow | undefined {
+    const w = this.windows.get(winKey(digits, chat));
+    return this.o.replyMs && w && w.until > this.now() ? w : undefined;
+  }
+
+  /** The window of this recipient and chat, one that is over too: whose it was, and what its lines were. */
+  lastWindow(digits: string, chat: string): ReplyWindow | undefined { return this.windows.get(winKey(digits, chat)); }
+
+  /** Did this message already make a request here? From the ledger, so a restart does not forget it. */
+  askedBy(chat: string, msg: string): boolean { return this.rows().some((r) => r.msg === msg && r.chat === chat); }
+
+  /** Whether one more line of this recipient may be relayed this hour (`ok` counts it). `first-over`:
+   *  a refusal the chat is told of, at most once an hour; `over`: the rest. */
+  relayAllowed(digits: string): 'ok' | 'first-over' | 'over' { return this.hourly(digits, this.o.relayPerHour); }
+  /** The same for one more relayed line into this chat, whoever wrote it: many recipients cannot flood it. */
+  relayAllowedIn(chat: string): 'ok' | 'first-over' | 'over' { return this.hourly(`in ${chat}`, this.o.relayPerChatHour); }
+  /** A reply no window can be found for: whether the chats are told of it now, once an hour for each recipient. */
+  tellUnclear(digits: string): boolean { return this.hourly(`unclear ${digits}`, 0) === 'first-over'; }
+
+  private hourly(who: string, max: number): 'ok' | 'first-over' | 'over' {
+    const now = this.now(), old = this.relays.get(who), at = (old?.at ?? []).filter((t) => t > now - HOUR_MS);
+    const toldAt = old?.toldAt !== undefined && now - old.toldAt < HOUR_MS ? old.toldAt : undefined;
+    if (at.length < max) {
+      at.push(now);
+      this.relays.set(who, { at, ...(toldAt !== undefined ? { toldAt } : {}) });
+      return 'ok';
+    }
+    if (toldAt !== undefined) { this.relays.set(who, { at, toldAt }); return 'over'; }
+    this.relays.set(who, { at, toldAt: now });
+    return 'first-over';
+  }
 }
 
 /** A row that used a send: one tried (sent or failed), not one skipped or found unreachable. */

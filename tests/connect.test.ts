@@ -50,12 +50,20 @@ ${o.mention ? `  mention: ${o.mention}\n` : ''}${o.connectMention ? `  connect_m
   return { dir, inst, agents, folder, table, cfg };
 }
 
-function orch(t: { after(fn: () => unknown): void }, o: Parameters<typeof instance>[0] = {}, wire: { remove?: (instance: string, a: Armed) => void } = {}) {
+function orch(t: { after(fn: () => unknown): void }, o: Parameters<typeof instance>[0] = {}, wire: { remove?: (instance: string, a: Armed) => void } = {}, lids: { lidFor?: Record<string, string>; phoneOf?: Record<string, string> } = {}) {
   const s = instance(o);
   const sent: { chat: string; text: string }[] = [];
   const logs: string[] = [];
   const onboarded: string[] = [];
-  const sender = { send: async (chat: string, text: string) => { sent.push({ chat, text }); }, chatName: async () => 'Family Kitchen' };
+  // A class whose methods read `this`, as the WhatsApp adapter's do.
+  class Fake {
+    #lids = lids;
+    async send(chat: string, text: string) { sent.push({ chat, text }); }
+    async chatName() { return 'Family Kitchen'; }
+    lidFor(phone: string) { return this.#lids.lidFor?.[phone]; }
+    samePerson(a: string, b: string) { const p = (x: string) => this.#lids.phoneOf?.[x] ?? x; return a === b || p(a) === p(b); }
+  }
+  const sender = new Fake();
   // Today's onboarding, as a stub: the tests only need to see that it was the path taken.
   const onboard = (i: Inbound) => { onboarded.push(i.chat); throw new Error('stub onboarding'); };
   const orchestrator = new Orchestrator(s.cfg, { telegram: sender, whatsapp: sender }, {
@@ -521,4 +529,31 @@ test('fix2 C3: a failed onboarding says one fixed line in the chat; the error is
   assert.deepEqual(s.sent.map((m) => m.text), [ONBOARD_FAILED_LINE]);
   assert.doesNotMatch(ONBOARD_FAILED_LINE, /stub|\d|\//);
   assert.ok(s.logs.some((l) => l === 'onboard failed key=whatsapp:u1 stub onboarding'), s.logs.join('\n'));
+});
+
+test('connect and onboard know an owner by phone and by lid (lidFor, samePerson), and nobody else', async (t) => {
+  const known = [
+    { by: 'the phone', sender: 'u1', lids: {} },
+    { by: 'the lid, from the phone (lidFor)', sender: '998877', lids: { lidFor: { u1: '998877' } } },
+    { by: 'the phone, from the lid (samePerson)', sender: '998877', lids: { phoneOf: { 998877: 'u1' } } },
+  ];
+  for (const k of known) {
+    const c = orch(t, { unmatched: 'onboard' }, {}, k.lids);
+    arm(c.inst, { profile: 'recipes', platform: 'whatsapp' });
+    await c.o.handle(msg(k.sender, 'hello'));
+    assert.equal(c.cfg.routes.filter((r) => r.chat === 'new@g.us' && r.profile === 'recipes').length, 1, `connect by ${k.by}`);
+    assert.deepEqual(c.onboarded, []);
+    const n = orch(t, { unmatched: 'onboard' }, {}, k.lids);
+    await n.o.handle(msg(k.sender, 'hello'));
+    assert.deepEqual(n.onboarded, ['new@g.us'], `onboard by ${k.by}`);
+  }
+  // A lid the map does not know, and the lid of someone else: neither way in.
+  for (const lids of [{}, { lidFor: { u2: '998877' } }, { phoneOf: { 998877: 'u2' } }]) {
+    const s = orch(t, { unmatched: 'onboard' }, {}, lids);
+    arm(s.inst, { profile: 'recipes', platform: 'whatsapp' });
+    await s.o.handle(msg('998877', 'hello'));
+    assert.deepEqual(s.onboarded, []);
+    assert.ok(!s.cfg.routes.some((r) => r.chat === 'new@g.us'));
+    assert.ok(s.logs.some((l) => l.includes('unmatched-not-owner')), s.logs.join('\n'));
+  }
 });
