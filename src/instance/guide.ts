@@ -484,13 +484,14 @@ terminal uses the same commands with --profile <p>, without the limits.`,
     title: 'a WhatsApp text to a number or group, after the requester\'s yes',
     body: `Only on a profile with notify.enabled: true (the owner sets it in the table; off by default).
 It sends a text to a WhatsApp number or group that has no route, from the bot's number. The
-recipient cannot talk to you. Only when the relay is on (a WhatsApp request chat, a number target,
-within defaults.notify.reply_hours of the send, one open window for that number or a quote of this
-notification, not over the hourly limit), a reply comes straight to this chat as a line
-(↩️ name answered:). The relay is off by default. The person who asked for the notification can answer
-from there: their swipe-reply to that line, without a tag of the bot, becomes a notification request to that recipient, and the daemon
-posts its preview and waits for their yes, with no turn of yours. A swipe-reply from anyone else, or
-one that tags you, comes to you as a normal message, without the recipient's text.
+recipient cannot talk to you. The relay is off by default. Only when it is on (a WhatsApp request
+chat, a number target, within defaults.notify.reply_hours of the send, one chat with an open window
+for that number or a quote of this notification, not over the hourly limits), a reply comes straight
+to this chat as a line (↩️ name answered:). The person who asked for the notification can answer from
+there: their swipe-reply to that line, without a tag of the bot, becomes a notification request to
+that recipient. The daemon posts its preview and waits for their yes, with no turn of yours. A
+swipe-reply from anyone else, or one that tags you, comes to you as a normal message, without the
+recipient's text.
 Otherwise the recipient's replies are not shown anywhere. You do not see those replies: they never
 reach you (not in your turns), and you must not say that you read or know what a recipient answered.
 If the person asks what a recipient said, tell them to read the ↩️ line in the chat. Do not look for

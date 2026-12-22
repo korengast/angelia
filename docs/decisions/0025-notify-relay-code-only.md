@@ -55,7 +55,7 @@ not a model.
 
 Security-review choices:
 
-- **One filter.** `ChatNotes.sentOf` and `unseen` drop sources that start with `relay `. Only `angelia export`
+- **One filter.** `ChatNotes.sentOf` and `unseen` drop notes with the `relay` field, whatever their source label. Only `angelia export`
   asks for them, and gets `[relayed line, N characters]`; the text needs `--relay`, refused with a chat token
   or a session key in the environment. An agent with a shell and no sandbox can still get around that
   ([security](../security.md)).
@@ -66,7 +66,7 @@ Security-review choices:
   not use the budget of the daemon's other lines, so a flood of relays cannot push them out.
 - **Quote removal (`↩️`).** A reply that quotes a relayed line has its quote cleared before any other
   path, in every chat, so the text cannot reach a turn as a quote. With no note of the line, its shape tells
-  it (`isRelayedText`: the mark, one line, then a line marked `┃`).
+  it (`isRelayedText`: it starts with the mark and has a line marked `┃`), whoever the platform says wrote it.
 - **Per-chat windows.** A reply is never sent to a chat that did not notify that recipient.
 - **Posted as a plain line.** `outbound.post(..., notice=false)`. It does not use `told` or `noticeTold`.
 

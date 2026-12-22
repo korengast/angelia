@@ -33,9 +33,9 @@ const body = (text: string): string => text.split('\n').map((l) => BAR + l).join
 
 /** Every line of the relay starts with it. */
 export const RELAY_MARK = '↩️';
-/** A quote that holds a recipient's text, by the shape `relayed` gives it in every language: the mark, one
- *  line of who, then a marked line. WhatsApp may give the emoji back without its variation selector (U+FE0F). */
-export const isRelayedText = (quoted: string): boolean => /^\s*\u21a9\ufe0f?[^\n]*\n\s*\u2503/.test(quoted);
+/** A quote that holds a recipient's text: it starts with the mark and has a line marked ┃ (`relayed`, in every
+ *  language). WhatsApp may give the emoji back without its variation selector (U+FE0F). */
+export const isRelayedText = (quoted: string): boolean => /^\s*\u21a9[\s\S]*\u2503/.test(quoted);
 /** A recipient as the relay lines name them: the name, and always the number. */
 type Who = Pick<ReplyWindow, 'recipient' | 'name'>;
 const whoFull = (w: Who): string => w.name ? `${w.name} (+${w.recipient})` : `+${w.recipient}`;
@@ -130,7 +130,7 @@ const asItWas = (failed: string | undefined): string => failed ? `but the job fi
 
 // Every status and reason is said of the notification (התראה): one subject, one gender.
 const HE_STATUS: Record<NoticeStatus, string> = {
-  sent: 'נשלחה', acked: 'נשלחה ✓', delivered: 'נמסרה ✓✓', read: 'נקראה', failed: 'נכשלה', unreachable: 'לא הגיעה', skipped: 'דולגה',
+  sent: 'נשלחה', acked: 'נשלחה ✓', delivered: 'נמסרה ✓✓', read: 'נקראה', failed: 'נכשלה', unreachable: 'לא הגיעה', skipped: 'לא נשלחה',
 };
 // The reasons the daemon itself gives; any other (a platform's error) stays as it came.
 const HE_REASON: Record<string, string> = {
@@ -213,7 +213,7 @@ const he: LineTable = {
   jobTimerFailed: (name, profile, failed) => `משימה ${name} של ${profile}: השינוי שבשורה הקודמת לא בוצע (לא ניתן היה להתקין את הטיימר שלה), ${heAsItWas(failed)}.`,
   runFailed: (name, why, last) =>
     `המשימה המתוזמנת ${name} נכשלה (${'seconds' in why ? `נעצרה אחרי ${why.seconds} שניות` : `קוד יציאה ${why.code}`})${last ? `: ${last}` : ''}`,
-  runMissed: (name, at) => `המשימה המתוזמנת ${name} החמיצה את הזמן שלה, ${ltr(`${at}`)}: באותו זמן המחשב היה כבוי, במצב שינה או מנותק מהמשתמש, ולכן היא לא תרוץ.`,
+  runMissed: (name, at) => `המשימה המתוזמנת ${name} החמיצה את הזמן שלה, ${ltr(`${at}`)}: באותו זמן המחשב היה כבוי או במצב שינה, או שהמשתמש לא היה מחובר, ולכן היא לא תרוץ.`,
   runNotRun: (name, why) => `המשימה המתוזמנת ${name} לא הורצה: ${ltr(why)}`,
   runWorksAgain: (name, since) => `המשימה המתוזמנת ${name} עובדת שוב (היא נכשלה מאז ${ltr(since)}).`,
 };

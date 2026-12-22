@@ -41,6 +41,9 @@ interface Kept extends SentNote {
   kind: 'sent';
   /** The chat's agent was given it at a turn's start. */
   seen?: true;
+  /** A notify recipient's line relayed into the chat (isRelay): the recipient's digits. A field, not the
+   *  source: a job may name its source anything, `relay x` too, and its line is the agent's to read. */
+  relay?: string;
 }
 
 /** Lines kept per chat: the newest only. A busy chat's jobs and peers over a few days. Relayed lines
@@ -88,14 +91,14 @@ export class ChatNotes {
    *  `o.ids` / `o.status`: the platform's message ids and delivery status (SentNote). */
   /** `o.statuses` / `o.lost`: each id's own status, and whether a part never went out; `ids` and
    *  `status` then follow from them. */
-  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean } = {}): void {
+  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean; relay?: string } = {}): void {
     if (o.statuses) o = { ...o, ids: Object.keys(o.statuses), status: lineStatus(o.statuses, o.lost) };
     const cut = text.length > SENT_TEXT_MAX ? `${text.slice(0, SENT_TEXT_MAX)} [... ${text.length - SENT_TEXT_MAX} more characters not kept]` : text;
     const all = this.read();
     all[key] = newest([...(all[key] ?? []), {
       at: at.toISOString(), kind: 'sent', text: cut, source, session,
       ...(o.ids?.length ? { ids: o.ids } : {}), ...(o.status ? { status: o.status } : {}),
-      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}),
+      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}), ...(o.relay !== undefined ? { relay: o.relay } : {}),
     }]);
     this.save();
   }
@@ -169,7 +172,7 @@ export class ChatNotes {
     const all = this.read();
     let gone = 0;
     for (const [key, list] of Object.entries(all)) {
-      const left = list.filter((n) => !isRelay(n) || keep(key, n.source.slice(RELAY_SOURCE.length), Date.parse(n.at)));
+      const left = list.filter((n) => !isRelay(n) || keep(key, n.relay!, Date.parse(n.at)));
       if (left.length === list.length) continue;
       gone += list.length - left.length;
       all[key] = left;
@@ -182,7 +185,7 @@ export class ChatNotes {
   relayLine(id: string): { key: string; recipient: string } | undefined {
     for (const [key, list] of Object.entries(this.read())) {
       const n = list.find((x) => isRelay(x) && x.ids?.includes(id));
-      if (n) return { key, recipient: n.source.slice(RELAY_SOURCE.length) };
+      if (n) return { key, recipient: n.relay! };
     }
     return undefined;
   }
@@ -202,7 +205,7 @@ export class ChatNotes {
             ...(Array.isArray(n.ids) && n.ids.every((x) => typeof x === 'string') && n.ids.length ? { ids: n.ids } : {}),
             ...(typeof n.status === 'string' && STATUSES.has(n.status) ? { status: n.status } : {}),
             ...(okStatuses(n.statuses) ? { statuses: n.statuses } : {}), ...(n.lost === true ? { lost: true as const } : {}),
-            ...(n.seen === true ? { seen: true as const } : {}),
+            ...(n.seen === true ? { seen: true as const } : {}), ...(typeof n.relay === 'string' ? { relay: n.relay } : {}),
           }));
       }
     } catch (e) {
@@ -225,13 +228,13 @@ export class ChatNotes {
   }
 }
 
-/** The source of a notify recipient's line relayed into the chat (core/orchestrator.ts): `relay <digits>`. */
-const RELAY_SOURCE = 'relay ';
+/** The source an export shows for a notify recipient's line relayed into the chat: `relay <digits>`. The
+ *  `relay` field makes it one, never this label. */
 /** How a reader gets relayed lines: their length only, or the text. */
 export type RelayShow = 'count' | 'text';
-export const relaySource = (digits: string): string => RELAY_SOURCE + digits;
+export const relaySource = (digits: string): string => `relay ${digits}`;
 /** A relayed line: never told to an agent. */
-export const isRelay = (n: { source: string }): boolean => n.source.startsWith(RELAY_SOURCE);
+export const isRelay = (n: { relay?: string }): boolean => n.relay !== undefined;
 
 const okStatuses = (x: unknown): x is Record<string, DeliveryStatus> =>
   !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'string' && STATUSES.has(v));

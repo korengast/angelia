@@ -777,10 +777,10 @@ export class Orchestrator {
     // anything else can read it (a turn, a command, a permission answer), whatever becomes of the reply.
     // A reply to one in another chat asks for nothing there (relayAsk), but its quote goes all the same.
     const relayed = i.reply?.id !== undefined ? this.notes.relayLine(i.reply.id) : undefined;
-    // A reply to a line of ours that starts with the relay mark: the note may be gone (its own budget,
+    // A reply to a line with the relay's shape, whoever the platform says wrote it (`ours` needs our lid in a lid group): the note may be gone (its own budget,
     // session/notes.ts) or not stored yet (a reply in the moment after the post): the quote goes all the same.
     // Told by its shape (isRelayedText), so an agent's own message that only starts with the arrow keeps its quote.
-    if (relayed || (i.reply?.ours && i.quoted !== undefined && isRelayedText(i.quoted))) delete i.quoted;
+    if (relayed || (i.quoted !== undefined && isRelayedText(i.quoted))) delete i.quoted;
     const relayFrom = relayed?.key === key ? relayed.recipient : undefined;
     const matched = matchRoute(this.cfg, i);
     const g = gate(i, matched);
@@ -3685,8 +3685,8 @@ export class Orchestrator {
 
   /** The chat still has a route to this profile, and the profile still has notify.enabled. */
   private noticeOn(key: string, profile: string): boolean { return this.profileName(key) === profile && !!this.profileFor(key)?.notify?.enabled; }
-  /** A window is usable while its chat may still notify. */
-  private relayOpen(w: ReplyWindow): boolean { return this.noticeOn(w.chat, w.profile); }
+  /** A window is usable while its chat has a route whose profile, the one it has now, has notify.enabled. */
+  private relayOpen(w: ReplyWindow): boolean { return !!this.profileFor(w.chat)?.notify?.enabled; }
 
   /** A relayed line: posted as written and not as notify's own (so a waiting preview's bare word is not
    *  taken after it: spoke), and kept as `relay <digits>` with its ids, for a reply to it and for
@@ -3694,7 +3694,7 @@ export class Orchestrator {
   private async relayPost(w: ReplyWindow, line: string): Promise<void> {
     // It may have waited behind others: the table and the window as they are now.
     if (!this.relayOpen(w) || !this.notices.windowOf(w.recipient, w.chat)) { this.log(`notify ${w.id} relay line dropped key=${mask(w.chat)} reason=window-over`); return; }
-    const keep = (made: Sent[]) => this.notes.add(w.chat, this.map.getActive(w.chat)?.id ?? null, line, relaySource(w.recipient), new Date(this.now()), { seen: true, ids: made.flatMap((m) => (m.id ? [m.id] : [])) });
+    const keep = (made: Sent[]) => this.notes.add(w.chat, this.map.getActive(w.chat)?.id ?? null, line, relaySource(w.recipient), new Date(this.now()), { seen: true, relay: w.recipient, ids: made.flatMap((m) => (m.id ? [m.id] : [])) });
     let made: Sent[];
     // A post cut after some parts went out: those parts are kept too, so a reply to one is known.
     try { made = await this.outbound.post(this.chatOf(w.chat), line, false, false, undefined, false, false, true, false); }
@@ -3734,7 +3734,8 @@ export class Orchestrator {
     if (i.media.length || i.mediaNotFetched || i.mediaFailed) return no('media', L.relayMediaRefused());
     try {
       const target: Target = { key: `whatsapp:${w.recipient}`, jid: `${w.recipient}@s.whatsapp.net`, group: false, ...(w.name ? { name: w.name } : {}) };
-      await this.openNotice(key, w.profile, i.sender, [target], i.text.trim(), i.id !== undefined ? { msg: i.id } : {});
+      // The chat's profile now, not the one the window was opened under: its caps are the ones that count.
+      await this.openNotice(key, this.profileName(key)!, i.sender, [target], i.text.trim(), i.id !== undefined ? { msg: i.id } : {});
     } catch (e) {
       const why = e instanceof NoticeError ? e.why : undefined;
       if (why === 'waiting') return no(why, L.relayWaiting());
