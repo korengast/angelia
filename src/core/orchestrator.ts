@@ -2460,8 +2460,9 @@ export class Orchestrator {
           this.emit(key, { type: 'progress', text: e.text });
           // A line that ends with the mark is not for the chat either; kept, so a turn with no other
           // answer ends silent and not with the no-answer line.
-          if (!app && isSilent(e.text)) quietLast = e.text;
-          else if (!app && profile.progress_lines !== false) progress.push(e.text);
+          if (!app && isSilent(e.text)) { quietLast = e.text; this.log(`silent progress line key=${key}${silentNote(e.text)}`); }
+          // A later line for the chat is the agent's last word: the silent one before it no longer ends the turn.
+          else if (!app && profile.progress_lines !== false) { quietLast = undefined; progress.push(e.text); }
           // Kept back, not dropped: a turn that then ends with no answer of its own answers with it.
           else if (!app) quietLast = e.text;
         }

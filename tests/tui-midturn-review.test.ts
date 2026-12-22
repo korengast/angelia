@@ -304,9 +304,9 @@ describe('midturn review fixes, through the real orchestrator with stub panes', 
     const msg = c.say('a chat message');
     await wait(700);
     assert.equal(c.pane().queued.length, 0, 'not typed into the job\'s turn');
-    c.pane().rows(ROW.result('t1'), ROW.text('[SILENT]'));
+    c.pane().rows(ROW.result('t1'), ROW.text('Nothing changed.\n\n[SILENT]'));
     c.pane().show('idle');
-    c.pane().stop('[SILENT]');
+    c.pane().stop('Nothing changed.\n\n[SILENT]');
     await job; await msg;
     assert.deepEqual(c.sent, ['Chat answer.']);
   });

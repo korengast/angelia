@@ -2,6 +2,7 @@
 // Fake `claude -p --input-format stream-json` for tests.
 // Per user message: system/init, optional progress, optional permission round-trip, result.
 //   text contains "PROGRESS" -> an assistant text block, then a tool_use block, then the result
+//   text contains "SILENTLINE" -> a text block whose last line is [SILENT], then a tool call, before the rest
 //   text contains "TAILTEXT" -> an assistant text block immediately followed by the result (must not be emitted as progress)
 //   text contains "PERM"     -> a can_use_tool control_request; result reports allow/deny
 //                               with "PERMQUIET" the result after the answer is empty (Grok Build ends a denied turn so)
@@ -125,6 +126,11 @@ rl.on('line', (line) => {
     out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: said }] }, error: text.includes('APIERR') ? 'server_error' : 'authentication_failed' });
     out({ type: 'result', subtype: 'success', is_error: true, result: said, session_id: sid });
     return;
+  }
+  if (text.includes('SILENTLINE')) {
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'nothing yet\n\n[SILENT]' }] } });
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't0', name: 'Bash', input: {} }] } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't0', content: 'ok' }] } });
   }
   if (text.includes('PROGRESS')) {
     out({ type: 'assistant', message: { content: [{ type: 'text', text: 'working on it' }] } });

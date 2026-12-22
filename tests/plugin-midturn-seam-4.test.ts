@@ -22,7 +22,7 @@ describe('review fixes (sync groups review 2)', { concurrency: true, timeout: 12
   };
 
   test('H1: afterTurn and turn-end say why an answer did not move; only a failed send says send-failed', { timeout: 60_000 }, async (t) => {
-    for (const [to, answer, want, failSend] of [['telegram:2', 'Tue.', 'send-failed', true], ['telegram:99', 'Tue.', 'refused', false], ['telegram:2', '[SILENT]', 'no-answer', false]] as const) {
+    for (const [to, answer, want, failSend] of [['telegram:2', 'Tue.', 'send-failed', true], ['telegram:99', 'Tue.', 'refused', false], ['telegram:2', '[SILENT]', 'no-answer', false], ['telegram:2', 'Nothing new.\n\n[SILENT]', 'no-answer', false]] as const) {
       const c = await twoChats(t, (chat) => { if (failSend && chat === '2') throw new Error('down'); });
       const after: any[] = [], ends: any[] = [];
       (c.o as any).listeners.add((e: any) => { if (e.type === 'turn-end') ends.push(e); });

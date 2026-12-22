@@ -205,6 +205,16 @@ test('the retry says nothing: the first answer goes (review M2)', async (t) => {
   assert.deepEqual(sent.map((s) => s.text), ['posted the update']);
 });
 
+test('the retry gives a reason and [SILENT]: the first answer goes; a first answer that is silent never does', async (t) => {
+  const why = 'Already done.\n\n[SILENT]';
+  const a = setup(1, { over: [{ text: 'posted the update' }, { text: why }] }); t.after(() => { a.restore(); return a.o.shutdown(); });
+  await a.o.handle(dm('post it'));
+  assert.deepEqual(a.sent.map((s) => s.text), ['posted the update']);
+  const b = setup(1, { over: [{ text: why }, { text: '' }] }); t.after(() => { b.restore(); return b.o.shutdown(); });
+  await b.o.handle(dm('post it'));
+  assert.ok(!b.sent.some((s) => s.text.includes('Already done')), JSON.stringify(b.sent));
+});
+
 test('/new during the relaunch: no retry and nothing posted', async (t) => {
   const { o, sent, state, restore } = setup(1); t.after(() => { restore(); return o.shutdown(); });
   const oo = o as unknown as { era: Map<string, number> };

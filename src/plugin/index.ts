@@ -9,6 +9,7 @@
  * guardrails (pin verification, `pendingRefusal`, `beyond()`, and no scope widening).
  */
 export { PLUGIN_API_VERSION, CORE_FEATURES, definePlugin } from './types.js';
+export { isSilent } from '../core/deliver/silent.js';
 export type {
   CoreFeature,
   AfterTurnContext,

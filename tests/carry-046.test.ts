@@ -44,6 +44,19 @@ test('a message pressed into a turn and taken late: the turn Claude Code ran for
   assert.ok(late.typedByUs(promptKey('next one')));
 });
 
+test('a late or mid-turn answer whose last line is [SILENT] is not delivered', async () => {
+  for (const [text, silent] of [['Nothing new.', false], ['Nothing new.\n\n[SILENT]', true]] as const) {
+    const mid = brain();
+    mid.unsure.set('msg-1', unsure(mid, 'and this'));
+    marker(mid, { at: Date.now(), origin: 'prompt', prompt_key: promptKey('and this'), prompts: 1, prompt_keys: [promptKey('and this')], joins: 0, text });
+    assert.deepEqual(mid.takeIdle(), silent ? null : { answer: 'midturn', text });
+    const late = brain(), at = Date.now(), key = promptKey('first');
+    late.quietEnd = { sentAt: at - 5000, endedAt: at - 1000, said: '', key, taken: [], peer: false };
+    marker(late, { at, origin: 'prompt', prompt_at: at - 4900, prompt_key: key, prompts: 1, prompt_keys: [key], joins: 0, text });
+    assert.deepEqual(late.takeIdle(), silent ? null : { answer: 'late', text, afterNoAnswer: true });
+  }
+});
+
 test('unsure entries are kept by message: another message with the same words is typed; release, stop and another transcript forget them', async () => {
   const b = brain();
   const text = 'ok';

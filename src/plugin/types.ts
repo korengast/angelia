@@ -263,6 +263,8 @@ export interface AfterTurnContext {
   inbound: Inbound;
   ok: boolean;
   reason?: string;
+  /** The agent's words as it wrote them. One whose last line is `[SILENT]` was not posted: a plugin that
+   *  posts answers elsewhere skips it with `isSilent(answer)`. */
   answer?: string;
   /** The answer went to another chat (answerTo), not this one. */
   answerMoved?: boolean;
