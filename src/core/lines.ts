@@ -24,9 +24,9 @@ export type ScheduledWhy = { kind: 'timeout'; seconds: number } | { kind: 'refus
 /** The line `key` of one group of lines (`notify`, `jobs`, `chat`, `perm`) in `lang`. */
 const scope = (lang: Lang, group: string) => (key: string, vars: Vars = {}): string => t(lang, `${group}.${key}`, vars);
 
-/** A value on one line without the bidi marks that could open or close an isolate: a Hebrew line that puts it in an
+/** A value on one line without the bidi marks and control characters that could open, close or end an isolate: a Hebrew line that puts it in an
  *  isolate (U+2066 or U+2068 … U+2069, written in he.yaml) stays in order whatever the value holds. English lines keep the value. */
-const inIsolate = (lang: Lang, s: string): string => lang === 'he' ? s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim() : s;
+const inIsolate = (lang: Lang, s: string): string => lang === 'he' ? s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\s\p{Cc}]+/gu, ' ').trim() : s;
 
 /** Each `+<digits>` held left to right (LRI … PDI), so a number reads in order inside Hebrew. */
 export const ltr = (s: string): string => s.replace(/\+\d+/g, '\u2066$&\u2069');

@@ -1,3 +1,2 @@
 a: { b: "Hi {name}." }
 n: { one: "1 item", other: "{count} items" }
-only_en: "English only"

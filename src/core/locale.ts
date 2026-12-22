@@ -41,13 +41,41 @@ const REPAIR = 'To repair it, run angelia update. If that says "Already up to da
 /** The lines of the language files in one folder. Nothing is read before the first line is asked for. */
 export function openLocales(dir: string) {
   const cache = new Map<Lang, unknown>();
+  /** What is wrong with he.yaml, once it is read: then its lines are the English ones. */
+  let heFault: string | undefined;
   const fileOf = (lang: Lang): string => join(dir, `${lang}.yaml`);
-  const load = (lang: Lang): unknown => {
-    if (!cache.has(lang)) {
-      try { cache.set(lang, parse(readFileSync(fileOf(lang), 'utf8'))); }
-      catch (e) { throw new Error(`Angelia cannot read its language file ${fileOf(lang)} (${(e as Error).message.split('\n')[0]}). ${REPAIR}`); }
+  const read = (lang: Lang): unknown => {
+    try { return parse(readFileSync(fileOf(lang), 'utf8')); }
+    catch (e) { throw new Error(`Angelia cannot read its language file ${fileOf(lang)} (${(e as Error).message.split('\n')[0]}). ${REPAIR}`); }
+  };
+  const fault = (lang: Lang) => (key: string, why: string): never => {
+    throw new Error(`Angelia's language file ${fileOf(lang)} is broken${key ? ` at ${key}` : ''}: ${why}. ${REPAIR}`);
+  };
+  /** he.yaml, checked against en.yaml; throws on the first fault. */
+  const readHe = (en: Map<string, Leaf>): unknown => {
+    const file = read('he'), bad = fault('he'), he = leaves(file, bad);
+    for (const [key, { names, plural }] of he) {
+      const base = en.get(key);
+      if (!base) { bad(key, 'en.yaml has no such line'); continue; }
+      // A language may leave a value out (he says no "the other N"), never use one the code does not give.
+      const extra = names.find((x) => !base.names.includes(x));
+      if (extra) bad(key, `en.yaml has no {${extra}} there`);
+      // Two forms are chosen by `count`: a line whose English shows no count may be given none.
+      if (plural && !base.plural && !base.names.includes('count')) bad(key, 'it has two forms, but en.yaml has no {count} there');
     }
-    return cache.get(lang);
+    for (const key of en.keys()) if (!he.has(key)) bad(key, 'the line is missing');
+    return file;
+  };
+  const load = (lang: Lang): unknown => {
+    if (cache.has(lang)) return cache.get(lang);
+    let file: unknown;
+    if (lang === 'en') file = read('en');
+    else {
+      const en = leaves(load('en'), fault('en'));
+      try { file = readHe(en); } catch (e) { heFault = `${(e as Error).message} Until then, the Hebrew lines are in English.`; file = {}; }
+    }
+    cache.set(lang, file);
+    return file;
   };
   const find = (lang: Lang, key: string): unknown => {
     let node = load(lang);
@@ -58,23 +86,10 @@ export function openLocales(dir: string) {
     return node;
   };
   return {
-    /** Reads both files and checks their structure; throws on the first fault, naming the file and the key. */
-    check(): void {
-      const fault = (lang: Lang) => (key: string, why: string): never => {
-        throw new Error(`Angelia's language file ${fileOf(lang)} is broken${key ? ` at ${key}` : ''}: ${why}. ${REPAIR}`);
-      };
-      const badHe = fault('he');
-      const en = leaves(load('en'), fault('en')), he = leaves(load('he'), badHe);
-      for (const [key, { names, plural }] of he) {
-        const base = en.get(key);
-        if (!base) { badHe(key, 'en.yaml has no such line'); continue; }
-        // A language may leave a value out (he says no "the other N"), never use one the code does not give.
-        const extra = names.find((x) => !base.names.includes(x));
-        if (extra) badHe(key, `en.yaml has no {${extra}} there`);
-        // Two forms are chosen by `count`: a line whose English shows no count may be given none.
-        if (plural && !base.plural && !base.names.includes('count')) badHe(key, 'it has two forms, but en.yaml has no {count} there');
-      }
-      for (const key of en.keys()) if (!he.has(key)) badHe(key, 'the line is missing');
+    /** Reads and checks both files. A fault in en.yaml throws; one in he.yaml is returned, and its lines are then the English ones. Both name the file and the key. */
+    check(): string | undefined {
+      load('he');
+      return heFault;
     },
     /** True only when the key is in that language's own file. */
     has: (lang: Lang, key: string): boolean => find(lang, key) !== undefined,
@@ -97,5 +112,5 @@ export function openLocales(dir: string) {
 
 const own = openLocales(fileURLToPath(new URL('../../locales/', import.meta.url)));
 export const { t, has } = own;
-/** The daemon calls it at start, so a bad language file stops it there and not at the first chat line. The CLI does not: `angelia update` must work to repair one. */
+/** The daemon calls it at start: a bad en.yaml stops it there and not at the first chat line, a bad he.yaml is logged. The CLI does not: `angelia update` must work to repair one. */
 export const loadLocales = own.check;

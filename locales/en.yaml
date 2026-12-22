@@ -147,6 +147,8 @@ chat:
     exit: "exit"
     interrupted: "interrupted"
     refusal: "refusal"
+    released: "released"
+    nothing to follow: "nothing to follow"
 perm:
   request: "🔐 {tool}: {preview}\nReply \"yes\" or \"no\". (request {id})"
   answered:

@@ -61,7 +61,7 @@ const chat = (l: typeof LINES.en): Record<string, string> => ({
   buttonYes: l.buttons().yes, buttonNo: l.buttons().no,
   keptNotAgain: l.keptNotAgain(), notOwner: l.notOwner(), resumeNone: l.resumeNone(),
   ...Object.fromEntries(OWN_WHY.map((w) => [`scheduledFailed_${w.kind}`, l.scheduledFailed('job digest', w)])),
-  ...Object.fromEntries(['exit', 'interrupted', 'refusal'].map((w) => [`scheduledFailed_${w}`, l.scheduledFailed('job digest', w)])),
+  ...Object.fromEntries(['exit', 'interrupted', 'refusal', 'released', 'nothing to follow'].map((w) => [`scheduledFailed_${w}`, l.scheduledFailed('job digest', w)])),
   resumeRow1: l.resumeRow(1, 'ab12cd34', true, 1, '', 'digest'), resumeRow2: l.resumeRow(2, 'ef56ab78', false, 3, ' · codex', ''),
 });
 // The jobs lines once each, with the same arguments in both languages.
@@ -282,10 +282,10 @@ test('Hebrew: a tool, its input, a session id and a label sit in an isolate the 
   assert.equal(H.pressed(false, { tool: 'Bash', preview: 'rm x' }), 'נדחה: \u2066Bash: rm x\u2069');
   assert.equal(H.answered(true, { id: 'aaaa1111-2', tool: 'Bash', preview: 'rm x' }), 'אושר: \u2066Bash: rm x\u2069 (בקשה aaaa1111)');
   assert.equal(H.resumeRow(1, 'ab12cd34', true, 1, ' · codex', 'old work'), '1. \u2066ab12cd34 *\u2069 · סבב אחד · codex · \u2068old work\u2069');
-  // A value with marks of its own, or a line break (which ends every isolate), opens and closes nothing.
-  const evil = 'a\u2069b\u2066c\u202ed\ne';
+  // A value with marks of its own, or a line break or a control character that ends a paragraph (which ends every isolate), opens and closes nothing.
+  const evil = 'a\u2069b\u2066c\u202ed\ne\u0085f\u001cg\u001eh\u0000i';
   for (const l of [H.pressed(true, { tool: evil, preview: evil }), H.resumeRow(1, 'ab12cd34', false, 2, '', evil), H.offer(evil, 'abc123', 30, 1, false)]) {
-    assert.ok(!/[\u202a-\u202e\n]/.test(l), JSON.stringify(l));
+    assert.ok(!/[\u202a-\u202e\p{Cc}]/u.test(l), JSON.stringify(l));
     assert.match(l.replace(/[^\u2066-\u2069]/g, ''), /^([\u2066-\u2068]\u2069)+$/, JSON.stringify(l));
   }
   // The full command in the request itself, and an id to type, are never marked: they are copied.

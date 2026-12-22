@@ -34,6 +34,7 @@ function rig(defaults: Record<string, unknown> = {}, opts: { stallTickMs?: numbe
   return { o, sent };
 }
 const dm = (key: string, text: string): Inbound => ({ platform: 'telegram', chat: key.split(':')[1], sender: '1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [], at: Date.now() });
+const MINUTE_AGO = new Date(Date.now() - 60_000).toISOString();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(cond: () => boolean, what: string, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
@@ -94,7 +95,7 @@ test('/resume (no such session, a resumed one) and /new answer in the chat\'s la
     await o.handle(dm(key, '/resume 9'));
     assert.equal(sent[key].at(-1), L.noSession(), key);
     const old = o.map.startNew(key, 'old work');
-    await sleep(5); // the list sorts by last use: two sessions of one millisecond have no order
+    old.last_used_at = MINUTE_AGO; // the list sorts by last use: two sessions of one millisecond have no order
     o.map.startNew(key, 'newer work');
     await o.handle(dm(key, '/resume 2'));
     assert.equal(sent[key].at(-1), L.resumed(old.id.slice(0, 8), 'old work', false), key);
@@ -110,7 +111,7 @@ test('/resume with no argument lists in the chat\'s language', async (t) => {
     await o.handle(dm(key, '/resume'));
     assert.equal(sent[key].at(-1), L.resumeNone(), key);
     const first = o.map.startNew(key, 'first work');
-    await sleep(5); // as above
+    first.last_used_at = MINUTE_AGO; // as above
     const second = o.map.startNew(key, '');
     await o.handle(dm(key, '/resume'));
     const row = (n: number, id: string, active: boolean, label: string) => L.resumeRow(n, id.slice(0, 8), active, 0, '', label);

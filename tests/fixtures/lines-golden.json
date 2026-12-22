@@ -123,6 +123,8 @@
     "scheduledFailed_exit": "Scheduled job digest did not finish: exit",
     "scheduledFailed_interrupted": "Scheduled job digest did not finish: interrupted",
     "scheduledFailed_refusal": "Scheduled job digest did not finish: refusal",
+    "scheduledFailed_released": "Scheduled job digest did not finish: released",
+    "scheduledFailed_nothing to follow": "Scheduled job digest did not finish: nothing to follow",
     "resumeRow1": "1. ab12cd34 * · 1 turns · digest",
     "resumeRow2": "2. ef56ab78 · 3 turns · codex · (no label)"
   },
@@ -250,6 +252,8 @@
     "scheduledFailed_exit": "הפעלה מתוזמנת (job digest) לא הסתיימה: הסוכן נסגר לפני הסוף",
     "scheduledFailed_interrupted": "הפעלה מתוזמנת (job digest) לא הסתיימה: הסוכן נקטע באמצע",
     "scheduledFailed_refusal": "הפעלה מתוזמנת (job digest) לא הסתיימה: הסוכן סירב לבקשה",
+    "scheduledFailed_released": "הפעלה מתוזמנת (job digest) לא הסתיימה: הסשן נסגר או הוחלף באמצע",
+    "scheduledFailed_nothing to follow": "הפעלה מתוזמנת (job digest) לא הסתיימה: לא נמצא סבב להמשיך לעקוב אחריו",
     "resumeRow1": "1. ⁦ab12cd34 *⁩ · סבב אחד · ⁨digest⁩",
     "resumeRow2": "2. ⁦ef56ab78⁩ · 3 סבבים · codex · ⁨(בלי שם)⁩"
   }

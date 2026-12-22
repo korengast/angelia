@@ -17,9 +17,8 @@ test('fixture lookups', () => {
   assert.equal(t('en', 'n', { count: 1 }), '1 item');
   assert.equal(t('en', 'n', { count: 3 }), '3 items');
   assert.equal(t('he', 'n', { count: 1 }), 'פריט אחד');
-  assert.equal(t('he', 'only_en'), 'English only');
-  assert.equal(has('he', 'only_en'), false);
-  assert.equal(has('en', 'only_en'), true);
+  assert.equal(has('he', 'n'), true);
+  assert.equal(has('he', 'nope'), false);
   assert.equal(t('en', 'a.b', { name: '{count}' }), 'Hi {count}.');
   assert.ok(!t('en', 'a.b', { name: '+972501234567' }).includes('\u2066'));
   assert.throws(() => t('en', 'a.b'));
@@ -29,25 +28,26 @@ test('fixture lookups', () => {
 });
 
 test('the shipped language files pass the check the daemon makes at its start', () => {
-  loadLocales();
+  assert.equal(loadLocales(), undefined);
 });
 
 /** The check on two files with these texts; `undefined`: no file. */
-function checked(t: { after(fn: () => void): void }, en: string | undefined, he: string | undefined): { run: () => void; dir: string } {
+function checked(t: { after(fn: () => void): void }, en: string | undefined, he: string | undefined): { files: ReturnType<typeof openLocales>; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'angelia-locale-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [lang, text] of [['en', en], ['he', he]] as const) if (text !== undefined) writeFileSync(join(dir, `${lang}.yaml`), text);
-  return { run: openLocales(dir).check, dir };
+  return { files: openLocales(dir), dir };
 }
 
-test('a bad language file is refused with its path, the key and how to repair it', (t) => {
+test('a bad language file: the fault names its path, the key and the repair; en.yaml throws, he.yaml gives English lines', (t) => {
   const EN = 'g:\n  a: "Hi {name}"\n  n: { one: "1 item", other: "{count} items" }\n';
   const HE = 'g:\n  a: "שלום {name}"\n  n: { one: "פריט אחד", other: "{count} פריטים" }\n';
-  checked(t, EN, HE).run();
+  assert.equal(checked(t, EN, HE).files.check(), undefined);
   // A line may leave a value out, and one form or two may differ between the languages.
-  checked(t, 'a: "{x} of {y}"\nn: "{count} turns"\nm: { one: "one", other: "{count}" }\n', 'a: "{x}"\nn: { one: "אחד", other: "{count}" }\nm: "{count}"\n').run();
+  assert.equal(checked(t, 'a: "{x} of {y}"\nn: "{count} turns"\nm: { one: "one", other: "{count}" }\n', 'a: "{x}"\nn: { one: "אחד", other: "{count}" }\nm: "{count}"\n').files.check(), undefined);
   const cases: [name: string, en: string | undefined, he: string | undefined, file: string, says: RegExp][] = [
     ['no file', EN, undefined, 'he', /cannot read/],
+    ['no English file', undefined, HE, 'en', /cannot read/],
     ['bad YAML', EN, 'g: [unclosed\n', 'he', /cannot read/],
     ['an empty file', EN, '', 'he', /broken: it is not a map/],
     ['a list', '- a\n', HE, 'en', /broken: it is not a map/],
@@ -63,13 +63,20 @@ test('a bad language file is refused with its path, the key and how to repair it
     ['two forms with no count to choose by', EN, HE.replace('"שלום {name}"', '{ one: "א", other: "ב" }'), 'he', /broken at g\.a: it has two forms/],
   ];
   for (const [name, en, he, file, says] of cases) {
-    const { run, dir } = checked(t, en, he);
-    assert.throws(run, (e: Error) => {
-      assert.match(e.message, says, name);
-      assert.ok(e.message.includes(join(dir, `${file}.yaml`)), `${name}: ${e.message}`);
-      assert.match(e.message, /run angelia update\..*npm install -g --ignore-scripts angelia-gateway/, name);
+    const { files, dir } = checked(t, en, he);
+    const faultIs = (message: string | undefined): true => {
+      assert.ok(message, name);
+      assert.match(message, says, name);
+      assert.ok(message.includes(join(dir, `${file}.yaml`)), `${name}: ${message}`);
+      assert.match(message, /run angelia update\..*npm install -g --ignore-scripts angelia-gateway/, name);
       return true;
-    }, name);
+    };
+    if (file === 'en') { assert.throws(() => files.check(), (e: Error) => faultIs(e.message), name); continue; }
+    // Any process, checked at its start or not, shows the whole of a bad he.yaml in English.
+    assert.equal(files.t('he', 'g.a', { name: 'Dana' }), 'Hi Dana', name);
+    assert.equal(files.t('he', 'g.n', { count: 1 }), '1 item', name);
+    faultIs(files.check());
+    assert.match(files.check()!, /the Hebrew lines are in English\.$/, name);
   }
 });
 

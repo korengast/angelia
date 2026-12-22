@@ -99,8 +99,8 @@ async function startPlatform(name: string, start: () => Promise<void>, n = 0): P
 }
 
 export async function runDaemon(configPath: string, o: { owner?: () => Owner; cgroupOf?: CgroupOf } = {}): Promise<void> {
-  // A missing or broken language file stops the daemon here, not at the first chat line.
-  loadLocales();
+  // A missing or broken en.yaml stops the daemon here, not at the first chat line. With a bad he.yaml it runs, in English, and the log says so.
+  const heFault = loadLocales();
   // A user unit left enabled beside the system unit: before the pid file, which is the system unit's daemon's to
   // write. Exit 0, so the user unit's Restart=on-failure does not try again every ten seconds.
   if (inServiceCgroup(() => (o.cgroupOf ?? cgroupOf)(process.pid)) && yieldsToSystemUnit((o.owner ?? daemonOwner)(), process.pid, o.cgroupOf)) {
@@ -111,6 +111,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   // A folder that existed before keeps whatever mode it had; the secrets inside are only as private as it is.
   const mode = statSync(STATE_DIR).mode & 0o777;
   if (mode & 0o077) { chmodSync(STATE_DIR, 0o700); logLine(`${STATE_DIR} was mode ${mode.toString(8)}; set to 700`); }
+  if (heFault) logLine(heFault);
   const pidFile = join(STATE_DIR, 'daemon.pid');
   if (existsSync(pidFile)) {
     const old = Number(readFileSync(pidFile, 'utf8'));

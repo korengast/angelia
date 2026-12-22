@@ -158,6 +158,8 @@ chat:
     exit: "הסוכן נסגר לפני הסוף"
     interrupted: "הסוכן נקטע באמצע"
     refusal: "הסוכן סירב לבקשה"
+    released: "הסשן נסגר או הוחלף באמצע"
+    nothing to follow: "לא נמצא סבב להמשיך לעקוב אחריו"
 perm:
   request: "🔐 {tool}: {preview}\nיש לענות \"כן\" או \"לא\". (בקשה {id})"
   answered:
