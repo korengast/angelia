@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -381,9 +381,10 @@ test('the lock follows every instruction file, real paths and odd spellings; one
   for (const f of ['docs/prices.md', 'docs/odd.md', 'docs/odd.md)', 'policy.md', 'prompts/main.md']) assert.ok(lock.includes(at(f)), f);
   assert.ok(lock.includes(rule('/srv/kb/all.md')), 'outside the folder');
   const link = join(r.dir, 'link'); symlinkSync(r.cwd, link);
+  const real = (f: string) => rule(join(realpathSync(r.cwd), f)); // macOS: the temp folder is behind a link itself
   const linked = customerLockRules({ ...r.cfg.profiles.s, cwd: link }, r.home);
-  assert.ok(linked.includes(rule(join(link, 'CLAUDE.md'))) && linked.includes(at('**/CLAUDE.md')), 'a folder behind a link, by both paths');
-  for (const f of ['prompts/main.md', 'docs/prices.md']) assert.ok(linked.includes(at(f)) && linked.includes(rule(join(link, f))), `${f}, by both`);
+  assert.ok(linked.includes(rule(join(link, 'CLAUDE.md'))) && linked.includes(real('**/CLAUDE.md')), 'a folder behind a link, by both paths');
+  for (const f of ['prompts/main.md', 'docs/prices.md']) assert.ok(linked.includes(real(f)) && linked.includes(rule(join(link, f))), `${f}, by both`);
   mkdirSync(join(r.cwd, 'GEMINI.md'));
   assert.match(r.check(), /GEMINI\.md cannot be read as a plain file/);
 });
