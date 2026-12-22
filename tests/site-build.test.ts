@@ -140,3 +140,23 @@ test('site build: llms.txt answers the common questions with links on the site, 
     assert.doesNotThrow(() => readFileSync(p), `${m[1]} exists`);
   }
 });
+
+test('site build: a phone gets every header link behind one Menu button', () => {
+  const links = (h: string) => [...(one(h, /<details class="menu">([\s\S]*?)<\/details>/) ?? '').matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]);
+  const gh = 'https://github.com/korengast/angelia';
+  assert.deepEqual(links(html('')), ['#how', '#security', '/guides/', '/docs/', gh]);
+  for (const path of ['docs/security', 'whatsapp', 'guides/claude-code-linux-server', 'tools/telegram-bot-check']) {
+    assert.deepEqual(links(html(path)), ['/', '/guides/', '/docs/', '/tools/', gh], path);
+  }
+  // The version under the hero's buttons is the package's, and links its release.
+  const v = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version;
+  assert.match(html(''), new RegExp(`Version ${v.replaceAll('.', '\\.')} · <a href="${gh}/releases/tag/v${v.replaceAll('.', '\\.')}">`));
+});
+
+test('site build: links on the darker ground pass 4.5:1', () => {
+  const lum = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const roots = [...html('docs/security').matchAll(/:root\{([^}]*)\}/g)].map((m) => Object.fromEntries([...m[1].matchAll(/--([\w-]+):(#[0-9A-Fa-f]{6})/g)].map((x) => [x[1], x[2]])));
+  assert.equal(roots.length, 2, 'light and dark');
+  for (const c of roots) assert.ok(ratio(c['accent-tint'], c['bg-2']) >= 4.5, `${c['accent-tint']} on ${c['bg-2']}`);
+});
