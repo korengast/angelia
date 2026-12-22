@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { LINES, isRelayedText, langOf, type LineTable } from './lines.js';
+import { LINES, hasRelayMark, langOf, type LineTable } from './lines.js';
 import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, WAITING_ERROR, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
@@ -777,10 +777,11 @@ export class Orchestrator {
     // anything else can read it (a turn, a command, a permission answer), whatever becomes of the reply.
     // A reply to one in another chat asks for nothing there (relayAsk), but its quote goes all the same.
     const relayed = i.reply?.id !== undefined ? this.notes.relayLine(i.reply.id) : undefined;
-    // A reply to a line with the relay's shape, whoever the platform says wrote it (`ours` needs our lid in a lid group): the note may be gone (its own budget,
-    // session/notes.ts) or not stored yet (a reply in the moment after the post): the quote goes all the same.
-    // Told by its shape (isRelayedText), so an agent's own message that only starts with the arrow keeps its quote.
-    if (relayed || (i.quoted !== undefined && isRelayedText(i.quoted))) delete i.quoted;
+    // A quote that starts with the relay mark goes too, whoever the platform says wrote it (`ours` needs our
+    // lid in a lid group): the note may be gone (its own budget, session/notes.ts) or not stored yet (a reply
+    // in the moment after the post). Only a note that the line is the agent's own send keeps it: a lost
+    // quote is better than a recipient's text in a turn.
+    if (relayed || (i.quoted !== undefined && hasRelayMark(i.quoted) && !(i.reply?.id !== undefined && this.notes.agentSent(key, i.reply.id)))) delete i.quoted;
     const relayFrom = relayed?.key === key ? relayed.recipient : undefined;
     const matched = matchRoute(this.cfg, i);
     const g = gate(i, matched);

@@ -181,6 +181,9 @@ export class ChatNotes {
     return gone;
   }
 
+  /** Is message `id` a line the chat's own agent sent here (`angelia send`)? */
+  agentSent(key: string, id: string): boolean { return (this.read()[key] ?? []).some((n) => !isRelay(n) && n.source === 'agent send' && !!n.ids?.includes(id)); }
+
   /** The relayed line (isRelay) that message `id` is, in any chat: its chat, and its recipient's digits. */
   relayLine(id: string): { key: string; recipient: string } | undefined {
     for (const [key, list] of Object.entries(this.read())) {

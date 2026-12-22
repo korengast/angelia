@@ -681,12 +681,23 @@ test('a chat whose post hangs does not hold up the relay of another chat', async
   await until(() => s.to('a@g.us').some((l) => l.includes('┃ to A too')), 'A goes on');
 });
 
-test('a reply to the agent\'s own message that starts with the arrow keeps its quote', async (t) => {
+test('a quote that starts with the arrow: kept only where a note says the agent sent the line in this chat', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   const f = asker(s.o, A);
-  await s.o.handle(swipe('a@g.us', 'why?', 'u7', 'agent-line', '↩️ I moved the meeting back\nto Monday'));
-  await until(() => f.turns.length >= 1, 'the turn');
-  assert.ok(f.turns[0].includes('I moved the meeting back'), f.turns[0]);
+  const notes = (s.o as unknown as { notes: ChatNotes }).notes, quoted = '↩️ I moved the meeting back';
+  notes.add(A, null, quoted, 'agent send', new Date(), { seen: true, ids: ['OWN'] });
+  notes.add(B, null, quoted, 'agent send', new Date(), { seen: true, ids: ['OTHER-CHAT'] });
+  notes.add(A, null, quoted, 'job x', new Date(), { seen: true, ids: ['JOB'] });
+  await s.o.handle(swipe('a@g.us', 'q-own', 'u7', 'OWN', quoted));
+  await until(() => f.turns.some((x) => x.includes('q-own')), 'the turn');
+  assert.ok(f.turns.at(-1)!.includes('I moved the meeting back'), f.turns.at(-1));
+  for (const [id, ours] of [['OTHER-CHAT', true], ['JOB', true], ['NO-NOTE', true], ['NO-NOTE', false]] as const) {
+    const n = f.turns.length;
+    await s.o.handle(grp('a@g.us', `q-${id}-${ours}`, 'u7', { reply: { id, ours }, quoted }));
+    await until(() => f.turns.length > n, 'the turn');
+    assert.ok(f.turns.at(-1)!.includes(`q-${id}-${ours}`));
+    assert.ok(!f.turns.at(-1)!.includes('I moved the meeting back'), f.turns.at(-1));
+  }
 });
 
 test('a reply whose quoted author the platform does not say is us, and no note of the line: the quote never reaches a turn', async (t) => {

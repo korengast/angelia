@@ -33,9 +33,9 @@ const body = (text: string): string => text.split('\n').map((l) => BAR + l).join
 
 /** Every line of the relay starts with it. */
 export const RELAY_MARK = '↩️';
-/** A quote that holds a recipient's text: it starts with the mark and has a line marked ┃ (`relayed`, in every
- *  language). WhatsApp may give the emoji back without its variation selector (U+FE0F). */
-export const isRelayedText = (quoted: string): boolean => /^\s*\u21a9[\s\S]*\u2503/.test(quoted);
+/** A quote that may hold a recipient's text: it starts with the mark. WhatsApp may give the emoji back
+ *  without its variation selector (U+FE0F), so the arrow alone counts. */
+export const hasRelayMark = (quoted: string): boolean => /^\s*\u21a9/.test(quoted);
 /** A recipient as the relay lines name them: the name, and always the number. */
 type Who = Pick<ReplyWindow, 'recipient' | 'name'>;
 const whoFull = (w: Who): string => w.name ? `${w.name} (+${w.recipient})` : `+${w.recipient}`;

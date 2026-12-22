@@ -65,8 +65,10 @@ Security-review choices:
 - **Own note budget.** A relayed line is a note of the chat, marked seen, with its own source. It does
   not use the budget of the daemon's other lines, so a flood of relays cannot push them out.
 - **Quote removal (`↩️`).** A reply that quotes a relayed line has its quote cleared before any other
-  path, in every chat, so the text cannot reach a turn as a quote. With no note of the line, its shape tells
-  it (`isRelayedText`: it starts with the mark and has a line marked `┃`), whoever the platform says wrote it.
+  path, in every chat, so the text cannot reach a turn as a quote. With no note of the line, a quote
+  that starts with the arrow is cleared, whoever the platform says wrote it. Only a note that the line is the
+  agent's own `angelia send` keeps it: a reply to an agent's answer that starts with `↩️` loses its quote,
+  which is better than a recipient's text in a turn.
 - **Per-chat windows.** A reply is never sent to a chat that did not notify that recipient.
 - **Posted as a plain line.** `outbound.post(..., notice=false)`. It does not use `told` or `noticeTold`.
 
