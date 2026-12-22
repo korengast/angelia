@@ -8,7 +8,7 @@ import type { Config } from '../instance/config/schema.js';
 import { BAR, phoneOf, type AnswerForm, type ReplyWindow, type Interrupted, type LedgerRow, type Notice, type Result, type Target } from './notices.js';
 import { matchRoute } from './router/match.js';
 import { parseSessionKey } from './types.js';
-import { t, has, type Lang } from './locale.js';
+import { t, has, type Lang, type Vars } from './locale.js';
 
 export type { Lang };
 
@@ -18,6 +18,9 @@ export interface JobDesc { when: string; kind: 'turn' | 'send' | 'run'; to: stri
 export type JobBack = { kind: 'other' | 'removed' | 'restored' } | { kind: 'lost'; why: string };
 /** Why a job's command failed: its timeout, or its exit code. */
 export type RunWhy = { seconds: number } | { code: number | null };
+
+/** The line `key` of one group of lines (`notify`, `jobs`, `chat`, `perm`) in `lang`. */
+const scope = (lang: Lang, group: string) => (key: string, vars: Vars = {}): string => t(lang, `${group}.${key}`, vars);
 
 /** Each `+<digits>` held left to right (LRI … PDI), so a number reads in order inside Hebrew. */
 export const ltr = (s: string): string => s.replace(/\+\d+/g, '\u2066$&\u2069');
@@ -46,20 +49,20 @@ export type RelayKind = 'image' | 'document' | 'audio' | 'video';
 /** The notify and relay lines of one language: the words come from locales/<lang>.yaml, the values from here. */
 const notifyLines = (lang: Lang) => {
   const he = lang === 'he';
-  const L = (s: string): string => he ? ltr(s) : s;
-  const n = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `notify.${key}`, vars);
+  const held = (s: string): string => he ? ltr(s) : s;
+  const n = scope(lang, 'notify');
   return {
     /** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
     preview: (x: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
       n('preview', {
-        id: x.id, recipients: n('recipients', { count: x.targets.length }), targets: x.targets.map((y) => L(label(y))).join(', '),
+        id: x.id, recipients: n('recipients', { count: x.targets.length }), targets: x.targets.map((y) => held(label(y))).join(', '),
         how: n('how.' + form, { id: x.id }), minutes: n('minutes', { count: minutes(approveMs) }),
         length: x.text.length, mark: BAR.trim(), body: body(x.text),
       }),
     report: (x: Notice, r: Result[]): string =>
       n('report', {
         id: x.id, reached: reached(r), total: r.length,
-        items: r.map((y) => `${L(short(y.target))}: ${n('status.' + y.status)}${y.error ? ` (${has(lang, 'notify.reason.' + y.error) ? n('reason.' + y.error) : L(y.error)})` : ''}.`).join(' '),
+        items: r.map((y) => `${held(short(y.target))}: ${n('status.' + y.status)}${y.error ? ` (${has(lang, 'notify.reason.' + y.error) ? n('reason.' + y.error) : held(y.error)})` : ''}.`).join(' '),
       }),
     expired: (x: Notice): string => n('expired', { id: x.id }),
     cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
@@ -72,42 +75,42 @@ const notifyLines = (lang: Lang) => {
     afterClose: (id: string): string => n('afterClose', { id }),
     spokenAfter: (id: string): string => n('spokenAfter', { id }),
     dropped: (r: Pick<LedgerRow, 'id'>): string => n('dropped', { id: r.id }),
-    dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: L(firstLine(why)) }),
+    dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: held(firstLine(why)) }),
     interrupted: (x: Interrupted): string => n('interrupted', { id: x.id, done: x.done, total: x.total, rest: x.total - x.done }),
 
     // The reply relay: a recipient's message in the chat of the request (↩️), and why an answer to one was not asked for (↪️).
     // Only the daemon's parts are held left to right in Hebrew, never the text.
     /** The text, already cleaned and cut; `more`: the characters cut off it. Every line marked, as the preview's. */
-    relayed: (w: Who, text: string, more: number): string => n(more ? 'relayedMore' : 'relayed', { mark: RELAY_MARK, who: L(whoFull(w)), body: body(text), more }),
-    relayMedia: (w: Who, kind: RelayKind, caption: boolean): string => n(caption ? 'relayMediaCaption' : 'relayMedia', { mark: RELAY_MARK, who: L(whoFull(w)), kind: n('kind.' + kind) }),
-    relayOverHour: (w: Who, k: number): string => n('relayOverHour', { mark: RELAY_MARK, who: L(whoFull(w)), n: k }),
+    relayed: (w: Who, text: string, more: number): string => n(more ? 'relayedMore' : 'relayed', { mark: RELAY_MARK, who: held(whoFull(w)), body: body(text), more }),
+    relayMedia: (w: Who, kind: RelayKind, caption: boolean): string => n(caption ? 'relayMediaCaption' : 'relayMedia', { mark: RELAY_MARK, who: held(whoFull(w)), kind: n('kind.' + kind) }),
+    relayOverHour: (w: Who, k: number): string => n('relayOverHour', { mark: RELAY_MARK, who: held(whoFull(w)), n: k }),
     relayChatOverHour: (k: number): string => n('relayChatOverHour', { mark: RELAY_MARK, n: k }),
     /** Two or more chats have an open window: the text is shown in none, and no other chat is named. */
-    relayUnclear: (w: Who): string => n('relayUnclear', { mark: RELAY_MARK, who: L(whoFull(w)) }),
-    relayFailed: (w: Who, why: string): string => n('relayFailed', { who: L(whoShort(w)), why: L(firstLine(why)) }),
-    relayClosed: (w: Who): string => n('relayClosed', { who: L(whoShort(w)) }),
-    relayOverCap: (w: Who): string => n('relayOverCap', { who: L(whoShort(w)) }),
+    relayUnclear: (w: Who): string => n('relayUnclear', { mark: RELAY_MARK, who: held(whoFull(w)) }),
+    relayFailed: (w: Who, why: string): string => n('relayFailed', { who: held(whoShort(w)), why: held(firstLine(why)) }),
+    relayClosed: (w: Who): string => n('relayClosed', { who: held(whoShort(w)) }),
+    relayOverCap: (w: Who): string => n('relayOverCap', { who: held(whoShort(w)) }),
     relayWaiting: (): string => n('relayWaiting'),
-    relayRouted: (w: Who): string => n('relayRouted', { who: L(whoShort(w)) }),
+    relayRouted: (w: Who): string => n('relayRouted', { who: held(whoShort(w)) }),
     relayMediaRefused: (): string => n('relayMediaRefused'),
     relayEmpty: (): string => n('relayEmpty'),
-    relayTooLong: (w: Who, over: number): string => n('relayTooLong', { who: L(whoShort(w)), over }),
+    relayTooLong: (w: Who, over: number): string => n('relayTooLong', { who: held(whoShort(w)), over }),
   };
 };
 
 /** The jobs lines of one language: the change line both chats get (jobs-edit.ts), its failure lines, and a run's own lines.
  *  Only the daemon's own parts are held left to right in Hebrew: never the agent's quoted words, nor a command's output. */
 const jobsLines = (lang: Lang) => {
-  const L = (s: string): string => lang === 'he' ? ltr(s) : s;
-  const j = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `jobs.${key}`, vars);
+  const held = (s: string): string => lang === 'he' ? ltr(s) : s;
+  const j = scope(lang, 'jobs');
   const off = (enabled: boolean): string => enabled ? '' : j('off');
-  const asItWas = (failed: string | undefined): string => failed ? j('asItWasFailed', { failed: L(failed) }) : j('asItWas');
+  const asItWas = (failed: string | undefined): string => failed ? j('asItWasFailed', { failed: held(failed) }) : j('asItWas');
   return {
     jobQuoteCut: (start: string, profile: string, name: string): string => j('quoteCut', { start, profile, name }),
     jobWho: (profile: string, agent: boolean): string => agent ? j('whoAgent', { profile }) : j('whoOwner'),
     jobDesc: (d: JobDesc): string =>
       j('desc', {
-        when: L(d.when), kind: j('kind.' + d.kind), to: L(d.to), text: d.text,
+        when: held(d.when), kind: j('kind.' + d.kind), to: held(d.to), text: d.text,
         tools: d.tools ? j('descTools', { tools: d.tools }) : '', session: d.session ? j('descSession') : '', agent: d.agent ? j('descAgent') : '',
       }),
     // Job and profile names hold no `+`: nothing in them to hold left to right.
@@ -117,21 +120,21 @@ const jobsLines = (lang: Lang) => {
     jobRemoved: (name: string, profile: string, who: string, was: string): string => j('removed', { name, profile, who, was }),
     /** Added after the change line, its leading space included. */
     jobWaiting: (tools: string, name: string, profile: string): string => j('waiting', { tools, name, profile }),
-    jobBack: (b: JobBack): string => 'why' in b ? j('back.lost', { why: L(b.why) }) : j('back.' + b.kind),
+    jobBack: (b: JobBack): string => 'why' in b ? j('back.lost', { why: held(b.why) }) : j('back.' + b.kind),
     jobNotPlain: (name: string, profile: string, file: string, back: string): string => j('notPlain', { name, profile, file, back }),
     jobTooLate: (name: string, profile: string, failed: string | undefined): string => j('tooLate', { name, profile, asItWas: asItWas(failed) }),
     jobTimerFailed: (name: string, profile: string, failed: string | undefined): string => j('timerFailed', { name, profile, asItWas: asItWas(failed) }),
     runFailed: (name: string, why: RunWhy, last: string): string =>
       j('runFailed', { name, why: 'seconds' in why ? j('runWhy.seconds', { seconds: why.seconds }) : j('runWhy.code', { code: String(why.code) }), last: last ? `: ${last}` : '' }),
-    runMissed: (name: string, at: string | undefined): string => j('runMissed', { name, at: L(`${at}`) }),
-    runNotRun: (name: string, why: string): string => j('runNotRun', { name, why: L(why) }),
-    runWorksAgain: (name: string, since: string): string => j('runWorksAgain', { name, since: L(since) }),
+    runMissed: (name: string, at: string | undefined): string => j('runMissed', { name, at: held(`${at}`) }),
+    runNotRun: (name: string, why: string): string => j('runNotRun', { name, why: held(why) }),
+    runWorksAgain: (name: string, since: string): string => j('runWorksAgain', { name, since: held(since) }),
   };
 };
 
 /** The lines a chat user reads from commands and from the plumbing (stop, resume, stall, scheduled turns). */
 const chatUserLines = (lang: Lang) => {
-  const c = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `chat.${key}`, vars);
+  const c = scope(lang, 'chat');
   return {
     stopDone: (): string => c('stopDone'),
     stopDoneApp: (): string => c('stopDoneApp'),
@@ -145,12 +148,12 @@ const chatUserLines = (lang: Lang) => {
     resumeOtherBackend: (id: string, found: string, cur: string, foundKey: string): string => c('resumeOtherBackend', { id, found, cur, foundKey }),
     resumeCrossed: (id: string, customer: boolean): string => c(customer ? 'resumeCrossedCustomer' : 'resumeCrossed', { id }),
     commandFailed: (): string => c('commandFailed'),
-    stall: (minutes: number, max: number): string => c('stall', { minutes, max }),
+    stall: (minutes: number, max: number): string => c('stall', { minutes: c('minutes', { count: minutes }), max: c('minutes', { count: max }) }),
     resumeNone: (): string => c('resumeNone'),
     /** One row of the /resume list; `turns` and `label` as the row has them, `diff`: the row's other backend, if any. */
     resumeRow: (n: number, id: string, active: boolean, turns: number, diff: string, label: string): string =>
       c('resumeRow', { n, id, star: active ? ' *' : '', turns: c('resumeTurns', { turns, count: turns }), diff, label: label || c('noLabel') }),
-    stallStop: (max: number): string => c('stallStop', { max }),
+    stallStop: (max: number): string => c('stallStop', { max: c('minutes', { count: max }) }),
     /** A background turn waits for a permission only the screen shows: `id` is the session's short id. */
     bgPermission: (id: string): string => c('bgPermission', { id }),
     scheduledRefused: (source: string, tool: string): string => c('scheduledRefused', { source, tool }),
@@ -167,7 +170,7 @@ export type Asked = { id: string; tool: string; preview: string };
 
 /** The permission lines a chat user reads. Ids and tool names are not held left to right: they hold no `+<digits>` from the daemon. */
 const permLines = (lang: Lang) => {
-  const p = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `perm.${key}`, vars);
+  const p = scope(lang, 'perm');
   const pressed = (allow: boolean, ask: Pick<Asked, 'tool' | 'preview'>): string => p(allow ? 'pressedAllowed' : 'pressedDenied', { tool: ask.tool, what: start(ask.preview) });
   return {
     permission: (shortId: string, tool: string, preview: string): string => p('request', { id: shortId, tool, preview }),

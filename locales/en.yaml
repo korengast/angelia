@@ -136,8 +136,11 @@ chat:
   resumeCrossedCustomer: "Session {id} is from when this was a customer profile, so it cannot be resumed here. Use /new for a fresh session."
   resumeCrossed: "Session {id} is from before this chat was opened to customers, so it cannot be resumed here. Use /new for a fresh session."
   commandFailed: "That command failed; check the daemon log."
-  stall: "Nothing new from the agent for {minutes} minutes. It may be stuck; Angelia stops it at {max} minutes, or send /stop now."
-  stallStop: "The agent gave no output for {max} minutes, so Angelia stopped it. Send your message again, or /new for a fresh session."
+  minutes:
+    one: "{count} minutes"
+    other: "{count} minutes"
+  stall: "Nothing new from the agent for {minutes}. It may be stuck; Angelia stops it at {max}, or send /stop now."
+  stallStop: "The agent gave no output for {max}, so Angelia stopped it. Send your message again, or /new for a fresh session."
   bgPermission: "The background turn of session {id} is waiting for a permission. Answer it in the Claude app or in its pane; the chat cannot, since only the screen says what it asks."
   scheduledRefused: "Scheduled {source}: {tool} was refused (not in its tools, and nobody to ask in its own session)."
   scheduledFailed: "Scheduled {source} did not finish: {reason}"

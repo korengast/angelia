@@ -1043,8 +1043,11 @@ export class Orchestrator {
   }
 
   private async newSession(key: string): Promise<string> {
-    const id = await this.startSession(key, 'new');
-    return this.lineTable(key).newSession(id!.slice(0, 8), false);
+    return this.lineTable(key).newSession(await this.newSessionId(key), false);
+  }
+  /** /new: a fresh session, and its short id (the chat's line and the desk app's differ only in wording). */
+  private async newSessionId(key: string): Promise<string> {
+    return (await this.startSession(key, 'new'))!.slice(0, 8);
   }
 
   /** The new session's id. `expect` (an idle reset): the session that must still be active once its CLI
@@ -1522,7 +1525,7 @@ export class Orchestrator {
         const n = this.queue.drop(key);
         this.dropResend(key, 'new session from the desk app');
         const L = this.lineTable(key);
-        const id = (await this.startSession(key, 'new'))!.slice(0, 8);
+        const id = await this.newSessionId(key);
         await tell(L.newSession(id, true) + L.waitingDropped(n));
         return L.newSession(id, false) + L.waitingDropped(n);
       }

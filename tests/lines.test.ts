@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chatLines, LINES, ltr } from '../src/core/lines.js';
-import { parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
-import { parseDenyReason, parsePermissionReply, SELF_ASK_UNTIED_LINE, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
+import { NOTICE_STATUSES, parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
+import { parseDenyReason, parsePermissionReply } from '../src/core/deliver/text.js';
 import { Config } from '../src/instance/config/schema.js';
 import { configNotes } from '../src/instance/config/load.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
@@ -125,7 +125,7 @@ test('config: language on a profile and in defaults, en or he only; check-config
   const p = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' } }, routes: [] });
   assert.ok(configNotes(p).some((l) => l.startsWith('profiles.m: language: he')));
   assert.ok(!configNotes(Config.parse({ profiles: { m: { cwd: '/x' } }, routes: [] })).some((l) => l.includes('language')));
-  assert.ok(configNotes(c).some((l) => l.includes('notify, jobs, permission, /stop /new /resume, stall and scheduled-turn lines') && l.endsWith('every other line stays English')));
+  assert.ok(configNotes(c).some((l) => l.includes('notify, jobs, permission (and the "only an owner" refusal), /stop /new /resume, stall and scheduled-turn lines') && l.endsWith('every other line stays English')));
   assert.ok(!configNotes(c).some((l) => l.includes('owner commands stay English')));
 });
 
@@ -205,8 +205,8 @@ test('the chat-user lines in English are the 0.4.46 literals', () => {
   assert.equal(E.permission('d640cc6a', 'Bash', 'touch x'), '🔐 Bash: touch x\nReply "yes" or "no". (request d640cc6a)');
   assert.equal(E.joinReceipt(false, 'ab12cd34', 1), 'Denied with request ab12cd34: 1 identical request joined to it (2 in all).');
   assert.equal(E.selfAsk(false), 'The agent woke up by itself (a background task ended, or a message came) and asks:');
-  assert.equal(E.selfAsk(true), SELF_ASK_UNTIED_LINE);
-  assert.equal(E.stillWaiting(), STILL_WAITING_LINE);
+  assert.equal(E.selfAsk(true), LINES.en.selfAsk(true));
+  assert.equal(E.stillWaiting(), LINES.en.stillWaiting());
   assert.equal(E.permAnswered(false, 'app'), 'Permission denied from the desk app.');
   assert.equal(E.stall(5, 10), 'Nothing new from the agent for 5 minutes. It may be stuck; Angelia stops it at 10 minutes, or send /stop now.');
 });
@@ -232,4 +232,25 @@ test('a he chat gets the Hebrew /stop line; an en chat the English one', async (
     await o.handle({ platform: 'whatsapp', chat, sender: chat.slice(0, 3), text: '/stop', isGroup: false, mentioned: false, media: [], at: Date.now() });
     assert.equal(sent.filter((s) => s.chat === chat).at(-1)?.text, L.nothingRunning());
   }
+});
+
+test('every value of a type that picks a key at run time has its line, in both languages', () => {
+  const forms = ['dm', 'group', 'tag'] as const;
+  const kinds = ['image', 'document', 'audio', 'video'] as const;
+  const jobKinds = ['turn', 'send', 'run'] as const;
+  const backs = [{ kind: 'other' }, { kind: 'removed' }, { kind: 'restored' }, { kind: 'lost', why: 'EIO' }] as const;
+  for (const l of [LINES.en, LINES.he]) {
+    for (const f of forms) assert.ok(l.preview(n, 600_000, f));
+    for (const status of NOTICE_STATUSES) assert.ok(l.report(n, [{ target: n.targets[0], status }]), status);
+    for (const k of kinds) assert.ok(l.relayMedia(who, k, false) && l.relayMedia(who, k, true), k);
+    for (const k of jobKinds) assert.ok(l.jobDesc({ when: 'every 8h', kind: k, to: 'telegram:1', text: 'x', session: false, agent: false }), k);
+    for (const b of backs) assert.ok(l.jobBack(b), b.kind);
+  }
+});
+
+test('Hebrew minutes: "דקה אחת" for one, in the stall warning and the stall stop; English keeps "1 minutes"', () => {
+  assert.match(LINES.he.stall(1, 1), /כבר דקה אחת\..*אחרי דקה אחת,/);
+  assert.match(LINES.he.stall(5, 10), /כבר 5 דקות\..*אחרי 10 דקות,/);
+  assert.match(LINES.he.stallStop(1), /במשך דקה אחת,/);
+  assert.equal(LINES.en.stall(1, 1), 'Nothing new from the agent for 1 minutes. It may be stuck; Angelia stops it at 1 minutes, or send /stop now.');
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { has, keysOf, t, useLocaleDir } from '../src/core/locale.js';
 
@@ -45,6 +45,12 @@ test('every literal key used in lines.ts exists in en', () => {
     ...[...src.matchAll(/\bc\('([\w.]+)'/g)].map((m): [string, string] => ['chat.', m[1]!]),
     ...[...src.matchAll(/\bp\('([\w.]+)'/g)].map((m): [string, string] => ['perm.', m[1]!]),
   ];
+  // Any other `t(<lang>, 'key'` call in src/ is a full key too.
+  const walk = (d: URL): URL[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(new URL(`${e.name}/`, d)) : e.name.endsWith('.ts') ? [new URL(e.name, d)] : []);
+  for (const f of walk(new URL('src/', root))) {
+    if (f.pathname.endsWith('/src/core/lines.ts') || f.pathname.endsWith('/src/core/locale.ts')) continue;
+    for (const m of readFileSync(f, 'utf8').matchAll(/(?<![\w.])t\([a-z]+,\s*'([\w.]+)'/g)) calls.push(['', m[1]!]);
+  }
   // Keys chosen by a ternary or a template literal are not matched here; the golden test covers them (every function runs in both languages).
   assert.ok(calls.length > 50, `found ${calls.length} keys`);
   for (const [prefix, key] of calls) {
@@ -58,4 +64,21 @@ test('every literal key used in lines.ts exists in en', () => {
 test('package.json ships locales/', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
   assert.ok(pkg.files.includes('locales/'));
+});
+
+test('a missing language file does not stop an import; loadLocales names the file', async (t) => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { loadLocales } = await import('../src/core/locale.js');
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-locale-'));
+  writeFileSync(join(dir, 'en.yaml'), 'a: b\n');
+  useLocaleDir(dir);
+  t.after(() => useLocaleDir());
+  // Nothing is read at import time (the CLI's --help and update must work without the files).
+  await import('../src/core/lines.js');
+  await import('../src/core/deliver/text.js');
+  assert.throws(() => loadLocales(), (e: Error) => e.message.includes(join(dir, 'he.yaml')) && /Reinstall or update Angelia/.test(e.message));
+  writeFileSync(join(dir, 'he.yaml'), 'a: [unclosed\n');
+  assert.throws(() => loadLocales(), (e: Error) => e.message.includes('he.yaml') && /Reinstall or update Angelia/.test(e.message));
 });

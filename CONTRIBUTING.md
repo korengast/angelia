@@ -20,7 +20,8 @@ Small project, small rules.
   (WhatsApp, Telegram), `core/` (routing, sessions, delivery, chat commands), `brain/` (the CLI
   backends), `daemon/` (the process, its local API, service, restart, update), `instance/`
   (config, setup, onboarding, guide), `capabilities/` (the compiler), `jobs/`, `voice/`. Starter
-  skills live in `capabilities/skills/` at the top level and ship as files.
+  skills live in `capabilities/skills/` at the top level and ship as files. Chat lines live in
+  `locales/<lang>.yaml` and are exposed through `src/core/lines.ts`; each language needs the same keys.
 - **Decisions get an ADR.** Anything measured against a CLI's behaviour goes in `docs/decisions/`
   with the version it was measured on, so the next person knows what to re-check.
 - **Security findings** go through [SECURITY.md](SECURITY.md), not a public issue.

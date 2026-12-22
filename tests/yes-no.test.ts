@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator, type OrchestratorOptions } from '../src/core/orchestrator.js';
-import { parseBareAnswer, parsePermissionReply, permissionLine } from '../src/core/deliver/text.js';
+import { parseBareAnswer, parsePermissionReply } from '../src/core/deliver/text.js';
 import type { Inbound } from '../src/core/types.js';
 import { asker, openAsks } from './asker.js';
 
@@ -20,6 +20,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-claude.mjs');
 const A = 'aaaa1111-0000-4000-8000-000000000001', B = 'bbbb2222-0000-4000-8000-000000000002';
 const ASK_A = { id: A, tool: 'Bash', preview: 'touch aaaa' }, ASK_B = { id: B, tool: 'Bash', preview: 'touch bbbb' };
+/** A request's line as a chat sees it, from the id the brain gave. */
+const permissionLine = (id: string, tool: string, preview: string): string => LINES.en.permission(id.slice(0, 8), tool, preview);
 const LINE_A = permissionLine(A, 'Bash', 'touch aaaa'), LINE_B = permissionLine(B, 'Bash', 'touch bbbb');
 const DM = 'telegram:1', GROUP = 'whatsapp:g@g.us', OPEN = 'whatsapp:open@g.us';
 /** The wait these tests use in place of the three seconds. */

@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -5,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AUTO_DENY_MESSAGE, SELF_ASK_LINE } from '../src/core/deliver/text.js';
+import { AUTO_DENY_MESSAGE } from '../src/core/deliver/text.js';
 import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
 // Own state dir and socket before the brain modules load: nothing here can touch a live Angelia. The
@@ -85,7 +86,7 @@ describe('tmux mode: a permission request between the chat\'s turns', { concurre
     const hook = ask(p, 'angelia send "two\nlines"');
     await until(() => c.sent.length === 2);
     const id = /\(request ([0-9a-f]{8})\)/.exec(c.sent[1])?.[1];
-    assert.ok(c.sent[1].startsWith(`${SELF_ASK_LINE}\n🔐 Bash: angelia send`), c.sent[1]);
+    assert.ok(c.sent[1].startsWith(`${LINES.en.selfAsk(false)}\n🔐 Bash: angelia send`), c.sent[1]);
     assert.ok(id);
     assert.ok(c.log.some((l) => l === `permission asked key=${c.key} tool=Bash by=default ask (between turns, a turn the agent started by itself)`));
     assert.equal(c.brain().pendingPermissionCount, 1);

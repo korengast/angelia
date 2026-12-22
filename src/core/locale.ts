@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
 export type Lang = 'en' | 'he';
-type Vars = Record<string, string | number>;
+export type Vars = Record<string, string | number>;
 
 const DEFAULT_DIR = fileURLToPath(new URL('../../locales/', import.meta.url));
 let dir = DEFAULT_DIR;
@@ -14,14 +14,21 @@ export function useLocaleDir(d: string = DEFAULT_DIR): void {
   dir = d;
   cache.clear();
 }
-// Both files load now, so a broken he.yaml fails at daemon start and not at the first Hebrew line.
-load('en');
-load('he');
+/** Loads both language files now: the daemon calls it at start, so a broken file stops it there and not at the first chat line. */
+export function loadLocales(): void {
+  load('en');
+  load('he');
+}
 
 function load(lang: Lang): Record<string, unknown> {
   let m = cache.get(lang);
   if (!m) {
-    m = (parse(readFileSync(`${dir}/${lang}.yaml`, 'utf8')) ?? {}) as Record<string, unknown>;
+    const file = `${dir}/${lang}.yaml`;
+    try {
+      m = (parse(readFileSync(file, 'utf8')) ?? {}) as Record<string, unknown>;
+    } catch (e) {
+      throw new Error(`Angelia cannot read its language file ${file} (${(e as Error).message.split('\n')[0]}). Reinstall or update Angelia.`);
+    }
     cache.set(lang, m);
   }
   return m;

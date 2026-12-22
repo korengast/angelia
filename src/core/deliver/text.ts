@@ -1,6 +1,5 @@
-import { LINES, shortId } from '../lines.js';
-export { shortId };
-import type { Lang } from '../locale.js';
+export { shortId } from '../lines.js';
+
 export const FAILURE_LINE = 'Something broke on my side. Try again, or /new.';
 
 /** The failure line with the reason the daemon logged, so the chat can tell a lost login from a
@@ -60,20 +59,6 @@ export const UNMATCHED_LINE = '[Angelia] This chat is not routed to a profile.';
  *  may well say "run it again", and a tool result that says "do not retry" would stand in the way. */
 export const AUTO_DENY_MESSAGE = 'Not permitted. Do not retry it; tell the user it is not permitted.';
 
-/** The request as the chat sees it. A bare "yes" or "no" answers it where that cannot land on another
- *  request (orchestrator.ts, bareAnswer); "yes <id>" names it outright and works in every case. */
-export function permissionLine(id: string, tool: string, preview: string, lang: Lang = 'en'): string {
-  return LINES[lang].permission(shortId(id), tool, preview);
-}
-
-/** Above a request of a turn the agent started by itself between the chat's turns, tied to the chat's
- *  work (the end of its background task, its teammate's message): nobody in the chat asked for this turn. */
-export const SELF_ASK_LINE = LINES.en.selfAsk(false);
-/** Above a request between the chat's turns of a turn nothing ties to the chat's work (a scheduled
- *  prompt, another session's message, one the owner may have typed in the Claude app): asked, whatever
- *  the levels say. */
-export const SELF_ASK_UNTIED_LINE = LINES.en.selfAsk(true);
-
 // Ids are not all hex: Grok Build's are `call-…`, and the chat is shown their first eight characters.
 // A digit or a dash marks an id, so "yes please" stays a message. A comma, full stop or exclamation
 // mark may follow the id ("yes d640cc6a."). Hebrew כן / לא answer as yes / no.
@@ -108,9 +93,6 @@ export function parseDenyReason(text: string): { id?: string; reason: string } |
 export function denyMessage(reason: string): string {
   return `Denied by the owner, who said: "${reason.replace(/\s+/g, ' ').trim()}"`;
 }
-/** Above a request that was open when Angelia restarted, offered again by the session: a reply to its
- *  first message still answers it. */
-export const STILL_WAITING_LINE = LINES.en.stillWaiting();
 
 /**
  * yes / no / y / n / כן / לא and nothing else: true to allow, false to deny, null for any other text.

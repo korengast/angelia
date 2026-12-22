@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { denyMessage, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
+import { denyMessage, parseDenyReason } from '../src/core/deliver/text.js';
 import { AsksFile } from '../src/core/session/asks-file.js';
 import { HOOK_GIVE_UP_MS } from '../src/brain/tui-permissions.js';
 import type { Inbound } from '../src/core/types.js';
@@ -178,7 +178,7 @@ test('a request open at a restart: kept on disk through the stop, offered again 
   await settle();
   const said = again.asked();
   assert.equal(said.length, 1);
-  assert.ok(said[0].text.startsWith(STILL_WAITING_LINE), said[0].text);
+  assert.ok(said[0].text.startsWith(LINES.en.stillWaiting()), said[0].text);
   assert.ok(again.logs.some((l) => l === 'permission offered again after a restart key=telegram:1 id=abcdef01: joined to its first line'), again.logs.join('\n'));
   await again.o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
   await q;
@@ -204,7 +204,7 @@ test('a kept id that now asks for something else is asked as new, never joined t
   const again = rig([{ id: ID(1), cmd: 'rm -rf /', tool: 'Bash' }], first.stateDir); t.after(() => again.o.shutdown());
   const q = again.o.handle(dm('(adopted turn)'));
   await settle();
-  assert.ok(!again.asked()[0].text.startsWith(STILL_WAITING_LINE), again.asked()[0].text);
+  assert.ok(!again.asked()[0].text.startsWith(LINES.en.stillWaiting()), again.asked()[0].text);
   assert.ok(again.logs.some((l) => l === 'permission under a kept id asks something else key=telegram:1 id=abcdef01: asked as new'), again.logs.join('\n'));
   // A reply to the old line answers nothing now: it is a message, queued behind the running turn.
   const msg = again.o.handle(dm('yes', { reply: { id: line.id, ours: true } }));

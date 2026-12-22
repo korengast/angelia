@@ -49,6 +49,7 @@ import type { AppCommand } from '../core/commands.js';
 import type { Inbound } from '../core/types.js';
 import { loadPlugins } from '../plugin/loader.js';
 import { pinPlugins } from '../plugin/pins.js';
+import { loadLocales } from '../core/locale.js';
 import type { DaemonRuntime } from '../plugin/types.js';
 
 export const STATE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.angelia');
@@ -98,6 +99,8 @@ async function startPlatform(name: string, start: () => Promise<void>, n = 0): P
 }
 
 export async function runDaemon(configPath: string, o: { owner?: () => Owner; cgroupOf?: CgroupOf } = {}): Promise<void> {
+  // A missing or broken language file stops the daemon here, not at the first chat line.
+  loadLocales();
   // A user unit left enabled beside the system unit: before the pid file, which is the system unit's daemon's to
   // write. Exit 0, so the user unit's Restart=on-failure does not try again every ten seconds.
   if (inServiceCgroup(() => (o.cgroupOf ?? cgroupOf)(process.pid)) && yieldsToSystemUnit((o.owner ?? daemonOwner)(), process.pid, o.cgroupOf)) {
