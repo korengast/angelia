@@ -15,16 +15,27 @@ export const MEMBERS_STALE_MS = 10 * 60_000;
 /** A group's people as the platform tells them (Sender.people), or undefined when it cannot. */
 export type PeopleLookup = (platform: Platform, chat: string) => Promise<string[] | undefined> | undefined;
 
+/** The entries of an owner list that count on one platform, bare: `whatsapp:155…` only on WhatsApp (how the
+ *  table's `owners:` fills onboard.owners, roles.ts), an id with no platform on each. */
+export function idsOn(list: readonly (string | number)[] | undefined, platform: string): string[] {
+  return (list ?? []).map(String).flatMap((x) => {
+    const m = /^(whatsapp|telegram):(.+)$/.exec(x);
+    return !m ? [x] : m[1] === platform ? [m[2]!] : [];
+  });
+}
+
 /**
- * The owners of a chat on one platform: the route's owners, and onboard.owners only where a route of
- * that platform names the id an owner or is its own private chat. An id means something only on its
+ * The owners of a chat on one platform: the route's owners, and onboard.owners: one written with its
+ * platform there, one without only where a route of that platform names the id an owner or is its own
+ * private chat (not one whose user the table says is no owner: dm_owner: false). An id means something only on its
  * own platform: a Telegram user id equal to an owner's phone number is no owner on WhatsApp.
  */
 export function platformOwners(cfg: Pick<Config, 'routes' | 'onboard'>, platform: Platform, route?: Pick<Route, 'owners'>): string[] {
   const bare = (x: string) => x.replace(/@.*$/, '');
   const here = cfg.routes.filter((r) => r.platform === platform);
-  const known = new Set(here.flatMap((r) => [...r.owners.map(String), ...(!isGroupChat(r.platform, String(r.chat)) ? [bare(String(r.chat))] : [])]));
-  return [...(cfg.onboard?.owners ?? []).map(String).filter((o) => known.has(o) || known.has(bare(o))), ...(route?.owners ?? []).map(String)];
+  const known = new Set(here.flatMap((r) => [...r.owners.map(String), ...(!isGroupChat(r.platform, String(r.chat)) && r.dm_owner !== false ? [bare(String(r.chat))] : [])]));
+  const named = new Set((cfg.onboard?.owners ?? []).map(String).filter((o) => o.startsWith(`${platform}:`)).map((o) => o.slice(platform.length + 1)));
+  return [...idsOn(cfg.onboard?.owners, platform).filter((o) => named.has(o) || known.has(o) || known.has(bare(o))), ...(route?.owners ?? []).map(String)];
 }
 
 /**

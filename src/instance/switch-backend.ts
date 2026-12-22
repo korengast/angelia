@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { isSeq, parseDocument, YAMLMap, type Document } from 'yaml';
+import { profileNode } from './profile-node.js';
 import { loadConfig } from './config/load.js';
 import type { Config, Route } from './config/schema.js';
 import { backupConfig, DAEMON_LOCK_WAIT_MS, withTableLock, writeTable } from './init.js';
@@ -78,10 +79,10 @@ function switchLocked(o: SwitchOpts): Switched {
   const pending = pendingRefusal(live, state);
   if (pending) throw new Error(`not switching: ${pending}`);
   const doc = parseDocument(readFileSync(o.table, 'utf8'));
-  const profileNode = doc.getIn(['profiles', o.profile], true);
-  if (!(profileNode instanceof YAMLMap)) throw new Error(`no profile ${o.profile} in ${o.table}`);
+  const written = profileNode(doc, o.profile);
+  if (!(written instanceof YAMLMap)) throw new Error(`no profile ${o.profile} in ${o.table}`);
 
-  let node: YAMLMap = profileNode;
+  let node: YAMLMap = written;
   let routeIdx = -1;
   if (o.route) {
     const routesSeq = doc.get('routes', true);

@@ -1,4 +1,5 @@
 import { closeSync, constants, fchmodSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { profileNode } from './profile-node.js';
 import { isAlias, isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml';
 import { loadConfigText } from './config/load.js';
 import { permissionPolicy, type Config } from './config/schema.js';
@@ -52,7 +53,7 @@ function addLocked(o: ApproveRuleOpts): boolean {
   if (before.approve.includes(o.rule)) return false;
 
   const doc = parseDocument(text);
-  const node = doc.getIn(['profiles', o.profile], true);
+  const node = profileNode(doc, o.profile);
   if (!(node instanceof YAMLMap)) throw new Error(`profile ${o.profile} is not a plain map in ${o.table}; add the rule by hand`);
   let perms: unknown = node.get('permissions', true);
   // An alias: its map is copied into this profile, never edited where the anchor is.

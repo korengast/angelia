@@ -9,6 +9,7 @@ import { planProfile, refreshFloors } from '../capabilities/compile.js';
 import { beyond, pendingRefusal, tablePath, writeAccepted } from './accepted.js';
 import { commitProfile } from './onboard.js';
 import { cleanName, type Platform } from '../core/types.js';
+import { idsOn } from '../core/members.js';
 
 /**
  * A profile that is set up already (made in the app, or by hand) takes the next new chat on one
@@ -54,8 +55,8 @@ export function checkRoute(r: RouteSettings): RouteSettings {
 
 /** Who may use an arm: the onboard: block's owners only. An arm's --owners are the new route's owners,
  *  not people who may take a profile: an arm made by anyone with a shell must not widen that. */
-export function armOwners(cfg: Config): string[] {
-  return cfg.onboard?.owners ?? [];
+export function armOwners(cfg: Config, platform: string): string[] {
+  return idsOn(cfg.onboard?.owners, platform);
 }
 
 const PLATFORMS: readonly string[] = ['whatsapp', 'telegram'];
@@ -216,10 +217,12 @@ function bindLocked(o: BindOpts): Connected {
   // A connected chat answers only when the bot is mentioned, unless the arm or connect_mention says any.
   route.mention = own.mention ?? ob.connect_mention;
   // The onboard: block's owners stay owners of every chat it routes; --owners adds to them.
-  route.owners = own.owners ? [...new Set([...ob.owners, ...own.owners])] : ob.owners;
-  // The block's allow list is for profiles that ask: one with full access (role owner) opens to others only
-  // by --allow, named for this chat.
-  route.allow_from = own.allow_from ?? (disk.profiles[name].role === 'owner' ? undefined : ob.allow_from) ?? route.owners;
+  const owners = armOwners(o.cfg, o.platform), role = disk.profiles[name].role;
+  route.owners = own.owners ? [...new Set([...owners, ...own.owners])] : owners;
+  // The block's allow list is for profiles that ask: one with full access (role owner or admin) opens to
+  // others only by --allow, named for this chat. A customer's is left to its role: everyone in the chat.
+  const allow = own.allow_from ?? (role === 'customer' ? undefined : (role ? undefined : ob.allow_from) ?? route.owners);
+  if (allow) route.allow_from = allow;
   const routes = doc.get('routes', true);
   if (!(routes instanceof YAMLSeq)) throw new Error(`${o.table}: routes is not a list`);
   const node = doc.createNode(route, { aliasDuplicateObjects: false, flow: true });
@@ -290,7 +293,7 @@ export function connectWiring(o: { table: string; cfg: Config; instance: string;
   return {
     armed: (platform: Platform) => {
       const a = armedFor(o.instance, platform);
-      return a && { profile: a.profile, owners: armOwners(o.cfg), mention: a.route?.mention ?? o.cfg.onboard?.connect_mention ?? 'required', at: Date.parse(a.at) };
+      return a && { profile: a.profile, owners: armOwners(o.cfg, a.platform), mention: a.route?.mention ?? o.cfg.onboard?.connect_mention ?? 'required', at: Date.parse(a.at) };
     },
     bind: (i: { platform: Platform; chat: string }, chatName?: string) => {
       const made = connectArmed({ table: o.table, cfg: o.cfg, platform: i.platform, chat: i.chat, chatName, instance: o.instance, self: o.self, log: o.log, remove: o.remove });

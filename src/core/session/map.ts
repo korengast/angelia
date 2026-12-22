@@ -15,7 +15,9 @@ export class SessionMap {
   private data: SessionMapFile;
 
   /** `warn`: told when a damaged file was moved aside, so the daemon can log it. */
-  constructor(private readonly path: string, private readonly warn: (line: string) => void = () => {}) {
+  constructor(private readonly path: string, private readonly warn: (line: string) => void = () => {},
+    /** Is this chat's profile a customer one now? Undefined: the chat has no profile, so nothing is said. */
+    private readonly customer: (key: string) => boolean | undefined = () => undefined) {
     this.data = this.read();
   }
 
@@ -73,10 +75,24 @@ export class SessionMap {
     return (this.data.chats[key] ??= { active: null, history: [] });
   }
 
+  /** The chat's active session. One from the other side of a role change (SessionRow.customer) is none: the
+   *  next turn starts a new one, however the role came to change. */
   getActive(key: string): SessionRow | undefined {
     const c = this.data.chats[key];
     if (!c?.active) return undefined;
-    return c.history.find((r) => r.id === c.active);
+    const row = c.history.find((r) => r.id === c.active);
+    return row && this.crossed(key, row) ? undefined : row;
+  }
+
+  /** Was this session made before the chat's profile became a customer one, or stopped being one? */
+  crossed(key: string, row: SessionRow): boolean {
+    const now = this.customer(key);
+    return now !== undefined && now !== !!row.customer;
+  }
+
+  /** The sessions no turn may go on in any more (crossed) of the chats a customer profile serves now. */
+  closed(): { key: string; row: SessionRow }[] {
+    return Object.entries(this.data.chats).flatMap(([key, c]) => (this.customer(key) ? c.history.filter((r) => !r.customer).map((row) => ({ key, row })) : []));
   }
 
   /** Rows this process made (startNew): only such a row can be a session whose every input this daemon saw. */
@@ -87,7 +103,7 @@ export class SessionMap {
   startNew(key: string, label = '', backend?: string): SessionRow {
     const c = this.chat(key);
     const now = new Date().toISOString();
-    const row: SessionRow = { id: randomUUID(), created_at: now, last_used_at: now, turns: 0, started: false, label: cleanLabel(label), ...(backend ? { backend } : {}) };
+    const row: SessionRow = { id: randomUUID(), created_at: now, last_used_at: now, turns: 0, started: false, label: cleanLabel(label), ...(backend ? { backend } : {}), ...(this.customer(key) ? { customer: true } : {}) };
     c.history.push(row);
     this.made.add(row);
     this.activate(key, row.id);
@@ -234,6 +250,8 @@ export class SessionMap {
     let row = c.history.find((r) => r.id === id);
     if (row) { row.last_used_at = now; if (label) row.label = cleanLabel(label); }
     else c.history.push(row = { id, created_at: now, last_used_at: now, turns: 0, started: true, label: cleanLabel(label), backend });
+    // The owner's own hand moved it here (angelia handoff): it is this chat's now.
+    if (this.customer(key)) row.customer = true; else if (this.customer(key) === false) delete row.customer;
     this.activate(key, id);
     this.write();
     return row;

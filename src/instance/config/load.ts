@@ -29,6 +29,10 @@ function othersTalk(r: Config['routes'][number]): boolean {
   return false;
 }
 
+/** Is this a DM whose own user the table says is no owner? To the rules about groups it is one: somebody
+ *  else writes there. */
+const strangersDm = (r: Config['routes'][number]): boolean => !isGroupChat(r.platform, r.chat) && othersTalk(r);
+
 /** A rule a customer profile may approve with no unsafe_ok: it names one MCP tool or one web site. */
 const narrowRule = (rule: string): boolean => rule !== 'WebSearch' && offerableRule(rule);
 
@@ -63,7 +67,7 @@ function roleWarnings(cfg: Config): string[] {
     if (!p?.role) return;
     const where = `routes[${i}] (${r.platform} ${r.chat})`;
     if (p.role !== 'customer') {
-      const named = isGroupChat(r.platform, r.chat) ? r.allow_from.filter((x) => x !== EVERYONE && !r.owners.includes(x)) : [];
+      const named = isGroupChat(r.platform, r.chat) || strangersDm(r) ? r.allow_from.filter((x) => x !== EVERYONE && !r.owners.includes(x)) : [];
       if (named.length) out.push(`${where}: ${named.join(', ')} may talk to ${r.profile}, which is ${p.role}: full access with nothing asked. They can have it do anything you can`);
     } else if (othersTalk(r)) {
       const pol = permissionPolicy(p);
@@ -76,7 +80,7 @@ function roleWarnings(cfg: Config): string[] {
     const over = overRole(p);
     if (over.length) out.push(`profiles.${name}: role ${p.role}, with its own ${over.join(', ')}`);
   }
-  if (cfg.onboard?.allow_from && rolesOn(cfg)) out.push('onboard.allow_from is not used while roles are on: a new profile starts as owner, with full access, so only owners can talk to it until it is made a customer profile (/role customer)');
+  if (cfg.onboard?.allow_from && rolesOn(cfg)) out.push('onboard.allow_from is not used for a profile with a role: a new profile starts as owner, with full access, so only owners can talk to it until it is made a customer profile (/role customer)');
   return out;
 }
 
@@ -89,7 +93,8 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     const where = `routes[${i}] (${r.platform} ${r.chat})`;
     const groupish = isGroupChat(r.platform, r.chat);
     if (groupish && p.shell && !r.owners.length) out.push(`${where}: shell: true on a group route with no owners: /sh is refused for everyone there`);
-    if (groupish && r.mention === 'any') out.push(`${where}: mention: any in a group: every message goes to the agent`);
+    // What the role of a full-access profile says, where by default only owners talk: nothing to point out.
+    if (groupish && r.mention === 'any' && !((p.role === 'owner' || p.role === 'admin') && !othersTalk(r))) out.push(`${where}: mention: any in a group: every message goes to the agent`);
     const everyone = r.allow_from.includes(EVERYONE);
     if (groupish && everyone) out.push(`${where}: allow_from: "*", so every member of this group can talk to the agent and steer it within ${p.permission_mode}: reading your files, and anything its approvals let through${p.isolated ? '' : `. It can also message your other profiles; set isolated: true on ${r.profile} unless it needs them`}. A list of numbers is safer than "*"`);
     if (groupish && !everyone && !r.allow_from.length && !r.owners.length) out.push(`${where}: no owners and no allow_from: nobody in this group can talk to the agent`);
@@ -421,8 +426,8 @@ export function loadConfigText(text: string, path: string): Config {
     // Every member of the group would run commands on this machine with no prompt and nothing around them.
     const p = cfg.profiles[r.profile];
     const eff = effectiveProfile(p, r);
-    if (isGroupChat(r.platform, r.chat) && (p.permission_mode === 'bypassPermissions' || ((eff.backend === 'codex' || eff.backend === 'agy') && p.sandbox === false)) && r.allow_from.includes(EVERYONE) && !((p.sandbox && eff.backend === 'claude-code') || ((eff.backend === 'codex' || eff.backend === 'agy') && p.sandbox !== false))) {
-      throw new ConfigError(`routes[${i}] (${r.platform} ${r.chat}): a group on the profile ${r.profile}, open to every member (allow_from: "*"), that runs anything without asking and without a sandbox (bypassPermissions, or Codex with sandbox: false). List who may in allow_from, or keep a sandbox: sandbox: true on Claude Code, Codex's own and agy's by default (pi's does not stop a command from asking launchd or another app to act for it, so it does not count)`);
+    if (((isGroupChat(r.platform, r.chat) && r.allow_from.includes(EVERYONE)) || strangersDm(r)) && (p.permission_mode === 'bypassPermissions' || ((eff.backend === 'codex' || eff.backend === 'agy') && p.sandbox === false)) && !((p.sandbox && eff.backend === 'claude-code') || ((eff.backend === 'codex' || eff.backend === 'agy') && p.sandbox !== false))) {
+      throw new ConfigError(`routes[${i}] (${r.platform} ${r.chat}): ${strangersDm(r) ? `a direct chat whose user is no owner (dm_owner: false), on the profile ${r.profile}` : `a group on the profile ${r.profile}, open to every member (allow_from: "*")`}, that runs anything without asking and without a sandbox (bypassPermissions, or Codex with sandbox: false). List who may in allow_from, or keep a sandbox: sandbox: true on Claude Code, Codex's own and agy's by default (pi's does not stop a command from asking launchd or another app to act for it, so it does not count)`);
     }
     // Approving at once in a group of other people: anyone there could have the agent do what a rule
     // passes, with no owner asked. Any approve rule or default fails the load there, unless unsafe_ok. A
@@ -430,8 +435,8 @@ export function loadConfigText(text: string, path: string): Config {
     const pol = permissionPolicy(p);
     const open = r.allow_from.includes(EVERYONE) || r.allow_from.some((x) => !r.owners.includes(x));
     const wide = pol.default === 'approve' ? 'permissions: approve (every request approved at once)' : pol.approve.length ? `the approve rule${pol.approve.length > 1 ? 's' : ''} ${pol.approve.join(', ')}` : undefined;
-    if (isGroupChat(r.platform, r.chat) && open && wide && p.permission_mode !== 'bypassPermissions' && !p.unsafe_ok && p.role !== 'customer') {
-      throw new ConfigError(`routes[${i}] (${r.platform} ${r.chat}): a group on the profile ${r.profile} where people other than the owners talk to the agent, with ${wide}. Any of them could have the agent do what an approve rule passes, with nobody asked. Keep approvals to chats where only owners talk (list only owners in allow_from), or set unsafe_ok: true on the profile. A sandbox does not count: under one, the requests left to approve are mostly ways out of it`);
+    if ((isGroupChat(r.platform, r.chat) || strangersDm(r)) && open && wide && p.permission_mode !== 'bypassPermissions' && !p.unsafe_ok && p.role !== 'customer') {
+      throw new ConfigError(`routes[${i}] (${r.platform} ${r.chat}): a ${strangersDm(r) ? 'direct chat' : 'group'} on the profile ${r.profile} where people other than the owners talk to the agent, with ${wide}. Any of them could have the agent do what an approve rule passes, with nobody asked. Keep approvals to chats where only owners talk (list only owners in allow_from), or set unsafe_ok: true on the profile. A sandbox does not count: under one, the requests left to approve are mostly ways out of it`);
     }
     // A route for a platform the table does not set up passes the router and has nobody to reply
     // through: the daemon crashed in reply(), and the API answered with the raw TypeError.

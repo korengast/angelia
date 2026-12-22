@@ -1,6 +1,7 @@
 import { closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isAlias, isMap, isSeq, parseDocument, YAMLMap, type Document } from 'yaml';
+import { profileNode } from './profile-node.js';
 import { loadConfigText } from './config/load.js';
 import { PluginId, type Config, type Route } from './config/schema.js';
 import { withTableLock } from './init.js';
@@ -122,19 +123,19 @@ function setPluginConfigLocked(o: SetPluginConfigOpts): { path: string } {
     }
   } else if (o.scope.kind === 'profile') {
     const profilesMap = ensurePlainMap(doc, root, 'profiles');
-    let profileNode: unknown = profilesMap.get(o.scope.profile, true);
-    if (isAlias(profileNode)) {
-      const target = profileNode.resolve(doc);
+    let own: unknown = profileNode(doc, o.scope.profile);
+    if (isAlias(own)) {
+      const target = own.resolve(doc);
       if (target === undefined || !isMap(target)) throw new Error(`profile ${o.scope.profile} alias does not resolve to a mapping`);
       const copy = doc.createNode(target.toJS(doc));
       profilesMap.set(o.scope.profile, copy);
-      profileNode = copy;
+      own = copy;
     }
-    if (!(profileNode instanceof YAMLMap)) throw new Error(`no profile ${o.scope.profile} in ${o.table}`);
-    const pluginsMap = ensurePlainMap(doc, profileNode, 'plugins');
+    if (!(own instanceof YAMLMap)) throw new Error(`no profile ${o.scope.profile} in ${o.table}`);
+    const pluginsMap = ensurePlainMap(doc, own, 'plugins');
     if (o.value === null) {
       pluginsMap.delete(o.pluginId);
-      if (!pluginsMap.items.length) profileNode.delete('plugins');
+      if (!pluginsMap.items.length) own.delete('plugins');
     } else {
       pluginsMap.set(o.pluginId, doc.createNode(o.value));
     }

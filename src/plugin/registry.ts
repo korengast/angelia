@@ -551,6 +551,8 @@ export class PluginRegistry {
         return undefined;
       }
       const { plugins: _ignored, ...cleanRoute } = route;
+      // As the table's own routes get it from the role (roles.ts): a customer's DM has no owner in it.
+      if (cfg.profiles[route.profile]!.role === 'customer') cleanRoute.dm_owner ??= false;
       return { pluginId: p.pluginId, platform: p.value, route: cleanRoute };
     }
     return undefined;

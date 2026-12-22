@@ -1,8 +1,8 @@
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync, type Dirent } from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { effectiveProfile, hasBackend, profileBackends, type Capability, type Config, type Profile } from '../instance/config/schema.js';
+import { effectiveProfile, hasBackend, permissionPolicy, profileBackends, type Capability, type Config, type Profile } from '../instance/config/schema.js';
 import { capabilityEnv, connectorMode, droppedConnectorNote, droppedConnectors, resolveProfile } from './resolve.js';
 import { SELF_END, SELF_START, openAgentFile, rewriteAgentFile, upsertSelfBlock } from '../daemon/self.js';
 import { API_SOCKET, HOME_PRIVATE, INSTANCE_DIR, STATE_LOGS, STATE_PRIVATE, commonDir, workspaceDir } from '../instance/instance.js';
@@ -292,6 +292,8 @@ export function strictMcpArgs(cwd: string): string[] { return mcpLaunch(cwd).arg
  */
 export interface LaunchGuard {
   cwd: string; deny: string[]; sandbox?: boolean; sandboxMust?: boolean;
+  /** Compiled as a customer profile (role: customer). Without it one does not start, whatever its sandbox. */
+  customer?: boolean;
   /** Claude on Linux: the literal sandbox.filesystem.denyRead paths compile set (sandboxDenyRead). */
   denyRead?: string[];
   /** Codex: the profile ran in Codex's sandbox at the last compile; `sandbox: false` since is a refusal. */
@@ -397,11 +399,19 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   if (!settings) return ['.claude/settings.json cannot be read, so the CLI would drop every deny rule in it'];
   const deny: string[] = settings.permissions?.deny ?? [];
   const out = g.deny.filter((r) => !deny.includes(r)).map((r) => `deny ${r}`);
-  // Made a customer profile in the table since the last compile: its lock and its required sandbox are not
-  // in the settings yet, and strangers write to it. Every other profile starts on its older rules.
+  // Made a customer profile in the table since the last compile: its folders, servers and sandbox are still
+  // the old ones, and strangers write to it. Every other profile starts on its older rules.
   if (p.role === 'customer') {
-    const lock = customerLockRules(p, home).filter((r) => !deny.includes(r));
-    if (!g.sandboxMust && p.sandbox !== false || lock.length) out.push(`compiled before it was a customer profile, or its instructions import a new file (${lock.length ? `not locked: ${lock[0]}` : 'the sandbox is not required yet'}); run angelia compile ${name} --write`);
+    const { rules, problems } = customerLock(p, home), open = rules.filter((r) => !deny.includes(r));
+    if (!g.customer || (!g.sandboxMust && p.sandbox !== false)) out.push(`compiled before it was a customer profile; run angelia compile ${name} --write`);
+    else if (open.length) out.push(`its instructions are not all locked (${open[0]}); run angelia compile ${name} --write`);
+    out.push(...problems);
+    for (const [f, x] of [['settings.json', settings], ['settings.local.json', local]] as const) {
+      const grants = customerGrants(cfg, name, x, stateDir);
+      if (grants.length) out.push(`.claude/${f} grants rights of its own (${grants.join(', ')}), which a customer profile may not have; remove them`);
+    }
+    if (localRead === undefined) out.push('.claude/settings.local.json cannot be read');
+    if (g.sandboxMust && settings.sandbox?.autoAllowBashIfSandboxed !== false) out.push('sandbox.autoAllowBashIfSandboxed is not off, so commands could run with no request to refuse');
   }
   if (g.sandbox) {
     if (settings.sandbox?.enabled !== true || settings.sandbox?.allowUnsandboxedCommands !== false) out.push('sandbox off');
@@ -934,6 +944,16 @@ export function sandboxDenyRead(
   return [...new Set([...proj, ...privateSandboxDenyRead(home, platform, privatePaths)])];
 }
 
+/** sandboxDenyRead for one profile. A customer's also names the other profiles' folders, which its other
+ *  rules close by a glob: that holds the file tools, and on Linux not a command the table gives it. */
+function profileDenyRead(cfg: Config, name: string, home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  const p = cfg.profiles[name], base = sandboxDenyRead(home, env, platform, p.add_dirs, cfg.defaults.private_paths);
+  if (platform !== 'linux' || p.role !== 'customer') return base;
+  const reach = [p.cwd, ...p.add_dirs];
+  const others = Object.entries(cfg.profiles).flatMap(([n, q]) => (n === name || reach.some((r) => isInside(q.cwd, r, home) || isInside(r, q.cwd, home)) || !existsSync(q.cwd) ? [] : [resolve(q.cwd)]));
+  return [...new Set([...base, ...others])];
+}
+
 /** Claude Code's `projects` folders, as cliStores names them. */
 const claudeProjectsDirs = (home: string, env: NodeJS.ProcessEnv): string[] =>
   [join(home, '.claude'), ...(env.CLAUDE_CONFIG_DIR ? [resolve(env.CLAUDE_CONFIG_DIR)] : [])].map((r) => join(r, 'projects'));
@@ -1310,33 +1330,101 @@ const INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'GEMINI.
 /** The folders a CLI loads settings, skills, commands and hooks from. */
 const INSTRUCTION_DIRS = ['.claude', '.agents', '.codex', '.pi'];
 
+/** The tools that run commands. */
+const SHELL_TOOLS = ['Bash', 'Monitor'];
+/** Does the table give this customer profile a command? Only an approve rule for one does, which needs
+ *  unsafe_ok (load.ts); without it the agent has no shell at all. */
+export const customerShell = (p: Profile): boolean => permissionPolicy(p).approve.some((r) => /^(Bash|Monitor)\b/.test(r));
+
+/** How many files and folders the lock looks through for instruction files before it gives up. */
+const LOCK_WALK_MAX = 50_000;
+
 /**
  * A customer profile's own instructions, closed to its agent: it may write its working files, but
  * someone who talks it into "from now on, always..." must not change what it does for the next person.
  * The instruction files by name, at any depth and whether they exist or not, the CLIs' own folders, and
- * each file CLAUDE.md imports from inside the folder (their imports too, as deep as Claude Code follows).
- * The path at the top is written out as well: Claude Code's Linux sandbox skips a rule with a glob.
+ * each file one of them imports, wherever it is (their imports too, as deep as Claude Code follows). Each
+ * also by its real path, when a link leads elsewhere. The path at the top is written out as well: Claude
+ * Code's Linux sandbox skips a rule with a glob. And no shell (customerShell). `problems`: an instruction
+ * file that is there and cannot be read, so what it imports is not known: the agent does not start.
  */
-export function customerLockRules(p: Profile, home = homedir(), backend: Profile['backend'] = p.backend): string[] {
-  if (p.role !== 'customer') return [];
-  const paths = new Set<string>();
-  for (const f of INSTRUCTION_FILES) { paths.add(join(p.cwd, f)); paths.add(join(p.cwd, '**', f)); }
-  for (const d of INSTRUCTION_DIRS) { paths.add(join(p.cwd, d)); paths.add(join(p.cwd, d, '**')); paths.add(join(p.cwd, '**', d, '**')); }
-  for (const f of LAUNCH_FILES) paths.add(join(p.cwd, f));
-  const follow = (file: string, depth: number) => {
+export function customerLock(p: Profile, home = homedir(), backend: Profile['backend'] = p.backend): { rules: string[]; problems: string[] } {
+  if (p.role !== 'customer') return { rules: [], problems: [] };
+  const paths = new Set<string>(), problems: string[] = [], cwd = resolve(p.cwd);
+  const roots = [...new Set([cwd, onDisk(cwd)])].filter(Boolean);
+  for (const root of roots) {
+    for (const f of INSTRUCTION_FILES) { paths.add(join(root, f)); paths.add(join(root, '**', f)); }
+    for (const d of INSTRUCTION_DIRS) { paths.add(join(root, d)); paths.add(join(root, d, '**')); paths.add(join(root, '**', d, '**')); }
+    for (const f of LAUNCH_FILES) paths.add(join(root, f));
+  }
+  // Never a folder that holds the profile's own: that would close the whole folder.
+  const lock = (at: string) => { for (const x of new Set([at, onDisk(at)])) if (x && !roots.some((r) => isInside(r, x, home))) paths.add(x); };
+  const seen = new Set<string>();
+  const follow = (file: string, depth: number, instruction = false) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    lock(file);
     let text: string;
-    try { text = readPlainText(file); } catch { return; }
+    try { text = readPlainText(file); } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (instruction && code !== 'ENOENT') problems.push(`${file} cannot be read as a plain file (${code ?? (e as Error).message}), so what it imports is not locked`);
+      return;
+    }
+    if (depth > 5) return;
     // Read wider than the CLI reads it (code blocks too, a name in any script, `\\ ` for a space): locking
-    // a file nobody imports costs little, missing one that is imported opens the instructions.
+    // a file nobody imports costs little, missing one that is imported opens the instructions. With and
+    // without a sentence's punctuation after it.
     for (const m of text.matchAll(/(?:^|\s)@((?:\\.|[^\s\\])+)/g)) {
-      const at = resolve(dirname(file), expandHome(m[1].replace(/\\(.)/g, '$1').replace(/[.,;:!?)]+$/, ''), home));
-      if (at === resolve(p.cwd) || !isInside(at, p.cwd, home) || paths.has(at)) continue;
-      paths.add(at);
-      if (depth < 5) follow(at, depth + 1);
+      const raw = m[1].replace(/\\(.)/g, '$1');
+      for (const x of new Set([raw, raw.replace(/[.,;:!?)]+$/, '')])) if (x) follow(resolve(dirname(file), expandHome(x, home)), depth + 1);
     }
   };
-  for (const f of ['CLAUDE.md', 'CLAUDE.local.md', join('.claude', 'CLAUDE.md')]) follow(join(p.cwd, f), 1);
-  return [...paths].map((x) => pathRule('Edit', x, backend, home));
+  for (const f of INSTRUCTION_FILES) follow(join(cwd, f), 1, true);
+  let left = LOCK_WALK_MAX;
+  const walk = (dir: string, inCli: boolean) => {
+    let list: Dirent[];
+    try { list = readdirSync(dir, { withFileTypes: true }); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') problems.push(`${dir} cannot be read, so the instructions in it are not known`);
+      return;
+    }
+    for (const e of list) {
+      if (--left < 0) return;
+      const at = join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.git') walk(at, inCli || INSTRUCTION_DIRS.includes(e.name)); }
+      else if (INSTRUCTION_FILES.some((f) => f.toLowerCase() === e.name.toLowerCase()) || (inCli && /\.md$/i.test(e.name))) follow(at, 1, true);
+    }
+  };
+  walk(cwd, false);
+  if (left < 0) problems.push(`its folder holds more than ${LOCK_WALK_MAX} files, too many to look through for instructions; move some out`);
+  const shell = backend === 'claude-code' && !customerShell(p) ? SHELL_TOOLS : [];
+  return { rules: [...shell, ...[...paths].map((x) => pathRule('Edit', x, backend, home))], problems };
+}
+export const customerLockRules = (p: Profile, home = homedir(), backend: Profile['backend'] = p.backend): string[] => customerLock(p, home, backend).rules;
+
+/** What a customer profile's own Claude settings may hold: how the CLI looks, and what only takes away. */
+const PLAIN_SETTINGS = new Set(['$schema', 'permissions', 'sandbox', 'model', 'effortLevel', 'alwaysThinkingEnabled', 'language', 'theme', 'includeCoAuthoredBy', 'attribution', 'cleanupPeriodDays']);
+
+/**
+ * The keys of a settings file in a customer profile's folder that could grant something: an allowed tool
+ * raises no request, so nothing refuses it, and an owner's agent had a shell to write them with. By what is
+ * allowed, not by what is known to grant: a key a later Claude Code adds counts too. `dirs`, `sockets`: what compile writes.
+ */
+export function customerGrants(cfg: Config, name: string, s: Record<string, any>, stateDir = INSTANCE_DIR): string[] {
+  const p = cfg.profiles[name], out = Object.keys(s).filter((k) => !PLAIN_SETTINGS.has(k));
+  const map = (v: unknown): Record<string, any> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, any> : {});
+  const within = (v: unknown, ok: string[]) => v === undefined || (Array.isArray(v) && v.every((x) => ok.includes(x)));
+  const perms = map(s.permissions), sb = map(s.sandbox), net = map(sb.network), fs = map(sb.filesystem);
+  const dirs = [...[...resolveProfile(cfg, name).allowed.values()].flatMap((c) => (c.kind === 'directory' ? [c.path] : [])), ...(p.isolated ? [] : [commonDir(stateDir)])];
+  for (const k of Object.keys(perms)) if (!['deny', 'ask'].includes(k) && !(k === 'additionalDirectories' && within(perms[k], dirs))) out.push(`permissions.${k}`);
+  for (const [k, v] of Object.entries(sb)) {
+    if (k === 'network' || k === 'filesystem' || k === 'enabled' || k === 'failIfUnavailable') continue; // read by launchCheck, or below
+    if ((k === 'allowUnsandboxedCommands' || k === 'autoAllowBashIfSandboxed') && v === false) continue;
+    out.push(`sandbox.${k}`);
+  }
+  // Hosts for the one command an owner approved: theirs to give, with unsafe_ok.
+  for (const k of Object.keys(net)) if (!(k === 'allowUnixSockets' && within(net[k], [join(stateDir, API_SOCKET)])) && !p.unsafe_ok) out.push(`sandbox.network.${k}`);
+  for (const k of Object.keys(fs)) if (!k.startsWith('deny')) out.push(`sandbox.filesystem.${k}`);
+  return out;
 }
 
 /** One warning per profile whose settings lack part of the floor: never compiled, or compiled before
@@ -2062,6 +2150,9 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   // Without this Claude Code warns and runs unsandboxed where the sandbox cannot start (no bubblewrap):
   // fine for the owner's own profile, not for one that strangers write to.
   const wantMust = !!wantSandbox && p.role === 'customer';
+  // Pinned, not left to the CLI's default: a command the table approves is asked for, and the rest refused.
+  if (wantMust && sb.autoAllowBashIfSandboxed !== false) { changes.push('+ sandboxed commands are asked for too'); sb.autoAllowBashIfSandboxed = false; sandboxChanged = true; }
+  else if (!wantMust && rec?.sandboxMust && sb.autoAllowBashIfSandboxed === false) { delete sb.autoAllowBashIfSandboxed; sandboxChanged = true; }
   if (wantMust && sb.failIfUnavailable !== true) { changes.push('+ sandbox required: no start without it'); sb.failIfUnavailable = true; sandboxChanged = true; }
   else if (!wantMust && rec?.sandboxMust && sb.failIfUnavailable === true) { changes.push('- sandbox required (set by an earlier compile)'); delete sb.failIfUnavailable; sandboxChanged = true; }
   if (sandboxChanged) {
@@ -2072,7 +2163,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   // which the Read tool opens by globs (claudeProjectsRules), are denied to commands whole, by path.
   // Set for every Claude Code profile, sandbox: true or not, so a sandbox the owner turns on by hand
   // keeps it too (review M2); with no sandbox it binds nothing and costs nothing.
-  const wantDenyRead = has('claude-code') ? sandboxDenyRead(home, opts.env ?? process.env, opts.platform ?? process.platform, p.add_dirs, cfg.defaults.private_paths) : [];
+  const wantDenyRead = has('claude-code') ? profileDenyRead(cfg, name, home, opts.env ?? process.env, opts.platform ?? process.platform) : [];
   {
     const fsb: Record<string, any> = { ...sb.filesystem };
     const dr: string[] = [...(fsb.denyRead ?? [])];
@@ -2189,7 +2280,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       if (wantDirs.includes(common)) mkdirSync(common, { recursive: true });
       mkdirSync(join(p.cwd, '.claude'), { recursive: true });
       writePlain(p.cwd, join(p.cwd, RECORD), JSON.stringify(record, null, 2) + '\n');
-      writeGuard(stateDir, name, { cwd: p.cwd, deny: wantDeny, backend: p.backend, ...(backends.length > 1 ? { backends } : {}), ...(wantSandbox ? { sandbox: true } : {}), ...(wantMust ? { sandboxMust: true } : {}), ...(wantDenyRead.length ? { denyRead: wantDenyRead } : {}), ...(has('codex') && p.sandbox !== false ? { codexSandbox: true } : {}), ...(has('pi') && p.sandbox !== false ? { piSandbox: true } : {}), ...(has('agy') && p.sandbox !== false ? { agySandbox: true } : {}), ...(gdir ? { agy: { mcpServers: agyMcp, skills: Object.keys(wantLinks) } } : {}), stateReach: record.stateReach, ...(guardMcp ? { mcp: guardMcp, claudeConfig: claudeUserFiles(home, opts.env ?? process.env).config } : {}) });
+      writeGuard(stateDir, name, { cwd: p.cwd, deny: wantDeny, backend: p.backend, ...(p.role === 'customer' ? { customer: true } : {}), ...(backends.length > 1 ? { backends } : {}), ...(wantSandbox ? { sandbox: true } : {}), ...(wantMust ? { sandboxMust: true } : {}), ...(wantDenyRead.length ? { denyRead: wantDenyRead } : {}), ...(has('codex') && p.sandbox !== false ? { codexSandbox: true } : {}), ...(has('pi') && p.sandbox !== false ? { piSandbox: true } : {}), ...(has('agy') && p.sandbox !== false ? { agySandbox: true } : {}), ...(gdir ? { agy: { mcpServers: agyMcp, skills: Object.keys(wantLinks) } } : {}), stateReach: record.stateReach, ...(guardMcp ? { mcp: guardMcp, claudeConfig: claudeUserFiles(home, opts.env ?? process.env).config } : {}) });
       const sfile = mcpSettingsFile(stateDir, name);
       const keys = guardMcp ? mcpLaunch(p.cwd, guardMcp).settings : {};
       if (Object.keys(keys).length) { if (!launchSettingsFile(stateDir, name, keys)) throw new Error(`${sfile} cannot be written`); }
@@ -2408,7 +2499,7 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const ours = g.deny ?? [];
     const floor = profileFloor(cfg, name, stateDir, home);
     const added = floor.filter((r) => !have.includes(r) && !ours.includes(r));
-    const wantDr = hasBackend(cfg, name, 'claude-code') ? sandboxDenyRead(home, process.env, process.platform, p.add_dirs, cfg.defaults.private_paths) : [];
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? profileDenyRead(cfg, name, home, process.env, process.platform) : [];
     const haveDr = Array.isArray(settings.sandbox?.filesystem?.denyRead)
       ? settings.sandbox.filesystem.denyRead.filter((r: unknown): r is string => typeof r === 'string') : [];
     const oursDr = g.denyRead ?? [];

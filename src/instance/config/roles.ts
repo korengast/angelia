@@ -3,7 +3,7 @@ import { isGroupChat } from '../../core/types.js';
 import type { Platform } from '../../core/types.js';
 
 /**
- * Roles and shortcuts (docs/plans/roles.md, ADR 0025): a short table expanded to the full one the rest of
+ * Roles and shortcuts (docs/plans/roles.md, ADR 0026): a short table expanded to the full one the rest of
  * Angelia reads. It runs once, on the parsed YAML, before the schema (load.ts). The file itself is never
  * rewritten with what a role means, so a short table stays short. A table with none of the new keys
  * comes back as the same object, untouched.
@@ -28,7 +28,7 @@ export const ROLES: Record<RoleName, Raw> = {
   customer: {
     permission_mode: 'acceptEdits', permissions: 'refuse', unsafe_ok: false, shell: false, sandbox: true, isolated: true,
     shared_write: false, connectors: 'granted', answer_from: [], accept_from: [], jobs: { agent_edit: false },
-    chrome: false, media_tags: false, agent_commands: [], memory: { session_notes: false, dream: false }, max_in_per_hour: 20,
+    chrome: false, media_tags: false, agent_commands: [], memory: { session_notes: false, dream: false, model: '', dream_prompt: '', shared_lessons: '' }, max_in_per_hour: 20,
   },
 };
 
@@ -88,8 +88,8 @@ export function expandRoles(raw: unknown, tablePath: string): unknown {
   const ownersOn = (platform: unknown) => (owners ?? []).filter((x) => x.startsWith(`${String(platform)}:`)).map((x) => x.slice(x.indexOf(':') + 1));
   if (owners) {
     out.owners = owners;
-    // Ids here carry no platform (schema.ts); platformOwners counts one only where the table knows it.
-    if (isMap(raw.onboard) && !has(raw.onboard, 'owners')) out.onboard = { ...raw.onboard, owners: [...new Set(owners.map((x) => x.slice(x.indexOf(':') + 1)))] };
+    // With their platform: the same number on the other one is somebody else (members.ts, idsOn).
+    if (isMap(raw.onboard) && !has(raw.onboard, 'owners')) out.onboard = { ...raw.onboard, owners };
     if (!has(raw, 'turn_origin')) out.turn_origin = { owners };
     else if (isMap(raw.turn_origin) && !has(raw.turn_origin, 'owners')) out.turn_origin = { ...raw.turn_origin, owners };
   }

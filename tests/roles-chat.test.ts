@@ -42,7 +42,7 @@ async function rig(t: TestContext, profile: T = {}, extra: T = {}) {
   let sock!: FakeSocket, o: Orchestrator;
   const a = new WhatsAppAdapter({ authDir: join(dir, 'auth'), pairing: 'qr', inboxFor: () => undefined, onInbound: (i) => o.handle(i), log: () => {}, say: () => {}, makeSocket: (() => (sock = new FakeSocket())) as never });
   Object.assign(a as unknown as T, { version: Promise.resolve(undefined) });
-  const change = (profileName: string, route: T) => makeCustomer({ table, cfg, profile: profileName, route: route as never, instance: state, home });
+  const change = (profileName: string, route: T, check?: boolean) => makeCustomer({ table, cfg, profile: profileName, route: route as never, instance: state, home, check });
   o = new Orchestrator(cfg, { whatsapp: a }, { stateDir: state, bins: { 'claude-code': FAKE }, makeCustomer: change });
   t.after(async () => { await o.shutdown(); await a.stop(); });
   await a.start();
@@ -140,7 +140,7 @@ test('a failure after the write puts the table and the compiled rules back', asy
 
 test('a profile written as a YAML alias, or one others are aliases of, is refused: its rights and folder are not in plain sight', async (t) => {
   const r = await rig(t);
-  const text = readFileSync(r.table, 'utf8').replace(/profiles:\n {2}shop:\n {4}role: owner/, 'profiles:\n  other: &full\n    role: owner\n    cwd: /tmp\n    add_dirs: [/tmp]\n  shop: *full');
+  const text = readFileSync(r.table, 'utf8').replace(/profiles:\n {2}shop:\n {4}role: owner/, `profiles:\n  other: &full\n    role: owner\n    cwd: ${join(r.dir, 'profiles', 'shop')}\n    add_dirs: [/tmp]\n  shop: *full`);
   assert.match(text, /\*full/);
   writeFileSync(r.table, text);
   writeAccepted(loadConfig(r.table), r.state);
@@ -161,4 +161,55 @@ test('in a customer\'s own DM the person is no owner: no commands, and the hourl
   assert.ok(mayTalk({ sender: GUEST, isGroup: false }, route) && !isOwner({ sender: GUEST, isGroup: false }, route));
   assert.ok(isOwner({ sender: OWNER, isGroup: false }, route));
   assert.ok(isOwner({ sender: 'x', isGroup: false }, { owners: [] }), 'any other DM as before');
+});
+
+test('a refusal is known before anything is cut: the running turn goes on (R-L1)', async (t) => {
+  const r = await rig(t, { role: 'admin' });
+  r.say(OWNER, 'SLOW the answer');
+  await pause(100);
+  r.say(OWNER, '/role customer');
+  await r.heard(/Nothing changed: .*never opened to others/);
+  await r.heard(/slow answer/);
+});
+
+test('grants in settings.json, and jobs with tools, stop /role customer; plain jobs and notes are named (R-M1, R-M5)', async (t) => {
+  const r = await rig(t), shop = join(r.dir, 'profiles', 'shop'), file = join(shop, '.claude', 'settings.json'), was = readFileSync(file, 'utf8');
+  const go = () => r.change('shop', { platform: 'whatsapp', chat: GROUP });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(was), hooks: {} }));
+  assert.throws(go, /settings\.json grants rights of its own \(hooks\)/);
+  writeFileSync(file, was);
+  const jobs = join(shop, 'angelia-jobs.yaml');
+  writeFileSync(jobs, 'jobs:\n  mail: { every: 1h, turn: look, session: new, tools: [WebSearch] }\n');
+  assert.throws(go, /scheduled job mail may run a command or use tools/);
+  writeFileSync(jobs, 'jobs:\n  hello: { every: 1h, turn: say hello }\n');
+  mkdirSync(join(shop, 'memory')); writeFileSync(join(shop, 'memory', 'a.md'), 'x');
+  r.say(OWNER, '/role customer');
+  assert.match(await r.heard(/is a customer profile now/), /scheduled jobs go on: hello\. Its notes in memory\/ stay/);
+});
+
+test('/role customer in one topic ends the agents and sessions of every topic of the chat (R-H1)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-topics-')), table = join(dir, 'routing.yaml'), state = join(dir, 'st'), home = join(dir, 'home');
+  mkdirSync(join(dir, 'profiles', 'shop'), { recursive: true }); mkdirSync(home);
+  writeFileSync(table, stringify({ telegram: { token_env: 'T' }, owners: ['telegram:7'], defaults: { max_out_per_min: 1000 }, profiles: { shop: { role: 'owner' } }, routes: [{ platform: 'telegram', chat: '-1001', profile: 'shop' }] }));
+  const cfg = loadConfig(table);
+  writeAccepted(cfg, state);
+  planProfile(cfg, 'shop', { stateDir: state, home }).apply();
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, x: string) => { sent.push(x); } } as never }, {
+    stateDir: state, bins: { 'claude-code': FAKE }, makeCustomer: (p, route, check) => makeCustomer({ table, cfg, profile: p, route, instance: state, home, check }),
+  });
+  t.after(() => o.shutdown());
+  const say = (sender: string, thread: string, text: string) => o.handle({ platform: 'telegram', chat: '-1001', thread, sender, senderName: 'P', text, isGroup: true, mentioned: true, media: [], id: `${Math.random()}` } as never);
+  const heard = async (re: RegExp) => { for (const end = Date.now() + 8000; ;) { if (sent.some((x) => re.test(x))) return; if (Date.now() > end) throw new Error(`not heard ${re}: ${sent.join(' | ')}`); await pause(10); } };
+  await say('7', '1', 'first'); await heard(/first/);
+  await say('7', '2', 'secret'); await heard(/secret/);
+  const { map, brains } = o as unknown as { map: { getActive(k: string): { id: string } | undefined; find(k: string, id: string): unknown }; brains: Map<string, { alive: boolean }> };
+  const old = map.getActive('telegram:-1001:2')!.id, live = brains.get('telegram:-1001:2')!;
+  assert.ok(live.alive);
+  await say('7', '1', '/role customer'); await heard(/is a customer profile now/);
+  assert.equal(live.alive, false, 'the other topic\'s agent is gone');
+  assert.notEqual(map.getActive('telegram:-1001:2')!.id, old);
+  await say('9', '2', 'prices please'); await heard(/prices please/);
+  assert.equal((brains.get('telegram:-1001:2') as unknown as { profile: T }).profile.role, 'customer');
+  await say('7', '2', `/resume ${old.slice(0, 8)}`); await heard(/from before this chat was opened to customers/);
 });

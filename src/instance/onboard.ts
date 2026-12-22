@@ -1,4 +1,5 @@
 import { cleanName } from '../core/types.js';
+import { idsOn } from '../core/members.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,8 +105,9 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   doc.setIn(['profiles', name], doc.createNode({ ...ob.profile, ...(roles ? { role: 'owner' } : {}), cwd: folder }, plain));
   const route: Record<string, unknown> = { platform: o.platform, chat: o.chat, profile: name };
   if (ob.mention) route.mention = ob.mention;
-  route.owners = ob.owners;
-  if (!roles) route.allow_from = ob.allow_from ?? ob.owners;
+  const owners = idsOn(ob.owners, o.platform);
+  route.owners = owners;
+  if (!roles) route.allow_from = ob.allow_from ?? owners;
   const routes = doc.get('routes', true);
   if (!(routes instanceof YAMLSeq)) throw new Error(`${o.table}: routes is not a list`);
   const node = doc.createNode(route, { ...plain, flow: true });

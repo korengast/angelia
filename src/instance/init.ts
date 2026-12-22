@@ -292,7 +292,9 @@ export async function runInit(d: InitDeps): Promise<{ configPath: string; envPat
     let another = true;
     while (another) {
       const chat = await pairChat(d, apps, link, kind === 'quick' ? undefined : name, first);
-      routes.push(routeFor(chat, name, profiles.find((p) => p.name === name)?.role !== 'owner' && await openGroup(d, chat)));
+      const mine = profiles.find((p) => p.name === name), full = mine?.role === 'owner' || mine?.permission_mode === 'bypassPermissions';
+      if (full && chat.isGroup && !chat.sender) ask.say(`Nobody is known as the owner of "${chat.title}" yet, and "${name}" has full access, so nobody can talk to it there: add your id under owners for that chat in routing.yaml.`);
+      routes.push(routeFor(chat, name, mine?.role !== 'owner' && await openGroup(d, chat), full));
       first = false;
       another = kind === 'advanced' && await ask.confirm(`Another chat for "${name}"?`, false);
     }
@@ -465,11 +467,11 @@ export function selfDevInstructions(src: string): string {
  * Who may talk to the agent there at all is asked, with "only me" as the default: a member who can
  * talk to an agent can steer it to read files and run whatever its permission mode allows.
  */
-function routeFor(chat: PairedChat & { platform: App }, profile: string, open = false): RouteDraft {
+function routeFor(chat: PairedChat & { platform: App }, profile: string, open = false, full = false): RouteDraft {
   const { platform } = chat;
   if (!chat.isGroup) return { platform, chat: chat.id, profile };
   const me = chat.sender ? [chat.sender] : [];
-  return { platform, chat: chat.id, profile, mention: 'required', owners: me, ...(open || !me.length ? { allow_from: ['*'] } : {}) };
+  return { platform, chat: chat.id, profile, mention: 'required', owners: me, ...(open || (!me.length && !full) ? { allow_from: ['*'] } : {}) };
 }
 
 async function openGroup(d: InitDeps, chat: PairedChat): Promise<boolean> {

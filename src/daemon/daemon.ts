@@ -252,7 +252,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
   const addApproveRule = (profile: string, rule: string) => addProfileApproveRule({ table, cfg, profile, rule, instance: STATE_DIR });
   // /role customer: the owner opens a profile's chat to the people in it (set-role.ts).
-  const makeCustomer = (profile: string, route: Pick<Route, 'platform' | 'chat' | 'thread'>) => makeCustomerProfile({ table, cfg, profile, route, instance: STATE_DIR, self });
+  const makeCustomer = (profile: string, route: Pick<Route, 'platform' | 'chat' | 'thread'>, check?: boolean) => makeCustomerProfile({ table, cfg, profile, route, instance: STATE_DIR, self, check });
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
     const scope = o.scope === 'instance'
       ? { kind: 'instance' as const }
@@ -434,9 +434,9 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     void orch.sendHeld();
     orch.expireHeld();
     await orch.reapIdle();
-    const { keep, prefixes } = orch.tuiPanes();
-    const gone = await sweepPanes(keep, prefixes, tmuxEnv);
-    if (gone.length) logLine(`tmux: ended ${gone.length} idle pane(s) no chat uses any more: ${gone.join(', ')}`);
+    const { keep, prefixes, end } = orch.tuiPanes();
+    const gone = await sweepPanes(keep, prefixes, tmuxEnv, end);
+    if (gone.length) logLine(`tmux: ended ${gone.length} pane(s) no chat uses any more: ${gone.join(', ')}`);
     // Parked and active panes too, once idle for hours or on an older build: the next message resumes them.
     const ended = await reapPanes(orch.idlePanes(), tmuxEnv, { idleHours: cfg.defaults.pane_idle_hours, mayEnd: (p) => orch.mayEndPane(p) });
     for (const p of ended) { orch.paneEnded(p); logLine(`tmux: ended pane ${p.name} key=${p.key} (${p.why}); the next message resumes it`); }
