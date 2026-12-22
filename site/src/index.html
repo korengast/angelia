@@ -80,6 +80,14 @@ header{background:var(--ground);color:var(--on-ground)}
 .brand span{font-family:Italiana,serif;font-size:30px;letter-spacing:.02em;line-height:1}
 .nav ul{display:flex;gap:30px;list-style:none;margin:0;padding:0;font-size:15px}
 .nav a{text-decoration:none;opacity:.85}.nav a:hover{opacity:1;text-decoration:underline;text-underline-offset:4px}
+.nav .brand,.nav li a{display:flex;align-items:center;min-height:44px}
+/* On a phone the links go behind one button. No script needed to open it. */
+.menu{display:none;position:relative}
+.menu summary{display:flex;align-items:center;gap:9px;min-height:44px;padding:0 16px;border:1.5px solid var(--on-ground);border-radius:999px;font-size:15px;font-weight:500;cursor:pointer;list-style:none}
+.menu summary::-webkit-details-marker{display:none}
+.menu summary::before{content:"";width:14px;height:10px;border-block:2px solid currentColor}
+.menu .links{position:absolute;right:0;top:calc(100% + 8px);z-index:5;min-width:220px;padding:6px 0;background:var(--bg);border:1px solid var(--rule);border-radius:12px;box-shadow:0 18px 40px -18px rgba(40,20,10,.5)}
+.menu .links a{display:flex;align-items:center;min-height:48px;padding:0 20px;font-size:16px;opacity:1}
 
 /* hero */
 .hero{background:var(--ground);color:var(--on-ground);padding:40px 0 88px}
@@ -236,9 +244,9 @@ footer a{text-decoration:none}
 }
 @media (max-width:640px){
   .wrap{padding:0 16px}
-  .nav ul{gap:16px;font-size:14px}
+  .nav ul{display:none}
+  .menu{display:block}
   .brand span{font-size:26px}
-  .nav ul li:not(.keep){display:none}
   .hero{padding:12px 0 64px}
   .hero .phone{max-width:none}
   .guards{grid-template-columns:1fr}
@@ -252,6 +260,9 @@ footer a{text-decoration:none}
   .guards li.wide>div{display:contents}
   .guards li.wide h3{margin:0;font-size:18px}
   h1{margin-top:16px}
+  footer .wrap{gap:4px 20px}
+  footer .links{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px}
+  footer a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
   .lede{font-size:17px}
   .eyebrow{letter-spacing:.08em;font-size:11px}
   .two,.feat,.not ul{grid-template-columns:1fr}
@@ -293,11 +304,21 @@ footer a{text-decoration:none}
     <a class="brand" href="#top" aria-label="Angelia home"><svg><use href="#mark"/></svg><span>Angelia</span></a>
     <ul>
       <li><a href="#how">How it works</a></li>
-      <li class="keep"><a href="#security">Security</a></li>
+      <li><a href="#security">Security</a></li>
       <!--GUIDES-->
       <li><a href="/docs/">Docs</a></li>
-      <li class="keep"><a href="https://github.com/{{REPO}}">GitHub</a></li>
+      <li><a href="https://github.com/{{REPO}}">GitHub</a></li>
     </ul>
+    <details class="menu">
+      <summary>Menu</summary>
+      <div class="links">
+        <a href="#how">How it works</a>
+        <a href="#security">Security</a>
+        <!--GUIDES-MENU-->
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/{{REPO}}">GitHub</a>
+      </div>
+    </details>
   </nav>
 </header>
 
@@ -315,6 +336,7 @@ footer a{text-decoration:none}
         <a class="btn solid" href="https://github.com/{{REPO}}#quick-start">Quick start</a>
         <a class="btn" href="https://github.com/{{REPO}}">View on GitHub</a>
       </div>
+      <p class="fine version">Version {{VERSION}} · <a href="https://github.com/{{REPO}}/releases/tag/v{{VERSION}}">What’s new</a></p>
       <ul class="chips" aria-label="Security">
         <li><a href="#security"><svg aria-hidden="true"><use href="#i-user"/></svg>Owner approval</a></li>
         <li><a href="#security"><svg aria-hidden="true"><use href="#i-key"/></svg>Secrets fenced off</a></li>
@@ -494,7 +516,7 @@ footer a{text-decoration:none}
   <div class="wrap">
     <span><span class="greek">Ἀγγελία</span> · message, tidings</span>
     <!--PAGE-LINKS-->
-    <span><a href="mailto:info@useangelia.com">info@useangelia.com</a> · <a href="https://github.com/{{REPO}}">GitHub</a> · <a href="https://github.com/{{REPO}}/blob/main/LICENSE">MIT license</a></span>
+    <span class="links"><a href="mailto:info@useangelia.com">info@useangelia.com</a> · <a href="https://github.com/{{REPO}}">GitHub</a> · <a href="https://github.com/{{REPO}}/blob/main/LICENSE">MIT license</a></span>
   </div>
 </footer>
 <div class="sr" role="status" id="copied"></div>
@@ -506,5 +528,6 @@ document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()
   catch(e){const r=document.createRange();r.selectNodeContents(b.previousElementSibling);const s=getSelection();s.removeAllRanges();s.addRange(r);show('Press ⌘C')}
 }));
 </script>
+<script src="/menu.js" defer></script>
 </body>
 </html>

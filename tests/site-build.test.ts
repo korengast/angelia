@@ -140,3 +140,44 @@ test('site build: llms.txt answers the common questions with links on the site, 
     assert.doesNotThrow(() => readFileSync(p), `${m[1]} exists`);
   }
 });
+
+test('site build: a phone gets every header link behind one Menu button', () => {
+  const hrefs = (h: string) => [...h.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((m) => m[1]);
+  const menu = (h: string) => hrefs(one(h, /<details class="menu">([\s\S]*?)<\/details>/) ?? '');
+  const gh = 'https://github.com/korengast/angelia';
+  assert.deepEqual(menu(html('')), ['#how', '#security', '/guides/', '/docs/', gh]);
+  for (const path of ['', 'docs/security', 'whatsapp', 'guides/claude-code-linux-server', 'tools/telegram-bot-check']) {
+    const h = html(path);
+    if (path) assert.deepEqual(menu(h), ['/#top', '/', '/guides/', '/docs/', '/tools/', gh], path);
+    const nav = (one(h, /<nav[^>]*aria-label="Main">([\s\S]*?)<\/nav>/) ?? '').replace(/<details[\s\S]*?<\/details>/, '');
+    const wide = hrefs(nav).filter((x) => x !== '#top');
+    assert.ok(wide.length >= 4, `${path}: the header has its links`);
+    for (const link of wide) assert.ok(menu(h).includes(link), `${path}: ${link} is in the menu`);
+    // Its own file, not inline: one tool page's policy allows no inline script.
+    assert.match(h, /<script src="\/menu\.js" defer><\/script>/, path);
+  }
+  assert.ok(readFileSync(join(out, 'menu.js'), 'utf8').includes("querySelector('.menu')"));
+  // The menu shows, and the wide links hide, on a phone only.
+  const block = (h: string, px: number) => h.split(`@media (max-width:${px}px){\n`).slice(1).map((x) => x.split('\n}')[0]).join('\n');
+  for (const [path, px, hide] of [['', 640, '.nav ul{display:none}'], ['docs/security', 560, 'header nav>a:not(.install-link){display:none}']] as const) {
+    const h = html(path), phone = block(h, px);
+    assert.ok(h.includes('.menu{display:none;'), `${path}: no menu on a wide screen`);
+    assert.ok(phone.includes('.menu{display:block') && phone.includes(hide), `${path}: the phone rules`);
+  }
+  // The version under the hero's buttons is the package's, and links its release.
+  const v = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version;
+  assert.match(html(''), new RegExp(`Version ${v.replaceAll('.', '\\.')} · <a href="${gh}/releases/tag/v${v.replaceAll('.', '\\.')}">`));
+});
+
+test('site build: links on the darker ground pass 4.5:1', () => {
+  const lum = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const roots = [...html('docs/security').matchAll(/:root\{([^}]*)\}/g)].map((m) => Object.fromEntries([...m[1].matchAll(/--([\w-]+):(#[0-9A-Fa-f]{6})/g)].map((x) => [x[1], x[2]])));
+  assert.equal(roots.length, 2, 'light and dark');
+  assert.match(html('docs/security'), /\.try a:not\(\.btn\),th a,a code\{color:var\(--accent-tint\)\}/);
+  // The home page names its colours: the tint and the darker ground, light (the dark tint is the guide's).
+  const home = (name: string) => one(html(''), new RegExp(`--${name}:(#[0-9A-Fa-f]{6})`)) ?? '';
+  assert.ok(ratio(home('accent-tint'), home('paper-2')) >= 4.5, 'the home page, light');
+  assert.match(html(''), /\.how \.kicker\{color:var\(--accent-tint\)\}/);
+  for (const c of roots) assert.ok(ratio(c['accent-tint'], c['bg-2']) >= 4.5, `${c['accent-tint']} on ${c['bg-2']}`);
+});

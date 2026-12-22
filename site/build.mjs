@@ -318,7 +318,8 @@ if (tools.length) {
 // The comparison guide, linked from the home page once it is published.
 const COMPARE = 'claude-code-whatsapp-telegram';
 const html = page('index.html')
-  .replace('<!--GUIDES-->', guides.length ? '<li class="keep"><a href="/guides/">Guides</a></li>' : '')
+  .replace('<!--GUIDES-->', guides.length ? '<li><a href="/guides/">Guides</a></li>' : '')
+  .replace('<!--GUIDES-MENU-->', guides.length ? '<a href="/guides/">Guides</a>' : '')
   .replace('<!--COMPARE-->', guides.some((g) => g.slug === COMPARE)
     ? `<p class="compare"><span>Remote Control, Claude Code channels, a WhatsApp plugin or Angelia?</span> <a class="btn light" href="/guides/${COMPARE}/">Four ways compared →</a></p>` : '')
   // The other guides by name, so each one is a link from the home page.
@@ -326,7 +327,7 @@ const html = page('index.html')
     ? `<p class="more-guides">Guides: ${guides.filter((g) => g.slug !== COMPARE).map((g) => `<a href="/guides/${g.slug}/">${esc(g.title)}</a>`).join(' · ')}</p>` : '')
   .replace('<!--COMPARE-HERO-->', guides.some((g) => g.slug === COMPARE) ? ` <a href="/guides/${COMPARE}/">How it compares</a>.` : '')
   // The docs, the tools and every page, in the footer: short names, since the footer is one line on a laptop.
-  .replace('<!--PAGE-LINKS-->', `<span>${[['/docs/', 'Docs'], ...(tools.length ? [['/tools/', 'Tools']] : []), ...pages.map((p) => [`/${p.slug}/`, p.nav ?? p.title])].map(([href, t]) => `<a href="${href}">${esc(t)}</a>`).join(' · ')}</span>`);
+  .replace('<!--PAGE-LINKS-->', `<span class="links">${[['/docs/', 'Docs'], ...(tools.length ? [['/tools/', 'Tools']] : []), ...pages.map((p) => [`/${p.slug}/`, p.nav ?? p.title])].map(([href, t]) => `<a href="${href}">${esc(t)}</a>`).join(' · ')}</span>`);
 writeFileSync(join(out, 'index.html'), html);
 writeFileSync(join(out, '404.html'), page('404.html'));
 // Every page as Markdown beside its index.html, for an agent that sends Accept: text/markdown (the Worker
