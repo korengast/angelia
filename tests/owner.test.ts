@@ -136,8 +136,10 @@ writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 setInterval(() => {}, 1000);
 `);
 const root = join(import.meta.dirname, '..');
-async function daemon(old = false): Promise<ChildProcess> {
+/** `born` hears of the process at once, as systemd knows its main pid at the fork, before the pid file is there. */
+async function daemon(old = false, born: (c: ChildProcess) => void = () => {}): Promise<ChildProcess> {
   const c = spawn(process.execPath, ['--import', 'tsx', join(state, 'angelia-fake.mts'), 'daemon'], { cwd: root, stdio: 'ignore', env: { ...process.env, FAKE_OLD: old ? '1' : '' } });
+  born(c);
   for (let i = 0; i < 150; i++) { try { if (readFileSync(pidFile, 'utf8') === String(c.pid)) return c; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('the stand-in daemon did not start');
 }
@@ -150,13 +152,13 @@ async function rig(o: { restart: string; allow?: boolean; uid?: number; old?: bo
   if (first) kids.push(first);
   else writeFileSync(pidFile, '0');
   // systemd: Restart= answers the exit of the main process.
-  first?.once('exit', (code) => { exit = code; if (o.restart === 'always' || (o.restart === 'on-failure' && code !== 0)) void daemon().then((c) => kids.push(c)); });
+  first?.once('exit', (code) => { exit = code; if (o.restart === 'always' || (o.restart === 'on-failure' && code !== 0)) void daemon(false, (c) => kids.push(c)).catch(() => { /* the restart reports it */ }); });
   const exec = (cmd: string, args: string[]) => {
     calls.push([cmd, ...args].join(' '));
     if (cmd === 'sudo' && !o.allow) return { code: 1, out: 'sudo: a password is required' };
     if (args.includes('-l')) return { code: 0, out: '/usr/bin/systemctl restart angelia.service' };
     first?.removeAllListeners('exit'); first?.kill('SIGKILL');
-    void daemon().then((c) => kids.push(c));
+    void daemon(false, (c) => kids.push(c)).catch(() => { /* the restart reports it */ });
     return { code: 0, out: '' };
   };
   let error = '';
