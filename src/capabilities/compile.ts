@@ -1358,7 +1358,9 @@ export function customerLock(p: Profile, home = homedir(), backend: Profile['bac
     for (const f of LAUNCH_FILES) paths.add(join(root, f));
   }
   // Never a folder that holds the profile's own: that would close the whole folder.
-  const lock = (at: string) => { for (const x of new Set([at, onDisk(at)])) if (x && !roots.some((r) => isInside(r, x, home))) paths.add(x); };
+  // A path inside the folder by each of the folder's own names, so a link in it is closed however it is written.
+  const spelled = (x: string) => { const r = roots.find((k) => isInside(x, k, home)); return r ? roots.map((k) => join(k, relative(r, x))) : [x]; };
+  const lock = (at: string) => { for (const x of new Set([at, onDisk(at)].filter(Boolean).flatMap(spelled))) if (x && !roots.some((r) => isInside(r, x, home))) paths.add(x); };
   const seen = new Set<string>();
   const follow = (file: string, depth: number, instruction = false) => {
     if (seen.has(file)) return;

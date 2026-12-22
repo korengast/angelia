@@ -383,6 +383,7 @@ test('the lock follows every instruction file, real paths and odd spellings; one
   const link = join(r.dir, 'link'); symlinkSync(r.cwd, link);
   const linked = customerLockRules({ ...r.cfg.profiles.s, cwd: link }, r.home);
   assert.ok(linked.includes(rule(join(link, 'CLAUDE.md'))) && linked.includes(at('**/CLAUDE.md')), 'a folder behind a link, by both paths');
+  for (const f of ['prompts/main.md', 'docs/prices.md']) assert.ok(linked.includes(at(f)) && linked.includes(rule(join(link, f))), `${f}, by both`);
   mkdirSync(join(r.cwd, 'GEMINI.md'));
   assert.match(r.check(), /GEMINI\.md cannot be read as a plain file/);
 });
