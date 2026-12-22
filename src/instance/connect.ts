@@ -217,7 +217,9 @@ function bindLocked(o: BindOpts): Connected {
   route.mention = own.mention ?? ob.connect_mention;
   // The onboard: block's owners stay owners of every chat it routes; --owners adds to them.
   route.owners = own.owners ? [...new Set([...ob.owners, ...own.owners])] : ob.owners;
-  route.allow_from = own.allow_from ?? ob.allow_from ?? route.owners;
+  // The block's allow list is for profiles that ask: one with full access (role owner) opens to others only
+  // by --allow, named for this chat.
+  route.allow_from = own.allow_from ?? (disk.profiles[name].role === 'owner' ? undefined : ob.allow_from) ?? route.owners;
   const routes = doc.get('routes', true);
   if (!(routes instanceof YAMLSeq)) throw new Error(`${o.table}: routes is not a list`);
   const node = doc.createNode(route, { aliasDuplicateObjects: false, flow: true });

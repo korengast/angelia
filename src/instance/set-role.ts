@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isMap, isSeq, parseDocument, YAMLMap } from 'yaml';
+import { isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml';
 import { loadConfig, loadConfigText } from './config/load.js';
 import { overRole } from './config/roles.js';
 import type { Config, Route } from './config/schema.js';
@@ -69,7 +69,8 @@ function makeLocked(o: MakeCustomerOpts): MadeCustomer {
   if (isMap(node)) {
     for (const k of node.items.map((x) => String(x.key))) if (!KEPT.has(k) && k !== 'role') { removed.push(k); node.delete(k); }
     node.set('role', 'customer');
-  } else doc.setIn(['profiles', o.profile], doc.createNode({ role: 'customer' }));
+  } else if (node && !(isScalar(node) && node.value === null)) throw new RoleError(`${o.profile} is not a plain map in the routing table (an alias?); change its role by hand`);
+  else doc.setIn(['profiles', o.profile], doc.createNode({ role: 'customer' }));
   // Left out, so the role decides them: everyone in the chat, when the bot is mentioned.
   for (const k of ['allow_from', 'mention', 'dm_owner', 'plugins']) route.delete(k);
 

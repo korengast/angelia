@@ -128,6 +128,8 @@ routes:
 telegram: { token_env: TELEGRAM_BOT_TOKEN }
 ```
 
+Shorter still: give a profile a `role`. `owner` is an everyday profile of yours with full access, `customer` faces other people and is sandboxed and locked down, `admin` keeps the instance. Anything you write on the profile wins over its role ([Roles](docs/reference.md#roles)).
+
 A route can also set its own `backend`, `model`, `effort`, `bin` or `tui`, so one profile folder and its memory can answer one chat on Claude Code and another on Codex ([ADR 0019](docs/decisions/0019-route-backend.md)).
 
 The wizard writes this file for you, in `~/.angelia/workspace/routing.yaml`. With onboarding on, a new chat adds its own profile and route the first time you mention the bot there; with `onboard.mention: any`, your first message there is enough.
@@ -150,6 +152,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/sh <command>` | Run a shell command in the profile folder, no agent (opt-in per profile) |
 | `/log [N]` | The last permission decisions in this chat (15, at most 50): approved or refused by the profile's rules, allowed or denied by you, timed out, asked past the daily cap |
 | `/always [code]` | In your private chat: the approve rules you have earned (30 yeses to one MCP tool, web domain or web search, with almost no no). `/always <code>` adds one to the profile's `permissions` |
+| `/role` | Alone: this profile's role. `/role customer`: open this chat to everyone in it, with the agent locked down and in a new session |
 | `/resend` | After a usage limit that named its reset time: send the message again once, a minute after the reset. `/resend off` cancels |
 | `/restart` | Check the routing table, then restart Angelia; it says "back up" when it is |
 | `/help` | The list |

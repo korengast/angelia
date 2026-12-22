@@ -12,6 +12,7 @@ import { customerLockRules, launchCheck, pathRule, planProfile, profileFloor } f
 import { resolveProfile } from '../src/capabilities/resolve.js';
 import { effectiveTable, tableChanges, writeAccepted } from '../src/instance/accepted.js';
 import { onboardChat } from '../src/instance/onboard.js';
+import { bindChat } from '../src/instance/connect.js';
 import { switchBackend } from '../src/instance/switch-backend.js';
 import { profilesText } from '../src/instance/profiles.js';
 
@@ -250,6 +251,29 @@ test('onboarding with roles on: the new profile is the owner\'s, only owners tal
     assert.match(made.prompt, /is this chat for the owner, or for customers/);
     assert.match(made.prompt, /\/role customer/);
     assert.doesNotMatch(readFileSync(path, 'utf8'), /bypassPermissions/, 'the table stays short');
+  }
+});
+
+test('a chat connected to an owner profile does not take onboard.allow_from; a customer one does', () => {
+  for (const [role, want] of [['owner', [OWNER]], ['customer', ['15550000002']]] as const) {
+    const { dir, path } = put({ owners: [`whatsapp:${OWNER}`], onboard: { allow_from: ['15550000002'] }, profiles: { a: { role } } });
+    const cfg = loadConfig(path);
+    writeAccepted(cfg, join(dir, 'st'));
+    bindChat({ table: path, cfg, profile: 'a', platform: 'whatsapp', chat: '120363000000000007@g.us', instance: join(dir, 'st') });
+    assert.deepEqual(cfg.routes[0].allow_from, want, role);
+  }
+});
+
+test('an owner profile with every kind of capability compiles on each CLI', () => {
+  const { dir } = put({ profiles: {} });
+  mkdirSync(join(dir, 'skill')); writeFileSync(join(dir, 'skill', 'SKILL.md'), '---\nname: skill\n---\n');
+  for (const backend of ['claude-code', 'codex', 'pi', 'grok', 'agy']) {
+    const { dir: d, path } = put({
+      capabilities: { c: { kind: 'command', run: 'x', when: 'y' }, skill: { kind: 'skill', path: join(dir, 'skill') }, m: { kind: 'mcp', command: 'bash' }, d: { kind: 'directory', path: dir }, g: { kind: 'connector', url: 'https://gmail.example.com/mcp' } },
+      profiles: { a: { role: 'owner', backend } },
+    });
+    mkdirSync(join(d, 'home'));
+    assert.deepEqual(planProfile(loadConfig(path), 'a', { stateDir: join(d, 'st'), home: join(d, 'home') }).conflicts, [], backend);
   }
 });
 
