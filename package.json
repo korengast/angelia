@@ -42,6 +42,7 @@
     "!dist/**/*.map",
     "scripts/",
     "prompts/",
+    "locales/",
     "capabilities/",
     "plugins/",
     "vendor/",

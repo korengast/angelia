@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -6,8 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { denyMessage, LATE_ANSWER_LINE, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
-import { KEPT_NOT_AGAIN_LINE } from '../src/core/orchestrator.js';
+import { denyMessage, parseDenyReason } from '../src/core/deliver/text.js';
 import { AsksFile } from '../src/core/session/asks-file.js';
 import { HOOK_GIVE_UP_MS } from '../src/brain/tui-permissions.js';
 import type { Inbound } from '../src/core/types.js';
@@ -178,7 +178,7 @@ test('a request open at a restart: kept on disk through the stop, offered again 
   await settle();
   const said = again.asked();
   assert.equal(said.length, 1);
-  assert.ok(said[0].text.startsWith(STILL_WAITING_LINE), said[0].text);
+  assert.ok(said[0].text.startsWith(LINES.en.stillWaiting()), said[0].text);
   assert.ok(again.logs.some((l) => l === 'permission offered again after a restart key=telegram:1 id=abcdef01: joined to its first line'), again.logs.join('\n'));
   await again.o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
   await q;
@@ -195,7 +195,7 @@ test('after a restart, before the pane offers it again: a reply to its line is t
   let typed = false;
   (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
   await o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
-  assert.equal(sent.at(-1), LATE_ANSWER_LINE);
+  assert.equal(sent.at(-1), LINES.en.lateAnswer());
   assert.equal(typed, false);
 });
 
@@ -204,7 +204,7 @@ test('a kept id that now asks for something else is asked as new, never joined t
   const again = rig([{ id: ID(1), cmd: 'rm -rf /', tool: 'Bash' }], first.stateDir); t.after(() => again.o.shutdown());
   const q = again.o.handle(dm('(adopted turn)'));
   await settle();
-  assert.ok(!again.asked()[0].text.startsWith(STILL_WAITING_LINE), again.asked()[0].text);
+  assert.ok(!again.asked()[0].text.startsWith(LINES.en.stillWaiting()), again.asked()[0].text);
   assert.ok(again.logs.some((l) => l === 'permission under a kept id asks something else key=telegram:1 id=abcdef01: asked as new'), again.logs.join('\n'));
   // A reply to the old line answers nothing now: it is a message, queued behind the running turn.
   const msg = again.o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
@@ -291,6 +291,19 @@ test('after a restart, before the pane offers a kept request again: a bare word 
   let typed = false;
   (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
   await o.handle(dm('yes'));
-  assert.equal(sent.at(-1), KEPT_NOT_AGAIN_LINE);
+  assert.equal(sent.at(-1), LINES.en.keptNotAgain());
+  assert.equal(typed, false);
+});
+
+test('after a restart, before the pane offers a kept request again: a Hebrew chat is told so in Hebrew', async (t) => {
+  const { first } = await stopWithOpen([{ id: ID(1), cmd: 'deploy' }]);
+  const cfg = Config.parse({ profiles: { a: { cwd: here, permissions: 'ask', language: 'he' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } }, { stateDir: first.stateDir, bareAnswerMinMs: 0 });
+  t.after(() => o.shutdown());
+  let typed = false;
+  (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
+  await o.handle(dm('yes'));
+  assert.equal(sent.at(-1), LINES.he.keptNotAgain());
   assert.equal(typed, false);
 });

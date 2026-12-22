@@ -121,7 +121,7 @@ test('jobs edit: language: each chat is told in its own language, in one edit; J
   const r = await s.as('telegram:1', { action: 'add', name: 'digest', job: { every: '8h', turn: 'Summarise the new mail.' } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const en = 'Job digest of a added by profile a\'s agent: every 8h, turn in telegram:1: «Summarise the new mail.» (the agent\'s words).';
-  const he = 'משימה digest של a נוספה על ידי הסוכן של פרופיל a: every 8h, הנחיה לסוכן ב-telegram:1: «Summarise the new mail.» (המילים של הסוכן).';
+  const he = 'משימה digest של a נוספה על ידי הסוכן של פרופיל a: every 8h, סבב של הסוכן ב-telegram:1: «Summarise the new mail.» (המילים של הסוכן).';
   assert.deepEqual(s.sent, [['9', he], ['1', en]]);
   const bad = await s.as('telegram:1', { action: 'add', name: 'x', job: { every: '8h' } });
   assert.ok(bad.status >= 400 && bad.body.error && !/[\u0590-\u05ff]/.test(bad.body.error), JSON.stringify(bad.body));

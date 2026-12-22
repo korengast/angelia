@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chatLines, LINES, ltr } from '../src/core/lines.js';
-import { parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
+import { chatLines, LINES, ltr, type ScheduledWhy } from '../src/core/lines.js';
+import { NOTICE_STATUSES, parseTargets, type Interrupted, type Notice } from '../src/core/notices.js';
 import { parseDenyReason, parsePermissionReply } from '../src/core/deliver/text.js';
 import { Config } from '../src/instance/config/schema.js';
 import { configNotes } from '../src/instance/config/load.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
+import { parseCommand } from '../src/core/commands.js';
 import { asker } from './asker.js';
 
 /** The notify lines in English or Hebrew: one table, the same keys, a profile's `language` picks. */
@@ -20,6 +21,8 @@ const n: Notice = {
 };
 const x: Interrupted = { id: n.id, chat: 'c', done: 1, total: 3, rest: [], row: {} as never };
 const who = { recipient: '15551234567', name: 'Dana' };
+// Each reason of Angelia's own for a scheduled turn that did not finish.
+const OWN_WHY: ScheduledWhy[] = [{ kind: 'timeout', seconds: 600 }, { kind: 'refused', max: 10 }, { kind: 'notInstalled', bin: 'claude' }, { kind: 'notStarted' }, { kind: 'noAnswer' }, { kind: 'restarted' }, { kind: 'customer' }];
 // Every line once, with the same arguments in both languages.
 const all = (l: typeof LINES.en): Record<string, string> => ({
   preview: l.preview(n, 600_000, 'dm'), previewGroup: l.preview(n, 600_000, 'group'), previewTag: l.preview(n, 60_000, 'tag'),
@@ -30,7 +33,36 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
   relayFailed: l.relayFailed(who, 'boom'), relayClosed: l.relayClosed(who), relayOverCap: l.relayOverCap(who), relayWaiting: l.relayWaiting(), relayRouted: l.relayRouted(who),
   relayMediaRefused: l.relayMediaRefused(), relayEmpty: l.relayEmpty(), relayTooLong: l.relayTooLong(who, 5),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
-  ...jobs(l),
+  ...jobs(l), ...chat(l),
+});
+// The chat-user lines once each (both values of every flag), with the same arguments in both languages.
+const chat = (l: typeof LINES.en): Record<string, string> => ({
+  stopDone: l.stopDone(), stopDoneApp: l.stopDoneApp(), nothingRunning: l.nothingRunning(),
+  newSession: l.newSession('ab12cd34', false), newSessionApp: l.newSession('ab12cd34', true),
+  waitingDropped1: l.waitingDropped(1), waitingDropped3: l.waitingDropped(3), resendDropped: l.resendDropped(), noSession: l.noSession(),
+  resumed: l.resumed('ab12cd34', 'digest', false), resumedRunning: l.resumed('ab12cd34', 'digest', true), resumedNoLabel: l.resumed('ab12cd34', '', false),
+  resumeOtherBackend: l.resumeOtherBackend('ab12cd34', 'Codex', 'Claude Code', 'codex'),
+  resumeCrossedCustomer: l.resumeCrossed('ab12cd34', true), resumeCrossed: l.resumeCrossed('ab12cd34', false),
+  commandFailed: l.commandFailed(), stall: l.stall(5, 10), scheduledRefused: l.scheduledRefused('job digest', 'Bash'), scheduledFailed: l.scheduledFailed('job digest', 'boom'),
+  permission: l.permission('d640cc6a', 'Bash', 'touch x'),
+  permAllowedPane: l.permAnswered(true, 'pane'), permDeniedPane: l.permAnswered(false, 'pane'), permAllowedApp: l.permAnswered(true, 'app'), permDeniedApp: l.permAnswered(false, 'app'),
+  deniedNoReason: l.deniedNoReason('Codex'), permJoined: l.permJoined('d640cc6a', 2),
+  joinAllowed1: l.joinReceipt(true, 'ab12cd34', 1), joinDenied2: l.joinReceipt(false, 'ab12cd34', 2),
+  selfAsk: l.selfAsk(false), selfAskUntied: l.selfAsk(true), stillWaiting: l.stillWaiting(),
+  stallStop: l.stallStop(10), bgPermission: l.bgPermission('ab12cd34'),
+  permTimeout: l.permTimeout('d640cc6a'), denied: l.denied(), lateAnswer: l.lateAnswer(), permReadFirst: l.permReadFirst(), buttonGone: l.buttonGone(), autoDenyFailed: l.autoDenyFailed(),
+  autoDenyCap: l.autoDenyCap(10), dailyCap: l.dailyCap(20, 'work'),
+  whichOne: l.whichOne([{ id: 'aaaa1111-2', tool: 'Bash', preview: 'touch aaaa' }, { id: 'bbbb2222-3', tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }]),
+  receiptAllowed: l.answered(true, { id: 'aaaa1111-2', tool: 'Bash', preview: 'touch aaaa' }), receiptDenied: l.answered(false, { id: 'bbbb2222-3', tool: 'Write', preview: 'x'.repeat(70) }),
+  pressedAllowed: l.pressed(true, { tool: 'Bash', preview: 'touch aaaa' }), pressedDenied: l.pressed(false, { tool: 'Bash', preview: 'touch aaaa' }),
+  afterCloseOpen: l.permAfterClose(true, false), afterCloseOpenButtons: l.permAfterClose(true, true), afterCloseNone: l.permAfterClose(false, false),
+  followsClose: l.followsClose(false), followsCloseButtons: l.followsClose(true),
+  offer: l.offer('WebSearch', 'abc123', 30, 0, false), offerNoMcp: l.offer('mcp__gmail__send', 'abc123', 30, 3, true),
+  buttonYes: l.buttons().yes, buttonNo: l.buttons().no,
+  keptNotAgain: l.keptNotAgain(), notOwner: l.notOwner(), resumeNone: l.resumeNone(),
+  ...Object.fromEntries(OWN_WHY.map((w) => [`scheduledFailed_${w.kind}`, l.scheduledFailed('job digest', w)])),
+  ...Object.fromEntries(['exit', 'interrupted', 'refusal', 'released', 'nothing to follow'].map((w) => [`scheduledFailed_${w}`, l.scheduledFailed('job digest', w)])),
+  resumeRow1: l.resumeRow(1, 'ab12cd34', true, 1, '', 'digest'), resumeRow2: l.resumeRow(2, 'ef56ab78', false, 3, ' · codex', ''),
 });
 // The jobs lines once each, with the same arguments in both languages.
 const jobs = (l: typeof LINES.en): Record<string, string> => {
@@ -98,7 +130,8 @@ test('config: language on a profile and in defaults, en or he only; check-config
   const p = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' } }, routes: [] });
   assert.ok(configNotes(p).some((l) => l.startsWith('profiles.m: language: he')));
   assert.ok(!configNotes(Config.parse({ profiles: { m: { cwd: '/x' } }, routes: [] })).some((l) => l.includes('language')));
-  assert.ok(configNotes(c).some((l) => l.includes('notify and jobs lines')));
+  assert.ok(configNotes(c).some((l) => l.includes('notify, jobs, permission (and the "only an owner" refusal), /stop /new /resume, stall and scheduled-turn lines') && l.endsWith('every other line stays English')));
+  assert.ok(!configNotes(c).some((l) => l.includes('owner commands stay English')));
 });
 
 test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to right; chatLines picks by route, then defaults, then en', () => {
@@ -166,4 +199,112 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.en);
   (o as unknown as { cfg: Config }).cfg.defaults.language = 'he';
   assert.equal(table('whatsapp:999@s.whatsapp.net'), LINES.he, 'a chat with no route: defaults.language');
+});
+
+test('the chat-user lines in English are the 0.4.46 literals', () => {
+  const E = LINES.en;
+  assert.equal(E.stopDone() + E.waitingDropped(2), 'Stopped. 2 waiting messages dropped.');
+  assert.equal(E.waitingDropped(0), '');
+  assert.equal(LINES.he.waitingDropped(0), '');
+  assert.equal(E.resumed('ab12cd34', '', true), 'Resumed ab12cd34 · (no label). Its turn is still running; the answer comes here.');
+  assert.equal(E.permission('d640cc6a', 'Bash', 'touch x'), '🔐 Bash: touch x\nReply "yes" or "no". (request d640cc6a)');
+  assert.equal(E.joinReceipt(false, 'ab12cd34', 1), 'Denied with request ab12cd34: 1 identical request joined to it (2 in all).');
+  assert.equal(E.selfAsk(false), 'The agent woke up by itself (a background task ended, or a message came) and asks:');
+  assert.equal(E.selfAsk(true), 'A turn Angelia did not type in this session asks (the agent woke by itself, or someone typed in the Claude app):');
+  assert.equal(E.stillWaiting(), 'Angelia restarted while this request waited. It still waits; a reply to its first message works too:');
+  assert.equal(E.nothingRunning(), 'Nothing running.');
+  assert.equal(E.noSession(), 'No such session.');
+  assert.equal(E.resumeNone(), 'No sessions yet.');
+  assert.equal(E.resumed('ab12cd34', 'digest', false), 'Resumed ab12cd34 · digest');
+  assert.equal(E.resumeRow(1, 'ab12cd34', true, 1, ' · codex', ''), '1. ab12cd34 * · 1 turns · codex · (no label)');
+  assert.equal(E.permTimeout('d640cc6a'), 'No answer to the permission request in time, so it was denied. (d640cc6a)');
+  assert.equal(E.denied(), 'Denied; the agent stopped.');
+  assert.equal(E.lateAnswer(), 'Too late: that request is no longer waiting for the chat. If Claude still asks, answer it in the Claude app or in its pane.');
+  assert.equal(E.permReadFirst(), 'That request only just arrived, so your answer was not taken for it. Read the request, then answer again.');
+  assert.equal(E.buttonGone(), 'That request is no longer waiting.');
+  assert.equal(E.notOwner(), 'Only an owner of this chat can do that.');
+  assert.equal(E.pressed(true, { tool: 'Bash', preview: 'touch \u2069x' }), 'Allowed: Bash: touch \u2069x');
+  assert.equal(E.answered(false, { id: 'aaaa1111-2', tool: 'Bash', preview: 'touch x' }), 'Denied: Bash: touch x (request aaaa1111)');
+  assert.equal(E.whichOne([{ id: 'aaaa1111-2', tool: 'Bash', preview: 'touch x' }, { id: 'bbbb2222-3', tool: 'Write', preview: 'y' }]), 'Which one? 2 requests are waiting:\naaaa1111 Bash: touch x\nbbbb2222 Write: y\nAnswer "yes <id>" or "no <id>", or reply to the request\'s own message.');
+  assert.equal(E.offer('WebSearch', 'abc123', 30, 2, false), 'You said yes to WebSearch 30 times in this profile (no 2 times). Send /always abc123 to approve it from now on without being asked; it adds the rule to this profile\'s permissions in routing.yaml. This is offered once; /always lists the offers.');
+  assert.equal(E.stallStop(10), 'The agent gave no output for 10 minutes, so Angelia stopped it. Send your message again, or /new for a fresh session.');
+  assert.equal(E.permAnswered(false, 'app'), 'Permission denied from the desk app.');
+  assert.equal(E.stall(5, 10), 'Nothing new from the agent for 5 minutes. It may be stuck; Angelia stops it at 10 minutes, or send /stop now.');
+});
+
+test('every line matches the golden file (the move to YAML keeps the words)', () => {
+  // Write first: a golden run against `{}` must not fail before the file exists.
+  if (process.env.WRITE_GOLDEN) writeFileSync(join(here, 'fixtures/lines-golden.json'), JSON.stringify({ en: all(LINES.en), he: all(LINES.he) }, null, 2) + '\n');
+  const golden = JSON.parse(readFileSync(join(here, 'fixtures/lines-golden.json'), 'utf8'));
+  assert.deepEqual({ en: all(LINES.en), he: all(LINES.he) }, golden);
+});
+
+test('a he chat gets the Hebrew /stop line; an en chat the English one', async (t) => {
+  const cfg = Config.parse({
+    profiles: { h: { cwd: here, language: 'he' }, e: { cwd: here } },
+    routes: [{ platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'h' }, { platform: 'whatsapp', chat: '222@s.whatsapp.net', profile: 'e' }],
+    defaults: { max_out_per_min: 1000 },
+  });
+  const sent: { chat: string; text: string }[] = [];
+  const wa = { send: async (chat: string, text: string) => { sent.push({ chat, text }); return { id: `m${sent.length}`, status: 'acked' as const }; } };
+  const o = new Orchestrator(cfg, { whatsapp: wa }, { stateDir: mkdtempSync(join(tmpdir(), 'angelia-lines-')), noticeGapMs: 0, log: () => {} });
+  t.after(() => o.shutdown());
+  for (const [chat, L] of [['111@s.whatsapp.net', LINES.he], ['222@s.whatsapp.net', LINES.en]] as const) {
+    await o.handle({ platform: 'whatsapp', chat, sender: chat.slice(0, 3), text: '/stop', isGroup: false, mentioned: false, media: [], at: Date.now() });
+    assert.equal(sent.filter((s) => s.chat === chat).at(-1)?.text, L.nothingRunning());
+  }
+});
+
+test('every value of a type that picks a key at run time has its line, in both languages', () => {
+  const forms = ['dm', 'group', 'tag'] as const;
+  const kinds = ['image', 'document', 'audio', 'video'] as const;
+  const jobKinds = ['turn', 'send', 'run'] as const;
+  const backs = [{ kind: 'other' }, { kind: 'removed' }, { kind: 'restored' }, { kind: 'lost', why: 'EIO' }] as const;
+  for (const l of [LINES.en, LINES.he]) {
+    for (const f of forms) assert.ok(l.preview(n, 600_000, f));
+    for (const status of NOTICE_STATUSES) assert.ok(l.report(n, [{ target: n.targets[0], status }]), status);
+    for (const k of kinds) assert.ok(l.relayMedia(who, k, false) && l.relayMedia(who, k, true), k);
+    for (const k of jobKinds) assert.ok(l.jobDesc({ when: 'every 8h', kind: k, to: 'telegram:1', text: 'x', session: false, agent: false }), k);
+    for (const b of backs) assert.ok(l.jobBack(b), b.kind);
+  }
+});
+
+test('Hebrew minutes: "דקה אחת" for one, in the stall warning and the stall stop; English keeps "1 minutes"', () => {
+  assert.match(LINES.he.stall(1, 1), /כבר דקה אחת\..*אחרי דקה אחת בסך הכול/);
+  assert.match(LINES.he.stall(5, 10), /כבר 5 דקות\..*אחרי 10 דקות בסך הכול/);
+  assert.match(LINES.he.stallStop(1), /במשך דקה אחת,/);
+  assert.equal(LINES.en.stall(1, 1), 'Nothing new from the agent for 1 minutes. It may be stuck; Angelia stops it at 1 minutes, or send /stop now.');
+});
+
+test('Hebrew: a tool, its input, a session id and a label sit in an isolate the value cannot close', () => {
+  const H = LINES.he;
+  assert.equal(H.pressed(true, { tool: 'Bash', preview: 'rm -rf ./x' }), 'אושר: \u2066Bash: rm -rf ./x\u2069');
+  assert.equal(H.pressed(false, { tool: 'Bash', preview: 'rm x' }), 'נדחה: \u2066Bash: rm x\u2069');
+  assert.equal(H.answered(true, { id: 'aaaa1111-2', tool: 'Bash', preview: 'rm x' }), 'אושר: \u2066Bash: rm x\u2069 (בקשה aaaa1111)');
+  assert.equal(H.resumeRow(1, 'ab12cd34', true, 1, ' · codex', 'old work'), '1. \u2066ab12cd34 *\u2069 · סבב אחד · codex · \u2068old work\u2069');
+  // A value with marks of its own, or a line break or a control character that ends a paragraph (which ends every isolate), opens and closes nothing.
+  const evil = 'a\u2069b\u2066c\u202ed\ne\u0085f\u001cg\u001eh\u0000i';
+  for (const l of [H.pressed(true, { tool: evil, preview: evil }), H.resumeRow(1, 'ab12cd34', false, 2, '', evil), H.offer(evil, 'abc123', 30, 1, false)]) {
+    assert.ok(!/[\u202a-\u202e\p{Cc}]/u.test(l), JSON.stringify(l));
+    assert.match(l.replace(/[^\u2066-\u2069]/g, ''), /^([\u2066-\u2068]\u2069)+$/, JSON.stringify(l));
+  }
+  // The full command in the request itself, and an id to type, are never marked: they are copied.
+  assert.ok(!/[\u2066-\u2069]/.test(H.permission('d640cc6a', 'Bash', 'touch x')));
+  // An id copied from the list with a mark still resumes.
+  assert.deepEqual(parseCommand('/resume \u2066ab12cd34'), { name: 'resume', selector: 'ab12cd34' });
+});
+
+test('a scheduled turn\'s failure: Angelia\'s own reason in Hebrew, outside text as it came; English as 0.4.46', () => {
+  const why = (l: typeof LINES.en) => OWN_WHY.map((w) => l.scheduledFailed('job x', w));
+  assert.deepEqual(why(LINES.en), ['stopped after 600 s', 'refused 10 times', 'claude is not installed where Angelia can find it', 'its agent was not started (angelia check-config on the host says why)', 'no answer', 'Angelia restarted', 'the profile became a customer one'].map((r) => `Scheduled job x did not finish: ${r}`));
+  for (const l of why(LINES.he)) assert.match(l.split(': ')[1], /[\u05d0-\u05ea]/, l);
+  assert.equal(LINES.en.scheduledFailed('job x', 'exit'), 'Scheduled job x did not finish: exit');
+  assert.equal(LINES.he.scheduledFailed('job x', 'exit: boom'), 'הפעלה מתוזמנת (job x) לא הסתיימה: exit: boom');
+});
+
+test('the desk app knows a resumed session by the start of the line, in each language: it must not change alone', () => {
+  for (const running of [false, true]) {
+    assert.match(LINES.en.resumed('ab12cd34', 'x', running), /^Resumed \S+ · /);
+    assert.match(LINES.he.resumed('ab12cd34', 'x', running), /^הסשן \S+ · /);
+  }
 });

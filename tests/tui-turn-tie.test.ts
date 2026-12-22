@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error: a plain script, no types
 import { turnOrigin } from '../scripts/turn-origin.mjs';
-import { SELF_ASK_UNTIED_LINE } from '../src/core/deliver/text.js';
+
 import { ROW, jsonl, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
 // Own state dir and socket before the brain modules load: nothing here can touch a live Angelia. The
@@ -47,7 +48,7 @@ describe('a chat turn\'s reader keeps only its own turn\'s requests; a teammate 
     const before = c.sent.length;
     const hook = ask(p, 'git push');
     await until(() => c.sent.length > before);
-    assert.ok(c.sent[before].startsWith(`${SELF_ASK_UNTIED_LINE}\n🔐 Bash: git push`), c.sent[before]);
+    assert.ok(c.sent[before].startsWith(`${LINES.en.selfAsk(true)}\n🔐 Bash: git push`), c.sent[before]);
     assert.ok(c.log.some((l) => /a permission while a chat turn is read, not of that turn, in a turn nothing ties to the chat's work/.test(l)), c.log.join('\n'));
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)), c.log.join('\n'));
     hook.child.kill('SIGTERM');
@@ -61,7 +62,7 @@ describe('a chat turn\'s reader keeps only its own turn\'s requests; a teammate 
     const before = c.sent.length;
     const hook = ask(p, 'git push');
     await until(() => c.sent.length > before);
-    assert.ok(c.sent[before].startsWith(`${SELF_ASK_UNTIED_LINE}\n🔐 Bash: git push`), c.sent[before]);
+    assert.ok(c.sent[before].startsWith(`${LINES.en.selfAsk(true)}\n🔐 Bash: git push`), c.sent[before]);
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)), c.log.join('\n'));
     hook.child.kill('SIGTERM');
     end();
@@ -120,7 +121,7 @@ describe('a chat turn\'s reader keeps only its own turn\'s requests; a teammate 
     const before = c.sent.length;
     mateTurn(p, 'scout');
     const hook = ask(p, 'git push');
-    await until(() => c.sent.slice(before).some((l) => l.startsWith(SELF_ASK_UNTIED_LINE)));
+    await until(() => c.sent.slice(before).some((l) => l.startsWith(LINES.en.selfAsk(true))));
     assert.equal(c.log.filter((l) => /permission auto-approved/.test(l)).length, 1, c.log.join('\n'));
     hook.child.kill('SIGTERM');
   });

@@ -1,5 +1,6 @@
 import type { SessionMap } from './session/map.js';
 import { rowBackend } from './types.js';
+import { LINES, type LineTable } from './lines.js';
 
 export type Command =
   | { name: 'new' } | { name: 'stop' } | { name: 'status' } | { name: 'help' } | { name: 'restart'; value?: string }
@@ -24,7 +25,8 @@ export function parseCommand(text: string): Command | null {
   const word = m[1].toLowerCase();
   // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
   const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh'>;
-  if (name === 'resume') return { name, selector: m[2] };
+  // An id copied from the Hebrew /resume list can bring the marks that hold it left to right.
+  if (name === 'resume') return { name, selector: m[2]?.replace(/[\u2066-\u2069]/g, '') || undefined };
   if (name === 'model' || name === 'effort' || name === 'backend') return { name, value: m[2] };
   if (name === 'resend' || name === 'log' || name === 'always' || name === 'role') return m[2] ? { name, value: m[2] } : { name };
   if (name === 'restart') return m[2] ? { name, value: m[2] } : { name };
@@ -68,15 +70,15 @@ export function statusText(map: SessionMap, key: string, profile: string, alive:
   ].join('\n');
 }
 
-export function resumeListText(map: SessionMap, key: string, currentBackend?: string): string {
+export function resumeListText(map: SessionMap, key: string, currentBackend?: string, L: LineTable = LINES.en): string {
   const rows = map.list(key);
-  if (!rows.length) return 'No sessions yet.';
+  if (!rows.length) return L.resumeNone();
   const active = map.getActive(key)?.id;
   return rows
     .map((r, i) => {
       const rb = currentBackend ? rowBackend(r, currentBackend) : r.backend;
       const diff = currentBackend && rb && rb !== currentBackend ? ` · ${rb}` : '';
-      return `${i + 1}. ${r.id.slice(0, 8)}${r.id === active ? ' *' : ''} · ${r.turns} turns${diff} · ${r.label || '(no label)'}`;
+      return L.resumeRow(i + 1, r.id.slice(0, 8), r.id === active, r.turns, diff, r.label);
     })
     .join('\n');
 }

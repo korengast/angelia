@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { LATE_ANSWER_LINE } from '../src/core/deliver/text.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -110,7 +110,7 @@ test('a chat answer that reaches nobody any more is told so, not dropped in sile
     hasPendingPermission: () => true, answerPermission: () => false,
   });
   await o.handle(dm('1', 'yes abcdef12'));
-  assert.deepEqual(sent.map((s) => s.text), [LATE_ANSWER_LINE]);
+  assert.deepEqual(sent.map((s) => s.text), [LINES.en.lateAnswer()]);
 });
 
 test('a pile-up in one chat is capped and told once; a very long answer goes as its start plus a file', async (t) => {

@@ -1,0 +1,194 @@
+# Chat lines. Keys: see src/core/lines.ts.
+notify:
+  recipients:
+    one: 1 recipient
+    other: "{count} recipients"
+  minutes: "{count} minutes"
+  how:
+    dm: Reply yes to send, or no to cancel (or yes {id}, no {id}).
+    group: Reply to this message with yes to send or no to cancel, or write yes {id} or no {id}.
+    tag: Reply to this message with yes to send or no to cancel, or tag me and write yes {id} or no {id}.
+  status:
+    sent: sent
+    acked: acked
+    delivered: delivered
+    read: read
+    failed: failed
+    unreachable: unreachable
+    skipped: skipped
+  reason:
+    stopped: stopped
+    daily cap: daily cap
+    timed out: timed out
+    not on WhatsApp: not on WhatsApp
+    a chat Angelia routes: a chat Angelia routes
+    notify is off for this chat: notify is off for this chat
+    the reply window is over: the reply window is over
+  kind:
+    audio: a voice note
+    image: an image
+    video: a video
+    document: a file
+  preview: |-
+    📨 Notification {id} to {recipients}: {targets}.
+    {how} It expires in {minutes}.
+    The text, {length} characters, each line marked {mark}:
+    {body}
+    ┗ end of the text
+  report: "📨 Notification {id}: sent to {reached} of {total}. {items}"
+  expired: 📨 Notification {id} expired with no answer. Nothing was sent.
+  cancel: 📨 Notification {id} cancelled. Nothing was sent.
+  cancelBare: '📨 Your "no" was taken for notification {id}: cancelled. Nothing was sent.'
+  taken: "📨 Notification {id}: yes. Sending to {count} now; write no {id} to stop the rest."
+  takenBare: 📨 Your "yes" was taken for notification {id}. Sending to {count} now; write no {id} to stop the rest.
+  stopped: "📨 Notification {id}: stopped. The recipients not reached yet are skipped."
+  stopAll:
+    one: "Notification {ids}: the recipients not reached yet are skipped."
+    other: "Notifications {ids}: the recipients not reached yet are skipped."
+  readFirst: 📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.
+  noTime: 📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification {id}, or write yes {id} or no {id}.
+  afterClose: 📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification {id}, or write yes {id} or no {id}.
+  spokenAfter: "📨 More messages came after notification {id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes {id} or no {id}."
+  dropped: 📨 Notification {id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.
+  dispatchFailed: "📨 Notification {id}: the sends stopped on an error ({why}). The recipients not reached yet were not sent to."
+  interrupted: "📨 Notification {id}: a restart cut the sends. Reached {done} of {total}; the other {rest} were not sent."
+  relayed: |-
+    {mark} {who} answered:
+    {body}
+    ┗
+  relayedMore: |-
+    {mark} {who} answered:
+    {body}
+    ┗ {more} more characters not shown
+  relayMedia: "{mark} {who} sent {kind}; it is not passed on."
+  relayMediaCaption: "{mark} {who} sent {kind} with a caption; neither is passed on."
+  relayOverHour: "{mark} {who} sent more than {n} messages this hour: the rest of this hour's are not passed on."
+  relayChatOverHour: "{mark} More than {n} replies from recipients came to this chat this hour: the rest of this hour's are not passed on."
+  relayUnclear: "{mark} {who} answered a notification, but it is not clear which one, so the answer is not shown. Ask them to reply to the notification itself."
+  relayFailed: "↪️ Not sent to {who}: {why}."
+  relayClosed: "↪️ Not sent: the reply window of {who} is over. Send a new notification to write to them again."
+  relayOverCap: "↪️ Not sent to {who}: the daily cap of notifications is reached."
+  relayWaiting: "↪️ Not sent: another notification waits for an answer here. Answer it first, then reply again."
+  relayRouted: "↪️ Not sent to {who}: Angelia has a chat with this number now."
+  relayMediaRefused: "↪️ Not sent: an answer to a recipient is text only."
+  relayEmpty: "↪️ Not sent: the answer has no text."
+  relayTooLong: "↪️ Not sent to {who}: the text is too long. Shorten it by {over} characters."
+jobs:
+  kind:
+    turn: turn
+    send: send
+    run: run
+  quoteCut: "«{start}…» (the start; angelia jobs show {profile} {name} shows all)"
+  whoAgent: "profile {profile}'s agent"
+  whoOwner: the owner
+  desc: "{when}, {kind} in {to}: {text}{tools}{session}{agent}"
+  descTools: ", tools {tools}"
+  descSession: ", in a session of its own"
+  descAgent: " (the agent's words)"
+  off: " It is disabled."
+  added: "Job {name} of {profile} added by {who}: {now}.{off}"
+  changed: "Job {name} of {profile} changed by {who}: now {now}; was {was}.{off}"
+  removed: "Job {name} of {profile} removed by {who}. It was: {was}."
+  waiting: " It is off until the owner says yes to its tools {tools}: the owner turns it on with angelia jobs edit {name} --profile {profile} --enable (its tools grant only with --session new, which it has)."
+  back:
+    other: left as it is (another file is in its place now)
+    removed: removed
+    restored: put back as it was
+    lost: "removed; the old one could not be put back ({why})"
+  notPlain: "Job {name} of {profile}: {file} was not a plain file of its own right after the daemon wrote it (a link or a second name made in the profile folder), so the file was {back}. Check the profile folder."
+  asItWas: and the job is as it was
+  asItWasFailed: "but the job file could not be put back as it was ({failed}); check it"
+  tooLate: "Job {name} of {profile}: the change in the line above was not made (that line came too late), {asItWas}."
+  timerFailed: "Job {name} of {profile}: the change in the line above was not made (its timer could not be installed), {asItWas}."
+  runWhy:
+    seconds: "stopped after {seconds} s"
+    code: "exit {code}"
+  runFailed: "Scheduled job {name} failed ({why}){last}"
+  runMissed: "Scheduled job {name} missed its time, {at}: the machine was asleep, off or logged out then, so it does not run."
+  runNotRun: "Scheduled job {name} did not run: {why}"
+  runWorksAgain: "Scheduled job {name} works again (it had failed since {since})."
+chat:
+  stopDone: "Stopped."
+  stopDoneApp: "Stopped from the desk app."
+  nothingRunning: "Nothing running."
+  newSession: "New session {id} started."
+  newSessionApp: "New session {id} started from the desk app."
+  waitingDropped:
+    one: " 1 waiting message dropped."
+    other: " {count} waiting messages dropped."
+  resendDropped: " The message set to go again at the limit's reset will not."
+  noSession: "No such session."
+  noLabel: "(no label)"
+  resumeNone: "No sessions yet."
+  resumeTurns: "{count} turns"
+  resumeRow: "{n}. {id}{star} · {turns}{diff} · {label}"
+  # The desk app knows a resumed session by the start of these two lines, up to the first ·.
+  resumed: "Resumed {id} · {label}"
+  resumedRunning: "Resumed {id} · {label}. Its turn is still running; the answer comes here."
+  resumeOtherBackend: "Session {id} belongs to {found}, not {cur}. Switch back with /backend {foundKey} to resume it, or use /new for a fresh session."
+  resumeCrossedCustomer: "Session {id} is from when this was a customer profile, so it cannot be resumed here. Use /new for a fresh session."
+  resumeCrossed: "Session {id} is from before this chat was opened to customers, so it cannot be resumed here. Use /new for a fresh session."
+  commandFailed: "That command failed; check the daemon log."
+  minutes: "{count} minutes"
+  stall: "Nothing new from the agent for {minutes}. It may be stuck; Angelia stops it at {max}, or send /stop now."
+  stallStop: "The agent gave no output for {max}, so Angelia stopped it. Send your message again, or /new for a fresh session."
+  bgPermission: "The background turn of session {id} is waiting for a permission. Answer it in the Claude app or in its pane; the chat cannot, since only the screen says what it asks."
+  scheduledRefused: "Scheduled {source}: {tool} was refused (not in its tools, and nobody to ask in its own session)."
+  scheduledFailed: "Scheduled {source} did not finish: {reason}"
+  scheduledWhy:
+    timeout: "stopped after {seconds} s"
+    refused: "refused {max} times"
+    notInstalled: "{bin} is not installed where Angelia can find it"
+    notStarted: "its agent was not started (angelia check-config on the host says why)"
+    noAnswer: "no answer"
+    restarted: "Angelia restarted"
+    customer: "the profile became a customer one"
+  scheduledCli:
+    exit: "exit"
+    interrupted: "interrupted"
+    refusal: "refusal"
+    released: "released"
+    nothing to follow: "nothing to follow"
+perm:
+  request: "🔐 {tool}: {preview}\nReply \"yes\" or \"no\". (request {id})"
+  answered:
+    allowed:
+      pane: "Permission allowed in the Claude app or the pane."
+      app: "Permission allowed from the desk app."
+    denied:
+      pane: "Permission denied in the Claude app or the pane."
+      app: "Permission denied from the desk app."
+  deniedNoReason: "Denied. The reason was not passed on: {backend} takes no words with a no, so the agent heard a plain denial."
+  joined: "The agent asked the same again: request {id} now stands for {count} identical requests, and one answer answers all of them."
+  joinAllowed:
+    one: "Allowed with request {id}: {joined} identical request joined to it ({total} in all)."
+    other: "Allowed with request {id}: {joined} identical requests joined to it ({total} in all)."
+  joinDenied:
+    one: "Denied with request {id}: {joined} identical request joined to it ({total} in all)."
+    other: "Denied with request {id}: {joined} identical requests joined to it ({total} in all)."
+  selfAsk: "The agent woke up by itself (a background task ended, or a message came) and asks:"
+  selfAskUntied: "A turn Angelia did not type in this session asks (the agent woke by itself, or someone typed in the Claude app):"
+  stillWaiting: "Angelia restarted while this request waited. It still waits; a reply to its first message works too:"
+  timeout: "No answer to the permission request in time, so it was denied. ({id})"
+  denied: "Denied; the agent stopped."
+  lateAnswer: "Too late: that request is no longer waiting for the chat. If Claude still asks, answer it in the Claude app or in its pane."
+  readFirst: "That request only just arrived, so your answer was not taken for it. Read the request, then answer again."
+  buttonGone: "That request is no longer waiting."
+  autoDenyFailed: "Claude asked for a permission this profile refuses, but the refusal could not reach it. Answer it in the Claude app or in its pane."
+  autoDenyCap: "The agent asked for {max} things this profile does not permit, so Angelia stopped it."
+  dailyCap: "Profile {profile} has had {max} requests approved by its rules today, its daily limit, so the rest of today's are asked here. /log shows them."
+  whichOne: "Which one? {count} requests are waiting:\n{list}\nAnswer \"yes <id>\" or \"no <id>\", or reply to the request's own message."
+  receipt: "{pressed} (request {id})"
+  pressedAllowed: "Allowed: {tool}: {what}"
+  pressedDenied: "Denied: {tool}: {what}"
+  afterCloseNone: "Too late: that request is no longer waiting, and your word was not passed to the agent. If it was meant for the agent, say it in more words."
+  afterCloseOpen: "A request in this chat ended a moment ago, so \"yes\" or \"no\" alone is not taken for a few minutes. Reply to the open request's own message{button} or answer with its id (\"yes <id>\")."
+  followsClose: "Another request in this chat ended without an answer around the time this one was asked, so \"yes\" or \"no\" alone is not taken for it. Reply to the request's own message{button} or answer with its id (\"yes <id>\")."
+  button: ", press its button,"
+  yes: "Yes"
+  no: "No"
+  offer: "You said yes to {kind} {yes} times in this profile{no}. Send /always {code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml.{mcp} This is offered once; /always lists the offers."
+  offerNo: " (no {count} times)"
+  offerMcp: " The rule passes any input to that tool, not only what you said yes to."
+  keptNotAgain: "Angelia restarted while a request waited, and the session has not asked it again yet, so your word was not taken. Answer when it asks again, or with its id (\"yes <id>\")."
+  notOwner: "Only an owner of this chat can do that."

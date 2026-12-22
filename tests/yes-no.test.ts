@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator, type OrchestratorOptions } from '../src/core/orchestrator.js';
-import { LATE_ANSWER_LINE, NOT_OWNER_LINE, READ_FIRST_LINE, afterCloseLine, answeredLine, followsCloseLine, parseBareAnswer, parsePermissionReply, permissionLine, pressedText, whichOneLine } from '../src/core/deliver/text.js';
+import { parseBareAnswer, parsePermissionReply } from '../src/core/deliver/text.js';
 import type { Inbound } from '../src/core/types.js';
 import { asker, openAsks } from './asker.js';
 
@@ -19,6 +20,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(here, 'fake-claude.mjs');
 const A = 'aaaa1111-0000-4000-8000-000000000001', B = 'bbbb2222-0000-4000-8000-000000000002';
 const ASK_A = { id: A, tool: 'Bash', preview: 'touch aaaa' }, ASK_B = { id: B, tool: 'Bash', preview: 'touch bbbb' };
+/** A request's line as a chat sees it, from the id the brain gave. */
+const permissionLine = (id: string, tool: string, preview: string): string => LINES.en.permission(id.slice(0, 8), tool, preview);
 const LINE_A = permissionLine(A, 'Bash', 'touch aaaa'), LINE_B = permissionLine(B, 'Bash', 'touch bbbb');
 const DM = 'telegram:1', GROUP = 'whatsapp:g@g.us', OPEN = 'whatsapp:open@g.us';
 /** The wait these tests use in place of the three seconds. */
@@ -83,17 +86,17 @@ test('the words: yes, no, y, n, כן, לא alone, any case, a full stop or excla
 
 test('the lines: the request asks for yes or no and names itself last; which one, what a bare answer was taken for, what a press says, after a request ended', () => {
   assert.equal(permissionLine('d640cc6a-1111-4222-8333-444444444444', 'Bash', 'touch x'), '🔐 Bash: touch x\nReply "yes" or "no". (request d640cc6a)');
-  assert.equal(whichOneLine([ASK_A, { id: B, tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }]),
+  assert.equal(LINES.en.whichOne([ASK_A, { id: B, tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }]),
     `Which one? 2 requests are waiting:\naaaa1111 Bash: touch aaaa\nbbbb2222 Write: ${'x'.repeat(60)}…\nAnswer "yes <id>" or "no <id>", or reply to the request's own message.`);
-  assert.equal(answeredLine(true, ASK_A), 'Allowed: Bash: touch aaaa (request aaaa1111)');
-  assert.equal(answeredLine(false, { id: B, tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }), `Denied: Write: ${'x'.repeat(60)}… (request bbbb2222)`);
-  assert.equal(pressedText(true, ASK_A), 'Allowed: Bash: touch aaaa');
-  assert.ok(pressedText(false, { tool: 'Bash', preview: 'x'.repeat(5000) }).length <= 200, 'a press\'s answer fits the Bot API\'s 200 characters');
-  assert.match(afterCloseLine(true, false), /^A request in this chat ended a moment ago, so "yes" or "no" alone is not taken for a few minutes\. Reply to the open request's own message or answer with its id/);
-  assert.match(afterCloseLine(true, true), /press its button/);
-  assert.match(afterCloseLine(false, true), /^Too late: that request is no longer waiting, and your word was not passed to the agent\./);
-  assert.match(followsCloseLine(false), /^Another request in this chat ended without an answer around the time this one was asked, so "yes" or "no" alone is not taken for it\. Reply to the request's own message or answer with its id/);
-  assert.match(followsCloseLine(true), /press its button/);
+  assert.equal(LINES.en.answered(true, ASK_A), 'Allowed: Bash: touch aaaa (request aaaa1111)');
+  assert.equal(LINES.en.answered(false, { id: B, tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }), `Denied: Write: ${'x'.repeat(60)}… (request bbbb2222)`);
+  assert.equal(LINES.en.pressed(true, ASK_A), 'Allowed: Bash: touch aaaa');
+  assert.ok(LINES.en.pressed(false, { tool: 'Bash', preview: 'x'.repeat(5000) }).length <= 200, 'a press\'s answer fits the Bot API\'s 200 characters');
+  assert.match(LINES.en.permAfterClose(true, false), /^A request in this chat ended a moment ago, so "yes" or "no" alone is not taken for a few minutes\. Reply to the open request's own message or answer with its id/);
+  assert.match(LINES.en.permAfterClose(true, true), /press its button/);
+  assert.match(LINES.en.permAfterClose(false, true), /^Too late: that request is no longer waiting, and your word was not passed to the agent\./);
+  assert.match(LINES.en.followsClose(false), /^Another request in this chat ended without an answer around the time this one was asked, so "yes" or "no" alone is not taken for it\. Reply to the request's own message or answer with its id/);
+  assert.match(LINES.en.followsClose(true), /press its button/);
 });
 
 test('one request open in a private chat: a bare yes, no, y, n, כן or לא answers it, the chat is told what it was taken for, and the word never reaches the agent', async (t) => {
@@ -105,7 +108,7 @@ test('one request open in a private chat: a bare yes, no, y, n, כן or לא ans
     await o.handle(dm(said));
     await turn.done;
     assert.deepEqual(f.answers, [[A, allow]], said);
-    assert.deepEqual(sent.toSorted(), [LINE_A, answeredLine(allow, ASK_A), `done: aaaa=${allow ? 'yes' : 'no'}`].toSorted(), said);
+    assert.deepEqual(sent.toSorted(), [LINE_A, LINES.en.answered(allow, ASK_A), `done: aaaa=${allow ? 'yes' : 'no'}`].toSorted(), said);
     assert.equal(f.turns.length, 1, `${said}: no turn of its own`);
     assert.deepEqual(openAsks(o, DM), []);
   }
@@ -134,7 +137,7 @@ test('a request in the chat for under three seconds is not answered by a bare ye
   const f = asker(o, DM);
   const turn = await ask(o, sent, dm(''), [A], 0);
   await o.handle(dm('yes'));
-  assert.deepEqual(sent, [LINE_A, READ_FIRST_LINE]);
+  assert.deepEqual(sent, [LINE_A, LINES.en.permReadFirst()]);
   assert.deepEqual(f.answers, []);
   assert.deepEqual(openAsks(o, DM), [A], 'still open');
   assert.ok(logs.includes(`permission reply ignored key=${DM} reason=request-just-posted id=aaaa1111`), logs.join('\n'));
@@ -154,10 +157,10 @@ test('the three seconds count to when the answer was sent, by its platform\'s ti
   const turn = await ask(o, sent, dm(''), [A], 350);
   // Typed before the request was there, delivered late (a reconnect, a download in front of it).
   await o.handle(dm('yes', { at: Date.now() - 5000 }));
-  assert.deepEqual(sent, [LINE_A, READ_FIRST_LINE]);
+  assert.deepEqual(sent, [LINE_A, LINES.en.permReadFirst()]);
   // A message with no time from its platform: when it arrived says nothing of when it was sent.
   await o.handle(dm('yes', { at: undefined }));
-  assert.deepEqual(sent, [LINE_A, READ_FIRST_LINE, READ_FIRST_LINE]);
+  assert.deepEqual(sent, [LINE_A, LINES.en.permReadFirst(), LINES.en.permReadFirst()]);
   assert.ok(logs.includes(`permission reply ignored key=${DM} reason=message-has-no-time id=aaaa1111`), logs.join('\n'));
   assert.deepEqual(f.answers, []);
   // Stamped in the future: taken as sent now, and by now the request has been read.
@@ -172,7 +175,7 @@ test('two requests open: a bare answer answers none and the chat is asked which 
   const turn = await ask(o, sent, dm(''), [A, B], 0);
   await o.handle(dm('yes'));
   assert.deepEqual(f.answers, []);
-  assert.equal(sent.at(-1), whichOneLine([ASK_A, ASK_B]));
+  assert.equal(sent.at(-1), LINES.en.whichOne([ASK_A, ASK_B]));
   assert.deepEqual(openAsks(o, DM), [A, B]);
   // The reply is to B's line: B is answered, A waits on. No three seconds: the owner is looking at it.
   await o.handle(dm('yes', replyTo(LINE_B)));
@@ -182,7 +185,7 @@ test('two requests open: a bare answer answers none and the chat is asked which 
   await turn.done;
   assert.deepEqual(f.answers, [[B, true], [A, false]]);
   assert.equal(f.turns.length, 1);
-  assert.deepEqual(sent, [LINE_A, LINE_B, whichOneLine([ASK_A, ASK_B]), 'done: bbbb=yes aaaa=no'], 'the reply said which request: no receipt');
+  assert.deepEqual(sent, [LINE_A, LINE_B, LINES.en.whichOne([ASK_A, ASK_B]), 'done: bbbb=yes aaaa=no'], 'the reply said which request: no receipt');
 });
 
 test('a reply picks a request by the id of the message replied to, never by what it quotes: the same words under another message, or from another author, are a message for the agent', async (t) => {
@@ -241,7 +244,7 @@ test('a reply to the line of a request that is over answers nothing and is told 
   turn = await ask(o, sent, dm(''), [B]);
   await o.handle(dm('yes', replyTo(LINE_A)));
   assert.deepEqual(f.answers, [[A, false]]);
-  assert.equal(sent.at(-1), LATE_ANSWER_LINE);
+  assert.equal(sent.at(-1), LINES.en.lateAnswer());
   assert.ok(logs.includes(`permission reply ignored key=${DM} reason=replied-to-request-not-open id=aaaa1111`), logs.join('\n'));
   assert.deepEqual(openAsks(o, DM), [B]);
   await o.handle(dm('yes', replyTo(LINE_B)));
@@ -291,7 +294,7 @@ test('a group whose people are all owners takes a bare word as a private chat do
   await o.handle(any('no'));
   await turn.done;
   assert.deepEqual(f.answers, [[B, false]]);
-  assert.ok(sent.includes(answeredLine(false, ASK_B)));
+  assert.ok(sent.includes(LINES.en.answered(false, ASK_B)));
   assert.equal(f.turns.length, 1);
 });
 
@@ -351,7 +354,7 @@ test('a bare word from a member who is no owner is a message, as it always was; 
   assert.deepEqual(f.answers, [], 'never reached the brain');
   assert.deepEqual(sent, [LINE_A], 'no line: it was no attempt to answer');
   await o.handle(grp('yes aaaa1111', 'intruder'));
-  assert.equal(sent.at(-1), NOT_OWNER_LINE);
+  assert.equal(sent.at(-1), LINES.en.notOwner());
   assert.equal(logs.filter((l) => l === `permission reply ignored key=${GROUP} sender=intruder reason=not-owner`).length, 1, logs.join('\n'));
   assert.deepEqual(openAsks(o, GROUP), [A]);
   // Without a mention the group's messages do not reach Angelia at all, the owner's bare yes included.
@@ -431,7 +434,7 @@ test('after a request ended with no answer from the chat (here: answered in the 
   // The "yes" the owner typed for A on a phone that was offline arrives, stamped now by the platform.
   await o.handle(dm('yes'));
   assert.deepEqual(f.answers, [[A, false]], 'B was not approved');
-  assert.equal(sent.at(-1), afterCloseLine(true, false));
+  assert.equal(sent.at(-1), LINES.en.permAfterClose(true, false));
   assert.ok(logs.includes(`permission reply ignored key=${DM} reason=a-request-just-ended`), logs.join('\n'));
   assert.deepEqual(openAsks(o, DM), [B]);
   // What names its request is taken as always.
@@ -440,7 +443,7 @@ test('after a request ended with no answer from the chat (here: answered in the 
   assert.deepEqual(f.answers, [[A, false], [B, true]]);
   // Nothing open now, still inside the while: the word is told too late, and is never a turn of its own.
   await o.handle(dm('yes'));
-  assert.equal(sent.at(-1), afterCloseLine(false, false));
+  assert.equal(sent.at(-1), LINES.en.permAfterClose(false, false));
   assert.equal(f.turns.length, 1);
   // Past it, a bare word is what it always was: here, with nothing open, a message.
   await sleep(420);
@@ -470,7 +473,7 @@ test('a request asked right after one ended takes no bare word for as long as it
   await sleep(300);
   await o.handle(dm('yes'));
   assert.deepEqual(f.answers, [], 'B was not approved');
-  assert.equal(sent.at(-1), followsCloseLine(false));
+  assert.equal(sent.at(-1), LINES.en.followsClose(false));
   assert.ok(logs.includes(`permission reply ignored key=${DM} reason=request-beside-one-that-ended id=bbbb2222`), logs.join('\n'));
   assert.deepEqual(openAsks(o, DM), [B]);
   // It still waits, and what names it answers it.
@@ -483,7 +486,7 @@ test('a request asked right after one ended takes no bare word for as long as it
   await o.handle(dm('yes'));
   await third.done;
   assert.deepEqual(f.answers, [[B, false], [A, true]]);
-  assert.ok(sent.includes(answeredLine(true, ASK_A)));
+  assert.ok(sent.includes(LINES.en.answered(true, ASK_A)));
 });
 
 test('a request open beside one that ended without the chat\'s answer takes no bare word either, however long it waits', async (t) => {
@@ -494,7 +497,7 @@ test('a request open beside one that ended without the chat\'s answer takes no b
   await sleep(200);
   await o.handle(dm('yes'));
   assert.deepEqual(f.answers, [[A, true]], 'the yes typed for A did not land on B');
-  assert.equal(sent.at(-1), followsCloseLine(false));
+  assert.equal(sent.at(-1), LINES.en.followsClose(false));
   await o.handle(dm('no bbbb2222'));
   await turn.done;
   assert.deepEqual(f.answers, [[A, true], [B, false]]);
@@ -509,7 +512,7 @@ test('a request that timed out, and one left open when its turn ended, start the
   await o.handle(dm('PERMWHY do it'));
   assert.ok(sent.some((s) => s.startsWith('No answer to the permission request in time')), sent.join(' | '));
   await o.handle(dm('yes'));
-  assert.equal(sent.at(-1), afterCloseLine(false, false), 'the yes typed for it is not handed to the agent as "yes"');
+  assert.equal(sent.at(-1), LINES.en.permAfterClose(false, false), 'the yes typed for it is not handed to the agent as "yes"');
   // A turn that ends with its request open (a /stop, a crash).
   const { o: o2, sent: sent2 } = setup(); t.after(() => o2.shutdown());
   const f = asker(o2, DM);
@@ -517,7 +520,7 @@ test('a request that timed out, and one left open when its turn ended, start the
   f.end();
   await turn.done;
   await o2.handle(dm('yes'));
-  assert.equal(sent2.at(-1), afterCloseLine(false, false));
+  assert.equal(sent2.at(-1), LINES.en.permAfterClose(false, false));
   assert.equal(f.turns.length, 1);
 });
 

@@ -416,7 +416,7 @@ export class TelegramAdapter implements Sender {
     if (id === undefined) return stamp(await this.bot.api.sendMessage(chat, text, topic));
     this.asking.set(chat, (this.asking.get(chat) ?? 0) + 1);
     try {
-      const sent = await this.bot.api.sendMessage(chat, text, { ...topic, reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: `ask:y:${id}` }, { text: 'No', callback_data: `ask:n:${id}` }]] } });
+      const sent = await this.bot.api.sendMessage(chat, text, { ...topic, reply_markup: { inline_keyboard: [[{ text: o?.askLabels?.yes ?? 'Yes', callback_data: `ask:y:${id}` }, { text: o?.askLabels?.no ?? 'No', callback_data: `ask:n:${id}` }]] } });
       this.asked.set(`${chat}/${sent.message_id}`, o!.ask!);
       if (this.asked.size > ASKED_MAX) this.asked.delete(this.asked.keys().next().value as string);
       return stamp(sent);

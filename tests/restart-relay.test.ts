@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -29,7 +30,6 @@ const { Config } = await import('../src/instance/config/schema.js');
 const { Orchestrator } = await import('../src/core/orchestrator.js');
 const { ADOPT_TURNS, CUT_TURNS, takeAdoptTurns, writeAdoptTurns } = await import('../src/core/cut-turns.js');
 const { promptKey } = await import('../src/brain/tui.js');
-const { SELF_ASK_UNTIED_LINE } = await import('../src/core/deliver/text.js');
 const { ScreenAsks, screenAlarmLine, openDialog } = await import('../src/core/screen-asks.js');
 const { DeferredRestart, DEFERRED_LINE } = await import('../src/daemon/deferred-restart.js');
 const { restartCommand } = await import('../src/daemon/restart.js');
@@ -97,7 +97,7 @@ test('a restart in the middle of a tmux turn: the next daemon adopts it, offers 
   const closed = new Promise((r) => hook.on('close', r));
   hook.stdin.end(JSON.stringify({ hook_event_name: 'PermissionRequest', transcript_path: transcript, tool_name: 'Bash', tool_input: { command: 'sleep 5; angelia status' } }));
   const first = await until('the first request line', () => one.sent.find((l) => l.includes('sleep 5; angelia status')));
-  assert.ok(!first.startsWith(SELF_ASK_UNTIED_LINE), first);
+  assert.ok(!first.startsWith(LINES.en.selfAsk(true)), first);
 
   // The daemon stops for a restart: the turn is written down to be adopted, not cut, and the hook waits.
   // An orphaned heartbeat of another pane goes at the next start (its hook must not wait for nobody).
@@ -126,7 +126,7 @@ test('a restart in the middle of a tmux turn: the next daemon adopts it, offers 
   assert.ok(!existsSync(join(other, 'relay.json')), 'a pane nobody adopted has no heartbeat any more');
   assert.ok(existsSync(relayFile), 'the adopted one beats');
   const line = await until('the request offered again', () => two.sent.find((l) => l.includes('sleep 5; angelia status')));
-  assert.ok(!line.startsWith(SELF_ASK_UNTIED_LINE), `still the adopted turn's own: ${line}`);
+  assert.ok(!line.startsWith(LINES.en.selfAsk(true)), `still the adopted turn's own: ${line}`);
   const id = /\(request ([0-9a-z-]+)\)/.exec(line)![1];
   await o2.handle(msg('boss', `yes ${id}`));
   await closed;

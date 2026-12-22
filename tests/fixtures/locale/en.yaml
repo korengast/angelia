@@ -1,0 +1,2 @@
+a: { b: "Hi {name}." }
+n: { one: "1 item", other: "{count} items" }

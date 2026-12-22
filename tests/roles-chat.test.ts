@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import { WhatsAppAdapter } from '../src/adapters/whatsapp/adapter.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { NOT_OWNER_LINE } from '../src/core/deliver/text.js';
+import { LINES } from '../src/core/lines.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { makeCustomer } from '../src/instance/set-role.js';
 import { writeAccepted } from '../src/instance/accepted.js';
@@ -88,7 +88,7 @@ test('/role customer, through the real WhatsApp adapter: before it only the owne
   await r.heard(/what are your prices/, from);
   assert.ok(!r.sent().slice(from).some((x) => x.includes('setup secret')), 'no brief of the setup conversation');
   r.say(GUEST, '/new', 'reply'); // a reply to the bot: a mention, and the text is the bare command
-  await r.heard(new RegExp(NOT_OWNER_LINE.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), from);
+  await r.heard(new RegExp(LINES.en.notOwner().slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), from);
 });
 
 test('/role customer ends a running turn first, and a guest\'s message sent meanwhile is not answered in the old session', async (t) => {

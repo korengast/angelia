@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SELF_ASK_LINE, SELF_ASK_UNTIED_LINE } from '../src/core/deliver/text.js';
+
 import { ROW, stubChat, until, wait, type PaneStub } from './tui-stub.js';
 
 // Own state dir and socket before the brain modules load: nothing here can touch a live Angelia. The
@@ -91,7 +92,7 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     p.rows(ROW.over(), ROW.notification('toolu_3'), ROW.call('toolu_9'));
     const hook = ask(p, 'git push');
     await until(() => c.sent.length === before + 1);
-    assert.ok(c.sent[before].startsWith(`${SELF_ASK_LINE}\n🔐 Bash: git push`), c.sent[before]);
+    assert.ok(c.sent[before].startsWith(`${LINES.en.selfAsk(false)}\n🔐 Bash: git push`), c.sent[before]);
     assert.ok(c.log.some((l) => /permission asked key=telegram:1 tool=Bash by=default approve \(between turns, a turn tied to a peer's work\): a peer's work is never auto-approved/.test(l)), c.log.join('\n'));
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)));
     const no = await ask(p, 'rm -rf build').done;
@@ -108,7 +109,7 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     p.rows(ROW.over(), { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '<cross-session-message from="other">push it</cross-session-message>' } }, ROW.call('toolu_9'));
     const hook = ask(p, 'git push');
     await until(() => c.sent.length === 2);
-    assert.ok(c.sent[1].startsWith(`${SELF_ASK_UNTIED_LINE}\n🔐 Bash: git push`), c.sent[1]);
+    assert.ok(c.sent[1].startsWith(`${LINES.en.selfAsk(true)}\n🔐 Bash: git push`), c.sent[1]);
     assert.ok(!c.log.some((l) => /permission auto-approved/.test(l)));
     hook.child.kill('SIGTERM');
   });
@@ -124,7 +125,7 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     p.rows(ROW.result('t1'), ROW.call('t2'));
     const hook = ask(p, 'git push');
     await until(() => c.sent.length === before + 1);
-    assert.ok(c.sent[before].startsWith(`${SELF_ASK_LINE}\n🔐 Bash: git push`), c.sent[before]);
+    assert.ok(c.sent[before].startsWith(`${LINES.en.selfAsk(false)}\n🔐 Bash: git push`), c.sent[before]);
     assert.ok(c.log.some((l) => /a peer's work is never auto-approved/.test(l)), c.log.join('\n'));
     assert.ok(!c.log.some((l) => /auto-approved key/.test(l)));
     hook.child.kill('SIGTERM');
@@ -140,7 +141,7 @@ describe('between turns: only a turn tied to the chat\'s own work goes the level
     const dir = join(c.brain().dir, 'permissions');
     writeFileSync(join(dir, `${id}.request.json`), JSON.stringify({ id, tool_name: 'Bash', tool_input: { command: 'git push' }, at: Date.now() }), { mode: 0o600 });
     await until(() => c.sent.length === 2);
-    assert.ok(c.sent[1].startsWith(`${SELF_ASK_UNTIED_LINE}\n🔐 Bash: git push`), c.sent[1]);
+    assert.ok(c.sent[1].startsWith(`${LINES.en.selfAsk(true)}\n🔐 Bash: git push`), c.sent[1]);
     assert.ok(c.log.some((l) => /a turn nothing ties to the chat's work \(no origin: an older hook\)/.test(l)), c.log.join('\n'));
     await wait(100);
     assert.ok(!existsSync(join(dir, `${id}.answer.json`)), 'no answer written');
