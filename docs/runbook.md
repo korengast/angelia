@@ -27,7 +27,7 @@ or `angelia restart`, which starts it detached.
 | post into a chat from a script | `angelia send <platform:chat> [--source <label>] <text>`, `angelia send-media <platform:chat> </abs/path> [caption]`; the chat's agent reads it at its next turn as its own |
 | run a prompt in a chat's session | `angelia turn <platform:chat> <text>` |
 | scheduled work | `angelia-jobs.yaml` in the profile folder, then `angelia jobs install`; or `angelia jobs add\|edit\|rm <job>` (a chat's agent too, once its profile has `jobs.agent_edit: true`; `angelia guide jobs`) |
-| read a chat's history | `angelia export <platform:chat> [--all] [--tools]` |
+| read a chat's history | `angelia export <platform:chat> [--all] [--tools] [--relay]` (`--relay`: the text of notify recipients' replies, on a host terminal only) |
 | see trouble before the chats do | `angelia health [--days N]`; `angelia health --alert` from a daily job (see "Watching for trouble") |
 | try tmux mode on the installed Claude Code | `angelia canary`; `angelia canary --if-new-build` from a daily job |
 | link or unlink WhatsApp | `angelia pair`, `angelia unpair` |

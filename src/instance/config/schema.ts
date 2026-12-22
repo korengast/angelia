@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { normalizePrivatePath } from '../../core/paths.js';
 import { parseRule, type PermissionPolicy } from '../../core/permission-rules.js';
 
+/** The languages of the daemon's notify and jobs lines (core/lines.ts). */
+export const Language = z.enum(['en', 'he']);
 export const PermissionMode = z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan']);
 export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -193,6 +195,8 @@ export const Profile = z.object({
   idle_new_hours: z.number().min(0).max(8_760).optional(),
   /** Memory: session notes and a daily dream, per profile over defaults (core/memory). */
   memory: MemoryPartial.optional(),
+  /** The language of the daemon's notify and jobs lines in this profile's chats (core/lines.ts). Unset: defaults.language. */
+  language: Language.optional(),
   /** `angelia notify`: the agent may ask to send send-only WhatsApp messages to other numbers (and, with
    *  `groups`, WhatsApp groups); each is sent only after the requester's yes. Off unless `enabled`.
    *  `max_recipients`: most targets in one request. `daily_cap`: messages this profile sends in a local
@@ -452,13 +456,22 @@ export const Config = z.object({
       /** The start of every profile's tmux pane and Remote Control name, unless the profile sets its
        *  own: angelia-vps gives angelia-vps-<folder>-<id>. Default angelia. */
       session_prefix: SessionPrefix.optional(),
+      /** The language of the daemon's notify and jobs lines in a chat whose profile sets none. Unset: en. */
+      language: Language.optional(),
       /** `angelia notify` limits, instance-wide. `daily_cap`: messages sent in a local day, over all
        *  profiles. `gap_seconds`: least wait between two sends, across requests. `approve_minutes`: how
-       *  long a request waits for the requester's answer. */
+       *  long a request waits for the requester's answer. `reply_hours`, `relay_per_hour`,
+       *  `relay_per_chat_hour`: the reply relay. */
       notify: z.object({
         daily_cap: z.number().int().min(1).max(1000).default(30),
         gap_seconds: z.number().int().min(0).max(3600).default(20),
         approve_minutes: z.number().int().min(1).max(1440).default(10),
+        /** Hours a recipient's DM replies are relayed into the chat that asked, after each send. 0 (the default): no relay; the owner turns it on. */
+        reply_hours: z.number().int().min(0).max(720).default(0),
+        /** Most relayed lines from one recipient in an hour. */
+        relay_per_hour: z.number().int().min(1).max(1000).default(30),
+        /** Most relayed lines into one chat in an hour, from all recipients together. */
+        relay_per_chat_hour: z.number().int().min(1).max(1000).default(100),
       }).strict().prefault({}),
       /** Extra private files or folders (absolute or ~/... literal path or trailing dir/**) denied to
        *  every profile's Read/Edit floor, Codex sandbox, Linux denyRead, and media sends. Covered by accepted.ts. */

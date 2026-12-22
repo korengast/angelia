@@ -30,7 +30,7 @@ test('LidMap reads Baileys lid-mapping files and falls back to the bare id', () 
 
 test('parse: text, mention by jid or by lid, reply to us, caption media, ignored kinds', () => {
   const plain = parseMessage(group({ conversation: 'hello' }), US)!;
-  assert.deepEqual(plain, { chat: '120363000000000001@g.us', sender: '22222222222222@lid', senderName: 'Someone', text: 'hello', isGroup: true, mentioned: false, media: undefined });
+  assert.deepEqual(plain, { id: 'ABC', chat: '120363000000000001@g.us', sender: '22222222222222@lid', senderName: 'Someone', text: 'hello', isGroup: true, mentioned: false, media: undefined });
   const byPhone = parseMessage(group({ extendedTextMessage: { text: '@bot hi', contextInfo: { mentionedJid: ['15550000000@s.whatsapp.net'] } } }), US)!;
   assert.equal(byPhone.mentioned, true);
   const byLid = parseMessage(group({ extendedTextMessage: { text: '@bot hi', contextInfo: { mentionedJid: ['11111111111111@lid'] } } }), US)!;
@@ -221,4 +221,17 @@ test('#34: stacked wrappers are all peeled: a captioned document in a disappeari
   assert.deepEqual(messageContent({ key: {}, message: { viewOnceMessageV2: { message: { ephemeralMessage: { message: { imageMessage: {} } } } } } }), { imageMessage: {} });
   // A wrapper with nothing inside stays as it is, and the parser treats it as not a turn.
   assert.deepEqual(messageContent({ key: {}, message: { ephemeralMessage: {} } }), { ephemeralMessage: {} });
+});
+
+test('a DM reply says when the quoted message is the sender\'s own: by the author WhatsApp names, never in a group, never ours', () => {
+  const from = '15551234567@s.whatsapp.net';
+  const dm = (participant: string | undefined, remoteJid = from) => parseMessage({ key: { remoteJid, fromMe: false, id: 'R1' }, message: { extendedTextMessage: { text: 'hi', contextInfo: { stanzaId: 'Q1', ...(participant ? { participant } : {}), quotedMessage: { conversation: 'q' } } } } }, US)!.reply;
+  assert.deepEqual(dm(from), { id: 'Q1', ours: false, own: true });
+  assert.deepEqual(dm('15551234567:4@s.whatsapp.net'), { id: 'Q1', ours: false, own: true });
+  assert.deepEqual(dm('15550000000@s.whatsapp.net'), { id: 'Q1', ours: true });
+  // Not told: another id, or none. It is then no proof of anything (relayIn shows no text by it).
+  assert.deepEqual(dm('22222222222222@lid'), { id: 'Q1', ours: false });
+  assert.deepEqual(dm(undefined), { id: 'Q1', ours: false });
+  const inGroup = parseMessage(group({ extendedTextMessage: { text: 'x', contextInfo: { stanzaId: 'Q1', participant: '22222222222222@lid' } } }), US)!.reply;
+  assert.deepEqual(inGroup, { id: 'Q1', ours: false });
 });

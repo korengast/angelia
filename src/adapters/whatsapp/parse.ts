@@ -22,9 +22,10 @@ export interface ParsedMessage {
   /** When WhatsApp says it was sent, in ms. */
   at?: number;
   /** A reply: the quoted message's id (contextInfo.stanzaId) and whether its author is us. */
-  reply?: { id?: string; ours: boolean };
+  reply?: { id?: string; ours: boolean; own?: true };
   /** The @<number> tokens in the text that are a mention of us. */
   botMentions?: string[];
+  id?: string;
   isGroup: boolean;
   mentioned: boolean;
   /** size: what the sender's message declares, in bytes, when it declares one. */
@@ -110,15 +111,15 @@ export function parseMessage(m: WaMessageLike, us: string[]): ParsedMessage | nu
   const sent = byteLength(m.messageTimestamp);
   // A reply names the message it answers by id and by author. The id alone is the sender's to choose
   // (a client can send a message under any id), so "ours" is read from the author WhatsApp names.
-  const reply = ctx?.stanzaId || ctx?.quotedMessage ? { ...(typeof ctx.stanzaId === 'string' && ctx.stanzaId ? { id: ctx.stanzaId } : {}), ours: !!quotedBy && ours.has(quotedBy) } : undefined;
+  const reply = ctx?.stanzaId || ctx?.quotedMessage ? { ...(typeof ctx.stanzaId === 'string' && ctx.stanzaId ? { id: ctx.stanzaId } : {}), ours: !!quotedBy && ours.has(quotedBy), ...(!isGroup && quotedBy && !ours.has(quotedBy) && quotedBy === bareId(sender) ? { own: true as const } : {}) } : undefined;
   // A mention is written in the text as @ and the number of the jid it names.
   const botMentions = mentionedJids.map((j) => bareId(String(j))).filter((n) => ours.has(n)).map((n) => `@${n}`);
-  return { chat, sender, senderName: m.pushName ?? undefined, text, ...(quoted ? { quoted } : {}), ...(reply ? { reply } : {}), ...(botMentions.length ? { botMentions } : {}), ...(sent ? { at: sent * 1000 } : {}), isGroup, mentioned, media };
+  return { ...(m.key.id ? { id: m.key.id } : {}), chat, sender, senderName: m.pushName ?? undefined, text, ...(quoted ? { quoted } : {}), ...(reply ? { reply } : {}), ...(botMentions.length ? { botMentions } : {}), ...(sent ? { at: sent * 1000 } : {}), isGroup, mentioned, media };
 }
 
 /** ParsedMessage -> Inbound, with the sender written the way routing.yaml expects (bare phone or lid). */
 export function toInbound(p: ParsedMessage, senderId: string, mediaPaths: string[]): Inbound {
-  return { platform: 'whatsapp', chat: p.chat, sender: senderId, senderName: p.senderName, text: p.text, ...(p.quoted ? { quoted: p.quoted } : {}), ...(p.reply ? { reply: p.reply } : {}), ...(p.botMentions ? { botMentions: p.botMentions } : {}), ...(p.at ? { at: p.at } : {}), isGroup: p.isGroup, mentioned: p.mentioned, media: mediaPaths };
+  return { platform: 'whatsapp', ...(p.id ? { id: p.id } : {}), chat: p.chat, sender: senderId, senderName: p.senderName, text: p.text, ...(p.quoted ? { quoted: p.quoted } : {}), ...(p.reply ? { reply: p.reply } : {}), ...(p.botMentions ? { botMentions: p.botMentions } : {}), ...(p.at ? { at: p.at } : {}), isGroup: p.isGroup, mentioned: p.mentioned, media: mediaPaths };
 }
 
 /** A group member as `groupMetadata` lists them: `id` is the jid WhatsApp addresses them by (lid or phone). */

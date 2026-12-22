@@ -9,6 +9,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import type { Config, Profile } from '../instance/config/schema.js';
 import { sessionKey } from '../core/types.js';
+import { chatLines } from '../core/lines.js';
 import { profileEnv, tableSecrets } from '../core/env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { INSTANCE_DIR } from '../instance/instance.js';
@@ -396,7 +397,7 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   if (r.code !== 0) {
     const why = r.timedOut ? `stopped after ${j.timeout_seconds} s` : `exit ${r.code}`;
     const last = r.err.trim().split('\n').pop()?.slice(0, 300) ?? '';
-    if (!opts.quietFailure) await deliver('send', chat, `Scheduled job ${name} failed (${why})${last ? `: ${last}` : ''}`, true, source);
+    if (!opts.quietFailure) await deliver('send', chat, chatLines(cfg, chat).runFailed(name, r.timedOut ? { seconds: j.timeout_seconds } : { code: r.code }, last), true, source);
     return `failed ${why}`;
   }
   const text = r.out.trim();

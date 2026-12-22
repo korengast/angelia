@@ -64,6 +64,13 @@ test('send and turn go through the daemon to the routed chat', async () => {
   await assert.rejects(runJob(cfg, 'p', 'nope', r.deliver), /no job "nope"/);
 });
 
+test('language: he: the run-failure line of a job whose chat is Hebrew is Hebrew; the output stays as it came', async () => {
+  const { cfg } = rig('jobs:\n  bad: {every: 1h, run: "echo nope >&2; exit 3"}\n', { shell: true, language: 'he' });
+  const r = recorder();
+  assert.equal(await runJob(cfg, 'p', 'bad', r.deliver), 'failed exit 3', 'the log line stays English');
+  assert.equal(r.calls[0][2], 'המשימה המתוזמנת bad נכשלה (קוד יציאה 3): nope');
+});
+
 test('a command job sends its output, stays quiet on none, and reports a failure', async () => {
   const { cfg, cwd } = rig([
     'jobs:',

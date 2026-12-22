@@ -8,6 +8,7 @@ import { configPath } from '../instance/instance.js';
 import { apiCall, jobCall, ownerToken, post, textArg } from '../daemon/api/client.js';
 import { sessionToken } from '../daemon/api/server.js';
 import { sessionKey } from '../core/types.js';
+import { chatLines } from '../core/lines.js';
 import {
   jobChat, jobLabel, logJob,
   atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
@@ -230,12 +231,9 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
     if (hash && !failing) {
       // As the chat, never the owner: the message can echo text the job printed (a daemon error
       // quoting a MEDIA: path), and the owner's token would attach it past the profile's rules.
-      const text = e instanceof JobMissed
-        ? `Scheduled job ${job} missed its time, ${once ?? def?.at}: the machine was asleep, off or logged out then, so it does not run.`
-        : `Scheduled job ${job} did not run: ${msg}`;
       try {
         const to = chat();
-        if (to) { await deliver('send', to, text, true, source); if (!once && def) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString()); }
+        if (to) { const L = chatLines(cfg, to); await deliver('send', to, e instanceof JobMissed ? L.runMissed(job, once ?? def?.at) : L.runNotRun(job, msg), true, source); if (!once && def) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString()); }
       } catch { /* the log line is all we can do; the next failure tries to say it again */ }
     }
     done();
@@ -248,7 +246,7 @@ export async function runAndReport(cfg: Config, profile: string, job: string, ha
     else if (!once && def) setJobFailing(d.stateDir, label, (d.now ?? new Date()).toISOString());
   } else if (failing) {
     setJobFailing(d.stateDir, label, undefined);
-    try { const to = chat(); if (to) await deliver('send', to, `Scheduled job ${job} works again (it had failed since ${localTime(failing)}).`, true, source); }
+    try { const to = chat(); if (to) await deliver('send', to, chatLines(cfg, to).runWorksAgain(job, localTime(failing)), true, source); }
     catch { /* the job's own output went; this line is only a courtesy */ }
   }
   log(line);
