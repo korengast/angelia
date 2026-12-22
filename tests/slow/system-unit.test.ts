@@ -34,7 +34,7 @@ setInterval(() => {}, 1000);
   const until = async (ok: () => boolean, what: string) => { for (let i = 0; i < 100; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 200)); } assert.fail(what); };
   const install = async (restart: string) => {
     const file = join(state, 'unit');
-    writeFileSync(file, `[Unit]\nDescription=Angelia test\n[Service]\nUser=${userInfo().username}\nEnvironment="ANGELIA_STATE_DIR=${state}" "NOTE=two words"\nExecStart=${process.execPath} ${state}/angelia-fake.mjs daemon ${table}\nRestart=${restart}\nRestartSec=1\n[Install]\nWantedBy=multi-user.target\n`);
+    writeFileSync(file, `[Unit]\nDescription=Angelia test\nStartLimitIntervalSec=0\n[Service]\nUser=${userInfo().username}\nEnvironment="ANGELIA_STATE_DIR=${state}" "NOTE=two words"\nExecStart=${process.execPath} ${state}/angelia-fake.mjs daemon ${table}\nRestart=${restart}\nRestartSec=1\n[Install]\nWantedBy=multi-user.target\n`);
     sudo('cp', file, UNIT_FILE);
     sudo('systemctl', 'daemon-reload');
     rmSync(pidFile, { force: true });
@@ -62,7 +62,8 @@ setInterval(() => {}, 1000);
     assert.match(r.out, /Nothing was stopped\. As root: sudo systemctl restart angelia\.service/);
     assert.equal(pid(), before);
     process.kill(Number(before), 0);
-    assert.equal(angelia(['restart']).code, 0, 'the runner may use sudo');
+    const bySudo = angelia(['restart']);
+    assert.equal(bySudo.code, 0, `the runner may use sudo: ${bySudo.out}`);
     assert.notEqual(pid(), before);
     // Stopped, and still the owner while it is enabled.
     sudo('systemctl', 'stop', 'angelia.service');
