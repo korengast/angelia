@@ -47,7 +47,7 @@ first and refuses a broken one.
 | the screens of a canary that failed, and the last build that passed | `~/.angelia/tui/canary/<time>/`; `~/.angelia/canary.json` |
 | an answer sent with no message waiting for it (tmux), or held back | `late answer delivered`, `woken turn: waiting line sent`, `woken turn: no waiting line ... reason=`, `... not delivered ... reason=`, `tmux: a turn ended between turns and its answer is not delivered: <why>`, `tmux: turn held, not proven the chat's:` in `daemon.log` |
 | the daemon's own stdout and stderr | `~/.angelia/daemon.out` |
-| what the service does | `angelia service status`; `launchctl print gui/$(id -u)/angelia.daemon` (macOS), `systemctl --user status angelia` (Linux) |
+| what the service does | `angelia service status`; `launchctl print gui/$(id -u)/angelia.daemon` (macOS), `systemctl --user status angelia` (Linux), `systemctl status angelia` (Linux, a system unit) |
 | a job timer's output | `~/.angelia/jobs.log`, `~/.angelia/jobs.out` |
 | a tui pane that will not answer | `tmux -L angelia ls`, then `tmux -L angelia attach -t '=<name>'` (detach with `C-b d`) |
 | the agent's own transcript | `~/.claude/projects/<cwd with non-alphanumerics as ->/<session>.jsonl` |
@@ -440,6 +440,12 @@ working meanwhile.
 
 **`/restart` says the routing table does not load.** Fix what `angelia check-config` names, then
 `/restart` again. Nothing was stopped.
+
+**`angelia restart` or `/restart` says "this user may not restart it" or "is not the one of the system unit".**
+A systemd system unit runs this daemon, and nothing was stopped. Run the command in the message as root.
+The second text means an extra daemon (often an old user unit) holds the state folder: turn it off with
+`systemctl --user disable --now angelia.service`, then restart the system unit. `angelia service status`
+shows which unit owns the daemon. Details: `docs/reference.md`, "Keeping it running".
 
 **`angelia restart` refuses: "running as the agent of ...".** You are inside a routed chat's
 agent. Restart from a terminal of your own, or send `/restart` in the chat: the router runs it

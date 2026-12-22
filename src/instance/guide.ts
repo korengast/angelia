@@ -200,6 +200,8 @@ there (in a group, one that mentions the bot) makes its profile (\`angelia guide
 after any edit run \`angelia check-config\`, then an owner sends /restart in the chat (it checks the
 table first and refuses a broken one) or runs \`angelia restart\` from a terminal. An agent must never
 restart the daemon it runs under: \`angelia restart\` refuses, and /sh cannot do it either.
+On Linux a systemd system unit may run the daemon. A restart then goes through that unit. When it, or
+\`angelia update\`, needs root, nothing changes and the message names the commands: give them to the owner.
 The daemon runs on the table the owner last accepted. After an edit, /restart lists the changes and
 the owner sends /restart confirm, or runs \`angelia accept\` on the host (\`--check\` lists them).
 \`angelia compile --write\` refuses until the table is accepted. Only model, effort, router and a few timeouts
