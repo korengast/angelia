@@ -18,7 +18,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { idsOn, platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { LINES, hasRelayMark, langOf, type LineTable } from './lines.js';
+import { LINES, hasRelayMark, langOf, type LineTable, type ScheduledWhy } from './lines.js';
 import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, WAITING_ERROR, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
@@ -265,6 +265,8 @@ export function apiRetryLine(waits: number[]): string {
 }
 /** Requests one turn may have refused by the profile's levels (permissions) before the turn is stopped. */
 const AUTO_DENY_MAX = 10;
+/** A scheduled turn Angelia itself ended or did not start: English in the log, the chat's language in the chat. */
+class ScheduledError extends Error { constructor(readonly why: ScheduledWhy) { super(LINES.en.scheduledWhy(why)); } }
 /** The rule a job's own session names for an `ask` its grants do not cover (gateDecision). */
 const NOT_GRANTED = 'not granted';
 /** How long a stop waits for the job sessions it ends to tell their chats. */
@@ -402,7 +404,7 @@ export class Orchestrator {
   /** Each CLI process's turn secret (ANGELIA_TURN_SECRET): a grant and its check need it. */
   private readonly turnSecrets = new WeakMap<Brain, string>();
   /** Job turns running in a new session of their own (`session: new`), by chat and job: one each at a time. */
-  private readonly jobSessions = new Map<string, { stop(why: string): void; done: Promise<void> }>();
+  private readonly jobSessions = new Map<string, { stop(why: ScheduledWhy): void; done: Promise<void> }>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
@@ -3174,7 +3176,7 @@ export class Orchestrator {
     const keys = () => new Set([key, ...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...[...this.background.values()].map((e) => e.key)].filter((k) => this.profileName(k) === name));
     this.queue.drop(key);
     for (const k of keys()) this.dropResend(k, 'role change');
-    const stopJobs = () => { for (const [id, j] of this.jobSessions) if (this.profileName(id.split(' ', 1)[0]!) === name) j.stop('the profile became a customer one'); };
+    const stopJobs = () => { for (const [id, j] of this.jobSessions) if (this.profileName(id.split(' ', 1)[0]!) === name) j.stop({ kind: 'customer' }); };
     stopJobs();
     // Ends the running turns; this chat's holds the queue.
     await this.pool.endAll(keys());
@@ -3926,22 +3928,22 @@ export class Orchestrator {
     const id = `${key} ${source}`;
     if (this.closingDown) { this.log(`shutdown: job session not started key=${key} ${source}`); return; }
     if (this.jobSessions.has(id)) { this.log(`job session skipped key=${key} ${source}: the last run still runs`); return; }
-    let b: Brain | undefined, why: string | undefined;
-    const stop = (w: string) => { why ??= w; void b?.stop(); };
+    let b: Brain | undefined, why: ScheduledWhy | undefined;
+    const stop = (w: ScheduledWhy) => { why ??= w; void b?.stop(); };
     const say = (text: string) => this.notify(key, text, undefined, { source }).catch((e) => this.log(`job session line failed key=${key} ${source}: ${(e as Error).message}`));
     const done = (async () => {
-      const timer = setTimeout(() => stop(`stopped after ${Math.round(ms / 1000)} s`), ms);
+      const timer = setTimeout(() => stop({ kind: 'timeout', seconds: Math.round(ms / 1000) }), ms);
       try {
         const p = this.cfg.profiles[name];
         const plugin = this.opts.plugins?.platformLaunchGuard(key, name, this.cfg);
         const refused = this.opts.launchGuard?.(name, true) ?? [];
         // The detail stays in the log, as for a chat's launch: it can carry a home path or a pid.
-        if (plugin || refused.length) { this.log(`job session launch refused key=${key} ${source}: ${plugin ?? refused.join('; ')}`); throw new Error('its agent was not started (angelia check-config on the host says why)'); }
-        if (!this.binFor(p)) throw new Error(`${profileBin(p)} is not installed where Angelia can find it`);
+        if (plugin || refused.length) { this.log(`job session launch refused key=${key} ${source}: ${plugin ?? refused.join('; ')}`); throw new ScheduledError({ kind: 'notStarted' }); }
+        if (!this.binFor(p)) throw new ScheduledError({ kind: 'notInstalled', bin: profileBin(p) });
         const at = new Date().toISOString();
         const row: SessionRow = { id: randomUUID(), created_at: at, last_used_at: at, turns: 0, started: false, label: source };
         b = this.makeBrain(key, name, row, await this.prepareBrain(key, name, row), { key: `job:${key}` });
-        if (why) throw new Error(why);
+        if (why) throw new ScheduledError(why);
         this.log(`job session started key=${key} ${source}`);
         b.start();
         let result: Extract<BrainEvent, { kind: 'result' }> | undefined, denied = 0;
@@ -3953,15 +3955,15 @@ export class Orchestrator {
           b.answerPermission(e.id, allow, allow ? undefined : { message: AUTO_DENY_MESSAGE });
           this.log(`job session permission ${allow ? 'approved' : 'refused'} key=${key} ${source} tool=${e.tool} by=${d.rule ?? `default ${d.level}`}`);
           if (d.rule === NOT_GRANTED && !told.has(e.tool)) { told.add(e.tool); await say(this.lineTable(key).scheduledRefused(source, e.tool)); }
-          if (!allow && ++denied > AUTO_DENY_MAX) stop(`refused ${AUTO_DENY_MAX} times`);
+          if (!allow && ++denied > AUTO_DENY_MAX) stop({ kind: 'refused', max: AUTO_DENY_MAX });
         }
-        if (why) throw new Error(why);
-        if (!result || result.isError) throw new Error(result?.reason ?? 'no answer');
+        if (why) throw new ScheduledError(why);
+        if (!result || result.isError) throw result?.reason ? new Error(result.reason) : new ScheduledError({ kind: 'noAnswer' });
         const text = result.text.trim();
         if (isSilent(text)) this.log(`silent key=${key} ${source}${silentNote(text)}`);
         else if (text) await say(text);
       } catch (e) {
-        const reason = (e as Error).message.split('\n')[0].slice(0, 200);
+        const reason = e instanceof ScheduledError ? e.why : (e as Error).message.split('\n')[0].slice(0, 200);
         this.log(`job session failed key=${key} ${source}: ${(e as Error).message}`);
         await say(this.lineTable(key).scheduledFailed(source, reason));
       } finally {
@@ -4519,7 +4521,7 @@ export class Orchestrator {
     this.bursts.cutAll();
     // A job's own session ends with the daemon (its chat told while the chats are still up): bounded.
     const sessions = [...this.jobSessions.values()];
-    for (const s of sessions) s.stop('Angelia restarted');
+    for (const s of sessions) s.stop({ kind: 'restarted' });
     let stopped: NodeJS.Timeout | undefined;
     if (sessions.length) await Promise.race([Promise.allSettled(sessions.map((s) => s.done)), new Promise<void>((r) => { stopped = setTimeout(r, JOB_SESSION_STOP_MS); })]);
     clearTimeout(stopped);

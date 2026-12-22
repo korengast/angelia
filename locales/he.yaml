@@ -82,7 +82,7 @@ notify:
 jobs:
   # A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
   kind:
-    turn: הנחיה לסוכן
+    turn: סבב של הסוכן
     send: שליחה
     run: הרצת פקודה
   quoteCut: "«{start}…» (ההתחלה; angelia jobs show {profile} {name} מציג הכול)"
@@ -129,10 +129,11 @@ chat:
   resumeNone: "אין סשנים עדיין."
   resumeTurns:
     one: "סבב אחד"
-    other: "{turns} סבבים"
-  resumeRow: "{n}. {id}{star} · {turns}{diff} · {label}"
+    other: "{count} סבבים"
+  resumeRow: "{n}. \u2066{id}{star}\u2069 · {turns}{diff} · \u2068{label}\u2069"
+  # The desk app knows a resumed session by the start of these two lines, up to the first ·.
   resumed: "הסשן {id} · {label} חודש."
-  resumedRunning: "הסשן {id} · {label} חודש. הפעולה שלו עדיין רצה, והתשובה תגיע לכאן."
+  resumedRunning: "הסשן {id} · {label} חודש. הסבב שלו עדיין רץ, והתשובה תגיע לכאן."
   resumeOtherBackend: "הסשן {id} שייך ל-{found}, לא ל-{cur}. כדי לחדש אותו יש לחזור עם /backend {foundKey}, או לפתוח סשן חדש עם /new."
   resumeCrossedCustomer: "הסשן {id} הוא מהתקופה שבה זה היה פרופיל של לקוחות, ולכן אי אפשר לחדש אותו כאן. לסשן חדש יש לשלוח /new."
   resumeCrossed: "הסשן {id} הוא מלפני שהצ'אט נפתח ללקוחות, ולכן אי אפשר לחדש אותו כאן. לסשן חדש יש לשלוח /new."
@@ -140,11 +141,23 @@ chat:
   minutes:
     one: "דקה אחת"
     other: "{count} דקות"
-  stall: "אין חדש מהסוכן כבר {minutes}. ייתכן שהוא תקוע. Angelia תעצור אותו אחרי {max}, ואפשר גם לשלוח /stop עכשיו."
+  stall: "אין חדש מהסוכן כבר {minutes}. ייתכן שהוא תקוע. אחרי {max} בסך הכול בלי פלט Angelia תעצור אותו. אפשר גם לשלוח /stop עכשיו."
   stallStop: "הסוכן לא הוציא פלט במשך {max}, ולכן Angelia עצרה אותו. אפשר לשלוח את ההודעה שוב, או /new לסשן חדש."
-  bgPermission: "הפעולה ברקע של הסשן {id} מחכה להרשאה. אפשר לענות עליה באפליקציית Claude או בחלונית שלה; הצ'אט לא יכול, כי רק המסך אומר מה היא מבקשת."
+  bgPermission: "סבב הרקע של הסשן {id} מחכה להרשאה. אפשר לענות באפליקציית Claude או בחלונית שלו, אבל לא בצ'אט, כי רק המסך מראה מה הסבב מבקש."
   scheduledRefused: "הפעלה מתוזמנת ({source}): {tool} נדחה (הוא לא ברשימת הכלים, ואין את מי לשאול בסשן שלה)."
   scheduledFailed: "הפעלה מתוזמנת ({source}) לא הסתיימה: {reason}"
+  scheduledWhy:
+    timeout: "נעצרה אחרי {seconds} שניות"
+    refused: "נדחו {max} בקשות"
+    notInstalled: "{bin} לא מותקן במקום ש-Angelia יכולה למצוא"
+    notStarted: "הסוכן לא הופעל (הסיבה מופיעה בפלט של angelia check-config במחשב המארח)"
+    noAnswer: "לא התקבלה תשובה"
+    restarted: "Angelia הופעלה מחדש"
+    customer: "הפרופיל הפך לפרופיל של לקוחות"
+  scheduledCli:
+    exit: "הסוכן נסגר לפני הסוף"
+    interrupted: "הסוכן נקטע באמצע"
+    refusal: "הסוכן סירב לבקשה"
 perm:
   request: "🔐 {tool}: {preview}\nיש לענות \"כן\" או \"לא\". (בקשה {id})"
   answered:
@@ -163,7 +176,7 @@ perm:
     one: "נדחה עם בקשה {id}: בקשה זהה אחת צורפה אליה ({total} בסך הכול)."
     other: "נדחה עם בקשה {id}: {joined} בקשות זהות צורפו אליה ({total} בסך הכול)."
   selfAsk: "הסוכן התעורר בעצמו (משימת רקע הסתיימה, או שהגיעה הודעה) ומבקש:"
-  selfAskUntied: "פעולה ש-Angelia לא הקלידה בסשן הזה מבקשת (הסוכן התעורר בעצמו, או שמישהו הקליד באפליקציית Claude):"
+  selfAskUntied: "בסשן הזה רץ סבב שלא התחיל מהודעה בצ'אט, והוא מבקש הרשאה (הסוכן התעורר בעצמו, או שמישהו כתב באפליקציית Claude):"
   stillWaiting: "Angelia הופעלה מחדש בזמן שהבקשה הזו חיכתה. היא עדיין מחכה, ואפשר גם להשיב להודעה הראשונה שלה:"
   timeout: "לא התקבלה תשובה לבקשת ההרשאה בזמן, ולכן היא נדחתה. (בקשה {id})"
   denied: "נדחה; הסוכן נעצר."
@@ -175,16 +188,18 @@ perm:
   dailyCap: "בפרופיל {profile} כבר אושרו היום {max} בקשות לפי הכללים שלו, וזו המכסה היומית, ולכן שאר הבקשות של היום נשאלות כאן. /log מציג אותן."
   whichOne: "איזו מהן? {count} בקשות מחכות:\n{list}\nיש לענות \"כן <id>\" או \"לא <id>\", או להשיב להודעה של הבקשה עצמה."
   receipt: "{pressed} (בקשה {id})"
-  pressedAllowed: "אושר: {tool}: {what}"
-  pressedDenied: "נדחה: {tool}: {what}"
+  pressedAllowed: "אושר: \u2066{tool}: {what}\u2069"
+  pressedDenied: "נדחה: \u2066{tool}: {what}\u2069"
   afterCloseNone: "מאוחר מדי: הבקשה כבר לא מחכה, והמילה לא הועברה לסוכן. אם היא נועדה לסוכן, יש לכתוב אותה במילים נוספות."
   afterCloseOpen: "בקשה בצ'אט הזה הסתיימה לפני רגע, ולכן \"כן\" או \"לא\" לבד לא נקלטים בכמה הדקות הקרובות. אפשר להשיב להודעה של הבקשה הפתוחה{button} או לענות עם המזהה שלה (\"כן <id>\")."
   followsClose: "בקשה אחרת בצ'אט הזה הסתיימה בלי תשובה בערך בזמן שהבקשה הזו נשאלה, ולכן \"כן\" או \"לא\" לבד לא נקלטים כתשובה לה. אפשר להשיב להודעה של הבקשה עצמה{button} או לענות עם המזהה שלה (\"כן <id>\")."
   button: ", ללחוץ על הכפתור שלה,"
   yes: "כן"
   no: "לא"
-  offer: "ל-{kind} נענה \"כן\" {yes} פעמים בפרופיל הזה{no}. אפשר לשלוח /always {code} כדי לאשר אותו מעכשיו בלי לשאול; זה מוסיף את הכלל להרשאות של הפרופיל בקובץ routing.yaml.{mcp} ההצעה ניתנת פעם אחת; /always מציג את ההצעות."
-  offerNo: " (\"לא\" {no} פעמים)"
+  offer: "\u2066{kind}\u2069 אושר {yes} פעמים בפרופיל הזה{no}. אפשר לשלוח /always {code} כדי לאשר אותו מעכשיו בלי לשאול; זה מוסיף את הכלל להרשאות של הפרופיל בקובץ routing.yaml.{mcp} ההצעה ניתנת פעם אחת; /always מציג את ההצעות."
+  offerNo:
+    one: " (ונדחה פעם אחת)"
+    other: " (ונדחה {count} פעמים)"
   offerMcp: " הכלל מאשר כל קלט לכלי הזה, לא רק את מה שאושר עד עכשיו."
   keptNotAgain: "Angelia הופעלה מחדש בזמן שבקשה חיכתה, והסשן עדיין לא שאל אותה שוב, ולכן התשובה לא נקלטה. אפשר לענות כשהוא שואל שוב, או עם המזהה שלה (\"כן <id>\")."
   notOwner: "זה אפשרי רק לבעלים של הצ'אט הזה."

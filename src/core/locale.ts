@@ -1,88 +1,101 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
 export type Lang = 'en' | 'he';
 export type Vars = Record<string, string | number>;
 
-const DEFAULT_DIR = fileURLToPath(new URL('../../locales/', import.meta.url));
-let dir = DEFAULT_DIR;
-const cache = new Map<Lang, Record<string, unknown>>();
-
-/** Tests only: reset the cache and read from `d` (default dir when omitted). */
-export function useLocaleDir(d: string = DEFAULT_DIR): void {
-  dir = d;
-  cache.clear();
-}
-/** Loads both language files now: the daemon calls it at start, so a broken file stops it there and not at the first chat line. */
-export function loadLocales(): void {
-  load('en');
-  load('he');
-}
-
-function load(lang: Lang): Record<string, unknown> {
-  let m = cache.get(lang);
-  if (!m) {
-    const file = `${dir}/${lang}.yaml`;
-    try {
-      m = (parse(readFileSync(file, 'utf8')) ?? {}) as Record<string, unknown>;
-    } catch (e) {
-      throw new Error(`Angelia cannot read its language file ${file} (${(e as Error).message.split('\n')[0]}). Reinstall or update Angelia.`);
-    }
-    cache.set(lang, m);
-  }
-  return m;
-}
-
 const isMap = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function find(lang: Lang, key: string): unknown {
-  let node: unknown = load(lang);
-  for (const part of key.split('.')) {
-    if (!isMap(node) || !Object.hasOwn(node, part)) return undefined;
-    node = node[part];
-  }
-  return node;
-}
-
-const isPlural = (v: unknown): v is { one: string; other: string } => {
+/** A line in two forms, chosen by `count`: a map with exactly `one` and `other`. */
+const isPlural = (v: unknown): v is { one: unknown; other: unknown } => {
   const k = isMap(v) ? Object.keys(v) : [];
   return k.length === 2 && k.includes('one') && k.includes('other');
 };
 
-/** True only when the key is in that language's own file. */
-export function has(lang: Lang, key: string): boolean {
-  return find(lang, key) !== undefined;
-}
+/** A line of a file: the placeholders it holds (of both forms), and whether it has two forms. */
+export interface Leaf { names: string[]; plural: boolean }
 
-/** Line `key` in `lang`, falling back to en. Plural keys need `vars.count`. */
-export function t(lang: Lang, key: string, vars: Vars = {}): string {
-  let node = find(lang, key);
-  if (node === undefined) node = find('en', key);
-  if (node === undefined) throw new Error(`locale: missing key ${key}`);
-  if (isPlural(node)) {
-    if (typeof vars.count !== 'number') throw new Error(`locale: ${key} needs a numeric count`);
-    node = vars.count === 1 ? node.one : node.other;
-  }
-  if (typeof node !== 'string') throw new Error(`locale: ${key} is not a line`);
-  return node.replace(/\{(\w+)\}/g, (_, name: string) => {
-    if (!Object.hasOwn(vars, name)) throw new Error(`locale: ${key} needs {${name}}`);
-    return String(vars[name]);
-  });
-}
-
-/** Tests only: each leaf key (plural forms as `key.one`) to its sorted placeholder names. */
-export function keysOf(lang: Lang): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  const walk = (node: unknown, path: string): void => {
-    if (isMap(node)) {
-      for (const [k, v] of Object.entries(node)) walk(v, path ? `${path}.${k}` : k);
-    } else {
-      const names = new Set([...String(node).matchAll(/\{(\w+)\}/g)].map((m) => m[1]!));
-      out.set(path, [...names].sort());
-    }
+/** Each line of a language file by its dotted key. `bad` hears of every key whose value is no line; it throws, or the key is left out. */
+export function leaves(file: unknown, bad: (key: string, why: string) => void): Map<string, Leaf> {
+  const out = new Map<string, Leaf>();
+  const add = (key: string, forms: unknown[], plural: boolean): void => {
+    if (!forms.every((f): f is string => typeof f === 'string')) return bad(key, plural ? 'its forms "one" and "other" must both be text' : 'it must be text, or a pair of "one" and "other"');
+    out.set(key, { names: [...new Set(forms.flatMap((f) => [...f.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!)))].sort(), plural });
   };
-  walk(load(lang), '');
+  const walk = (node: unknown, key: string): void => {
+    if (isPlural(node)) return add(key, [node.one, node.other], true);
+    if (!isMap(node)) return add(key, [node], false);
+    if (!Object.keys(node).length) return bad(key, 'it holds no lines');
+    for (const [k, v] of Object.entries(node)) walk(v, key ? `${key}.${k}` : k);
+  };
+  if (isMap(file)) walk(file, ''); else bad('', 'it is not a map of keys to lines');
   return out;
 }
+
+/** What to do about a bad language file. `angelia update` stops at "Already up to date" when the newest release is installed: then npm puts the files back. */
+const REPAIR = 'To repair it, run angelia update. If that says "Already up to date", run npm install -g --ignore-scripts angelia-gateway (add @ and an older version if the newest one has this fault). Then run angelia restart.';
+
+/** The lines of the language files in one folder. Nothing is read before the first line is asked for. */
+export function openLocales(dir: string) {
+  const cache = new Map<Lang, unknown>();
+  const fileOf = (lang: Lang): string => join(dir, `${lang}.yaml`);
+  const load = (lang: Lang): unknown => {
+    if (!cache.has(lang)) {
+      try { cache.set(lang, parse(readFileSync(fileOf(lang), 'utf8'))); }
+      catch (e) { throw new Error(`Angelia cannot read its language file ${fileOf(lang)} (${(e as Error).message.split('\n')[0]}). ${REPAIR}`); }
+    }
+    return cache.get(lang);
+  };
+  const find = (lang: Lang, key: string): unknown => {
+    let node = load(lang);
+    for (const part of key.split('.')) {
+      if (!isMap(node) || !Object.hasOwn(node, part)) return undefined;
+      node = node[part];
+    }
+    return node;
+  };
+  return {
+    /** Reads both files and checks their structure; throws on the first fault, naming the file and the key. */
+    check(): void {
+      const fault = (lang: Lang) => (key: string, why: string): never => {
+        throw new Error(`Angelia's language file ${fileOf(lang)} is broken${key ? ` at ${key}` : ''}: ${why}. ${REPAIR}`);
+      };
+      const badHe = fault('he');
+      const en = leaves(load('en'), fault('en')), he = leaves(load('he'), badHe);
+      for (const [key, { names, plural }] of he) {
+        const base = en.get(key);
+        if (!base) { badHe(key, 'en.yaml has no such line'); continue; }
+        // A language may leave a value out (he says no "the other N"), never use one the code does not give.
+        const extra = names.find((x) => !base.names.includes(x));
+        if (extra) badHe(key, `en.yaml has no {${extra}} there`);
+        // Two forms are chosen by `count`: a line whose English shows no count may be given none.
+        if (plural && !base.plural && !base.names.includes('count')) badHe(key, 'it has two forms, but en.yaml has no {count} there');
+      }
+      for (const key of en.keys()) if (!he.has(key)) badHe(key, 'the line is missing');
+    },
+    /** True only when the key is in that language's own file. */
+    has: (lang: Lang, key: string): boolean => find(lang, key) !== undefined,
+    /** Line `key` in `lang`, falling back to en. Two forms need `vars.count`. */
+    t(lang: Lang, key: string, vars: Vars = {}): string {
+      let node = find(lang, key) ?? find('en', key);
+      if (node === undefined) throw new Error(`locale: missing key ${key}`);
+      if (isPlural(node)) {
+        if (typeof vars.count !== 'number') throw new Error(`locale: ${key} needs a numeric count`);
+        node = vars.count === 1 ? node.one : node.other;
+      }
+      if (typeof node !== 'string') throw new Error(`locale: ${key} is not a line`);
+      return node.replace(/\{(\w+)\}/g, (_, name: string) => {
+        if (!Object.hasOwn(vars, name)) throw new Error(`locale: ${key} needs {${name}}`);
+        return String(vars[name]);
+      });
+    },
+  };
+}
+
+const own = openLocales(fileURLToPath(new URL('../../locales/', import.meta.url)));
+export const { t, has } = own;
+/** The daemon calls it at start, so a bad language file stops it there and not at the first chat line. The CLI does not: `angelia update` must work to repair one. */
+export const loadLocales = own.check;

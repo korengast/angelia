@@ -458,3 +458,16 @@ test('task ends: only a foreground call\'s is left out; a background task\'s, on
   assert.deepEqual(ended, ['tb', 'tm', 'tu']);
   assert.equal(b.openTaskCount(), 0);
 });
+
+test('session: new in a Hebrew chat: the reason Angelia gives is Hebrew too, and English in the log', async (t) => {
+  const s = await rig(t);
+  const o = s.orch as unknown as { log: (l: string) => void; cfg: { defaults: { language?: string } } };
+  const log: string[] = [];
+  o.log = (l) => log.push(l);
+  o.cfg.defaults.language = 'he';
+  await s.call('/turn', s.token, { key: DM, text: 'SLOW', source: 'job tidy', job: { session: 'new' } });
+  await new Promise((r) => setTimeout(r, 300));
+  await s.orch.beforeStop();
+  await until(() => s.sent.some(([, l]) => l === 'הפעלה מתוזמנת (job tidy) לא הסתיימה: Angelia הופעלה מחדש'));
+  assert.ok(log.includes(`job session failed key=${DM} job tidy: Angelia restarted`), log.join('\n'));
+});

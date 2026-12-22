@@ -18,9 +18,15 @@ export interface JobDesc { when: string; kind: 'turn' | 'send' | 'run'; to: stri
 export type JobBack = { kind: 'other' | 'removed' | 'restored' } | { kind: 'lost'; why: string };
 /** Why a job's command failed: its timeout, or its exit code. */
 export type RunWhy = { seconds: number } | { code: number | null };
+/** Why Angelia itself ended a scheduled turn in a session of its own, or did not start it (orchestrator, jobSession). */
+export type ScheduledWhy = { kind: 'timeout'; seconds: number } | { kind: 'refused'; max: number } | { kind: 'notInstalled'; bin: string } | { kind: 'notStarted' | 'noAnswer' | 'restarted' | 'customer' };
 
 /** The line `key` of one group of lines (`notify`, `jobs`, `chat`, `perm`) in `lang`. */
 const scope = (lang: Lang, group: string) => (key: string, vars: Vars = {}): string => t(lang, `${group}.${key}`, vars);
+
+/** A value on one line without the bidi marks that could open or close an isolate: a Hebrew line that puts it in an
+ *  isolate (U+2066 or U+2068 … U+2069, written in he.yaml) stays in order whatever the value holds. English lines keep the value. */
+const inIsolate = (lang: Lang, s: string): string => lang === 'he' ? s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim() : s;
 
 /** Each `+<digits>` held left to right (LRI … PDI), so a number reads in order inside Hebrew. */
 export const ltr = (s: string): string => s.replace(/\+\d+/g, '\u2066$&\u2069');
@@ -152,12 +158,15 @@ const chatUserLines = (lang: Lang) => {
     resumeNone: (): string => c('resumeNone'),
     /** One row of the /resume list; `turns` and `label` as the row has them, `diff`: the row's other backend, if any. */
     resumeRow: (n: number, id: string, active: boolean, turns: number, diff: string, label: string): string =>
-      c('resumeRow', { n, id, star: active ? ' *' : '', turns: c('resumeTurns', { turns, count: turns }), diff, label: label || c('noLabel') }),
+      c('resumeRow', { n, id, star: active ? ' *' : '', turns: c('resumeTurns', { count: turns }), diff, label: inIsolate(lang, label) || c('noLabel') }),
     stallStop: (max: number): string => c('stallStop', { max: c('minutes', { count: max }) }),
     /** A background turn waits for a permission only the screen shows: `id` is the session's short id. */
     bgPermission: (id: string): string => c('bgPermission', { id }),
     scheduledRefused: (source: string, tool: string): string => c('scheduledRefused', { source, tool }),
-    scheduledFailed: (source: string, reason: string): string => c('scheduledFailed', { source, reason }),
+    scheduledWhy: (why: ScheduledWhy): string => c('scheduledWhy.' + why.kind, { ...why }),
+    /** `reason`: Angelia's own, or the text the CLI or the system gave, which stays as it came (but for the bare words our CLI readers put for one). */
+    scheduledFailed: (source: string, reason: ScheduledWhy | string): string =>
+      c('scheduledFailed', { source, reason: typeof reason !== 'string' ? c('scheduledWhy.' + reason.kind, { ...reason }) : has(lang, 'chat.scheduledCli.' + reason) ? c('scheduledCli.' + reason) : reason }),
   };
 };
 
@@ -171,7 +180,7 @@ export type Asked = { id: string; tool: string; preview: string };
 /** The permission lines a chat user reads. Ids and tool names are not held left to right: they hold no `+<digits>` from the daemon. */
 const permLines = (lang: Lang) => {
   const p = scope(lang, 'perm');
-  const pressed = (allow: boolean, ask: Pick<Asked, 'tool' | 'preview'>): string => p(allow ? 'pressedAllowed' : 'pressedDenied', { tool: ask.tool, what: start(ask.preview) });
+  const pressed = (allow: boolean, ask: Pick<Asked, 'tool' | 'preview'>): string => p(allow ? 'pressedAllowed' : 'pressedDenied', { tool: inIsolate(lang, ask.tool), what: inIsolate(lang, start(ask.preview)) });
   return {
     permission: (shortId: string, tool: string, preview: string): string => p('request', { id: shortId, tool, preview }),
     permAnswered: (allow: boolean, where: 'pane' | 'app'): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where}`),
@@ -209,7 +218,7 @@ const permLines = (lang: Lang) => {
     followsClose: (buttons: boolean): string => p('followsClose', { button: buttons ? p('button') : '' }),
     /** The one message that offers an "always" rule. */
     offer: (kind: string, code: string, yes: number, no: number, mcp: boolean): string =>
-      p('offer', { kind, code, yes, no: no ? p('offerNo', { no }) : '', mcp: mcp ? p('offerMcp') : '' }),
+      p('offer', { kind: inIsolate(lang, kind), code, yes, no: no ? p('offerNo', { count: no }) : '', mcp: mcp ? p('offerMcp') : '' }),
     /** The labels of the Yes and No buttons under a request (Telegram). */
     buttons: (): { yes: string; no: string } => ({ yes: p('yes'), no: p('no') }),
   };

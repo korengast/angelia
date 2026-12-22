@@ -3,9 +3,7 @@ notify:
   recipients:
     one: 1 recipient
     other: "{count} recipients"
-  minutes:
-    one: 1 minutes
-    other: "{count} minutes"
+  minutes: "{count} minutes"
   how:
     dm: Reply yes to send, or no to cancel (or yes {id}, no {id}).
     group: Reply to this message with yes to send or no to cancel, or write yes {id} or no {id}.
@@ -41,12 +39,8 @@ notify:
   expired: 📨 Notification {id} expired with no answer. Nothing was sent.
   cancel: 📨 Notification {id} cancelled. Nothing was sent.
   cancelBare: '📨 Your "no" was taken for notification {id}: cancelled. Nothing was sent.'
-  taken:
-    one: "📨 Notification {id}: yes. Sending to 1 now; write no {id} to stop the rest."
-    other: "📨 Notification {id}: yes. Sending to {count} now; write no {id} to stop the rest."
-  takenBare:
-    one: 📨 Your "yes" was taken for notification {id}. Sending to 1 now; write no {id} to stop the rest.
-    other: 📨 Your "yes" was taken for notification {id}. Sending to {count} now; write no {id} to stop the rest.
+  taken: "📨 Notification {id}: yes. Sending to {count} now; write no {id} to stop the rest."
+  takenBare: 📨 Your "yes" was taken for notification {id}. Sending to {count} now; write no {id} to stop the rest.
   stopped: "📨 Notification {id}: stopped. The recipients not reached yet are skipped."
   stopAll:
     one: "Notification {ids}: the recipients not reached yet are skipped."
@@ -126,24 +120,33 @@ chat:
   noSession: "No such session."
   noLabel: "(no label)"
   resumeNone: "No sessions yet."
-  resumeTurns:
-    one: "{turns} turns"
-    other: "{turns} turns"
+  resumeTurns: "{count} turns"
   resumeRow: "{n}. {id}{star} · {turns}{diff} · {label}"
+  # The desk app knows a resumed session by the start of these two lines, up to the first ·.
   resumed: "Resumed {id} · {label}"
   resumedRunning: "Resumed {id} · {label}. Its turn is still running; the answer comes here."
   resumeOtherBackend: "Session {id} belongs to {found}, not {cur}. Switch back with /backend {foundKey} to resume it, or use /new for a fresh session."
   resumeCrossedCustomer: "Session {id} is from when this was a customer profile, so it cannot be resumed here. Use /new for a fresh session."
   resumeCrossed: "Session {id} is from before this chat was opened to customers, so it cannot be resumed here. Use /new for a fresh session."
   commandFailed: "That command failed; check the daemon log."
-  minutes:
-    one: "{count} minutes"
-    other: "{count} minutes"
+  minutes: "{count} minutes"
   stall: "Nothing new from the agent for {minutes}. It may be stuck; Angelia stops it at {max}, or send /stop now."
   stallStop: "The agent gave no output for {max}, so Angelia stopped it. Send your message again, or /new for a fresh session."
   bgPermission: "The background turn of session {id} is waiting for a permission. Answer it in the Claude app or in its pane; the chat cannot, since only the screen says what it asks."
   scheduledRefused: "Scheduled {source}: {tool} was refused (not in its tools, and nobody to ask in its own session)."
   scheduledFailed: "Scheduled {source} did not finish: {reason}"
+  scheduledWhy:
+    timeout: "stopped after {seconds} s"
+    refused: "refused {max} times"
+    notInstalled: "{bin} is not installed where Angelia can find it"
+    notStarted: "its agent was not started (angelia check-config on the host says why)"
+    noAnswer: "no answer"
+    restarted: "Angelia restarted"
+    customer: "the profile became a customer one"
+  scheduledCli:
+    exit: "exit"
+    interrupted: "interrupted"
+    refusal: "refusal"
 perm:
   request: "🔐 {tool}: {preview}\nReply \"yes\" or \"no\". (request {id})"
   answered:
@@ -183,7 +186,7 @@ perm:
   yes: "Yes"
   no: "No"
   offer: "You said yes to {kind} {yes} times in this profile{no}. Send /always {code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml.{mcp} This is offered once; /always lists the offers."
-  offerNo: " (no {no} times)"
+  offerNo: " (no {count} times)"
   offerMcp: " The rule passes any input to that tool, not only what you said yes to."
   keptNotAgain: "Angelia restarted while a request waited, and the session has not asked it again yet, so your word was not taken. Answer when it asks again, or with its id (\"yes <id>\")."
   notOwner: "Only an owner of this chat can do that."

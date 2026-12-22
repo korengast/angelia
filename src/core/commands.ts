@@ -25,7 +25,8 @@ export function parseCommand(text: string): Command | null {
   const word = m[1].toLowerCase();
   // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
   const name = (word === 'thinking' || word === 'reasoning' ? 'effort' : word) as Exclude<Command['name'], 'sh'>;
-  if (name === 'resume') return { name, selector: m[2] };
+  // An id copied from the Hebrew /resume list can bring the marks that hold it left to right.
+  if (name === 'resume') return { name, selector: m[2]?.replace(/[\u2066-\u2069]/g, '') || undefined };
   if (name === 'model' || name === 'effort' || name === 'backend') return { name, value: m[2] };
   if (name === 'resend' || name === 'log' || name === 'always' || name === 'role') return m[2] ? { name, value: m[2] } : { name };
   if (name === 'restart') return m[2] ? { name, value: m[2] } : { name };
