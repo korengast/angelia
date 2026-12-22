@@ -19,12 +19,16 @@ const n: Notice = {
   targets: [...parseTargets(['whatsapp:15551234567'], ['Dana'], false, 30), ...parseTargets(['whatsapp:120363000000000002@g.us'], undefined, true, 30)],
 };
 const x: Interrupted = { id: n.id, chat: 'c', done: 1, total: 3, rest: [], row: {} as never };
+const who = { recipient: '15551234567', name: 'Dana' };
 // Every line once, with the same arguments in both languages.
 const all = (l: typeof LINES.en): Record<string, string> => ({
   preview: l.preview(n, 600_000, 'dm'), previewGroup: l.preview(n, 600_000, 'group'), previewTag: l.preview(n, 60_000, 'tag'),
   report: l.report(n, [{ target: n.targets[0], status: 'acked' }, { target: n.targets[1], status: 'skipped', error: 'stopped' }]),
   expired: l.expired(n), cancel: l.cancel(n), cancelBare: l.cancel(n, true), taken: l.taken(n, false), takenBare: l.taken(n, true),
   stopped: l.stopped(n), stopAll: l.stopAll([n.id]), stopAllMany: l.stopAll([n.id, 'ef56ab78']), readFirst: l.readFirst(), noTime: l.noTime(n.id), afterClose: l.afterClose(n.id), spokenAfter: l.spokenAfter(n.id),
+  relayed: l.relayed(who, 'hi', 3), relayMedia: l.relayMedia(who, 'audio', true), relayOverHour: l.relayOverHour(who, 2), relayChatOverHour: l.relayChatOverHour(2), relayUnclear: l.relayUnclear(who),
+  relayFailed: l.relayFailed(who, 'boom'), relayClosed: l.relayClosed(who), relayOverCap: l.relayOverCap(who), relayWaiting: l.relayWaiting(), relayRouted: l.relayRouted(who),
+  relayMediaRefused: l.relayMediaRefused(), relayEmpty: l.relayEmpty(), relayTooLong: l.relayTooLong(who, 5),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
   ...jobs(l),
 });
@@ -52,10 +56,13 @@ test('the Hebrew table has exactly the English keys, and every Hebrew line diffe
   for (const k of Object.keys(en)) assert.notEqual(he[k], en[k], k);
 });
 
-test('Hebrew: numbers held left to right, ids and yes <id> / no <id> literal, the text marked as in English', () => {
+test('Hebrew: numbers held left to right, the answer with its id in Hebrew, the text marked as in English', () => {
   const p = LINES.he.preview(n, 600_000, 'dm');
   assert.ok(p.includes('\u2066+15551234567\u2069'), p);
-  assert.ok(p.includes(`yes ${n.id}`) && p.includes(`no ${n.id}`) && p.includes(`כן ${n.id}`), p);
+  assert.ok(p.includes(`אפשר גם לכתוב "כן ${n.id}" או "לא ${n.id}".`), p);
+  for (const [k, l] of Object.entries(all(LINES.he))) assert.ok(!/\b(yes|no) [0-9a-f]{8}/.test(l), k);
+  // No verb with two gender forms, and nothing said of a recipient by gender.
+  for (const [k, l] of Object.entries(all(LINES.he))) assert.ok(!/[\u05d0-\u05ea]\/[\u05d0-\u05ea]/.test(l), k);
   assert.ok(p.endsWith('┃ hi\n┃ there\n┗ סוף הטקסט'), p);
   assert.ok(LINES.he.report(n, [{ target: parseTargets(['whatsapp:15551234567'], undefined, false, 30)[0], status: 'sent' }]).includes('\u2066+15551234567\u2069'));
   // A platform's own error in the report: its numbers held left to right too; the daemon's own reasons in Hebrew.
@@ -148,7 +155,7 @@ test('a notify flow in a language: he profile posts the Hebrew preview, taken li
   await o.handle({ platform: 'whatsapp', chat: '111@s.whatsapp.net', sender: '111', text: `כן ${id}`, isGroup: false, mentioned: false, media: [], at: Date.now() });
   const end = Date.now() + 3000;
   while (!to().some((l) => l.startsWith(`📨 התראה ${id}: נשלחה`))) { if (Date.now() > end) throw new Error(to().join(' | ')); await new Promise((r) => setTimeout(r, 5)); }
-  assert.ok(to().includes(`📨 התראה ${id}: כן. שולח עכשיו ל-1; כתבו no ${id} (או לא ${id}) כדי לעצור את השאר.`), to().join(' | '));
+  assert.ok(to().includes(`📨 התראה ${id}: כן. היא נשלחת עכשיו לנמען אחד. כדי לעצור את השאר, כתבו "לא ${id}".`), to().join(' | '));
   assert.ok(to().includes(`📨 התראה ${id}: נשלחה ל-1 מתוך 1. Dana: נשלחה ✓.`), to().join(' | '));
   assert.deepEqual(sent.filter((s) => s.chat === '15551234567@s.whatsapp.net').map((s) => s.text), ['hi'], 'the text goes as written, no marks added');
   const table = (k: string) => (o as unknown as { lineTable(k: string): unknown }).lineTable(k);

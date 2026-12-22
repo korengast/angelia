@@ -487,12 +487,14 @@ It sends a text to a WhatsApp number or group that has no route, from the bot's 
 recipient cannot talk to you. Only when the relay is on (a WhatsApp request chat, a number target,
 within defaults.notify.reply_hours of the send, one open window for that number or a quote of this
 notification, not over the hourly limit), a reply comes straight to this chat as a line
-(↩️ name answered:), and the people in the chat can answer it from there: every swipe-reply to
-that line goes to the recipient as text, also one that looks like a command (/stop, yes <id>).
-Otherwise the recipient's
-replies are not shown anywhere. You do not see those
-replies: they never reach you (not in your turns), and you must not say that you read or know what a recipient
-answered. If the person asks what a recipient said, tell them to read the ↩️ line in the chat.
+(↩️ name answered:). The relay is off by default. The person who asked for the notification can answer
+from there: their swipe-reply to that line, without a tag of the bot, becomes a notification request to that recipient, and the daemon
+posts its preview and waits for their yes, with no turn of yours. A swipe-reply from anyone else, or
+one that tags you, comes to you as a normal message, without the recipient's text.
+Otherwise the recipient's replies are not shown anywhere. You do not see those replies: they never
+reach you (not in your turns), and you must not say that you read or know what a recipient answered.
+If the person asks what a recipient said, tell them to read the ↩️ line in the chat. Do not look for
+the text elsewhere.
 
 angelia notify <target>[,<target>...] [--name <name>]... <text | - | @file>
   target   whatsapp:<digits>: the number in international form without +. Convert a local number

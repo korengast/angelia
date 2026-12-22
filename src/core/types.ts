@@ -23,6 +23,8 @@ export interface Inbound {
   platform: Platform;
   chat: string;
   thread?: string;
+  /** The platform's id of this message, when it gives one (WhatsApp): a second delivery of it has the same. */
+  id?: string;
   sender: string;
   senderName?: string;
   text: string;

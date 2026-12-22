@@ -167,12 +167,13 @@ try {
       const at = rest.indexOf('--session');
       const session = at >= 0 ? rest[at + 1] : undefined;
       const [chat] = rest.filter((a, i) => !a.startsWith('--') && !(at >= 0 && i === at + 1));
-      if (!chat) throw new Error('usage: angelia export <platform:chat> [--all | --session <id>] [--tools]');
-      const { agyExportRows, exportChat } = await import('../instance/export.js');
+      if (!chat) throw new Error('usage: angelia export <platform:chat> [--all | --session <id>] [--tools] [--relay]');
+      const { agyExportRows, exportChat, relayShow } = await import('../instance/export.js');
+      const relay = relayShow(rest.includes('--relay'));
       const cfg = loadConfig(configPath());
       const sessions = readSessions(join(STATE_DIR, 'sessions.json'));
       const agy = await agyExportRows(cfg, sessions, chat, { all, session, stateDir: STATE_DIR, warn: (l) => console.error(l) });
-      for (const row of exportChat(cfg, sessions, chat, { all, session, tools, agy, stateDir: STATE_DIR, includeRelay: true })) process.stdout.write(JSON.stringify(row) + '\n');
+      for (const row of exportChat(cfg, sessions, chat, { all, session, tools, agy, stateDir: STATE_DIR, relay })) process.stdout.write(JSON.stringify(row) + '\n');
       break;
     }
     case 'memory': {

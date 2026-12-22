@@ -5,7 +5,7 @@ import { effectiveProfile, type Config } from './config/schema.js';
 import type { SessionMapFile } from '../core/types.js';
 import { parseSessionKey, rowBackend } from '../core/types.js';
 import { matchRoute } from '../core/router/match.js';
-import { ChatNotes, type SentNote } from '../core/session/notes.js';
+import { ChatNotes, type RelayShow, type SentNote } from '../core/session/notes.js';
 import { transcriptPath } from '../brain/tui.js';
 import { agyReplay } from '../brain/agy-history.js';
 
@@ -45,8 +45,8 @@ export interface Row {
 
 /** `agy`: each agy session's rows, replayed beforehand (agyExportRows): agy's own store is protobuf in SQLite. */
 /** `stateDir`: the instance folder, for the posted lines; without it they are left out. */
-/** `includeRelay`: a notify recipient's relayed lines too (session/notes.ts sentOf); only the `angelia export` CLI asks. */
-export interface ExportOpts { all?: boolean; session?: string; tools?: boolean; home?: string; agy?: Map<string, Row[]>; stateDir?: string; includeRelay?: boolean }
+/** `relay`: a notify recipient's relayed lines too, as a length or in full (session/notes.ts sentOf); only the `angelia export` CLI asks. */
+export interface ExportOpts { all?: boolean; session?: string; tools?: boolean; home?: string; agy?: Map<string, Row[]>; stateDir?: string; relay?: RelayShow }
 
 /** The same rule the tui host reads live sessions with: a cwd behind a symlink is resolved first. */
 export const claudeTranscript = (cwd: string, id: string, home = homedir()): string => transcriptPath(cwd, id, home);
@@ -215,6 +215,12 @@ export async function agyExportRows(cfg: Config, sessions: SessionMapFile, chat:
   return out;
 }
 
+/** `angelia export`'s relayed lines: their length, or with `--relay` the text, which a chat's agent may not ask for. */
+export function relayShow(full: boolean, env: NodeJS.ProcessEnv = process.env): RelayShow {
+  if (full && (env.ANGELIA_API_TOKEN !== undefined || env.ANGELIA_SESSION_KEY !== undefined)) throw new Error('angelia export --relay is for the owner on a host terminal only: a recipient\'s text is never for a chat\'s agent');
+  return full ? 'text' : 'count';
+}
+
 /** The rows of one chat: its active session, one named session, or every session it has had. */
 export function exportChat(cfg: Config, sessions: SessionMapFile, chat: string, o: ExportOpts = {}): Row[] {
   // The route that serves the chat, as for a message: a route with no thread serves each Telegram topic.
@@ -235,7 +241,7 @@ export function exportChat(cfg: Config, sessions: SessionMapFile, chat: string, 
     else if (backend === 'agy') out.push(...(o.agy?.get(id) ?? []));
     // A session from a backend Angelia does not run has no reader: skipped, not guessed at.
   }
-  if (o.stateDir) mergeSent(out, new ChatNotes(join(o.stateDir, 'posted-lines.json')).sentOf(chat, !!o.includeRelay), ids, c?.history ?? [], { chat, profile: route.profile, backend: p.backend }, !!o.session);
+  if (o.stateDir) mergeSent(out, new ChatNotes(join(o.stateDir, 'posted-lines.json')).sentOf(chat, o.relay), ids, c?.history ?? [], { chat, profile: route.profile, backend: p.backend }, !!o.session);
   return out;
 }
 

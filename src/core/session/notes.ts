@@ -158,9 +158,25 @@ export class ChatNotes {
   }
 
   /** Every line of the chat kept, oldest first (export). A notify recipient's relayed line (source
-   *  `relay <digits>`) only with `includeRelay`: the `angelia export` CLI and the relay's own lookup.
-   *  Every reader that feeds an agent (the dream, session notes) gets none. */
-  sentOf(key: string, includeRelay = false): SentNote[] { return (this.read()[key] ?? []).filter((n) => includeRelay || !isRelay(n)).map(pub); }
+   *  `relay <digits>`) only for the `angelia export` CLI: `count` gives its length in place of its text,
+   *  `text` the line itself. Every reader that feeds an agent (the dream, session notes) gets none. */
+  sentOf(key: string, relay?: RelayShow): SentNote[] {
+    return (this.read()[key] ?? []).filter((n) => relay || !isRelay(n)).map((n) => (relay !== 'text' && isRelay(n) ? { ...pub(n), text: `[relayed line, ${n.text.length} characters]` } : pub(n)));
+  }
+
+  /** Relayed lines `keep` says no to go, in every chat. Written only when one went. */
+  dropRelays(keep: (key: string, recipient: string, at: number) => boolean): number {
+    const all = this.read();
+    let gone = 0;
+    for (const [key, list] of Object.entries(all)) {
+      const left = list.filter((n) => !isRelay(n) || keep(key, n.source.slice(RELAY_SOURCE.length), Date.parse(n.at)));
+      if (left.length === list.length) continue;
+      gone += list.length - left.length;
+      all[key] = left;
+    }
+    if (gone) this.save();
+    return gone;
+  }
 
   /** The relayed line (isRelay) that message `id` is, in any chat: its chat, and its recipient's digits. */
   relayLine(id: string): { key: string; recipient: string } | undefined {
@@ -211,6 +227,8 @@ export class ChatNotes {
 
 /** The source of a notify recipient's line relayed into the chat (core/orchestrator.ts): `relay <digits>`. */
 const RELAY_SOURCE = 'relay ';
+/** How a reader gets relayed lines: their length only, or the text. */
+export type RelayShow = 'count' | 'text';
 export const relaySource = (digits: string): string => RELAY_SOURCE + digits;
 /** A relayed line: never told to an agent. */
 export const isRelay = (n: { source: string }): boolean => n.source.startsWith(RELAY_SOURCE);

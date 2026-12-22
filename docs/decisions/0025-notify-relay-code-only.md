@@ -1,6 +1,6 @@
 # ADR 0025 — Notify: the reply relay is code only
 
-Status: accepted 2026-12-21.
+Status: accepted 2026-12-21, changed after review 2026-12-22 (off by default; an answer needs a yes; export shows lengths).
 
 ## Context
 
@@ -16,7 +16,7 @@ not a model.
 ## Options
 
 - **A. Relay by code only (taken).** The daemon shows the reply in the chat of the request as a line,
-  and sends a chat answer back. No turn, no model.
+  and turns the requester's answer into a notify request. No turn, no model.
 - **B. Route the recipient.** A route for the number gives the recipient the agent. It is the case
   0024 closed.
 - **C. Pass the reply to the agent as a turn.** A prompt guards it. A recipient's text is then a prompt.
@@ -25,31 +25,48 @@ not a model.
 
 1. **Code only.** A recipient's text goes to the chat as one `↩️` line. It is never a turn, never in the
    posted-lines block, never in a new session's brief, the session notes or the dream input.
-2. **Config.** `defaults.notify.reply_hours` (48, 0 is off, at most 720) and `relay_per_hour` (30).
+2. **Config, off by default.** `defaults.notify.reply_hours` (0, off; at most 720): turning notify on does
+   not start showing other people's messages; the owner turns that on by itself. `relay_per_hour` (30) limits
+   one recipient, `relay_per_chat_hour` (100) one chat.
 3. **WhatsApp only.** A window opens only for a WhatsApp DM recipient of a WhatsApp request chat. No
    Telegram request chat, no group target.
 4. **One window for each recipient and chat.** A send opens or renews it. A second chat that notified
    the same number gets its own window, so one chat's reply does not go to the other. Routing: a reply
-   that quotes a notification goes to its chat; else one open window gets it; else nothing (`relay=ambiguous`).
+   that quotes a notification goes to its chat; else the one chat with an open window gets it; else no chat is
+   guessed (`relay=ambiguous`): each gets one line, at most once an hour, without the text or another chat's name.
 5. **Check first.** The relay check runs first in `take()`, before `connectable()` and `unmatched:
    onboard`. A number with an open window therefore does not onboard from its own DM until the window
    closes. `angelia profile connect` is the other way.
-6. **Answers.** Anyone the route lets talk in the chat answers, by a swipe-reply to the relayed line.
-   Text only, sent as written. It goes through the notify rate limiter, the gap and both daily caps,
-   and it renews the window. Media from the recipient is one line; its caption is not passed on.
-7. **Ledger.** An answer is a row with the text's hash and length, never the text.
+6. **Answers need a yes.** Nothing goes to a recipient without the asker's yes (0024), an answer included.
+   A swipe-reply to a relayed line, from the person whose request opened or last renewed the window (by phone
+   or lid), makes an ordinary request for that one recipient (`openNotice`, the agent's own path): preview, yes
+   rules, expiry, caps, gap, `/stop`, ledger. It needs no turn, since the person is a platform fact of the
+   message itself. There is no second send path. A sent answer renews the window as every send does. Anyone
+   else's reply, one that tags the bot, a `/command` and an answer that names an open request are normal
+   messages with the quote removed. As first built, any member's swipe-reply was sent at once: a reply meant
+   for a colleague or for the agent could reach an outside person. Media from the recipient is one line; its
+   caption is not passed on.
+7. **Ledger.** An answer has the rows of every request. Its `open` row also has the id of the reply (`msg`),
+   so a message delivered twice makes one request, over a restart too.
+   The route, `notify.enabled` and (for an answer) the window are checked again at the send.
 8. **Language.** `language` (`en | he`, default `en`) on a profile and in `defaults` sets the language
    of the notify and jobs lines of a chat, taken from the route profile of that chat. `כן <id>` and
-   `לא <id>` work as yes and no for every request.
+   `לא <id>` work as yes and no for every request; the Hebrew lines name only these.
 
 Security-review choices:
 
-- **One filter.** `ChatNotes.sentOf` and `mergeSent` drop sources that start with `relay ` unless
-  `includeRelay` is set. Only `angelia export` sets it; export is the only reader of relayed text. Every reader goes through these two functions.
+- **One filter.** `ChatNotes.sentOf` and `unseen` drop sources that start with `relay `. Only `angelia export`
+  asks for them, and gets `[relayed line, N characters]`; the text needs `--relay`, refused with a chat token
+  or a session key in the environment. An agent with a shell and no sandbox can still get around that
+  ([security](../security.md)).
+- **Kept for a time.** Relayed lines go from `posted-lines.json` 7 days after their window closed, and all of
+  them while `reply_hours` is 0.
+- **One chain for each chat.** Relayed lines keep their order in a chat; a slow chat does not hold up another.
 - **Own note budget.** A relayed line is a note of the chat, marked seen, with its own source. It does
   not use the budget of the daemon's other lines, so a flood of relays cannot push them out.
 - **Quote removal (`↩️`).** A reply that quotes a relayed line has its quote cleared before any other
-  path, in every chat, so the text cannot reach a turn as a quote.
+  path, in every chat, so the text cannot reach a turn as a quote. With no note of the line, its shape tells
+  it (`isRelayedText`: the mark, one line, then a line marked `┃`).
 - **Per-chat windows.** A reply is never sent to a chat that did not notify that recipient.
 - **Posted as a plain line.** `outbound.post(..., notice=false)`. It does not use `told` or `noticeTold`.
 
@@ -60,6 +77,6 @@ Security-review choices:
   API or plugin `out` listener, can see it. Code-only covers the daemon's paths, not those.
 - A long conversation is more messages from the bot's number. Caps and the gap lower the ban risk; they
   do not remove it.
-- The hourly relay count is in memory. A restart resets it.
+- The hourly relay counts are in memory. A restart resets them.
 - A number with an open window does not onboard from its own DM until the window closes.
-- The Hebrew wording needs a person to review it. Verbs use neutral forms (`השיב/ה`).
+- The Hebrew wording needs a person to review it. No verb is said of a recipient, so no line guesses a gender.

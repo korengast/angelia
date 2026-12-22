@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
+import { LINES } from '../src/core/lines.js';
 import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src/core/orchestrator.js';
-import { exportChat } from '../src/instance/export.js';
+import { exportChat, relayShow } from '../src/instance/export.js';
 import { ChatNotes, SENT_PER_CHAT } from '../src/core/session/notes.js';
 import type { Inbound } from '../src/core/types.js';
 import type { OriginKind } from '../src/core/turn-origin.js';
@@ -14,8 +15,8 @@ import { asker } from './asker.js';
 
 /**
  * The notify reply relay (orchestrator): a recipient's DM after a send goes, framed and as code only,
- * to the chat that asked; a swipe-reply to that line goes back to the recipient. The recipient's text
- * never reaches an agent and is never a command or an answer.
+ * to the chat that asked; the requester's swipe-reply to that line asks for a notification back, held for
+ * their yes. The recipient's text never reaches an agent and is never a command or an answer.
  */
 const here = dirname(fileURLToPath(import.meta.url));
 const A = 'whatsapp:a@g.us', B = 'whatsapp:b@g.us', D = 'whatsapp:111@s.whatsapp.net';
@@ -35,24 +36,30 @@ function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown>
       { platform: 'whatsapp', chat: 'b@g.us', profile: 'n', mention: 'required', owners: ['u1'], allow_from: ['*'] },
       { platform: 'whatsapp', chat: '111@s.whatsapp.net', profile: 'm' },
     ],
-    defaults: { max_out_per_min: 1000, burst_ms: 0, ...defaults },
+    defaults: { max_out_per_min: 1000, burst_ms: 0, ...defaults, notify: { reply_hours: 48, ...(defaults.notify as object | undefined) } },
   });
   const sent: { chat: string; text: string; o?: SendOptions; at: number }[] = [], ids = new Map<string, string>(), logs: string[] = [], lids: Record<string, string> = {};
   let n = 0;
-  const alias = new Map<string, string>();
-  const sender = {
-    send: async (chat: string, text: string, _t?: string, o?: SendOptions) => {
-      sent.push({ chat, text, o, at: Date.now() }); const id = `m${++n}-${Math.random().toString(36).slice(2, 6)}`; ids.set(text, id); return { id, status: 'acked' as const };
-    },
-    noticeTarget: async (chat: string) => ({ jid: chat }),
-    lidFor: (phone: string) => lids[phone],
+  const alias = new Map<string, string>(), slow: Record<string, Promise<void>> = {};
+  // A class whose methods read `this`, as the real adapter's do: a method taken off the object fails here too.
+  class Wa {
+    #lids = lids;
+    #alias = alias;
+    async send(chat: string, text: string, _t?: string, o?: SendOptions) {
+      sent.push({ chat, text, o, at: Date.now() });
+      await slow[chat];
+      const id = `m${++n}-${Math.random().toString(36).slice(2, 6)}`; ids.set(text, id); return { id, status: 'acked' as const };
+    }
+    async noticeTarget(chat: string) { return { jid: this.#alias.has(chat) ? this.#alias.get(chat)! : chat }; }
+    lidFor(phone: string) { return this.#lids[phone]; }
     // The real adapter's rule: a lid is one person with the phone its map gives it.
-    samePerson: (a: string, b: string) => a === b || (alias.get(a) ?? a) === (alias.get(b) ?? b),
-  };
+    samePerson(a: string, b: string) { return a === b || (this.#alias.get(a) ?? a) === (this.#alias.get(b) ?? b); }
+  }
+  const sender = new Wa();
   const dir = opts.stateDir ?? mkdtempSync(join(tmpdir(), 'angelia-relay-'));
   const o = new Orchestrator(cfg, { whatsapp: sender }, { stateDir: dir, noticeGapMs: 0, bareAnswerMinMs: 0, log: (l) => logs.push(l), ...opts });
   const to = (chat: string) => sent.filter((s) => s.chat === chat).map((s) => s.text);
-  return { o, cfg, sent, ids, logs, lids, alias, dir, to };
+  return { o, cfg, sent, ids, logs, lids, alias, slow, dir, to };
 }
 type S = ReturnType<typeof setup>;
 
@@ -88,6 +95,16 @@ async function notifyDana(s: S, key: string, requester: string, text: string): P
   return id;
 }
 const rows = (dir: string) => readFileSync(join(dir, 'notify.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+/** Dana's text, relayed into group A; gives back the line and its message id. */
+async function relayedA(s: S, text: string): Promise<{ line: string; id: string }> {
+  await s.o.handle(fromDana(text));
+  await until(() => s.to('a@g.us').some((l) => l.includes(`┃ ${text}`)), 'relayed');
+  await sleep(20); // the line's ids are kept once its post returned
+  const line = s.to('a@g.us').find((l) => l.includes(`┃ ${text}`))!;
+  return { line, id: s.ids.get(line)! };
+}
+const previews = (s: S, chat = 'a@g.us') => s.to(chat).filter((l) => l.includes('┗ סוף הטקסט') || l.includes('┗ end of the text'));
+const idOf = (preview: string) => /[0-9a-f]{8}/.exec(preview)![0];
 const brainKeys = (o: Orchestrator) => [...(o as unknown as { brains: Map<string, unknown> }).brains.keys()];
 
 test('a DM from the notified phone: the Hebrew group gets the framed line; no turn, no route', async (t) => {
@@ -97,7 +114,7 @@ test('a DM from the notified phone: the Hebrew group gets the framed line; no tu
   const turns = f.turns.length;
   await s.o.handle(fromDana('כן, אני מגיעה\nעם עוד אחד'));
   await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'the relayed line');
-  assert.equal(s.to('a@g.us').at(-1), `↩️ ${HE_WHO} השיב/ה:\n┃ כן, אני מגיעה\n┃ עם עוד אחד\n┗`);
+  assert.equal(s.to('a@g.us').at(-1), `↩️ תשובה מאת ${HE_WHO}:\n┃ כן, אני מגיעה\n┃ עם עוד אחד\n┗`);
   const post = s.sent.at(-1)!;
   assert.equal(post.o?.asWritten, true);
   assert.notEqual(post.o?.mentions, true);
@@ -131,14 +148,20 @@ test('a DM from a number with no window: dropped as unmatched, nothing posted', 
   assert.ok(s.logs.some((l) => l.includes('15559998888') && l.includes('reason=unmatched')), s.logs.join('\n'));
 });
 
-test('two windows: an unquoted reply goes nowhere (ambiguous); a quoted one to its chat; B cannot answer A\'s line', async (t) => {
+test('two windows: an unquoted reply is shown in neither, each chat is told once an hour; a quoted one goes to its chat; B cannot answer A\'s line', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   await notifyDana(s, A, 'u2', 'from A');
   await notifyDana(s, B, 'u3', 'from B');
   const before = s.sent.length;
   await s.o.handle(fromDana('which one?'));
+  await until(() => s.sent.length === before + 2, 'one line in each chat');
+  await s.o.handle(fromDana('hello again?'));
   await sleep(30);
-  assert.equal(s.sent.length, before, 'posted to neither');
+  assert.equal(s.sent.length, before + 2, 'told once an hour');
+  const a = s.to('a@g.us').at(-1)!, b = s.to('b@g.us').at(-1)!;
+  assert.equal(a, LINES.he.relayUnclear({ recipient: DANA_D, name: 'Dana' }));
+  assert.equal(b, `↩️ Dana (+${DANA_D}) answered a notification, but it is not clear which one, so the answer is not shown. Ask them to reply to the notification itself.`);
+  for (const l of [a, b]) assert.ok(!/which one\?|hello|@g\.us/.test(l), l);
   assert.ok(s.logs.some((l) => l.includes('relay=ambiguous')), s.logs.join('\n'));
   // Quoting A's notice: to A only.
   await s.o.handle(fromDana('about A', { reply: { id: s.ids.get('from A')!, ours: true }, quoted: 'from A' }));
@@ -177,34 +200,169 @@ test('a voice note from the recipient: the media line, nothing downloaded', asyn
   await notifyDana(s, A, 'u2', 'hi');
   await s.o.handle(fromDana('', { mediaNotFetched: true, mediaKind: 'audio' }));
   await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'the media line');
-  assert.equal(s.to('a@g.us').at(-1), `↩️ ${HE_WHO} שלח/ה הודעה קולית; התוכן לא מועבר.`);
+  assert.equal(s.to('a@g.us').at(-1), `↩️ הודעה קולית מאת ${HE_WHO}. התוכן לא מועבר לכאן.`);
 });
 
-test('a member swipe-replies to the relayed line: sent as written, confirmed, a relay row with no text, the window moved on', async (t) => {
+test('the requester swipe-replies to the relayed line: a preview, no turn, nothing sent; their yes sends it as written and renews the window', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   const f = asker(s.o, A);
   await notifyDana(s, A, 'u2', 'hi');
-  await s.o.handle(fromDana('coming?'));
-  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
-  await sleep(20); // the line's ids are kept once its post returned
-  const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
-  const windowBefore = rows(s.dir).filter((r) => r.answer === 'window').at(-1);
+  turnOf(s.o, 'none', []); // no turn runs: the request needs none
+  const r = await relayedA(s, 'coming?');
+  const windowBefore = rows(s.dir).filter((x) => x.answer === 'window').at(-1);
+  assert.equal(windowBefore.requester, 'u2');
+  const n = s.to(DANA_JID).length;
   await sleep(5);
-  await s.o.handle(swipe('a@g.us', 'Yes, at 18:00', 'u7', s.ids.get(line)!, line));
+  await s.o.handle(swipe('a@g.us', 'Yes, at 18:00', 'u2', r.id, r.line, { id: 'S1' }));
+  const p = previews(s).at(-1)!;
+  assert.equal(p, LINES.he.preview({ id: idOf(p), targets: [{ key: DANA, jid: DANA_JID, name: 'Dana', group: false }], text: 'Yes, at 18:00' }, 600_000, 'tag'));
+  await sleep(30);
+  assert.equal(s.to(DANA_JID).length, n, 'nothing sent before the yes');
+  // Not the yes of anyone else, an owner included.
+  await s.o.handle(swipe('a@g.us', 'yes', 'u1', s.ids.get(p)!, p));
+  await sleep(30);
+  assert.equal(s.to(DANA_JID).length, n);
+  const turns = f.turns.length;
+  await s.o.handle(swipe('a@g.us', 'כן', 'u2', s.ids.get(p)!, p));
   await until(() => s.to(DANA_JID).includes('Yes, at 18:00'), 'the answer');
-  const out = s.sent.find((x) => x.text === 'Yes, at 18:00')!;
-  assert.equal(out.chat, DANA_JID);
+  await until(() => s.to('a@g.us').some((l) => l.includes(`${idOf(p)}: נשלחה ל-1`)), 'the report');
+  const out = s.sent.find((x) => x.chat === DANA_JID && x.text === 'Yes, at 18:00')!;
   assert.equal(out.o?.asWritten, true);
-  await until(() => s.to('a@g.us').includes('↪️ נשלח אל Dana.'), 'the confirm');
-  const relay = rows(s.dir).filter((r) => r.answer === 'relay');
-  assert.equal(relay.length, 1);
-  assert.equal(relay[0].length, 'Yes, at 18:00'.length);
-  assert.equal(relay[0].target, DANA);
-  assert.ok(!JSON.stringify(relay[0]).includes('18:00'), 'no text in the row');
-  const windowAfter = rows(s.dir).filter((r) => r.answer === 'window').at(-1);
-  assert.ok(windowAfter.until > windowBefore.until, 'the window moved on');
-  assert.ok(windowAfter.msgIds.includes(s.ids.get('Yes, at 18:00')), 'the answer\'s id is the window\'s');
-  assert.deepEqual(f.turns, [], 'no turn');
+  assert.equal(out.o?.confirm, true);
+  const mine = rows(s.dir).filter((x) => x.id === idOf(p));
+  assert.deepEqual(mine.map((x) => x.answer), ['open', 'yes', 'window', 'yes']);
+  assert.equal(mine[0].msg, 'S1');
+  assert.ok(!JSON.stringify(mine).includes('18:00'), 'no text in the ledger');
+  const windowAfter = rows(s.dir).filter((x) => x.answer === 'window').at(-1);
+  assert.ok(windowAfter.until > windowBefore.until, 'the window moved on, by the send');
+  assert.ok(windowAfter.msgIds.includes(s.ids.get('Yes, at 18:00')));
+  assert.equal(f.turns.length, turns, 'no turn');
+});
+
+test('no to the preview of an answer: nothing sent, the window not renewed', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  const r = await relayedA(s, 'coming?');
+  const windows = rows(s.dir).filter((x) => x.answer === 'window').length;
+  await s.o.handle(swipe('a@g.us', 'maybe', 'u2', r.id, r.line));
+  const p = previews(s).at(-1)!;
+  await s.o.handle(swipe('a@g.us', 'לא', 'u2', s.ids.get(p)!, p));
+  await until(() => s.to('a@g.us').some((l) => l.includes(`${idOf(p)} בוטלה`)), 'cancelled');
+  assert.ok(!s.to(DANA_JID).includes('maybe'));
+  assert.equal(rows(s.dir).filter((x) => x.answer === 'window').length, windows);
+});
+
+test('another member\'s swipe-reply, an owner\'s, and the requester\'s own with a tag of the bot: a normal message to the agent, with no recipient text', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  await notifyDana(s, A, 'u2', 'hi');
+  const r = await relayedA(s, 'SWIPED-SECRET');
+  const shown = previews(s).length, n = s.to(DANA_JID).length;
+  await s.o.handle(swipe('a@g.us', 'from a member', 'u7', r.id, r.line));
+  await s.o.handle(swipe('a@g.us', 'from an owner', 'u1', r.id, r.line));
+  await s.o.handle(swipe('a@g.us', '@bot what now', 'u2', r.id, r.line, { botMentions: ['@bot'] }));
+  await until(() => ['from a member', 'from an owner', 'what now'].every((x) => f.turns.some((y) => y.includes(x))), 'three messages to the agent');
+  assert.ok(!f.turns.some((x) => x.includes('SWIPED-SECRET')));
+  assert.equal(previews(s).length, shown, 'no request');
+  assert.equal(s.to(DANA_JID).length, n);
+});
+
+test('the requester by lid (the request came by phone): the same person; by an unknown lid: not', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  await notifyDana(s, A, '15550001111', 'hi');
+  const r = await relayedA(s, 'ok?');
+  await s.o.handle(swipe('a@g.us', 'unknown lid', '777', r.id, r.line));
+  await until(() => f.turns.some((x) => x.includes('unknown lid')), 'to the agent');
+  const shown = previews(s).length;
+  s.alias.set('777', '15550001111');
+  await s.o.handle(swipe('a@g.us', 'known lid', '777', r.id, r.line));
+  assert.equal(previews(s).length, shown + 1);
+  assert.ok(previews(s).at(-1)!.includes('┃ known lid'));
+});
+
+test('a second person notifies the same number from the chat: the window is theirs from then on', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  await notifyDana(s, A, 'u2', 'one');
+  await notifyDana(s, A, 'u3', 'two');
+  const r = await relayedA(s, 'fine');
+  const shown = previews(s).length;
+  await s.o.handle(swipe('a@g.us', 'from the first', 'u2', r.id, r.line));
+  await until(() => f.turns.some((x) => x.includes('from the first')), 'to the agent');
+  await s.o.handle(swipe('a@g.us', 'from the second', 'u3', r.id, r.line));
+  assert.equal(previews(s).length, shown + 1);
+});
+
+test('the same swipe-reply delivered twice: one request, while it waits, after it was sent, and after a restart', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  const r = await relayedA(s, 'ok?');
+  const m = swipe('a@g.us', 'thanks', 'u2', r.id, r.line, { id: 'TWICE' });
+  await Promise.all([s.o.handle(m), s.o.handle(m)]);
+  const opens = (dir: string) => rows(dir).filter((x) => x.msg === 'TWICE').length;
+  assert.equal(opens(s.dir), 1);
+  const p = previews(s).at(-1)!;
+  await s.o.handle(swipe('a@g.us', 'yes', 'u2', s.ids.get(p)!, p));
+  await until(() => s.to(DANA_JID).includes('thanks'), 'sent');
+  await until(() => s.to('a@g.us').some((l) => l.includes(`${idOf(p)}: נשלחה ל-`)), 'the report');
+  await s.o.handle(m);
+  assert.equal(opens(s.dir), 1);
+  s.o.shutdown();
+  const again = setup({ stateDir: s.dir }); t.after(() => again.o.shutdown());
+  await again.o.handle(m);
+  await sleep(30);
+  assert.equal(opens(s.dir), 1);
+  assert.deepEqual(previews(again), []);
+});
+
+test('a swipe-reply that is /stop, or yes <id> for the waiting request, does what it says: it is not text for the recipient', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  asker(s.o, A);
+  await notifyDana(s, A, 'u2', 'hi');
+  const r = await relayedA(s, 'ok?');
+  await s.o.handle(swipe('a@g.us', 'answer one', 'u2', r.id, r.line));
+  const p = previews(s).at(-1)!, shown = previews(s).length;
+  // A second answer while one waits: refused, in one line.
+  await s.o.handle(swipe('a@g.us', 'answer two', 'u2', r.id, r.line));
+  assert.equal(s.to('a@g.us').at(-1), LINES.he.relayWaiting());
+  await s.o.handle(swipe('a@g.us', `כן ${idOf(p)}`, 'u2', r.id, r.line));
+  await until(() => s.to(DANA_JID).includes('answer one'), 'the named request is answered');
+  await until(() => s.to('a@g.us').some((l) => l.includes(`${idOf(p)}: נשלחה ל-`)), 'the report');
+  await s.o.handle(swipe('a@g.us', '/stop', 'u1', r.id, r.line));
+  assert.equal(previews(s).length, shown);
+  assert.ok(!s.to(DANA_JID).some((l) => l === '/stop' || l === 'answer two'));
+});
+
+test('at the send, after the yes: a window that closed, notify turned off, or a route the number got since: not sent', async (t) => {
+  for (const what of ['window', 'off', 'routed'] as const) {
+    let now = Date.now();
+    const s = setup({ now: () => now }); t.after(() => s.o.shutdown());
+    await notifyDana(s, A, 'u2', 'hi');
+    const r = await relayedA(s, 'ok?');
+    await s.o.handle(swipe('a@g.us', 'late', 'u2', r.id, r.line));
+    const p = previews(s).at(-1)!;
+    if (what === 'window') {
+      const book = (s.o as unknown as { notices: { windows: Map<string, { until: number }> } }).notices;
+      for (const w of book.windows.values()) w.until = Date.now() - 1;
+    } else if (what === 'off') s.cfg.profiles.m.notify!.enabled = false;
+    else s.cfg.routes.push({ ...s.cfg.routes[2], chat: DANA_JID });
+    now += 1000;
+    await s.o.handle(swipe('a@g.us', 'yes', 'u2', s.ids.get(p)!, p));
+    await until(() => s.to('a@g.us').some((l) => l.includes(`${idOf(p)}: נשלחה ל-0`)), `${what}: the report`);
+    assert.ok(!s.to(DANA_JID).includes('late'), what);
+  }
+});
+
+test('a number that got a route after its reply was relayed: the answer is refused before any preview', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  const r = await relayedA(s, 'ok?');
+  s.cfg.routes.push({ ...s.cfg.routes[2], chat: DANA_JID });
+  const shown = previews(s).length;
+  await s.o.handle(swipe('a@g.us', 'hello', 'u2', r.id, r.line));
+  assert.equal(s.to('a@g.us').at(-1), LINES.he.relayRouted({ recipient: DANA_D, name: 'Dana' }));
+  assert.equal(previews(s).length, shown);
 });
 
 test('a swipe-reply with an image: refused, nothing sent', async (t) => {
@@ -215,7 +373,7 @@ test('a swipe-reply with an image: refused, nothing sent', async (t) => {
   await sleep(20); // the line's ids are kept once its post returned
   const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
   const n = s.to(DANA_JID).length;
-  await s.o.handle(swipe('a@g.us', 'here', 'u7', s.ids.get(line)!, line, { media: ['/tmp/x.jpg'] }));
+  await s.o.handle(swipe('a@g.us', 'here', 'u2', s.ids.get(line)!, line, { media: ['/tmp/x.jpg'] }));
   await until(() => s.to('a@g.us').includes('↪️ לא נשלח: לנמען אפשר לענות רק בטקסט.'), 'the refusal');
   assert.equal(s.to(DANA_JID).length, n);
 });
@@ -227,12 +385,12 @@ test('the daily cap reached: the answer is not sent, the over-cap line', async (
   await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
   await sleep(20); // the line's ids are kept once its post returned
   const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
-  await s.o.handle(swipe('a@g.us', 'thanks', 'u7', s.ids.get(line)!, line));
+  await s.o.handle(swipe('a@g.us', 'thanks', 'u2', s.ids.get(line)!, line));
   await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: המכסה היומית של ההתראות נוצלה.'), 'the over-cap line');
   assert.ok(!s.to(DANA_JID).includes('thanks'));
 });
 
-test('a restart: the DM still relays; a reply to a line from before is sent; with the window over, the closed line; never a turn', async (t) => {
+test('a restart: the DM still relays; a reply to a line from before asks for its answer; with the window over, the closed line; never a turn', async (t) => {
   const first = setup(); t.after(() => first.o.shutdown());
   await notifyDana(first, A, 'u2', 'hi');
   await first.o.handle(fromDana('before restart'));
@@ -244,15 +402,15 @@ test('a restart: the DM still relays; a reply to a line from before is sent; wit
   const f = asker(again.o, A);
   await again.o.handle(fromDana('after restart'));
   await until(() => again.to('a@g.us').some((l) => l.includes('┃ after restart')), 'relayed after restart');
-  await again.o.handle(swipe('a@g.us', 'answer to old', 'u7', oldId, old));
-  await until(() => again.to(DANA_JID).includes('answer to old'), 'sent after restart');
+  await again.o.handle(swipe('a@g.us', 'answer to old', 'u2', oldId, old));
+  await until(() => previews(again).some((l) => l.includes('┃ answer to old')), 'asked after restart');
   // The window is over (its newest row says so): the closed line, nothing sent.
   const w = rows(first.dir).filter((r) => r.answer === 'window').at(-1);
   appendFileSync(join(first.dir, 'notify.jsonl'), JSON.stringify({ ...w, at: Date.now(), until: Date.now() - 1 }) + '\n');
   again.o.shutdown();
   const third = setup({ stateDir: first.dir }); t.after(() => third.o.shutdown());
   const g = asker(third.o, A);
-  await third.o.handle(swipe('a@g.us', 'too late', 'u7', oldId, old));
+  await third.o.handle(swipe('a@g.us', 'too late', 'u2', oldId, old));
   await until(() => third.to('a@g.us').some((l) => l.startsWith('↪️ לא נשלח: חלון התשובות')), 'the closed line');
   assert.deepEqual(third.to(DANA_JID), []);
   await sleep(30);
@@ -290,9 +448,12 @@ test('the relayed line never reaches the agent: not in the posted-lines block, n
   assert.ok(!notes.unseen(A).notes.some((n) => n.text.includes('SECRET-WORDS')));
   const sessions = { version: 1, chats: {} } as unknown as Parameters<typeof exportChat>[1];
   assert.ok(!exportChat(s.cfg, sessions, A, { stateDir: s.dir }).some((r) => r.text.includes('SECRET-WORDS')), 'dream and session notes read this');
-  const all = exportChat(s.cfg, sessions, A, { stateDir: s.dir, includeRelay: true });
+  const all = exportChat(s.cfg, sessions, A, { stateDir: s.dir, relay: 'text' });
   const row = all.find((r) => r.text.includes('SECRET-WORDS'));
   assert.equal(row?.source, `relay ${DANA_D}`);
+  const count = exportChat(s.cfg, sessions, A, { stateDir: s.dir, relay: relayShow(false, {}) });
+  assert.ok(!count.some((r) => r.text.includes('SECRET-WORDS')));
+  assert.equal(count.find((r) => r.source === `relay ${DANA_D}`)?.text, `[relayed line, ${row!.text.length} characters]`);
 });
 
 test('over relay_per_hour: dropped, with one line to the chat', async (t) => {
@@ -327,11 +488,11 @@ test('a relayed line pushed out of posted-lines by other lines would be lost: re
   const notes = new ChatNotes(join(first.dir, 'posted-lines.json'));
   for (let k = 0; k < SENT_PER_CHAT + 10; k++) notes.add(A, null, `job line ${k}`, 'job daily');
   assert.equal(notes.sentOf(A).length, SENT_PER_CHAT, 'the agent-visible lines keep their budget');
-  assert.equal(notes.sentOf(A, true).filter((n) => n.source.startsWith('relay ')).length, 1, 'the relayed line is still kept');
+  assert.equal(notes.sentOf(A, 'text').filter((n) => n.source.startsWith('relay ')).length, 1, 'the relayed line is still kept');
   const again = setup({ stateDir: first.dir }); t.after(() => again.o.shutdown());
   const f = asker(again.o, A);
-  await again.o.handle(swipe('a@g.us', 'late answer', 'u7', first.ids.get(old)!, old));
-  await until(() => again.to(DANA_JID).includes('late answer'), 'the answer');
+  await again.o.handle(swipe('a@g.us', 'late answer', 'u2', first.ids.get(old)!, old));
+  await until(() => previews(again).some((l) => l.includes('┃ late answer')), 'the preview');
   await sleep(20);
   assert.ok(!f.turns.some((x) => x.includes('OLD-SECRET')));
 });
@@ -339,7 +500,7 @@ test('a relayed line pushed out of posted-lines by other lines would be lost: re
 test('a reply to a ↩️ line of ours with no note (gone, or not kept yet): the quote never reaches a turn', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   const f = asker(s.o, A);
-  const quoted = `↩️ ${HE_WHO} השיב/ה:\n┃ NO-NOTE-SECRET\n┗`;
+  const quoted = `↩️ תשובה מאת ${HE_WHO}:\n┃ NO-NOTE-SECRET\n┗`;
   await s.o.handle(swipe('a@g.us', 'what did she say?', 'u7', 'unknown-id', quoted));
   await until(() => f.turns.length >= 1, 'the turn');
   assert.ok(f.turns[0].includes('what did she say?'));
@@ -351,10 +512,10 @@ test('a file with a caption from the recipient: the caption is said to be not pa
   await notifyDana(s, A, 'u2', 'hi');
   await s.o.handle(fromDana('CAPTION-TEXT', { mediaNotFetched: true, mediaKind: 'image' }));
   await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'the media line');
-  assert.equal(s.to('a@g.us').at(-1), `↩️ ${HE_WHO} שלח/ה תמונה עם כיתוב; התוכן והכיתוב לא מועברים.`);
+  assert.equal(s.to('a@g.us').at(-1), `↩️ תמונה עם כיתוב מאת ${HE_WHO}. התוכן והכיתוב לא מועברים לכאן.`);
 });
 
-test('an answer with no text once the tag is out, or one too long: one line, nothing sent', async (t) => {
+test('an answer with nothing to see in it, or one too long: one line, nothing sent', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   await notifyDana(s, A, 'u2', 'hi');
   await s.o.handle(fromDana('ok'));
@@ -362,10 +523,10 @@ test('an answer with no text once the tag is out, or one too long: one line, not
   await sleep(20); // the line's ids are kept once its post returned
   const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
   const n = s.to(DANA_JID).length;
-  await s.o.handle(swipe('a@g.us', '@bot', 'u7', s.ids.get(line)!, line, { botMentions: ['@bot'] }));
+  await s.o.handle(swipe('a@g.us', '\u200b', 'u2', s.ids.get(line)!, line));
   await until(() => s.to('a@g.us').includes('↪️ לא נשלח: בתשובה אין טקסט.'), 'the empty line');
-  await s.o.handle(swipe('a@g.us', 'x'.repeat(4001), 'u7', s.ids.get(line)!, line));
-  await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: תשובה יכולה להכיל עד 4000 תווים.'), 'the too-long line');
+  await s.o.handle(swipe('a@g.us', 'x'.repeat(4001), 'u2', s.ids.get(line)!, line));
+  await until(() => s.to('a@g.us').includes('↪️ לא נשלח אל Dana: הטקסט ארוך מדי. קצרו אותו ב-1 תווים.'), 'the too-long line');
   assert.equal(s.to(DANA_JID).length, n);
 });
 
@@ -413,7 +574,7 @@ test('notify.enabled turned off for the profile: no relay in, and a reply to an 
   assert.ok(!s.to('a@g.us').some((l) => l.includes('OFF-SECRET')));
   assert.ok(s.logs.some((l) => l.includes(DANA_D) && l.includes('reason=unmatched')), s.logs.join('\n'));
   const n = s.to(DANA_JID).length;
-  await s.o.handle(swipe('a@g.us', 'answer', 'u7', s.ids.get(line)!, line));
+  await s.o.handle(swipe('a@g.us', 'answer', 'u2', s.ids.get(line)!, line));
   await until(() => s.to('a@g.us').length > before, 'the closed line');
   assert.match(s.to('a@g.us').at(-1)!, /^↪️ לא נשלח: חלון התשובות/);
   assert.equal(s.to(DANA_JID).length, n);
@@ -453,18 +614,77 @@ test('an owner listed by phone who writes by lid from an unrouted DM: the onboar
   assert.ok(!s.to('a@g.us').some((l) => l.includes('BY-LID')));
 });
 
-test('two relay answers in a row keep the notify gap between them', async (t) => {
-  const GAP = 150;
-  const s = setup({ noticeGapMs: GAP }); t.after(() => s.o.shutdown());
+test('angelia export --relay is refused with a chat token or a session key in the environment', () => {
+  assert.equal(relayShow(true, {}), 'text');
+  assert.equal(relayShow(false, { ANGELIA_API_TOKEN: 'x' }), 'count');
+  assert.throws(() => relayShow(true, { ANGELIA_API_TOKEN: 'x' }), /host terminal only/);
+  assert.throws(() => relayShow(true, { ANGELIA_SESSION_KEY: A }), /host terminal only/);
+});
+
+test('reply_hours not set: no window, no relay, no line; the recipient is an unmatched chat, as in 0.4.42', async (t) => {
+  const s = setup({}, { notify: { reply_hours: undefined } }); t.after(() => s.o.shutdown());
   await notifyDana(s, A, 'u2', 'hi');
-  await s.o.handle(fromDana('ok'));
-  await until(() => s.to('a@g.us').some((l) => l.startsWith('↩️')), 'relayed');
-  await sleep(20); // the line's ids are kept once its post returned
-  const line = s.to('a@g.us').find((l) => l.startsWith('↩️'))!;
-  await s.o.handle(swipe('a@g.us', 'first answer', 'u7', s.ids.get(line)!, line));
-  await s.o.handle(swipe('a@g.us', 'second answer', 'u7', s.ids.get(line)!, line));
-  await until(() => s.to(DANA_JID).includes('second answer'), 'both answers', 3000);
-  const at = (text: string) => s.sent.find((x) => x.chat === DANA_JID && x.text === text)!.at;
-  assert.ok(at('first answer') - at('hi') >= GAP - 5, 'the gap after the notification');
-  assert.ok(at('second answer') - at('first answer') >= GAP - 5, 'the gap between the answers');
+  assert.ok(!rows(s.dir).some((r) => r.answer === 'window'));
+  const before = s.sent.length;
+  await s.o.handle(fromDana('hello?'));
+  await sleep(30);
+  assert.equal(s.sent.length, before);
+  assert.ok(s.logs.some((l) => l.includes(DANA_D) && l.includes('reason=unmatched')));
+});
+
+test('relayed lines go a week after their window closed, and all of them with reply_hours 0; other lines stay', async (t) => {
+  let now = Date.now();
+  const H = 3600_000;
+  const s = setup({ now: () => now }); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  await relayedA(s, 'KEEP-A-WHILE');
+  const kept = (dir: string) => new ChatNotes(join(dir, 'posted-lines.json')).sentOf(A, 'text').filter((n) => n.source.startsWith('relay ')).length;
+  const others = new ChatNotes(join(s.dir, 'posted-lines.json')).sentOf(A).length;
+  now += (48 + 7 * 24) * H - 60_000;
+  s.o.expireHeld();
+  assert.equal(kept(s.dir), 1);
+  now += 120_000;
+  s.o.expireHeld();
+  assert.equal(kept(s.dir), 0);
+  assert.equal(new ChatNotes(join(s.dir, 'posted-lines.json')).sentOf(A).length, others);
+  const u = setup(); t.after(() => u.o.shutdown());
+  await notifyDana(u, A, 'u2', 'hi');
+  await relayedA(u, 'GONE-AT-START');
+  u.o.shutdown();
+  const off = setup({ stateDir: u.dir }, { notify: { reply_hours: 0 } }); t.after(() => off.o.shutdown());
+  assert.equal(kept(u.dir), 0);
+  assert.ok(!readFileSync(join(u.dir, 'posted-lines.json'), 'utf8').includes('GONE-AT-START'));
+});
+
+test('relay_per_chat_hour: many recipients together cannot flood a chat; it is told once; another chat goes on', async (t) => {
+  const s = setup({}, { notify: { relay_per_chat_hour: 2 } }); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'hi');
+  for (const x of ['one', 'two', 'three', 'four']) await s.o.handle(fromDana(x));
+  await sleep(50);
+  const lines = s.to('a@g.us').filter((l) => l.startsWith('↩️'));
+  assert.equal(lines.filter((l) => l.includes('┃')).length, 2);
+  assert.deepEqual(lines.filter((l) => !l.includes('┃')), [LINES.he.relayChatOverHour(2)]);
+});
+
+test('a chat whose post hangs does not hold up the relay of another chat', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, A, 'u2', 'from A');
+  await notifyDana(s, B, 'u3', 'from B');
+  let free = () => {};
+  s.slow['a@g.us'] = new Promise<void>((r) => { free = r; });
+  await s.o.handle(fromDana('to A', { reply: { id: s.ids.get('from A')!, ours: true } }));
+  await s.o.handle(fromDana('to A too', { reply: { id: s.ids.get('from A')!, ours: true } }));
+  await s.o.handle(fromDana('to B', { reply: { id: s.ids.get('from B')!, ours: true } }));
+  await until(() => s.to('b@g.us').some((l) => l.includes('┃ to B')), 'B while A hangs');
+  assert.ok(!s.to('a@g.us').some((l) => l.includes('to A too')), 'A keeps its order');
+  free();
+  await until(() => s.to('a@g.us').some((l) => l.includes('┃ to A too')), 'A goes on');
+});
+
+test('a reply to the agent\'s own message that starts with the arrow keeps its quote', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = asker(s.o, A);
+  await s.o.handle(swipe('a@g.us', 'why?', 'u7', 'agent-line', '↩️ I moved the meeting back\nto Monday'));
+  await until(() => f.turns.length >= 1, 'the turn');
+  assert.ok(f.turns[0].includes('I moved the meeting back'), f.turns[0]);
 });

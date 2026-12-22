@@ -98,7 +98,7 @@ test('a member asks in the group: the preview goes there; only the requester\'s 
   assert.ok(to('g@g.us').includes(`📨 Notification ${id}: sent to 1 of 1. Dana: acked.`), to('g@g.us').join(' | '));
   assert.equal(f.turns.length, before, 'the answer never reaches the agent');
   const rows = readFileSync(join(dir, 'notify.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(rows.map((r) => [r.answer, r.requester, r.target, r.status, r.targets]), [['open', 'u2', undefined, undefined, [DANA]], ['yes', 'u2', undefined, undefined, [DANA]], ['window', '', undefined, undefined, undefined], ['yes', 'u2', DANA, 'acked', undefined]]);
+  assert.deepEqual(rows.map((r) => [r.answer, r.requester, r.target, r.status, r.targets]), [['open', 'u2', undefined, undefined, [DANA]], ['yes', 'u2', undefined, undefined, [DANA]], ['yes', 'u2', DANA, 'acked', undefined]]);
   assert.ok(to('g@g.us').includes(`📨 Notification ${id}: yes. Sending to 1 now; write no ${id} to stop the rest.`));
 });
 

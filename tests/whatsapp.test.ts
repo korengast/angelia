@@ -30,7 +30,7 @@ test('LidMap reads Baileys lid-mapping files and falls back to the bare id', () 
 
 test('parse: text, mention by jid or by lid, reply to us, caption media, ignored kinds', () => {
   const plain = parseMessage(group({ conversation: 'hello' }), US)!;
-  assert.deepEqual(plain, { chat: '120363000000000001@g.us', sender: '22222222222222@lid', senderName: 'Someone', text: 'hello', isGroup: true, mentioned: false, media: undefined });
+  assert.deepEqual(plain, { id: 'ABC', chat: '120363000000000001@g.us', sender: '22222222222222@lid', senderName: 'Someone', text: 'hello', isGroup: true, mentioned: false, media: undefined });
   const byPhone = parseMessage(group({ extendedTextMessage: { text: '@bot hi', contextInfo: { mentionedJid: ['15550000000@s.whatsapp.net'] } } }), US)!;
   assert.equal(byPhone.mentioned, true);
   const byLid = parseMessage(group({ extendedTextMessage: { text: '@bot hi', contextInfo: { mentionedJid: ['11111111111111@lid'] } } }), US)!;
