@@ -1,6 +1,7 @@
 /**
- * The chat lines of notify, of jobs and of the chat user's commands and permissions, in each language a profile can choose (`language`). One function a line,
- * keyed by name: every such line is built here and nowhere else. The words live in locales/<lang>.yaml (locale.ts); the values and the logic stay here. Ids stay as they are in every
+ * The chat lines of notify, of jobs and of the chat user's commands and permissions, in each language a profile can
+ * choose (`language`). One function a line, keyed by name: every such line is built here and nowhere else. The words
+ * live in locales/<lang>.yaml (locale.ts); the values and the logic stay here. Ids stay as they are in every
  * language; the Hebrew lines say `כן <id>` and `לא <id>`, and `yes <id>` and `no <id>` work there too.
  */
 import type { Config } from '../instance/config/schema.js';
@@ -64,7 +65,7 @@ const notifyLines = (lang: Lang) => {
     cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
     taken: (x: Notice, bare: boolean): string => n(bare ? 'takenBare' : 'taken', { id: x.id, count: x.targets.length }),
     stopped: (x: Notice): string => n('stopped', { id: x.id }),
-    /** /stop's note of the sends it stopped (the reply's "Stopped." stays English). */
+    /** /stop's note of the sends it stopped. */
     stopAll: (ids: string[]): string => n('stopAll', { count: ids.length, ids: ids.join(', ') }),
     readFirst: (): string => n('readFirst'),
     noTime: (id: string): string => n('noTime', { id }),
@@ -135,6 +136,7 @@ const chatUserLines = (lang: Lang) => {
     stopDone: (): string => c('stopDone'),
     stopDoneApp: (): string => c('stopDoneApp'),
     nothingRunning: (): string => c('nothingRunning'),
+    newSession: (id: string, app: boolean): string => c(app ? 'newSessionApp' : 'newSession', { id }),
     /** The tail of a /stop or /new answer that also took back waiting messages; empty for none. */
     waitingDropped: (n: number): string => n ? c('waitingDropped', { count: n }) : '',
     resendDropped: (): string => c('resendDropped'),

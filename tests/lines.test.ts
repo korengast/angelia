@@ -35,6 +35,7 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
 // The chat-user lines once each (both values of every flag), with the same arguments in both languages.
 const chat = (l: typeof LINES.en): Record<string, string> => ({
   stopDone: l.stopDone(), stopDoneApp: l.stopDoneApp(), nothingRunning: l.nothingRunning(),
+  newSession: l.newSession('ab12cd34', false), newSessionApp: l.newSession('ab12cd34', true),
   waitingDropped1: l.waitingDropped(1), waitingDropped3: l.waitingDropped(3), resendDropped: l.resendDropped(), noSession: l.noSession(),
   resumed: l.resumed('ab12cd34', 'digest', false), resumedRunning: l.resumed('ab12cd34', 'digest', true), resumedNoLabel: l.resumed('ab12cd34', '', false),
   resumeOtherBackend: l.resumeOtherBackend('ab12cd34', 'Codex', 'Claude Code', 'codex'),

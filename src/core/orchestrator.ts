@@ -1044,7 +1044,7 @@ export class Orchestrator {
 
   private async newSession(key: string): Promise<string> {
     const id = await this.startSession(key, 'new');
-    return `New session ${id!.slice(0, 8)} started.`;
+    return this.lineTable(key).newSession(id!.slice(0, 8), false);
   }
 
   /** The new session's id. `expect` (an idle reset): the session that must still be active once its CLI
@@ -1521,19 +1521,21 @@ export class Orchestrator {
         this.bursts.cut(key);
         const n = this.queue.drop(key);
         this.dropResend(key, 'new session from the desk app');
-        const said = await this.newSession(key);
-        await tell(`${said.slice(0, -1)} from the desk app.${this.lineTable(key).waitingDropped(n)}`);
-        return said + this.lineTable(key).waitingDropped(n);
+        const L = this.lineTable(key);
+        const id = (await this.startSession(key, 'new'))!.slice(0, 8);
+        await tell(L.newSession(id, true) + L.waitingDropped(n));
+        return L.newSession(id, false) + L.waitingDropped(n);
       }
       case 'stop': {
+        const L = this.lineTable(key);
         const chatTurn = this.running.get(key)?.surface !== 'app' && this.running.has(key);
         this.bursts.cut(key);
         const n = this.queue.drop(key);
         const r = this.dropResend(key, 'stopped from the desk app');
         const sends = this.notices.stop(key);
-        if (!await this.stop(key) && !n && !r && !sends.length) return this.lineTable(key).nothingRunning();
-        if (chatTurn || n) await tell(this.lineTable(key).stopDoneApp() + this.lineTable(key).waitingDropped(n));
-        return this.lineTable(key).stopDone() + this.lineTable(key).waitingDropped(n);
+        if (!await this.stop(key) && !n && !r && !sends.length) return L.nothingRunning();
+        if (chatTurn || n) await tell(L.stopDoneApp() + L.waitingDropped(n));
+        return L.stopDone() + L.waitingDropped(n);
       }
     }
   }

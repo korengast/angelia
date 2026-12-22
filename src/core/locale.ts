@@ -14,6 +14,9 @@ export function useLocaleDir(d: string = DEFAULT_DIR): void {
   dir = d;
   cache.clear();
 }
+// Both files load now, so a broken he.yaml fails at daemon start and not at the first Hebrew line.
+load('en');
+load('he');
 
 function load(lang: Lang): Record<string, unknown> {
   let m = cache.get(lang);
@@ -57,7 +60,7 @@ export function t(lang: Lang, key: string, vars: Vars = {}): string {
   }
   if (typeof node !== 'string') throw new Error(`locale: ${key} is not a line`);
   return node.replace(/\{(\w+)\}/g, (_, name: string) => {
-    if (!(name in vars)) throw new Error(`locale: ${key} needs {${name}}`);
+    if (!Object.hasOwn(vars, name)) throw new Error(`locale: ${key} needs {${name}}`);
     return String(vars[name]);
   });
 }

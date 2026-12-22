@@ -45,6 +45,7 @@ test('every literal key used in lines.ts exists in en', () => {
     ...[...src.matchAll(/\bc\('([\w.]+)'/g)].map((m): [string, string] => ['chat.', m[1]!]),
     ...[...src.matchAll(/\bp\('([\w.]+)'/g)].map((m): [string, string] => ['perm.', m[1]!]),
   ];
+  // Keys chosen by a ternary or a template literal are not matched here; the golden test covers them (every function runs in both languages).
   assert.ok(calls.length > 50, `found ${calls.length} keys`);
   for (const [prefix, key] of calls) {
     const k = prefix + key;

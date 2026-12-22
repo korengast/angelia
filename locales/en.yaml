@@ -117,6 +117,8 @@ chat:
   stopDone: "Stopped."
   stopDoneApp: "Stopped from the desk app."
   nothingRunning: "Nothing running."
+  newSession: "New session {id} started."
+  newSessionApp: "New session {id} started from the desk app."
   waitingDropped:
     one: " 1 waiting message dropped."
     other: " {count} waiting messages dropped."

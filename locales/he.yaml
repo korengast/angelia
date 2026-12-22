@@ -118,6 +118,8 @@ chat:
   stopDone: "העבודה נעצרה."
   stopDoneApp: "העבודה נעצרה מאפליקציית המחשב."
   nothingRunning: "שום דבר לא רץ עכשיו."
+  newSession: "סשן חדש {id} התחיל."
+  newSessionApp: "סשן חדש {id} התחיל מאפליקציית המחשב."
   waitingDropped:
     one: " הודעה אחת שחיכתה בתור נמחקה."
     other: " {count} הודעות שחיכו בתור נמחקו."
