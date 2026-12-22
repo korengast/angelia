@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { STATE_DIR } from './daemon.js';
 import { exec } from './launchd.js';
+import { isDaemonPid } from './pid.js';
 import { serviceInstalled, type ServiceProgram } from './service.js';
 import { readUnit, systemctl, unitPath, UNIT, type Run } from './systemd.js';
 
@@ -51,6 +52,7 @@ export interface OwnerDeps {
   homeOf?: (user: string) => string | undefined;
   userInstalled?: () => boolean;
   cgroupOf?: CgroupOf;
+  isDaemon?: (pid: number) => boolean;
 }
 
 /** `/proc/<pid>/cgroup`, or '' when it cannot be read. */
@@ -96,13 +98,16 @@ export function shownEnv(line: string): Record<string, string> {
 }
 
 /** The daemon's argv from `ExecStart={ path=… ; argv[]=… ; ignore_errors=… }`. systemd joins the words with
- *  spaces and no quotes, so the table is all that follows ` daemon `. */
+ *  spaces and no quotes, so the table is all that follows ` daemon `. `node` is the entry itself when the unit
+ *  starts the `angelia` command, whose first line finds node on PATH. */
 function shownProgram(execStart: string, stateDir: string): ServiceProgram | undefined {
   const path = /path=(.*?) ; argv\[\]=/.exec(execStart)?.[1];
   const m = /argv\[\]=(.*?) daemon (.+?) ; ignore_errors=/.exec(execStart);
   if (!path || !m) return undefined;
   const words = m[1].split(' ');
-  return { node: path, entry: words.at(-1)!, config: m[2], stateDir };
+  const entry = words.length === 1 ? path : words.at(-1)!, before = words.at(-2);
+  const node = before && isAbsolute(before) ? before : path;
+  return { node: basename(node) === 'env' ? entry : node, entry, config: m[2], stateDir };
 }
 
 const same = (a: string, b: string): boolean => {
@@ -117,15 +122,15 @@ function homeOf(user: string): string | undefined {
   return r.status === 0 ? r.stdout.split(':')[5] || undefined : undefined;
 }
 
-/** The system unit that owns the daemon of `stateDir`: enabled, or in any state but inactive (a failed or
- *  restarting one still owns it). undefined: there is none, or it serves another instance. */
+/** The system unit that owns the daemon of `stateDir`: enabled in any state, else one that runs, starts or stops.
+ *  One that is disabled and failed is over: `disable --now` leaves it "failed" until a reset-failed. undefined: there is none, or it serves another instance. */
 function systemOwner(stateDir: string, d: OwnerDeps): Owner | undefined {
   if (!(d.booted ?? (() => existsSync('/run/systemd/system')))()) return undefined;
   const r = (d.run ?? systemSystemctl)(SHOW_ARGS);
   const p: Record<string, string> = {};
   for (const l of r.out.split('\n')) { const i = l.indexOf('='); if (i > 0) p[l.slice(0, i)] = p[l.slice(0, i)] ? `${p[l.slice(0, i)]}\n${l.slice(i + 1)}` : l.slice(i + 1); }
   if (r.code !== 0 || !p.LoadState || !p.ActiveState) return { kind: 'unknown', why: `systemctl show ${UNIT} failed: ${r.code !== 0 && r.out ? r.out.split('\n')[0] : `exit ${r.code}`}` };
-  const active = p.ActiveState !== 'inactive';
+  const active = p.ActiveState !== 'inactive' && p.ActiveState !== 'failed';
   if (!active && !p.UnitFileState?.startsWith('enabled')) return undefined;
   if (p.LoadState === 'not-found' || (p.LoadState === 'masked' && !active)) return undefined;
   const file = p.FragmentPath || `/etc/systemd/system/${UNIT}`;
@@ -142,13 +147,19 @@ function systemOwner(stateDir: string, d: OwnerDeps): Owner | undefined {
     try { home = (d.homeOf ?? homeOf)(user); } catch (e) { return { kind: 'unknown', why: `the home folder of ${user}, who runs the system unit ${file}, is not known (${(e as Error).message})` }; }
   }
   const main = { mainPid: Number(p.MainPID) || 0, cgroup: p.ControlGroup ?? '' };
-  // The daemon of this folder runs in the unit: proof, wherever the unit sets its folder (a wrapper script).
-  let pid = 0;
-  try { pid = Number(readFileSync(join(stateDir, 'daemon.pid'), 'utf8').trim()) || 0; } catch { /* none */ }
-  const theirs = named ?? (home && join(home, '.angelia'));
-  if ((!theirs || !same(theirs, stateDir)) && !unitHolds(main, pid, d.cgroupOf)) {
-    // Its folder may be set in a file Angelia does not read (it can hold secrets).
-    if (mine && !named && p.EnvironmentFiles) return { kind: 'unknown', why: `the system unit ${file} runs as ${user} and does not say in Environment= which ANGELIA_STATE_DIR it serves` };
+  // The daemon of this folder runs in the unit: proof, where the unit does not name its folder (a wrapper script,
+  // an EnvironmentFile=). A pid left by a crash can by now be another user's daemon, or no daemon at all.
+  const proved = () => {
+    if (!mine && me.uid !== 0) return false;
+    let pid = 0;
+    try { pid = Number(readFileSync(join(stateDir, 'daemon.pid'), 'utf8').trim()) || 0; } catch { /* none */ }
+    // isDaemonPid says no to the caller's own pid, and here the daemon asks about itself.
+    return unitHolds(main, pid, d.cgroupOf) && (pid === process.pid || (d.isDaemon ?? isDaemonPid)(pid));
+  };
+  const theirs = named ?? (home && join(home, '.angelia')), here = !!theirs && same(theirs, stateDir);
+  if (named ? !here : !(here && !p.EnvironmentFiles) && !proved()) {
+    // Its folder may be set in a file Angelia does not read (it can hold secrets), ~/.angelia included.
+    if (!named && p.EnvironmentFiles && (mine || here)) return { kind: 'unknown', why: `the system unit ${file} runs as ${user} with an EnvironmentFile=, which can set the state folder, and its daemon does not run now. If it serves ${stateDir}, start it as root: ${ROOT_RESTART}. To make it known while it is stopped, root adds Environment=ANGELIA_STATE_DIR=<folder> to the unit` };
     return undefined;
   }
   return { kind: 'system', unit: {

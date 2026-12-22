@@ -72,7 +72,7 @@ Angelia still installs only a user unit. But an administrator may run the daemon
 root owns its code and a broker can trust its identity. Until now `angelia restart` did not see that unit and
 started the user unit beside it; the two daemons fought over one state folder.
 
-- **One check, `owner.ts`.** `systemctl show angelia.service` (no root). Enabled, or not inactive, and the
+- **One check, `owner.ts`.** `systemctl show angelia.service` (no root). Enabled, or running, and the
   same state folder: the system unit owns the daemon. The state folder decides, not the user, since it is what
   two daemons would share. A failed check is "unknown", never "none", and stops
   a restart and `service install`. `update`, `watchdog`, `service status` and `service uninstall` go on: none of

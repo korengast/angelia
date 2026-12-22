@@ -83,7 +83,8 @@ export function serviceMismatch(updated: string, prog: ServiceProgram | undefine
  * can have a fixed Node first on PATH while launchd still starts an older one by its own path.
  */
 export function serviceNodeProblem(prog: ServiceProgram | undefined): string | undefined {
-  if (!prog) return undefined;
+  // A unit that starts the `angelia` command names no node.
+  if (!prog || prog.node === prog.entry) return undefined;
   const r = spawnSync(prog.node, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL',
     // This update's NODE_OPTIONS can carry flags an older Node does not know, and it would fail for that.
     env: { ...process.env, NODE_OPTIONS: '' } });
@@ -138,6 +139,9 @@ export function refusal(root: string, globalRoot: string, stateDir = STATE_DIR, 
   return undefined;
 }
 
+/** The rest of PATH in a command for root: never the PATH of the user who pastes it, whose folders others may write to. */
+const ROOT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+
 /** A word for a shell command shown to the user: quoted only when it needs it. */
 const sh = (s: string): string => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 
@@ -174,7 +178,7 @@ export function rootOwnedCode(target: string, owner: Owner, platform: NodeJS.Pla
   }
   const steps = checkout
     ? [`cd ${sh(runs)}`, `${sudo}git pull`, `${sudo}npm ci --ignore-scripts`, `${sudo}npm run build`]
-    : [`${sudo}env PATH=${sh(dirname(node))}:"$PATH" npm_config_prefix=${sh(prefix!)} ${sh(node)} ${sh(entry)} update`];
+    : [`${sudo}env PATH=${sh(`${dirname(node)}:${ROOT_PATH}`)} npm_config_prefix=${sh(prefix!)} ${[...new Set([node, entry])].map(sh).join(' ')} update`];
   return `${why}. Nothing was changed. ${locked ? 'As root' : 'Update that copy'}:\n${[...steps, ...(unit ? [ROOT_RESTART] : [])].join('\n')}${unit ? '' : '\nThen restart the daemon: /restart in a chat, or angelia restart'}`;
 }
 

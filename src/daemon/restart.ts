@@ -125,7 +125,7 @@ async function restart(argv: string[], deps: RestartDeps): Promise<void> {
     } catch { /* the daemon says so in its log */ }
   }
 
-  if (owner.kind === 'system') return restartSystemUnit(owner.unit, running, deps);
+  if (owner.kind === 'system') return restartSystemUnit(owner.unit, running, old, deps);
 
   // Under launchd the service owns the daemon: stop the job, then load it again from the plist on
   // disk, so a rewritten plist takes effect. A daemon still started by hand is stopped first, which
@@ -194,7 +194,7 @@ export function selfRestart(u: Pick<SystemUnit, 'restart' | 'exitRules' | 'resta
  * already allows this very command without a password (`-n` never asks). Else nothing is stopped, and the
  * error names the command for root.
  */
-async function restartSystemUnit(unit: SystemUnit, running: number, deps: RestartDeps): Promise<void> {
+async function restartSystemUnit(unit: SystemUnit, running: number, old: number, deps: RestartDeps): Promise<void> {
   const run = deps.exec ?? exec, root = (deps.uid ?? process.getuid?.()) === 0;
   const pidFile = join(STATE_DIR, 'daemon.pid'), of = deps.cgroupOf ?? cgroupOf;
   // Root cannot ask for the user's own units; the check after the start covers it.
@@ -252,7 +252,8 @@ async function restartSystemUnit(unit: SystemUnit, running: number, deps: Restar
       // Only the unit's own daemon is a restart: systemd knows the main pid before that process can write its file.
       const o = (deps.owner ?? daemonOwner)();
       if (o.kind === 'system' && unitHolds(o.unit, now, of)) { clearRestart(STATE_DIR); console.log(`angelia is up under the system unit ${UNIT}, pid ${now}`); return; }
-      if (o.kind === 'system' && pidAlive(now)) throw new Error(`another daemon (pid ${now}) took the place of the one of the system unit ${unit.file} during the restart. Stop it, then restart the unit.\n${cleanUp(now)}`);
+      // The file may still hold what it held before, a pid a crash left that some other process has now.
+      if (o.kind === 'system' && now !== old && isDaemonPid(now)) throw new Error(`another daemon (pid ${now}) took the place of the one of the system unit ${unit.file} during the restart. Stop it, then restart the unit.\n${cleanUp(now)}`);
     }
     await wait(250);
   }

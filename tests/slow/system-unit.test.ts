@@ -35,9 +35,9 @@ setInterval(() => {}, 1000);
   const sudo = (...a: string[]) => { const r = spawnSync('sudo', ['-n', ...a], { encoding: 'utf8' }); assert.equal(r.status, 0, `sudo ${a.join(' ')}: ${r.stderr}`); };
   const pid = () => { try { return readFileSync(pidFile, 'utf8'); } catch { return ''; } };
   const until = async (ok: () => boolean, what: string) => { for (let i = 0; i < 100; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 200)); } assert.fail(what); };
-  const install = async (restart: string) => {
+  const install = async (restart: string, env = `Environment="ANGELIA_STATE_DIR=${state}" "NOTE=two words"`) => {
     const file = join(state, 'unit');
-    writeFileSync(file, `[Unit]\nDescription=Angelia test\nStartLimitIntervalSec=0\n[Service]\nUser=${userInfo().username}\nEnvironment="ANGELIA_STATE_DIR=${state}" "NOTE=two words"\nExecStart=${process.execPath} ${state}/angelia-fake.mjs daemon ${table}\nRestart=${restart}\nRestartSec=1\n[Install]\nWantedBy=multi-user.target\n`);
+    writeFileSync(file, `[Unit]\nDescription=Angelia test\nStartLimitIntervalSec=0\n[Service]\nUser=${userInfo().username}\n${env}\nExecStart=${process.execPath} ${state}/angelia-fake.mjs daemon ${table}\nRestart=${restart}\nRestartSec=1\n[Install]\nWantedBy=multi-user.target\n`);
     sudo('cp', file, UNIT_FILE);
     sudo('systemctl', 'daemon-reload');
     rmSync(pidFile, { force: true });
@@ -80,6 +80,16 @@ setInterval(() => {}, 1000);
       assert.match(angelia(['service', 'status']).out, /loaded {2}yes/);
       assert.ok(existsSync(join(state, 'restart-note.json')), 'the note waits for the new daemon');
     }
+    // The folder comes from an EnvironmentFile=, which Angelia does not read: sure while it runs, not while stopped.
+    const envFile = join(state, 'unit.env');
+    writeFileSync(envFile, `ANGELIA_STATE_DIR=${state}\n`);
+    await install('on-failure', `EnvironmentFile=${envFile}`);
+    const byFile = angelia(['restart'], path);
+    assert.equal(byFile.code, 0, byFile.out);
+    assert.match(byFile.out, /up under the system unit/);
+    sudo('systemctl', 'stop', 'angelia.service');
+    assert.match(angelia(['restart'], path).out, /nothing was changed|start it as root: sudo systemctl restart/);
+    await install('no');
     // Stopped, and still the owner while it is enabled.
     sudo('systemctl', 'stop', 'angelia.service');
     assert.match(angelia(['service', 'install', table]).out, /not installed or started beside it/);
