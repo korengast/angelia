@@ -527,10 +527,7 @@ document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()
   try{await navigator.clipboard.writeText(b.dataset.copy);show('Copied')}
   catch(e){const r=document.createRange();r.selectNodeContents(b.previousElementSibling);const s=getSelection();s.removeAllRanges();s.addRange(r);show('Press ⌘C')}
 }));
-// The phone menu closes when a link in it is used, on a tap outside it, and on Escape.
-const menu=document.querySelector('.menu');
-document.addEventListener('click',(e)=>{if(menu.open&&(!menu.contains(e.target)||e.target.closest('a')))menu.open=false});
-document.addEventListener('keydown',(e)=>{if(e.key==='Escape'&&menu.open){menu.open=false;menu.querySelector('summary').focus()}});
 </script>
+<script src="/menu.js" defer></script>
 </body>
 </html>
