@@ -1,2 +1,81 @@
 # Chat lines. Keys: see src/core/lines.ts.
-{}
+notify:
+  recipients:
+    one: 1 recipient
+    other: "{count} recipients"
+  minutes:
+    one: 1 minutes
+    other: "{count} minutes"
+  how:
+    dm: Reply yes to send, or no to cancel (or yes {id}, no {id}).
+    group: Reply to this message with yes to send or no to cancel, or write yes {id} or no {id}.
+    tag: Reply to this message with yes to send or no to cancel, or tag me and write yes {id} or no {id}.
+  status:
+    sent: sent
+    acked: acked
+    delivered: delivered
+    read: read
+    failed: failed
+    unreachable: unreachable
+    skipped: skipped
+  reason:
+    stopped: stopped
+    daily cap: daily cap
+    timed out: timed out
+    not on WhatsApp: not on WhatsApp
+    a chat Angelia routes: a chat Angelia routes
+    notify is off for this chat: notify is off for this chat
+    the reply window is over: the reply window is over
+  kind:
+    audio: a voice note
+    image: an image
+    video: a video
+    document: a file
+  preview: |-
+    📨 Notification {id} to {recipients}: {targets}.
+    {how} It expires in {minutes}.
+    The text, {length} characters, each line marked {mark}:
+    {body}
+    ┗ end of the text
+  report: "📨 Notification {id}: sent to {reached} of {total}. {items}"
+  expired: 📨 Notification {id} expired with no answer. Nothing was sent.
+  cancel: 📨 Notification {id} cancelled. Nothing was sent.
+  cancelBare: '📨 Your "no" was taken for notification {id}: cancelled. Nothing was sent.'
+  taken:
+    one: "📨 Notification {id}: yes. Sending to 1 now; write no {id} to stop the rest."
+    other: "📨 Notification {id}: yes. Sending to {count} now; write no {id} to stop the rest."
+  takenBare:
+    one: 📨 Your "yes" was taken for notification {id}. Sending to 1 now; write no {id} to stop the rest.
+    other: 📨 Your "yes" was taken for notification {id}. Sending to {count} now; write no {id} to stop the rest.
+  stopped: "📨 Notification {id}: stopped. The recipients not reached yet are skipped."
+  stopAll:
+    one: "Notification {ids}: the recipients not reached yet are skipped."
+    other: "Notifications {ids}: the recipients not reached yet are skipped."
+  readFirst: 📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.
+  noTime: 📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification {id}, or write yes {id} or no {id}.
+  afterClose: 📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification {id}, or write yes {id} or no {id}.
+  spokenAfter: "📨 More messages came after notification {id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes {id} or no {id}."
+  dropped: 📨 Notification {id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.
+  dispatchFailed: "📨 Notification {id}: the sends stopped on an error ({why}). The recipients not reached yet were not sent to."
+  interrupted: "📨 Notification {id}: a restart cut the sends. Reached {done} of {total}; the other {rest} were not sent."
+  relayed: |-
+    {mark} {who} answered:
+    {body}
+    ┗
+  relayedMore: |-
+    {mark} {who} answered:
+    {body}
+    ┗ {more} more characters not shown
+  relayMedia: "{mark} {who} sent {kind}; it is not passed on."
+  relayMediaCaption: "{mark} {who} sent {kind} with a caption; neither is passed on."
+  relayOverHour: "{mark} {who} sent more than {n} messages this hour: the rest of this hour's are not passed on."
+  relayChatOverHour: "{mark} More than {n} replies from recipients came to this chat this hour: the rest of this hour's are not passed on."
+  relayUnclear: "{mark} {who} answered a notification, but it is not clear which one, so the answer is not shown. Ask them to reply to the notification itself."
+  relayFailed: "↪️ Not sent to {who}: {why}."
+  relayClosed: "↪️ Not sent: the reply window of {who} is over. Send a new notification to write to them again."
+  relayOverCap: "↪️ Not sent to {who}: the daily cap of notifications is reached."
+  relayWaiting: "↪️ Not sent: another notification waits for an answer here. Answer it first, then reply again."
+  relayRouted: "↪️ Not sent to {who}: Angelia has a chat with this number now."
+  relayMediaRefused: "↪️ Not sent: an answer to a recipient is text only."
+  relayEmpty: "↪️ Not sent: the answer has no text."
+  relayTooLong: "↪️ Not sent to {who}: the text is too long. Shorten it by {over} characters."

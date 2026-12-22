@@ -1,15 +1,16 @@
 /**
  * The chat lines of notify and of jobs, in each language a profile can choose (`language`). One function a line,
- * keyed by name: every such line is built here and nowhere else. The Hebrew table has every key the
+ * keyed by name: every such line is built here and nowhere else. The notify and relay words live in locales/<lang>.yaml (locale.ts); the jobs words are still here. The Hebrew table has every key the
  * English one has (tests/lines.test.ts). Ids stay as they are in every
  * language; the Hebrew lines say `כן <id>` and `לא <id>`, and `yes <id>` and `no <id>` work there too.
  */
 import type { Config } from '../instance/config/schema.js';
-import { BAR, phoneOf, type AnswerForm, type ReplyWindow, type Interrupted, type LedgerRow, type Notice, type NoticeStatus, type Result, type Target } from './notices.js';
+import { BAR, phoneOf, type AnswerForm, type ReplyWindow, type Interrupted, type LedgerRow, type Notice, type Result, type Target } from './notices.js';
 import { matchRoute } from './router/match.js';
 import { parseSessionKey } from './types.js';
+import { t, has, type Lang } from './locale.js';
 
-export type Lang = 'en' | 'he';
+export type { Lang };
 
 /** A job as its change line says it: `text` and `tools` already quoted (jobs-edit.ts). */
 export interface JobDesc { when: string; kind: 'turn' | 'send' | 'run'; to: string; text: string; tools?: string; session: boolean; agent: boolean }
@@ -42,61 +43,59 @@ const whoFull = (w: Who): string => w.name ? `${w.name} (+${w.recipient})` : `+$
 const whoShort = (w: Who): string => w.name ?? `+${w.recipient}`;
 /** A file a recipient sent, as the adapter names its kind. */
 export type RelayKind = 'image' | 'document' | 'audio' | 'video';
-const KIND_EN: Record<RelayKind, string> = { audio: 'a voice note', image: 'an image', video: 'a video', document: 'a file' };
-const KIND_HE: Record<RelayKind, string> = { audio: 'הודעה קולית', image: 'תמונה', video: 'סרטון', document: 'קובץ' };
+/** The notify and relay lines of one language: the words come from locales/<lang>.yaml, the values from here. */
+const notifyLines = (lang: Lang) => {
+  const he = lang === 'he';
+  const L = (s: string): string => he ? ltr(s) : s;
+  const n = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `notify.${key}`, vars);
+  return {
+    /** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
+    preview: (x: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
+      n('preview', {
+        id: x.id, recipients: n('recipients', { count: x.targets.length }), targets: x.targets.map((y) => L(label(y))).join(', '),
+        how: n('how.' + form, { id: x.id }), minutes: n('minutes', { count: minutes(approveMs) }),
+        length: x.text.length, mark: BAR.trim(), body: body(x.text),
+      }),
+    report: (x: Notice, r: Result[]): string =>
+      n('report', {
+        id: x.id, reached: reached(r), total: r.length,
+        items: r.map((y) => `${L(short(y.target))}: ${n('status.' + y.status)}${y.error ? ` (${has(lang, 'notify.reason.' + y.error) ? n('reason.' + y.error) : L(y.error)})` : ''}.`).join(' '),
+      }),
+    expired: (x: Notice): string => n('expired', { id: x.id }),
+    cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
+    taken: (x: Notice, bare: boolean): string => n(bare ? 'takenBare' : 'taken', { id: x.id, count: x.targets.length }),
+    stopped: (x: Notice): string => n('stopped', { id: x.id }),
+    /** /stop's note of the sends it stopped (the reply's "Stopped." stays English). */
+    stopAll: (ids: string[]): string => n('stopAll', { count: ids.length, ids: ids.join(', ') }),
+    readFirst: (): string => n('readFirst'),
+    noTime: (id: string): string => n('noTime', { id }),
+    afterClose: (id: string): string => n('afterClose', { id }),
+    spokenAfter: (id: string): string => n('spokenAfter', { id }),
+    dropped: (r: Pick<LedgerRow, 'id'>): string => n('dropped', { id: r.id }),
+    dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: L(firstLine(why)) }),
+    interrupted: (x: Interrupted): string => n('interrupted', { id: x.id, done: x.done, total: x.total, rest: x.total - x.done }),
 
-/** How the chat of the request answers: `dm` takes a bare word; `group` a reply or `yes <id>`; `tag`
- *  (a group with mention: required) a reply, or `yes <id>` that tags the bot, or the gate drops it. */
-const HOW: Record<AnswerForm, (id: string) => string> = {
-  dm: (id) => `Reply yes to send, or no to cancel (or yes ${id}, no ${id}).`,
-  group: (id) => `Reply to this message with yes to send or no to cancel, or write yes ${id} or no ${id}.`,
-  tag: (id) => `Reply to this message with yes to send or no to cancel, or tag me and write yes ${id} or no ${id}.`,
+    // The reply relay: a recipient's message in the chat of the request (↩️), and why an answer to one was not asked for (↪️).
+    // Only the daemon's parts are held left to right in Hebrew, never the text.
+    /** The text, already cleaned and cut; `more`: the characters cut off it. Every line marked, as the preview's. */
+    relayed: (w: Who, text: string, more: number): string => n(more ? 'relayedMore' : 'relayed', { mark: RELAY_MARK, who: L(whoFull(w)), body: body(text), more }),
+    relayMedia: (w: Who, kind: RelayKind, caption: boolean): string => n(caption ? 'relayMediaCaption' : 'relayMedia', { mark: RELAY_MARK, who: L(whoFull(w)), kind: n('kind.' + kind) }),
+    relayOverHour: (w: Who, k: number): string => n('relayOverHour', { mark: RELAY_MARK, who: L(whoFull(w)), n: k }),
+    relayChatOverHour: (k: number): string => n('relayChatOverHour', { mark: RELAY_MARK, n: k }),
+    /** Two or more chats have an open window: the text is shown in none, and no other chat is named. */
+    relayUnclear: (w: Who): string => n('relayUnclear', { mark: RELAY_MARK, who: L(whoFull(w)) }),
+    relayFailed: (w: Who, why: string): string => n('relayFailed', { who: L(whoShort(w)), why: L(firstLine(why)) }),
+    relayClosed: (w: Who): string => n('relayClosed', { who: L(whoShort(w)) }),
+    relayOverCap: (w: Who): string => n('relayOverCap', { who: L(whoShort(w)) }),
+    relayWaiting: (): string => n('relayWaiting'),
+    relayRouted: (w: Who): string => n('relayRouted', { who: L(whoShort(w)) }),
+    relayMediaRefused: (): string => n('relayMediaRefused'),
+    relayEmpty: (): string => n('relayEmpty'),
+    relayTooLong: (w: Who, over: number): string => n('relayTooLong', { who: L(whoShort(w)), over }),
+  };
 };
 
-const en = {
-  /** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
-  preview: (n: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
-    `📨 Notification ${n.id} to ${n.targets.length} recipient${n.targets.length === 1 ? '' : 's'}: ${n.targets.map(label).join(', ')}.\n`
-    + HOW[form](n.id)
-    + ` It expires in ${minutes(approveMs)} minutes.\n`
-    + `The text, ${n.text.length} characters, each line marked ${BAR.trim()}:\n`
-    + body(n.text) + '\n┗ end of the text',
-  report: (n: Notice, r: Result[]): string =>
-    `📨 Notification ${n.id}: sent to ${reached(r)} of ${r.length}. `
-    + r.map((x) => `${short(x.target)}: ${x.status}${x.error ? ` (${x.error})` : ''}.`).join(' '),
-  expired: (n: Notice): string => `📨 Notification ${n.id} expired with no answer. Nothing was sent.`,
-  cancel: (n: Notice, bare = false): string => `📨 ${bare ? `Your "no" was taken for notification ${n.id}: cancelled` : `Notification ${n.id} cancelled`}. Nothing was sent.`,
-  taken: (n: Notice, bare: boolean): string =>
-    `📨 ${bare ? `Your "yes" was taken for notification ${n.id}` : `Notification ${n.id}: yes`}. Sending to ${n.targets.length} now; write no ${n.id} to stop the rest.`,
-  stopped: (n: Notice): string => `📨 Notification ${n.id}: stopped. The recipients not reached yet are skipped.`,
-  /** /stop's note of the sends it stopped (the reply's "Stopped." stays English). */
-  stopAll: (ids: string[]): string => `Notification${ids.length > 1 ? 's' : ''} ${ids.join(', ')}: the recipients not reached yet are skipped.`,
-  readFirst: (): string => '📨 That notification only just arrived, or your answer has no time on it, so it was not taken. Read the notification, then answer again.',
-  noTime: (id: string): string => `📨 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to notification ${id}, or write yes ${id} or no ${id}.`,
-  afterClose: (id: string): string => `📨 A request here just ended, so a bare yes or no is not taken now. Reply to notification ${id}, or write yes ${id} or no ${id}.`,
-  spokenAfter: (id: string): string => `📨 More messages came after notification ${id}, so a bare yes or no may be meant for them: it was not taken for the notification. To answer it, reply to it, or write yes ${id} or no ${id}.`,
-  dropped: (r: Pick<LedgerRow, 'id'>): string => `📨 Notification ${r.id} was dropped by a restart before an answer. Nothing was sent; ask again if it is still wanted.`,
-  dispatchFailed: (n: Notice, why: string): string => `📨 Notification ${n.id}: the sends stopped on an error (${firstLine(why)}). The recipients not reached yet were not sent to.`,
-  interrupted: (x: Interrupted): string =>
-    `📨 Notification ${x.id}: a restart cut the sends. Reached ${x.done} of ${x.total}; the other ${x.total - x.done} were not sent.`,
-
-  // The reply relay: a recipient's message in the chat of the request (↩️), and why an answer to one was not asked for (↪️).
-  /** The text, already cleaned and cut; `more`: the characters cut off it. Every line marked, as the preview's. */
-  relayed: (w: Who, text: string, more: number): string => `${RELAY_MARK} ${whoFull(w)} answered:\n${body(text)}\n┗${more ? ` ${more} more characters not shown` : ''}`,
-  relayMedia: (w: Who, kind: RelayKind, caption: boolean): string => `${RELAY_MARK} ${whoFull(w)} sent ${KIND_EN[kind]}${caption ? ' with a caption' : ''}; ${caption ? 'neither is' : 'it is not'} passed on.`,
-  relayOverHour: (w: Who, n: number): string => `${RELAY_MARK} ${whoFull(w)} sent more than ${n} messages this hour: the rest of this hour's are not passed on.`,
-  relayChatOverHour: (n: number): string => `${RELAY_MARK} More than ${n} replies from recipients came to this chat this hour: the rest of this hour's are not passed on.`,
-  /** Two or more chats have an open window: the text is shown in none, and no other chat is named. */
-  relayUnclear: (w: Who): string => `${RELAY_MARK} ${whoFull(w)} answered a notification, but it is not clear which one, so the answer is not shown. Ask them to reply to the notification itself.`,
-  relayFailed: (w: Who, why: string): string => `↪️ Not sent to ${whoShort(w)}: ${firstLine(why)}.`,
-  relayClosed: (w: Who): string => `↪️ Not sent: the reply window of ${whoShort(w)} is over. Send a new notification to write to them again.`,
-  relayOverCap: (w: Who): string => `↪️ Not sent to ${whoShort(w)}: the daily cap of notifications is reached.`,
-  relayWaiting: (): string => '↪️ Not sent: another notification waits for an answer here. Answer it first, then reply again.',
-  relayRouted: (w: Who): string => `↪️ Not sent to ${whoShort(w)}: Angelia has a chat with this number now.`,
-  relayMediaRefused: (): string => '↪️ Not sent: an answer to a recipient is text only.',
-  relayEmpty: (): string => '↪️ Not sent: the answer has no text.',
-  relayTooLong: (w: Who, over: number): string => `↪️ Not sent to ${whoShort(w)}: the text is too long. Shorten it by ${over} characters.`,
-
+const jobsEn = {
   // Jobs: the change line both chats get (jobs-edit.ts), its failure lines, and a run's own lines.
   jobQuoteCut: (start: string, profile: string, name: string): string => `«${start}…» (the start; angelia jobs show ${profile} ${name} shows all)`,
   jobWho: (profile: string, agent: boolean): string => agent ? `profile ${profile}'s agent` : 'the owner',
@@ -125,75 +124,14 @@ const en = {
   runNotRun: (name: string, why: string): string => `Scheduled job ${name} did not run: ${why}`,
   runWorksAgain: (name: string, since: string): string => `Scheduled job ${name} works again (it had failed since ${since}).`,
 };
-export type LineTable = typeof en;
 const asItWas = (failed: string | undefined): string => failed ? `but the job file could not be put back as it was (${failed}); check it` : 'and the job is as it was';
-
-// Every status and reason is said of the notification (התראה): one subject, one gender.
-const HE_STATUS: Record<NoticeStatus, string> = {
-  sent: 'נשלחה', acked: 'נשלחה ✓', delivered: 'נמסרה ✓✓', read: 'נקראה', failed: 'נכשלה', unreachable: 'לא הגיעה', skipped: 'לא נשלחה',
-};
-// The reasons the daemon itself gives; any other (a platform's error) stays as it came.
-const HE_REASON: Record<string, string> = {
-  stopped: 'נעצרה', 'daily cap': 'המכסה היומית נוצלה', 'timed out': 'עבר הזמן', 'not on WhatsApp': 'המספר לא בוואטסאפ', 'a chat Angelia routes': "צ'אט ש-Angelia מנתבת",
-  'notify is off for this chat': "ההתראות כבויות בצ'אט הזה", 'the reply window is over': 'חלון התשובות נסגר',
-};
-/** The answer with its id, in Hebrew; the English words work too and are not said. */
-const heIds = (id: string): string => `"כן ${id}" או "לא ${id}"`;
-const HE_HOW: Record<AnswerForm, (id: string) => string> = {
-  dm: (id) => `כדי לשלוח יש לענות "כן", וכדי לבטל "לא". אפשר גם לכתוב ${heIds(id)}.`,
-  group: (id) => `כדי לשלוח יש להשיב להודעה הזו "כן", וכדי לבטל "לא". אפשר גם לכתוב ${heIds(id)}.`,
-  tag: (id) => `כדי לשלוח יש להשיב להודעה הזו "כן", וכדי לבטל "לא". אפשר גם לתייג אותי ולכתוב ${heIds(id)}.`,
-};
-const heWrite = (id: string): string => `כדי לענות יש להשיב להודעה של התראה ${id}, או לכתוב ${heIds(id)}.`;
-const BARE_HE = '"כן" או "לא" בלי מזהה';
-const heTo = (n: number): string => n === 1 ? 'לנמען אחד' : `ל-${n} נמענים`;
 
 // A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
 const HE_KIND: Record<JobDesc['kind'], string> = { turn: 'הנחיה לסוכן', send: 'שליחה', run: 'הרצת פקודה' };
 const heAsItWas = (failed: string | undefined): string => failed ? `אבל לא ניתן היה להחזיר את קובץ המשימות כפי שהיה (${ltr(failed)}); יש לבדוק אותו` : 'והמשימה נשארה כפי שהייתה';
 const heOff = (enabled: boolean): string => enabled ? '' : ' היא כבויה.';
 
-const he: LineTable = {
-  preview: (n, approveMs, form) => {
-    const m = minutes(approveMs);
-    return `📨 התראה ${n.id} ${heTo(n.targets.length)}: ${n.targets.map((t) => ltr(label(t))).join(', ')}.\n`
-      + HE_HOW[form](n.id)
-      + ` הבקשה תפוג בעוד ${m === 1 ? 'דקה' : `${m} דקות`}.\n`
-      + `הטקסט, ${n.text.length} תווים, כל שורה מסומנת ${BAR.trim()}:\n`
-      + body(n.text) + '\n┗ סוף הטקסט';
-  },
-  report: (n, r) =>
-    `📨 התראה ${n.id}: נשלחה ל-${reached(r)} מתוך ${r.length}. `
-    + r.map((x) => `${ltr(short(x.target))}: ${HE_STATUS[x.status]}${x.error ? ` (${HE_REASON[x.error] ?? ltr(x.error)})` : ''}.`).join(' '),
-  expired: (n) => `📨 התראה ${n.id} פגה בלי תשובה. שום דבר לא נשלח.`,
-  cancel: (n, bare) => `📨 ${bare ? `התשובה "לא" נקלטה עבור התראה ${n.id}, והיא בוטלה` : `התראה ${n.id} בוטלה`}. שום דבר לא נשלח.`,
-  taken: (n, bare) =>
-    `📨 ${bare ? `התשובה "כן" נקלטה עבור התראה ${n.id}` : `התראה ${n.id}: כן`}. היא נשלחת עכשיו ${heTo(n.targets.length)}. כדי לעצור את השאר יש לכתוב "לא ${n.id}".`,
-  stopped: (n) => `📨 התראה ${n.id} נעצרה. היא לא תישלח לנמענים שנותרו.`,
-  stopAll: (ids) => ids.length > 1 ? `התראות ${ids.join(', ')} נעצרו. הן לא יישלחו לנמענים שנותרו.` : `התראה ${ids.join(', ')} נעצרה. היא לא תישלח לנמענים שנותרו.`,
-  readFirst: () => '📨 ההתראה הגיעה רק עכשיו, או שאין חותמת זמן על התשובה, ולכן התשובה לא נקלטה. יש לקרוא את ההתראה ולענות שוב.',
-  noTime: (id) => `📨 אין חותמת זמן על התשובה, ולכן ${BARE_HE} לא נקלט. ${heWrite(id)}`,
-  afterClose: (id) => `📨 בקשה אחרת הסתיימה כאן הרגע, ולכן ${BARE_HE} לא נקלט עכשיו. ${heWrite(id)}`,
-  spokenAfter: (id) => `📨 אחרי התראה ${id} נשלחו כאן עוד הודעות, וייתכן שהתשובה מיועדת להן. לכן ${BARE_HE} לא נקלט עבור ההתראה. ${heWrite(id)}`,
-  dropped: (r) => `📨 התראה ${r.id} בוטלה בהפעלה מחדש, לפני שהתקבלה תשובה. שום דבר לא נשלח. אפשר לבקש שוב אם עדיין צריך.`,
-  dispatchFailed: (n, why) => `📨 התראה ${n.id}: השליחה נעצרה בגלל שגיאה (${ltr(firstLine(why))}). היא לא נשלחה לנמענים שנותרו.`,
-  interrupted: (x) => `📨 התראה ${x.id}: הפעלה מחדש קטעה את השליחה. ההתראה הגיעה ל-${x.done} מתוך ${x.total}, ולא נשלחה לשאר.`,
-
-  // A recipient's gender is not known, so no verb is said of them. Only the daemon's parts are held left to right, never the text.
-  relayed: (w, text, more) => `${RELAY_MARK} תשובה מאת ${ltr(whoFull(w))}:\n${body(text)}\n┗${more ? ` עוד ${more} תווים לא מוצגים` : ''}`,
-  relayMedia: (w, kind, caption) => `${RELAY_MARK} ${KIND_HE[kind]}${caption ? ' עם כיתוב' : ''} מאת ${ltr(whoFull(w))}. ${caption ? 'התוכן והכיתוב לא מועברים' : 'התוכן לא מועבר'} לכאן.`,
-  relayOverHour: (w, n) => `${RELAY_MARK} יותר מ-${n} הודעות בשעה הזו מאת ${ltr(whoFull(w))}: שאר ההודעות של השעה הזו לא מועברות.`,
-  relayChatOverHour: (n) => `${RELAY_MARK} יותר מ-${n} תשובות מנמענים הגיעו לצ'אט הזה בשעה הזו: שאר התשובות של השעה הזו לא מועברות.`,
-  relayUnclear: (w) => `${RELAY_MARK} התקבלה מ-${ltr(whoFull(w))} תשובה להתראה, אבל לא ברור לאיזו התראה, ולכן התשובה לא מוצגת. כדאי לבקש תשובה חוזרת כתגובה להודעת ההתראה עצמה.`,
-  relayFailed: (w, why) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: ${ltr(firstLine(why))}.`,
-  relayClosed: (w) => `↪️ לא נשלח: חלון התשובות של ${ltr(whoShort(w))} נסגר. כדי לכתוב שוב יש לשלוח התראה חדשה.`,
-  relayOverCap: (w) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: המכסה היומית של ההתראות נוצלה.`,
-  relayWaiting: () => '↪️ לא נשלח: התראה אחרת מחכה כאן לתשובה. יש לענות עליה קודם, ואז להשיב שוב.',
-  relayRouted: (w) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: ל-Angelia יש עכשיו צ'אט עם המספר הזה.`,
-  relayMediaRefused: () => '↪️ לא נשלח: לנמען אפשר לענות רק בטקסט.',
-  relayEmpty: () => '↪️ לא נשלח: בתשובה אין טקסט.',
-  relayTooLong: (w, over) => `↪️ לא נשלח אל ${ltr(whoShort(w))}: הטקסט ארוך מדי. יש לקצר אותו ב-${over} תווים.`,
-
+const jobsHe: typeof jobsEn = {
   // Only the daemon's own parts are held left to right: never the agent's quoted words, nor a command's output.
   jobQuoteCut: (start, profile, name) => `«${start}…» (ההתחלה; angelia jobs show ${profile} ${name} מציג הכול)`,
   jobWho: (profile, agent) => agent ? `הסוכן של פרופיל ${profile}` : 'הבעלים',
@@ -218,7 +156,9 @@ const he: LineTable = {
   runWorksAgain: (name, since) => `המשימה המתוזמנת ${name} עובדת שוב (היא נכשלה מאז ${ltr(since)}).`,
 };
 
-export const LINES: Record<Lang, LineTable> = { en, he };
+export type LineTable = ReturnType<typeof notifyLines> & typeof jobsEn;
+const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...(lang === 'he' ? jobsHe : jobsEn) });
+export const LINES: Record<Lang, LineTable> = { en: table('en'), he: table('he') };
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>
   (profile ? cfg.profiles[profile]?.language : undefined) ?? cfg.defaults.language ?? 'en';

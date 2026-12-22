@@ -30,7 +30,7 @@ const isMap = (v: unknown): v is Record<string, unknown> =>
 function find(lang: Lang, key: string): unknown {
   let node: unknown = load(lang);
   for (const part of key.split('.')) {
-    if (!isMap(node) || !(part in node)) return undefined;
+    if (!isMap(node) || !Object.hasOwn(node, part)) return undefined;
     node = node[part];
   }
   return node;

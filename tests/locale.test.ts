@@ -26,9 +26,12 @@ test('fixture lookups', (ctx) => {
   assert.throws(() => t('en', 'a'));
 });
 
-test('en and he have the same keys and placeholders', () => {
-  const entries = (l: 'en' | 'he') => [...keysOf(l)].sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.deepEqual(entries('en'), entries('he'));
+test('en and he have the same keys; a he line holds no placeholder en lacks', () => {
+  const en = keysOf('en');
+  const he = keysOf('he');
+  assert.deepEqual([...he.keys()].sort(), [...en.keys()].sort());
+  // A language may leave a value out (he says no "the other N"), never add one en cannot fill.
+  for (const [k, names] of he) assert.ok(names.every((x) => en.get(k)!.includes(x)), `placeholders of ${k}`);
 });
 
 test('every literal key used in lines.ts exists in en', () => {
