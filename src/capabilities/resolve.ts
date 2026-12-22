@@ -16,7 +16,10 @@ export interface Resolved {
 export function resolveProfile(cfg: Config, name: string): Resolved {
   const p = cfg.profiles[name];
   if (!p) throw new Error(`unknown profile "${name}"`);
-  const allowed = new Set(cfg.defaults.capabilities.filter((n) => !p.except.includes(n)));
+  // An admin or owner profile starts from every declared capability, a customer from none: what it gets is
+  // listed on it. `except: ["*"]` turns the owner's start off.
+  const start = p.role === 'admin' || p.role === 'owner' ? (p.except.includes('*') ? [] : Object.keys(cfg.capabilities)) : p.role === 'customer' ? [] : cfg.defaults.capabilities;
+  const allowed = new Set(start.filter((n) => !p.except.includes(n)));
   for (const n of p.capabilities) allowed.add(n);
   const denied = new Set(cfg.defaults.deny.filter((n) => !p.capabilities.includes(n)));
   for (const n of p.deny) { denied.add(n); allowed.delete(n); }

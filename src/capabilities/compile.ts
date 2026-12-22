@@ -50,6 +50,8 @@ export interface CompiledRecord {
   compiledAt: string;
   /** Claude: the sandbox keys compile set (`enabled` and no unsandboxed escape), when the profile asks. */
   sandbox?: boolean;
+  /** A customer profile: Claude Code must not start where its sandbox cannot (sandbox.failIfUnavailable). */
+  sandboxMust?: boolean;
   /** Claude: Unix sockets compile lets the sandbox reach: the daemon's API. */
   sockets?: string[];
   /** Claude on Linux: the literal paths compile put in sandbox.filesystem.denyRead (sandboxDenyRead). */
@@ -289,7 +291,7 @@ export function strictMcpArgs(cwd: string): string[] { return mcpLaunch(cwd).arg
  * socket.
  */
 export interface LaunchGuard {
-  cwd: string; deny: string[]; sandbox?: boolean;
+  cwd: string; deny: string[]; sandbox?: boolean; sandboxMust?: boolean;
   /** Claude on Linux: the literal sandbox.filesystem.denyRead paths compile set (sandboxDenyRead). */
   denyRead?: string[];
   /** Codex: the profile ran in Codex's sandbox at the last compile; `sandbox: false` since is a refusal. */
@@ -395,10 +397,17 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   if (!settings) return ['.claude/settings.json cannot be read, so the CLI would drop every deny rule in it'];
   const deny: string[] = settings.permissions?.deny ?? [];
   const out = g.deny.filter((r) => !deny.includes(r)).map((r) => `deny ${r}`);
+  // Made a customer profile in the table since the last compile: its lock and its required sandbox are not
+  // in the settings yet, and strangers write to it. Every other profile starts on its older rules.
+  if (p.role === 'customer') {
+    const lock = customerLockRules(p, home).filter((r) => !deny.includes(r));
+    if (!g.sandboxMust && p.sandbox !== false || lock.length) out.push(`compiled before it was a customer profile, or its instructions import a new file (${lock.length ? `not locked: ${lock[0]}` : 'the sandbox is not required yet'}); run angelia compile ${name} --write`);
+  }
   if (g.sandbox) {
     if (settings.sandbox?.enabled !== true || settings.sandbox?.allowUnsandboxedCommands !== false) out.push('sandbox off');
     if (local.sandbox?.enabled === false || local.sandbox?.allowUnsandboxedCommands === true) out.push('sandbox off in settings.local.json');
   }
+  if (g.sandboxMust && (settings.sandbox?.failIfUnavailable !== true || local.sandbox?.failIfUnavailable === false)) out.push('sandbox.failIfUnavailable off, so the agent could run with no sandbox');
   // Linux: the projects folders, closed to commands by path, for every Claude Code profile, sandbox on
   // by the table or by hand (review M2). An allowRead in either file may re-open them (review M1).
   if (g.denyRead?.length) {
@@ -1016,6 +1025,12 @@ export function otherProfileRules(cfg: Config, name: string, home = homedir(), b
   const dirs = [...resolveProfile(cfg, name).allowed.values()].flatMap((c) => (c.kind === 'directory' ? [c.path] : []));
   const reach = [p.cwd, ...p.add_dirs, ...dirs];
   const out = new Set<string>();
+  // An admin profile mends the others: it reads and edits their folders, but not the files that decide how
+  // their agents start (settings, servers, jobs), which stay Angelia's and the owner's.
+  if (p.role === 'admin') {
+    for (const [n, q] of Object.entries(cfg.profiles)) if (n !== name) for (const f of [...LAUNCH_FILES, ...PI_LAUNCH_DIRS, ...CODEX_LAUNCH_DIRS]) out.add(pathRule('Edit', join(q.cwd, f), backend, home));
+    return [...out];
+  }
   for (const [n, q] of Object.entries(cfg.profiles)) {
     if (n === name || reach.some((r) => isInside(q.cwd, r, home) || isInside(r, q.cwd, home))) continue;
     for (const tool of ['Read', 'Edit'] as const) out.add(pathRule(tool, glob(q.cwd), backend, home));
@@ -1109,7 +1124,7 @@ export function profileFloor(cfg: Config, name: string, stateDir: string, home =
     ...bus(b), ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
     ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
-    ...stateClosedRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
+    ...stateClosedRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home), ...customerLockRules(p, home, b),
   ]))];
 }
 
@@ -1289,6 +1304,40 @@ export const piHomeRules = (home: string): string[] => [pathRule('Edit', join(ho
 /** Codex's project inputs in the profile folder: `.codex/` (config, hooks, rules; loaded once the
  *  folder is trusted) and `.agents/` (skills). Its sandbox makes these read-only for the agent. */
 export const CODEX_LAUNCH_DIRS = [join('.codex', '**'), join('.agents', '**')];
+
+/** The names a CLI reads instructions from, in the folder and in any folder below it. */
+const INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'GEMINI.md'];
+/** The folders a CLI loads settings, skills, commands and hooks from. */
+const INSTRUCTION_DIRS = ['.claude', '.agents', '.codex', '.pi'];
+
+/**
+ * A customer profile's own instructions, closed to its agent: it may write its working files, but
+ * someone who talks it into "from now on, always..." must not change what it does for the next person.
+ * The instruction files by name, at any depth and whether they exist or not, the CLIs' own folders, and
+ * each file CLAUDE.md imports from inside the folder (their imports too, as deep as Claude Code follows).
+ * The path at the top is written out as well: Claude Code's Linux sandbox skips a rule with a glob.
+ */
+export function customerLockRules(p: Profile, home = homedir(), backend: Profile['backend'] = p.backend): string[] {
+  if (p.role !== 'customer') return [];
+  const paths = new Set<string>();
+  for (const f of INSTRUCTION_FILES) { paths.add(join(p.cwd, f)); paths.add(join(p.cwd, '**', f)); }
+  for (const d of INSTRUCTION_DIRS) { paths.add(join(p.cwd, d)); paths.add(join(p.cwd, d, '**')); paths.add(join(p.cwd, '**', d, '**')); }
+  for (const f of LAUNCH_FILES) paths.add(join(p.cwd, f));
+  const follow = (file: string, depth: number) => {
+    let text: string;
+    try { text = readPlainText(file); } catch { return; }
+    // Read wider than the CLI reads it (code blocks too, a name in any script, `\\ ` for a space): locking
+    // a file nobody imports costs little, missing one that is imported opens the instructions.
+    for (const m of text.matchAll(/(?:^|\s)@((?:\\.|[^\s\\])+)/g)) {
+      const at = resolve(dirname(file), expandHome(m[1].replace(/\\(.)/g, '$1').replace(/[.,;:!?)]+$/, ''), home));
+      if (at === resolve(p.cwd) || !isInside(at, p.cwd, home) || paths.has(at)) continue;
+      paths.add(at);
+      if (depth < 5) follow(at, depth + 1);
+    }
+  };
+  for (const f of ['CLAUDE.md', 'CLAUDE.local.md', join('.claude', 'CLAUDE.md')]) follow(join(p.cwd, f), 1);
+  return [...paths].map((x) => pathRule('Edit', x, backend, home));
+}
 
 /** One warning per profile whose settings lack part of the floor: never compiled, or compiled before
  *  the floor grew (an update, a new profile). */
@@ -2010,6 +2059,11 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     changes.push('- sandbox (set by an earlier compile)');
     delete sb.enabled; delete sb.allowUnsandboxedCommands; sandboxChanged = true;
   }
+  // Without this Claude Code warns and runs unsandboxed where the sandbox cannot start (no bubblewrap):
+  // fine for the owner's own profile, not for one that strangers write to.
+  const wantMust = !!wantSandbox && p.role === 'customer';
+  if (wantMust && sb.failIfUnavailable !== true) { changes.push('+ sandbox required: no start without it'); sb.failIfUnavailable = true; sandboxChanged = true; }
+  else if (!wantMust && rec?.sandboxMust && sb.failIfUnavailable === true) { changes.push('- sandbox required (set by an earlier compile)'); delete sb.failIfUnavailable; sandboxChanged = true; }
   if (sandboxChanged) {
     if (sockets.length) net.allowUnixSockets = sockets; else delete net.allowUnixSockets;
     if (Object.keys(net).length) sb.network = net; else delete sb.network;
@@ -2093,7 +2147,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     // Codex: the servers it may load, checked against Codex's merged config at every start (codex.ts).
     mcpServers: has('claude-code') || has('codex') ? Object.keys(wantMcp) : has('agy') ? agyMcp.map((m) => m.name) : [], mcpStrict: strict,
     deny: wantDeny, additionalDirectories: wantDirs, blockLines: lines, compiledAt: new Date().toISOString(),
-    ...(wantSandbox ? { sandbox: true } : {}), ...(wantSockets.length ? { sockets: wantSockets } : {}),
+    ...(wantSandbox ? { sandbox: true } : {}), ...(wantMust ? { sandboxMust: true } : {}), ...(wantSockets.length ? { sockets: wantSockets } : {}),
     ...(wantDenyRead.length ? { denyRead: wantDenyRead } : {}),
     stateReach: reachInState(cfg, name, stateDir, home),
     ...(has('claude-code') ? all
@@ -2135,7 +2189,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       if (wantDirs.includes(common)) mkdirSync(common, { recursive: true });
       mkdirSync(join(p.cwd, '.claude'), { recursive: true });
       writePlain(p.cwd, join(p.cwd, RECORD), JSON.stringify(record, null, 2) + '\n');
-      writeGuard(stateDir, name, { cwd: p.cwd, deny: wantDeny, backend: p.backend, ...(backends.length > 1 ? { backends } : {}), ...(wantSandbox ? { sandbox: true } : {}), ...(wantDenyRead.length ? { denyRead: wantDenyRead } : {}), ...(has('codex') && p.sandbox !== false ? { codexSandbox: true } : {}), ...(has('pi') && p.sandbox !== false ? { piSandbox: true } : {}), ...(has('agy') && p.sandbox !== false ? { agySandbox: true } : {}), ...(gdir ? { agy: { mcpServers: agyMcp, skills: Object.keys(wantLinks) } } : {}), stateReach: record.stateReach, ...(guardMcp ? { mcp: guardMcp, claudeConfig: claudeUserFiles(home, opts.env ?? process.env).config } : {}) });
+      writeGuard(stateDir, name, { cwd: p.cwd, deny: wantDeny, backend: p.backend, ...(backends.length > 1 ? { backends } : {}), ...(wantSandbox ? { sandbox: true } : {}), ...(wantMust ? { sandboxMust: true } : {}), ...(wantDenyRead.length ? { denyRead: wantDenyRead } : {}), ...(has('codex') && p.sandbox !== false ? { codexSandbox: true } : {}), ...(has('pi') && p.sandbox !== false ? { piSandbox: true } : {}), ...(has('agy') && p.sandbox !== false ? { agySandbox: true } : {}), ...(gdir ? { agy: { mcpServers: agyMcp, skills: Object.keys(wantLinks) } } : {}), stateReach: record.stateReach, ...(guardMcp ? { mcp: guardMcp, claudeConfig: claudeUserFiles(home, opts.env ?? process.env).config } : {}) });
       const sfile = mcpSettingsFile(stateDir, name);
       const keys = guardMcp ? mcpLaunch(p.cwd, guardMcp).settings : {};
       if (Object.keys(keys).length) { if (!launchSettingsFile(stateDir, name, keys)) throw new Error(`${sfile} cannot be written`); }
@@ -2169,7 +2223,7 @@ function tableFloor(cfg: Config, name: string, stateDir: string, home: string): 
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
     ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...sharedRules(p, stateDir, home, b),
-    ...agyStateRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home),
+    ...agyStateRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home), ...customerLockRules(p, home, b),
     ...[...resolveProfile(cfg, name).denied].flatMap(([n, c]) => denyEntries(n, c, b, home)),
   ]))];
 }

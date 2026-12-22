@@ -26,9 +26,10 @@ export function mayTalk(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Route): b
 /** allow_from: ["*"]: every member of the chat. */
 export const EVERYONE = '*';
 
-/** May this sender run /sh or answer a permission prompt? DMs: yes. Groups: only listed owners. */
-export function isOwner(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Pick<Route, 'owners'>): boolean {
-  return !i.isGroup || route.owners.includes(i.sender);
+/** May this sender run /sh or answer a permission prompt? DMs: yes, unless the route says its user is no
+ *  owner (`dm_owner: false`, a customer's DM). Groups: only listed owners. */
+export function isOwner(i: Pick<Inbound, 'sender' | 'isGroup'>, route: Pick<Route, 'owners' | 'dm_owner'>): boolean {
+  return (!i.isGroup && route.dm_owner !== false) || route.owners.includes(i.sender);
 }
 
 /**

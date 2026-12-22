@@ -74,7 +74,8 @@ const sameRouteTarget = (a: Pick<Route, 'platform' | 'chat' | 'thread'>, b: Pick
 function switchLocked(o: SwitchOpts): Switched {
   // Built on the table as it stands, so that table must be the accepted one (accepted.ts).
   const state = o.instance ?? INSTANCE_DIR;
-  const pending = pendingRefusal(loadConfig(o.table), state);
+  const live = loadConfig(o.table);
+  const pending = pendingRefusal(live, state);
   if (pending) throw new Error(`not switching: ${pending}`);
   const doc = parseDocument(readFileSync(o.table, 'utf8'));
   const profileNode = doc.getIn(['profiles', o.profile], true);
@@ -100,7 +101,7 @@ function switchLocked(o: SwitchOpts): Switched {
     if (routeIdx < 0) throw new Error(`no route ${o.route.platform}:${o.route.chat} on profile ${o.profile} in ${o.table}`);
   }
 
-  const from = String(node.get('backend') ?? profileNode.get('backend') ?? 'claude-code') as BackendName;
+  const from = String(node.get('backend') ?? live.profiles[o.profile]?.backend ?? 'claude-code') as BackendName;
   const { removed, restored } = applySwitch(doc, node, from, o.backend);
   // A profile-wide switch: a route with no `backend:` of its own inherits the profile's CLI, so its own
   // model, effort, bin or tui belonged to the old CLI too and must not reach the new one (review M1).

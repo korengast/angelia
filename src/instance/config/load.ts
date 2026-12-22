@@ -14,8 +14,71 @@ import { idleHours } from '../../core/idle-reset.js';
 import { memoryFor, memoryOn, memoryRuns } from '../../core/memory/settings.js';
 import { MAX_LESSON_LINES, lessonLines, lintMemory } from '../../core/memory/lessons.js';
 import { routerConfigWarning } from '../../brain/native-router.js';
+import { offerableRule } from '../../core/always.js';
+import { expandRoles, overRole, rolesOn, withRole } from './roles.js';
 
 export class ConfigError extends Error {}
+
+/** Can someone who is not an owner talk to the agent on this route? A named or open allow list, or a DM
+ *  whose own user is no owner (dm_owner: false). */
+function othersTalk(r: Config['routes'][number]): boolean {
+  if (r.allow_from.some((x) => x === EVERYONE || !r.owners.includes(x))) {
+    // In a DM, `*` is its one user: an owner's own DM stays the owner's.
+    return isGroupChat(r.platform, r.chat) || (r.dm_owner === false && !r.owners.includes(r.chat.replace(/@.*$/, '')) && !r.owners.includes(r.chat));
+  }
+  return false;
+}
+
+/** A rule a customer profile may approve with no unsafe_ok: it names one MCP tool or one web site. */
+const narrowRule = (rule: string): boolean => rule !== 'WebSearch' && offerableRule(rule);
+
+/** The load rules of a role (docs/plans/roles.md, section 5). Throws the first one broken. */
+function checkRoles(cfg: Config): void {
+  if (cfg.onboard?.profile.role === 'admin') throw new ConfigError('onboard.profile.role: a new profile never starts as admin; give one profile that role by name');
+  cfg.routes.forEach((r, i) => {
+    const p = cfg.profiles[r.profile];
+    if (!p?.role) return;
+    const where = `routes[${i}] (${r.platform} ${r.chat})`;
+    if (p.role === 'admin' && r.allow_from.includes(EVERYONE)) throw new ConfigError(`${where}: the profile ${r.profile} is admin, which can change every other profile, so it is never open to everyone (allow_from: "*"). List who may in allow_from, or give this chat another profile`);
+    if (p.role !== 'customer') return;
+    const backend = effectiveProfile(p, r).backend;
+    if (backend !== 'claude-code') throw new ConfigError(`${where}: the profile ${r.profile} is customer, which runs on claude-code only: ${backend} does not hold its limits (no shell, a sandbox around every command)`);
+    if (!othersTalk(r)) return;
+    if (p.permission_mode === 'bypassPermissions') throw new ConfigError(`${where}: the profile ${r.profile} is customer, and bypassPermissions would let anyone who writes there run anything. A sandbox does not count: on Linux it does not hold in that mode`);
+    const pol = permissionPolicy(p);
+    if (pol.default === 'approve') throw new ConfigError(`${where}: the profile ${r.profile} is customer, so permissions: approve (every request approved at once) is refused, with unsafe_ok too. List the exact tools under permissions.approve`);
+    if (!pol.approve.length || p.unsafe_ok) return;
+    const wide = pol.approve.filter((x) => !narrowRule(x));
+    if (wide.length) throw new ConfigError(`${where}: the profile ${r.profile} is customer, and ${wide.join(', ')} approves more than one tool or one web site. Name exact tools (mcp__server__tool) or sites (WebFetch(domain:example.com)), or set unsafe_ok: true on the profile`);
+    if (!p.sandbox || pol.default !== 'refuse') throw new ConfigError(`${where}: the profile ${r.profile} is customer, and approve rules there need sandbox: true and a permissions default of refuse, or unsafe_ok: true`);
+  });
+  for (const [name, p] of Object.entries(cfg.profiles)) if (p.role === 'customer' && p.backend !== 'claude-code') throw new ConfigError(`profiles.${name}: a customer profile runs on claude-code only: ${p.backend} does not hold its limits (no shell, a sandbox around every command)`);
+}
+
+/** Legal, and worth saying: what a role leaves open, and what a table set over it. */
+function roleWarnings(cfg: Config): string[] {
+  const out: string[] = [];
+  cfg.routes.forEach((r, i) => {
+    const p = cfg.profiles[r.profile];
+    if (!p?.role) return;
+    const where = `routes[${i}] (${r.platform} ${r.chat})`;
+    if (p.role !== 'customer') {
+      const named = isGroupChat(r.platform, r.chat) ? r.allow_from.filter((x) => x !== EVERYONE && !r.owners.includes(x)) : [];
+      if (named.length) out.push(`${where}: ${named.join(', ')} may talk to ${r.profile}, which is ${p.role}: full access with nothing asked. They can have it do anything you can`);
+    } else if (othersTalk(r)) {
+      const pol = permissionPolicy(p);
+      if (pol.approve.length) out.push(`${where}: anyone who writes there can have ${r.profile} use ${pol.approve.join(', ')} with nobody asked`);
+    }
+  });
+  for (const [name, p] of Object.entries(cfg.profiles)) {
+    if (!p.role) continue;
+    if (p.role === 'customer' && !p.sandbox) out.push(`profiles.${name}: customer with sandbox: false: nothing but the CLI's own rules keeps its commands inside its folder`);
+    const over = overRole(p);
+    if (over.length) out.push(`profiles.${name}: role ${p.role}, with its own ${over.join(', ')}`);
+  }
+  if (cfg.onboard?.allow_from && rolesOn(cfg)) out.push('onboard.allow_from is not used while roles are on: a new profile starts as owner, with full access, so only owners can talk to it until it is made a customer profile (/role customer)');
+  return out;
+}
 
 /** Legal but risky combinations. Printed by check-config and logged by the daemon; never fatal. */
 export function configWarnings(cfg: Config, workspace?: string): string[] {
@@ -69,6 +132,7 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     if (blind.length) out.push(`profiles.${name}: ${p.backend} does not tell Angelia enough to check ${blind.join(', ')}: on its requests ${blind.length === 1 ? 'that rule never matches' : 'those rules never match'} and the default (${pol.default}${pol.default === 'approve' && (pol.refuse.length || pol.ask.length) ? ', asked instead while refuse or ask rules exist' : ''}) decides`);
     if (rules.length && p.backend === 'claude-code' && p.tui) out.push(`profiles.${name}: tmux mode: a permission dialog the hook did not relay (one read off the screen) cannot be checked against the rules and is never approved by them`);
   }
+  out.push(...roleWarnings(cfg));
   const used = new Set(cfg.routes.map((r) => r.profile));
   for (const name of Object.keys(cfg.profiles)) {
     // Dead config is not harmless: it reads like a live grant, and the day a route is added back
@@ -314,7 +378,9 @@ export function loadConfigText(text: string, path: string): Config {
   } catch (e) {
     throw new ConfigError(`cannot read ${path}: ${(e as Error).message}`);
   }
-  const parsed = Config.safeParse(withoutRemoved(raw));
+  let full: unknown;
+  try { full = expandRoles(withoutRemoved(raw), path); } catch (e) { throw new ConfigError((e as Error).message); }
+  const parsed = Config.safeParse(full);
   if (!parsed.success) throw new ConfigError(issueText(parsed.error.issues[0]));
   const cfg = parsed.data;
   removed.set(cfg, removedKeys(raw));
@@ -340,13 +406,15 @@ export function loadConfigText(text: string, path: string): Config {
   if (cfg.defaults.unmatched === 'onboard' && !cfg.onboard) throw new ConfigError('defaults.unmatched: onboard needs an onboard: { owners } block');
   if (cfg.onboard) {
     // Checked now, not on the day a new chat arrives and the profile it makes fails to load.
-    const t = Profile.safeParse({ ...cfg.onboard.profile, cwd: '/' });
+    const t = Profile.safeParse({ ...withRole(cfg.onboard.profile, rolesOn(cfg) ? 'owner' : undefined), cwd: '/' });
     if (!t.success) throw new ConfigError(issueText(t.error.issues[0], ['onboard', 'profile']));
     if ('cwd' in cfg.onboard.profile) throw new ConfigError('onboard.profile.cwd: each new profile gets its own folder; set onboard.folder for where they go');
   }
   try { handoffDefault(cfg); } catch (e) { throw new ConfigError(`defaults.handoff: ${(e as Error).message.replace(/^defaults\.handoff names /, '')}`); }
+  // The unknown profile first: the role rules below read the profile of every route.
+  cfg.routes.forEach((r, i) => { if (!cfg.profiles[r.profile]) throw new ConfigError(`routes[${i}].profile: unknown profile "${r.profile}"`); });
+  checkRoles(cfg);
   cfg.routes.forEach((r, i) => {
-    if (!cfg.profiles[r.profile]) throw new ConfigError(`routes[${i}].profile: unknown profile "${r.profile}"`);
     // Every member of the group would run commands on this machine with no prompt and nothing around them.
     const p = cfg.profiles[r.profile];
     const eff = effectiveProfile(p, r);
@@ -359,7 +427,7 @@ export function loadConfigText(text: string, path: string): Config {
     const pol = permissionPolicy(p);
     const open = r.allow_from.includes(EVERYONE) || r.allow_from.some((x) => !r.owners.includes(x));
     const wide = pol.default === 'approve' ? 'permissions: approve (every request approved at once)' : pol.approve.length ? `the approve rule${pol.approve.length > 1 ? 's' : ''} ${pol.approve.join(', ')}` : undefined;
-    if (isGroupChat(r.platform, r.chat) && open && wide && p.permission_mode !== 'bypassPermissions' && !p.unsafe_ok) {
+    if (isGroupChat(r.platform, r.chat) && open && wide && p.permission_mode !== 'bypassPermissions' && !p.unsafe_ok && p.role !== 'customer') {
       throw new ConfigError(`routes[${i}] (${r.platform} ${r.chat}): a group on the profile ${r.profile} where people other than the owners talk to the agent, with ${wide}. Any of them could have the agent do what an approve rule passes, with nobody asked. Keep approvals to chats where only owners talk (list only owners in allow_from), or set unsafe_ok: true on the profile. A sandbox does not count: under one, the requests left to approve are mostly ways out of it`);
     }
     // A route for a platform the table does not set up passes the router and has nobody to reply
@@ -388,7 +456,8 @@ export function loadConfigText(text: string, path: string): Config {
   if (both.length) throw new ConfigError(`defaults: ${both.join(', ')} both given and denied`);
   for (const [name, p] of Object.entries(cfg.profiles)) {
     known(`profiles.${name}.capabilities`, p.capabilities);
-    known(`profiles.${name}.except`, p.except);
+    // `*`: no capability by itself, for a profile whose role gives it all of them (resolve.ts).
+    known(`profiles.${name}.except`, p.role === 'admin' || p.role === 'owner' ? p.except.filter((n) => n !== '*') : p.except);
     known(`profiles.${name}.deny`, p.deny);
     const clash = p.capabilities.filter((n) => p.deny.includes(n));
     if (clash.length) throw new ConfigError(`profiles.${name}: ${clash.join(', ')} both given and denied`);
