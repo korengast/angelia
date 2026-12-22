@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator, envelope, agentText, isAgentCommand } from '../src/core/orchestrator.js';
-import { AUTO_DENY_FAILED_LINE, AUTO_DENY_MESSAGE, autoDenyCapLine, DENIED_LINE, NO_ANSWER_LINE } from '../src/core/deliver/text.js';
+import { AUTO_DENY_MESSAGE, NO_ANSWER_LINE } from '../src/core/deliver/text.js';
 import type { Inbound } from '../src/core/types.js';
 import { QUOTE_LABEL, QUOTE_MAX } from '../src/core/orchestrator.js';
 
@@ -108,7 +109,7 @@ test('a turn that ends empty after a denied request says so; after an allowed on
   let id = /request ([0-9a-f-]+)/.exec(sent.at(-1)!.text)![1];
   await o.handle(dm('1', `no ${id}`));
   await p;
-  assert.equal(sent.at(-1)!.text, DENIED_LINE);
+  assert.equal(sent.at(-1)!.text, LINES.en.denied());
   // The denial belongs to that turn only: the next quiet end, with a yes, gets the plain line.
   p = o.handle(dm('1', 'PERMQUIET again'));
   await new Promise((r) => setTimeout(r, 300));
@@ -387,7 +388,7 @@ test('permission_prompts: deny refuses every request at once: nothing is asked i
   // The agent says nothing after the refusal: the chat hears the turn is over.
   await o.handle(dm('1', 'PERMQUIET do it'));
   assert.deepEqual(asked(), []);
-  assert.equal(sent.at(-1)!.text, DENIED_LINE);
+  assert.equal(sent.at(-1)!.text, LINES.en.denied());
   // A profile that asks still asks, and its "no" is the plain one.
   await o.handle(dm('2', 'warm up'));
   const p = o.handle(dm('2', 'PERMWHY do it'));
@@ -411,7 +412,7 @@ test('permission_prompts: deny stops a turn whose agent keeps asking, after ten 
   assert.equal(logs.filter((l) => l.startsWith('permission auto-denied key=')).length, 10, logs.join('\n'));
   assert.ok(logs.includes('permission auto-denied 10 times key=telegram:1: turn stopped'), logs.join('\n'));
   assert.equal(b.alive, false, 'the agent was ended');
-  assert.deepEqual(sent.slice(1), [autoDenyCapLine(10)]);
+  assert.deepEqual(sent.slice(1), [LINES.en.autoDenyCap(10)]);
   // The next message starts a fresh agent on the same session and is answered.
   await o.handle(dm('1', 'hello'));
   assert.match(sent.at(-1)!, /^echo:/);
@@ -436,7 +437,7 @@ test('permission_prompts: deny whose refusal reaches nobody (the tmux hook stepp
   await o.handle(dm('1', 'do it'));
   assert.ok(logs.includes('permission auto-deny failed key=telegram:1 tool=Bash: no hook waits for it'), logs.join('\n'));
   assert.ok(!logs.some((l) => l.startsWith('permission auto-denied')), 'not logged as refused');
-  assert.deepEqual(sent, [AUTO_DENY_FAILED_LINE, 'asked in the pane']);
+  assert.deepEqual(sent, [LINES.en.autoDenyFailed(), 'asked in the pane']);
 });
 
 test('a member cannot pose as the owner or hand the agent a file line: lookalike lines are quoted', async (t) => {

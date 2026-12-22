@@ -44,7 +44,7 @@ import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_R
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, AUTO_DENY_FAILED_LINE, autoDenyCapLine, dailyCapLine, DENIED_LINE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LATE_ANSWER_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, READ_FIRST_LINE, whichOneLine, answeredLine, pressedText, afterCloseLine, followsCloseLine, BUTTON_GONE_LINE, PERMISSION_TIMEOUT_LINE, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, NOT_OWNER_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -78,11 +78,12 @@ const TURN_NOT_RUN = new Set(['plugin cancelled', 'cli not found', 'plugin launc
  *  group member into a tag. Off for everything Angelia writes itself and for progress lines. A late
  *  answer (one owed after a failed delivery) tags too: it is the agent's answer, sent once. */
 /** `ask`: the text is a permission request's line, and this is the request's id: an adapter with
- *  controls of its own (Telegram's inline buttons) puts Yes and No under the message. */
+ *  controls of its own (Telegram's inline buttons) puts Yes and No under the message, labelled `askLabels`
+ *  (the chat's language). */
 /** `confirm`: wait a short while for the platform's server to accept the message, and say how far it
  *  got in `Sent.status` (an agent's own `angelia send`; an adapter with no such answer ignores it). */
 /** `asWritten`: no rewrite at all, not even a group's phone to lid (a notify text). */
-export interface SendOptions { mentions?: boolean; ask?: string; confirm?: boolean; asWritten?: boolean }
+export interface SendOptions { mentions?: boolean; ask?: string; askLabels?: { yes: string; no: string }; confirm?: boolean; asWritten?: boolean }
 
 /** What a send says of the message it made, where the adapter can: its id in that chat, as a reply to
  *  it will name it, and the platform's own time for it in ms. */
@@ -856,7 +857,7 @@ export class Orchestrator {
         if (!isOwner(i, route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return this.reply(i, NOT_OWNER_LINE); }
         const full = this.askId(key, perm.id);
         if (b.answerPermission(perm.id, perm.allow)) this.answered(key, full ?? perm.id, perm.allow, 'chat', undefined, i.sender);
-        else return this.reply(i, LATE_ANSWER_LINE);
+        else return this.reply(i, this.lineTable(key).lateAnswer());
         return;
       }
     }
@@ -1260,7 +1261,7 @@ export class Orchestrator {
     const d = new Date(), day = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
     if (this.capTold.get(key) === day) return undefined;
     this.capTold.set(key, day);
-    return dailyCapLine(profile.max_auto_approvals_per_day ?? this.cfg.defaults.max_auto_approvals_per_day, name);
+    return this.lineTable(key).dailyCap(profile.max_auto_approvals_per_day ?? this.cfg.defaults.max_auto_approvals_per_day, name);
   }
 
   /** /log [N]: the chat's last permission decisions from the decision log, newest last. */
@@ -1422,7 +1423,7 @@ export class Orchestrator {
     const waiting = () => { const b = this.brains.get(key); return [...(this.asks.get(key)?.values() ?? [])].filter((a) => b?.hasPendingPermission(a.id)); };
     const take = async (ask: WaitingPermission) => {
       if (this.brains.get(key)?.answerPermission(ask.id, allow)) { this.answered(key, ask.id, allow, 'chat', undefined, i.sender); return true; }
-      await this.reply(i, LATE_ANSWER_LINE);
+      await this.reply(i, this.lineTable(key).lateAnswer());
       return false;
     };
     if (i.reply || i.quoted !== undefined) {
@@ -1431,7 +1432,7 @@ export class Orchestrator {
       const ask = waiting().find((a) => a.id === id);
       if (ask) return done(take(ask));
       this.log(`permission reply ignored key=${key} reason=replied-to-request-not-open id=${shortId(id)}`);
-      return done(this.reply(i, LATE_ANSWER_LINE));
+      return done(this.reply(i, this.lineTable(key).lateAnswer()));
     }
     const open = () => waiting().filter((a) => this.posted.has(a));
     const recent = () => this.justClosed(key);
@@ -1444,21 +1445,21 @@ export class Orchestrator {
     if (i.isGroup && !i.mentioned && !this.questioner.ownersOnlyNow(i.platform, i.chat, route)) return false;
     if (kept.length && !recent()) {
       const all = [...open(), ...kept];
-      if (all.length > 1) return done(this.reply(i, whichOneLine(all)));
+      if (all.length > 1) return done(this.reply(i, this.lineTable(key).whichOne(all)));
       this.log(`permission reply ignored key=${key} reason=kept-request-not-offered-again id=${shortId(kept[0].id)}`);
       return done(this.reply(i, KEPT_NOT_AGAIN_LINE));
     }
     const now = open();
     if (recent()) {
       this.log(`permission reply ignored key=${key} reason=a-request-just-ended`);
-      return done(this.reply(i, afterCloseLine(now.length > 0, !!this.senders[i.platform]?.askDone)));
+      return done(this.reply(i, this.lineTable(key).permAfterClose(now.length > 0, !!this.senders[i.platform]?.askDone)));
     }
     if (!now.length) return false;
-    if (now.length > 1) return done(this.reply(i, whichOneLine(now)));
+    if (now.length > 1) return done(this.reply(i, this.lineTable(key).whichOne(now)));
     const at = this.posted.get(now[0])!;
     if (at.noBare) {
       this.log(`permission reply ignored key=${key} reason=request-beside-one-that-ended id=${shortId(now[0].id)}`);
-      return done(this.reply(i, followsCloseLine(!!this.senders[i.platform]?.askDone)));
+      return done(this.reply(i, this.lineTable(key).followsClose(!!this.senders[i.platform]?.askDone)));
     }
     // The message's time by its platform, never later than now (a clock ahead of ours), against the
     // line's time by the same platform where the send gave it: that is in whole seconds, so the line
@@ -1466,10 +1467,10 @@ export class Orchestrator {
     // was typed: not taken.
     if (i.at === undefined || Math.min(i.at, Date.now()) - (at.platform !== undefined ? at.platform + 999 : at.local) < (this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS)) {
       this.log(`permission reply ignored key=${key} reason=${i.at === undefined ? 'message-has-no-time' : 'request-just-posted'} id=${shortId(now[0].id)}`);
-      return done(this.reply(i, READ_FIRST_LINE));
+      return done(this.reply(i, this.lineTable(key).permReadFirst()));
     }
     // The word named no request: the chat is told which one it was taken for.
-    return done(take(now[0]).then((ok) => ok ? this.reply(i, answeredLine(allow, now[0])).catch((e) => this.log(`permission receipt failed key=${key} ${(e as Error).message}`)) : undefined));
+    return done(take(now[0]).then((ok) => ok ? this.reply(i, this.lineTable(key).answered(allow, now[0])).catch((e) => this.log(`permission receipt failed key=${key} ${(e as Error).message}`)) : undefined));
   }
 
   /** A refusal with a reason (handle): true when it answered a request, or was told why it did not. */
@@ -1500,7 +1501,7 @@ export class Orchestrator {
       if (backend && backend !== 'claude-code' && backend !== 'codex') await this.reply(i, this.lineTable(key).deniedNoReason(LABELS[backend as BackendName] ?? backend)).catch(() => {});
       return true;
     }
-    await this.reply(i, LATE_ANSWER_LINE);
+    await this.reply(i, this.lineTable(key).lateAnswer());
     return true;
   }
 
@@ -1955,7 +1956,7 @@ export class Orchestrator {
       this.answered(key, id, false, 'timeout');
       // An app turn's request was never in the chat, so neither is its timeout; the client has the event.
       if (this.running.get(key)?.surface === 'app') return;
-      void this.notify(key, `${PERMISSION_TIMEOUT_LINE} (${shortId(id)})`).catch((e) => this.log(`permission timeout note: ${(e as Error).message}`));
+      void this.notify(key, this.lineTable(key).permTimeout(shortId(id))).catch((e) => this.log(`permission timeout note: ${(e as Error).message}`));
     });
     // tmux mode, between turns: an answer no turn waits for (a late one, or to a turn the agent started itself).
     b.on('unasked', (a: UnaskedAnswer) => { void this.unasked(key, a); });
@@ -1998,13 +1999,13 @@ export class Orchestrator {
       if (++n.denied > AUTO_DENY_MAX) {
         this.log(`permission auto-denied ${AUTO_DENY_MAX} times key=${key} between turns: session stopped`);
         await this.stop(key);
-        await this.told(chat, autoDenyCapLine(AUTO_DENY_MAX)).catch(() => {});
+        await this.told(chat, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
         return;
       }
       if (b.answerPermission(e.id, false, { message: AUTO_DENY_MESSAGE })) { this.log(`permission auto-denied key=${key} tool=${e.tool} ${by}`); this.decisions.add(name, { key, decision: 'refused', tool: e.tool, what: e.preview, by: 'rule, between turns', ...(d.rule ? { rule: d.rule } : {}) }); this.denied.add(key); }
       else {
         this.log(`permission auto-deny failed key=${key} tool=${e.tool}: no hook waits for it (between turns)`);
-        await this.reply(chat, AUTO_DENY_FAILED_LINE).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
+        await this.reply(chat, this.lineTable(key).autoDenyFailed()).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
       }
       return;
     }
@@ -2502,7 +2503,7 @@ export class Orchestrator {
               // tmux mode: the hook stepped aside before the answer landed, so Claude asks in its own dialog.
               this.log(`permission auto-deny failed key=${key} tool=${e.tool}: no hook waits for it`);
               // An app turn's line goes to the client only (reply), which would else hear nothing.
-              await this.reply(i, AUTO_DENY_FAILED_LINE).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
+              await this.reply(i, this.lineTable(key).autoDenyFailed()).catch((err) => this.log(`notice failed key=${key} ${(err as Error).message}`));
             }
             continue;
           }
@@ -2576,12 +2577,12 @@ export class Orchestrator {
       // Progress lines the rate limit held back never went out, so they go as the agent's words and may
       // tag; the same on the failure path below.
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-      await this.told(i, `The agent gave no output for ${this.cfg.defaults.turn_stall_minutes} minutes, so Angelia stopped it. Send your message again, or /new for a fresh session.`).catch(() => {});
+      await this.told(i, this.lineTable(key).stallStop(this.cfg.defaults.turn_stall_minutes)).catch(() => {});
       return 'stalled';
     }
     if (overDenied) {
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-      await this.told(i, autoDenyCapLine(AUTO_DENY_MAX)).catch(() => {});
+      await this.told(i, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
       return 'denied';
     }
     // No turn ran for messages typed into the last one (Claude Code took them after all, unseen): nothing to say.
@@ -2810,7 +2811,7 @@ export class Orchestrator {
       // once per message (joinedTold, carried through a restart).
       else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
       // After a denial, the denied line first (as before): the turn stopped there.
-      else if (!result.text && result.reason?.startsWith('held') && !bare && this.denied.has(key)) await status(DENIED_LINE);
+      else if (!result.text && result.reason?.startsWith('held') && !bare && this.denied.has(key)) await status(this.lineTable(key).denied());
       else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.wasToldJoined(i)) { this.tellJoined(i); await status(JOINED_OTHER_LINE); }
       else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
       else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
@@ -2818,7 +2819,7 @@ export class Orchestrator {
       // Nothing new for the chat at all. After a denial the chat is told whatever was said before it; with
       // no denial, only when nothing at all reached the chat this turn (a progress line is an answer of
       // sorts).
-      else if (!result.text && !bare && this.denied.has(key)) await status(DENIED_LINE);
+      else if (!result.text && !bare && this.denied.has(key)) await status(this.lineTable(key).denied());
       else if (!result.text && !bare && !progress.lastSent && !o.midturnFollow) {
         // Counted in the log: the line means a turn ended with nothing for the chat, which is either an
         // agent that said nothing or a turn whose end was read wrong (tmux mode logs how it ended).
@@ -3061,18 +3062,18 @@ export class Orchestrator {
     const g = gate({ ...i, mentioned: true }, matchRoute(this.cfg, i));
     if (!g.ok) { this.dropped(key, `reason=${g.reason}${g.reason === 'sender' ? ` sender=${i.sender}` : ''}`); return { text: '', over: false }; }
     // Buttons the adapter does not know (from before a restart): nothing of this run's is behind them.
-    if (id === undefined) return { text: BUTTON_GONE_LINE, over: true };
+    if (id === undefined) return { text: this.lineTable(key).buttonGone(), over: true };
     const b = this.brains.get(key), ask = this.asks.get(key)?.get(id);
-    if (!ask || !b?.hasPendingPermission(id)) return { text: BUTTON_GONE_LINE, over: true };
+    if (!ask || !b?.hasPendingPermission(id)) return { text: this.lineTable(key).buttonGone(), over: true };
     if (!isOwner(i, g.route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return { text: NOT_OWNER_LINE, over: false }; }
     const at = this.posted.get(ask);
     if (!at || Date.now() - at.local < (this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS)) {
       this.log(`permission reply ignored key=${key} reason=request-just-posted id=${shortId(id)}`);
-      return { text: READ_FIRST_LINE, over: false };
+      return { text: this.lineTable(key).permReadFirst(), over: false };
     }
-    if (!b.answerPermission(id, allow)) return { text: LATE_ANSWER_LINE, over: true };
+    if (!b.answerPermission(id, allow)) return { text: this.lineTable(key).lateAnswer(), over: true };
     this.answered(key, id, allow, 'chat', undefined, i.sender);
-    return { text: pressedText(allow, ask), over: true };
+    return { text: this.lineTable(key).pressed(allow, ask), over: true };
   }
 
   /** `sender`: who answered in the chat; the desk app is the owner's own. */
@@ -3143,7 +3144,7 @@ export class Orchestrator {
     if (!c || c.offered) return;
     this.offered.add(name, kind);
     this.log(`always offered key=${key} rule=${kind} yes=${c.yes} no=${c.no}`);
-    void this.notify(key, offerLine(c), undefined, { source: null }).catch((e) => this.log(`always offer not sent key=${key}: ${(e as Error).message}`));
+    void this.notify(key, offerLine(c, langOf(this.cfg, this.resolveRoute(key)?.profile)), undefined, { source: null }).catch((e) => this.log(`always offer not sent key=${key}: ${(e as Error).message}`));
   }
 
   /**
@@ -4163,7 +4164,7 @@ export class Orchestrator {
         else if (ev.kind === 'permission') {
           this.log(`background permission key=${e.key} session=${id.slice(0, 8)} tool=${ev.tool}`);
           // Read off the screen, where a command can draw anything: nothing of it is quoted, and the chat is not asked.
-          await this.notify(e.key, `The background turn of session ${id.slice(0, 8)} is waiting for a permission. Answer it in the Claude app or in its pane; the chat cannot, since only the screen says what it asks.`)
+          await this.notify(e.key, this.lineTable(e.key).bgPermission(shortId(id)))
             .catch((err) => this.log(`background note failed key=${e.key} ${(err as Error).message}`));
         }
       }
@@ -4379,7 +4380,7 @@ export class Orchestrator {
   private rateFor(p: Platform): RateLimiter { return this.outbound.rateFor(p); }
   private reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { return this.outbound.reply(i, text, held, mentions, plain); }
   private told(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text); }
-  private post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> { return this.outbound.post(i, text, held, mentions, ask, plain); }
+  private post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> { return this.outbound.post(i, text, held, mentions, ask, plain, false, false, false, ask !== undefined ? this.lineTable(sessionKey(i)).buttons() : undefined); }
   flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> { return this.outbound.flushOwedOn(p, o); }
   owedDue(p: Platform): number { return this.outbound.owedDue(p); }
   private keepOwed(key: string, text: string): void { this.outbound.keepOwed(key, text); }

@@ -46,6 +46,16 @@ const chat = (l: typeof LINES.en): Record<string, string> => ({
   deniedNoReason: l.deniedNoReason('Codex'), permJoined: l.permJoined('d640cc6a', 2),
   joinAllowed1: l.joinReceipt(true, 'ab12cd34', 1), joinDenied2: l.joinReceipt(false, 'ab12cd34', 2),
   selfAsk: l.selfAsk(false), selfAskUntied: l.selfAsk(true), stillWaiting: l.stillWaiting(),
+  stallStop: l.stallStop(10), bgPermission: l.bgPermission('ab12cd34'),
+  permTimeout: l.permTimeout('d640cc6a'), denied: l.denied(), lateAnswer: l.lateAnswer(), permReadFirst: l.permReadFirst(), buttonGone: l.buttonGone(), autoDenyFailed: l.autoDenyFailed(),
+  autoDenyCap: l.autoDenyCap(10), dailyCap: l.dailyCap(20, 'work'),
+  whichOne: l.whichOne([{ id: 'aaaa1111-2', tool: 'Bash', preview: 'touch aaaa' }, { id: 'bbbb2222-3', tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }]),
+  receiptAllowed: l.answered(true, { id: 'aaaa1111-2', tool: 'Bash', preview: 'touch aaaa' }), receiptDenied: l.answered(false, { id: 'bbbb2222-3', tool: 'Write', preview: 'x'.repeat(70) }),
+  pressedAllowed: l.pressed(true, { tool: 'Bash', preview: 'touch aaaa' }), pressedDenied: l.pressed(false, { tool: 'Bash', preview: 'touch aaaa' }),
+  afterCloseOpen: l.permAfterClose(true, false), afterCloseOpenButtons: l.permAfterClose(true, true), afterCloseNone: l.permAfterClose(false, false),
+  followsClose: l.followsClose(false), followsCloseButtons: l.followsClose(true),
+  offer: l.offer('WebSearch', 'abc123', 30, 0, false), offerNoMcp: l.offer('mcp__gmail__send', 'abc123', 30, 3, true),
+  buttonYes: l.buttons().yes, buttonNo: l.buttons().no,
 });
 // The jobs lines once each, with the same arguments in both languages.
 const jobs = (l: typeof LINES.en): Record<string, string> => {
@@ -113,7 +123,8 @@ test('config: language on a profile and in defaults, en or he only; check-config
   const p = Config.parse({ profiles: { m: { cwd: '/x', language: 'he' } }, routes: [] });
   assert.ok(configNotes(p).some((l) => l.startsWith('profiles.m: language: he')));
   assert.ok(!configNotes(Config.parse({ profiles: { m: { cwd: '/x' } }, routes: [] })).some((l) => l.includes('language')));
-  assert.ok(configNotes(c).some((l) => l.includes('chat lines')));
+  assert.ok(configNotes(c).some((l) => l.includes('notify, jobs, permission, /stop /new /resume, stall and scheduled-turn lines') && l.endsWith('every other line stays English')));
+  assert.ok(!configNotes(c).some((l) => l.includes('owner commands stay English')));
 });
 
 test('jobs lines: English as 0.4.42 wrote them; Hebrew with numbers held left to right; chatLines picks by route, then defaults, then en', () => {

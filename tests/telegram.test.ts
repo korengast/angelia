@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -330,7 +331,6 @@ test('a reply "yes" answers the request whose message it replies to, by that mes
 });
 
 test('a bare answer is held to Telegram\'s own clock: the request\'s line by the date its send returned, the answer by its message\'s date; "@someone yes" is said to someone', async (t) => {
-  const { READ_FIRST_LINE } = await import('../src/core/deliver/text.js');
   // Telegram's clock is 100 s behind this machine's: by ours the line would look long read.
   const line = nowSec() - 100;
   const { tg, f, texts, until, logs } = await asking(t, { bareAnswerMinMs: undefined }, { lineDate: () => line });
@@ -340,10 +340,10 @@ test('a bare answer is held to Telegram\'s own clock: the request\'s line by the
   await tg.bot.handleUpdate(group('@ann @Angelia_bot yes', { date: line + 30, entities: [{ type: 'mention', offset: 0, length: 4 }, { type: 'mention', offset: 5, length: 12 }] }));
   // Dated two seconds after the line: not read yet.
   await tg.bot.handleUpdate(toBot('yes', line + 2));
-  await until(() => texts().at(-1) === READ_FIRST_LINE, 'the read-it-first line');
+  await until(() => texts().at(-1) === LINES.en.permReadFirst(), 'the read-it-first line');
   // Dated in the line's own second plus three: the line's second may have been at its end.
   await tg.bot.handleUpdate(toBot('yes', line + 3));
-  await until(() => texts().filter((x) => x === READ_FIRST_LINE).length === 2, 'the second read-it-first line');
+  await until(() => texts().filter((x) => x === LINES.en.permReadFirst()).length === 2, 'the second read-it-first line');
   assert.deepEqual(f.answers, []);
   assert.equal(logs.filter((l) => l.includes('reason=request-just-posted id=aaaa1111')).length, 2, logs.join('\n'));
   await tg.bot.handleUpdate(toBot('yes', line + 4));
@@ -355,7 +355,7 @@ test('a bare answer is held to Telegram\'s own clock: the request\'s line by the
 });
 
 test('a permission request goes out with Yes and No buttons; the owner\'s press answers it and the buttons go; anyone else\'s, a forged one and one too soon do not', async (t) => {
-  const { NOT_OWNER_LINE, BUTTON_GONE_LINE, READ_FIRST_LINE } = await import('../src/core/deliver/text.js');
+  const { NOT_OWNER_LINE } = await import('../src/core/deliver/text.js');
   const { tg, f, calls, logs, texts, until, open } = await asking(t, { bareAnswerMinMs: 150 });
   await tg.bot.handleUpdate(toBot(`ASK:${A}`));
   await until(() => texts().length === 1, 'the request line');
@@ -365,7 +365,7 @@ test('a permission request goes out with Yes and No buttons; the owner\'s press 
   const answers = () => of(calls, 'answerCallbackQuery').map((p) => p.text);
   const pressed = async (u: Update) => { const n0 = answers().length; await tg.bot.handleUpdate(u); await until(() => answers().length === n0 + 1, 'the press answered'); return answers().at(-1); };
   // The owner, at once: a second request can take the first one's place under a finger.
-  assert.equal(await pressed(press('ask:y:aaaa1111')), READ_FIRST_LINE);
+  assert.equal(await pressed(press('ask:y:aaaa1111')), LINES.en.permReadFirst());
   await pause(170);
   // A member who is no owner: told so in the press's own answer.
   assert.equal(await pressed(press('ask:y:aaaa1111', ANN)), NOT_OWNER_LINE);
@@ -384,8 +384,8 @@ test('a permission request goes out with Yes and No buttons; the owner\'s press 
   assert.deepEqual(texts(), [LINE[A], 'done: aaaa=no'], 'no line in the chat for a press');
   assert.deepEqual(of(calls, 'editMessageReplyMarkup'), [{ chat_id: '-100', message_id: 501, reply_markup: { inline_keyboard: [] } }], 'the buttons went, once');
   // Buttons still on some screen, or from before a restart: nothing is answered, no turn starts, they go.
-  assert.equal(await pressed(press('ask:y:aaaa1111')), BUTTON_GONE_LINE);
-  assert.equal(await pressed(press('ask:y:cccc3333', SAM, 444)), BUTTON_GONE_LINE);
+  assert.equal(await pressed(press('ask:y:aaaa1111')), LINES.en.buttonGone());
+  assert.equal(await pressed(press('ask:y:cccc3333', SAM, 444)), LINES.en.buttonGone());
   await until(() => of(calls, 'editMessageReplyMarkup').length === 3, 'the stale buttons removed');
   assert.deepEqual(f.answers, [[A, false]]);
   assert.equal(f.turns.length, 1, 'a press is never a message for the agent');
@@ -398,7 +398,6 @@ test('a permission request goes out with Yes and No buttons; the owner\'s press 
 });
 
 test('unknown buttons in a routed chat go only at a press by someone the chat hears', async (t) => {
-  const { BUTTON_GONE_LINE } = await import('../src/core/deliver/text.js');
   // This group hears its owner only (no allow_from).
   const { tg, calls, until } = await asking(t, {}, { route: { allow_from: [] } });
   const answers = () => of(calls, 'answerCallbackQuery').map((p) => p.text);
@@ -408,7 +407,7 @@ test('unknown buttons in a routed chat go only at a press by someone the chat he
   assert.deepEqual(of(calls, 'editMessageReplyMarkup'), []);
   await tg.bot.handleUpdate(press('ask:y:cccc3333', SAM, 444));
   await until(() => of(calls, 'editMessageReplyMarkup').length === 1, 'the owner\'s press removed them');
-  assert.deepEqual(answers(), [undefined, BUTTON_GONE_LINE]);
+  assert.deepEqual(answers(), [undefined, LINES.en.buttonGone()]);
   assert.deepEqual(of(calls, 'editMessageReplyMarkup'), [{ chat_id: '-100', message_id: 444, reply_markup: { inline_keyboard: [] } }]);
 });
 

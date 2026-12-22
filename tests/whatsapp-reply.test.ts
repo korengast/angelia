@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -111,7 +112,6 @@ test('reply facts and our own mention reach the handler: the quoted message\'s i
 
 test('a swipe-reply "yes" answers the request whose message it replies to, by that message\'s id, through the socket\'s own message path; a reply to anything else, and "@someone yes", are messages for the agent', async (t) => {
   const { asker, openAsks } = await import('./asker.js');
-  const { READ_FIRST_LINE } = await import('../src/core/deliver/text.js');
   const A = 'aaaa1111-0000-4000-8000-000000000001', B = 'bbbb2222-0000-4000-8000-000000000002';
   let o: Orchestrator | undefined;
   const { a, sockets } = await started({ onInbound: (i) => o!.handle(i) });
@@ -159,9 +159,9 @@ test('a swipe-reply "yes" answers the request whose message it replies to, by th
   // A "no" WhatsApp stamped a minute ago (typed before the request, delivered after a reconnect) is
   // not taken; the stamp arrives as a protobuf Long. Nor is one with no stamp at all.
   sock.upsert([mention('no', { messageTimestamp: { low: sec() - 60, high: 0, unsigned: true } })]);
-  await until(() => lines().filter((l) => l === READ_FIRST_LINE).length === 1, 'the read-it-first line');
+  await until(() => lines().filter((l) => l === LINES.en.permReadFirst()).length === 1, 'the read-it-first line');
   sock.upsert([mention('no', { messageTimestamp: undefined })]);
-  await until(() => lines().filter((l) => l === READ_FIRST_LINE).length === 2, 'the second read-it-first line');
+  await until(() => lines().filter((l) => l === LINES.en.permReadFirst()).length === 2, 'the second read-it-first line');
   assert.equal(f.answers.length, 1);
   // Stamped this second (WhatsApp gives whole seconds; one ahead of our clock counts as now): taken,
   // and the chat is told what for.

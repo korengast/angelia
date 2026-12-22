@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { decide, parseRule, type PermissionPolicy, type ToolRequest } from './permission-rules.js';
 import type { DecisionEntry } from './session/decisions.js';
+import { LINES, type Lang } from './lines.js';
 
 /**
  * "Always allow", offered from evidence: after the instance's owner said yes to one kind of request
@@ -115,8 +116,7 @@ export function alwaysCandidates(profile: string, entries: DecisionEntry[], afte
   return out.sort((a, b) => b.yes - a.yes);
 }
 
-/** The one message that offers a rule. */
-export function offerLine(c: AlwaysCandidate): string {
-  const mcp = c.kind.startsWith('mcp__') ? ' The rule passes any input to that tool, not only what you said yes to.' : '';
-  return `You said yes to ${c.kind} ${c.yes} times in this profile${c.no ? ` (no ${c.no} times)` : ''}. Send /always ${c.code} to approve it from now on without being asked; it adds the rule to this profile's permissions in routing.yaml.${mcp} This is offered once; /always lists the offers.`;
+/** The one message that offers a rule, in the chat's language. */
+export function offerLine(c: AlwaysCandidate, lang: Lang = 'en'): string {
+  return LINES[lang].offer(c.kind, c.code, c.yes, c.no, c.kind.startsWith('mcp__'));
 }

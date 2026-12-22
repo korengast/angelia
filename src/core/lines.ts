@@ -146,14 +146,25 @@ const chatUserLines = (lang: Lang) => {
     resumeCrossed: (id: string, customer: boolean): string => c(customer ? 'resumeCrossedCustomer' : 'resumeCrossed', { id }),
     commandFailed: (): string => c('commandFailed'),
     stall: (minutes: number, max: number): string => c('stall', { minutes, max }),
+    stallStop: (max: number): string => c('stallStop', { max }),
+    /** A background turn waits for a permission only the screen shows: `id` is the session's short id. */
+    bgPermission: (id: string): string => c('bgPermission', { id }),
     scheduledRefused: (source: string, tool: string): string => c('scheduledRefused', { source, tool }),
     scheduledFailed: (source: string, reason: string): string => c('scheduledFailed', { source, reason }),
   };
 };
 
+/** A request's id as the chat is shown it. */
+export const shortId = (id: string): string => id.slice(0, 8);
+/** What a request is about, on one line and cut at `max` characters. */
+const start = (preview: string, max = 60): string => { const what = preview.replace(/\s+/g, ' ').trim(); return what.length > max ? `${what.slice(0, max)}…` : what; };
+/** A request as the answers to a bare word name it. */
+export type Asked = { id: string; tool: string; preview: string };
+
 /** The permission lines a chat user reads. Ids and tool names are not held left to right: they hold no `+<digits>` from the daemon. */
 const permLines = (lang: Lang) => {
   const p = (key: string, vars: Record<string, string | number> = {}): string => t(lang, `perm.${key}`, vars);
+  const pressed = (allow: boolean, ask: Pick<Asked, 'tool' | 'preview'>): string => p(allow ? 'pressedAllowed' : 'pressedDenied', { tool: ask.tool, what: start(ask.preview) });
   return {
     permission: (shortId: string, tool: string, preview: string): string => p('request', { id: shortId, tool, preview }),
     permAnswered: (allow: boolean, where: 'pane' | 'app'): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where}`),
@@ -163,6 +174,35 @@ const permLines = (lang: Lang) => {
     joinReceipt: (allow: boolean, shortId: string, joined: number): string => p(allow ? 'joinAllowed' : 'joinDenied', { id: shortId, joined, total: joined + 1, count: joined }),
     selfAsk: (untied: boolean): string => p(untied ? 'selfAskUntied' : 'selfAsk'),
     stillWaiting: (): string => p('stillWaiting'),
+    /** `shortId`: the request that timed out. */
+    permTimeout: (shortId: string): string => p('timeout', { id: shortId }),
+    /** A turn that ended well with nothing new for the chat after a denial (Grok Build ends its turn so; Claude Code, Codex and pi can too): one line, so the chat knows the turn is over. */
+    denied: (): string => p('denied'),
+    /** A chat answer to a request no hook waits for any more: Claude asks in its own dialog instead. */
+    lateAnswer: (): string => p('lateAnswer'),
+    /** A bare answer, or a press, on a request posted a moment ago (or a bare answer whose platform gave it no time). */
+    permReadFirst: (): string => p('readFirst'),
+    /** A press on a button of a request that is over: answered, timed out, or from before a restart. */
+    buttonGone: (): string => p('buttonGone'),
+    autoDenyFailed: (): string => p('autoDenyFailed'),
+    /** permission_prompts: deny, past the cap in one turn: the agent kept asking, so the turn was stopped. */
+    autoDenyCap: (max: number): string => p('autoDenyCap', { max }),
+    /** The first request asked on a day the profile's approvals are used up (max_auto_approvals_per_day). */
+    dailyCap: (max: number, profile: string): string => p('dailyCap', { max, profile }),
+    /** A bare answer with several requests open: which they are, and the two ways to say which one. */
+    whichOne: (open: Asked[]): string => p('whichOne', { count: open.length, list: open.map((r) => `${shortId(r.id)} ${r.tool}: ${start(r.preview)}`).join('\n') }),
+    /** The answer to a press on a request's button (Bot API: at most 200 characters). */
+    pressed,
+    /** What a bare answer was taken for, said back to the chat. */
+    answered: (allow: boolean, ask: Asked): string => p('receipt', { pressed: pressed(allow, ask), id: shortId(ask.id) }),
+    /** A bare word just after a request ended with no answer from the chat: it may have been typed for that one, so it answers nothing. `open`: a request waits now; `buttons`: its line has them. */
+    permAfterClose: (open: boolean, buttons: boolean): string => open ? p('afterCloseOpen', { button: buttons ? p('button') : '' }) : p('afterCloseNone'),
+    followsClose: (buttons: boolean): string => p('followsClose', { button: buttons ? p('button') : '' }),
+    /** The one message that offers an "always" rule. */
+    offer: (kind: string, code: string, yes: number, no: number, mcp: boolean): string =>
+      p('offer', { kind, code, yes, no: no ? p('offerNo', { no }) : '', mcp: mcp ? p('offerMcp') : '' }),
+    /** The labels of the Yes and No buttons under a request (Telegram). */
+    buttons: (): { yes: string; no: string } => ({ yes: p('yes'), no: p('no') }),
   };
 };
 

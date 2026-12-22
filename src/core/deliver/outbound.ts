@@ -157,7 +157,7 @@ export class Outbound {
    *  no platform). `ask`: the line is that permission request's (SendOptions). `asWritten`: the adapter
    *  rewrites nothing (a notify preview, sent the way its text will be). `notice`: a line of notify's own,
    *  which its caller marks; every other line, held progress included, is told to the host (spoke). */
-  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false, asWritten = false, notice = false): Promise<Sent[]> {
+  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false, asWritten = false, notice = false, askLabels?: { yes: string; no: string }): Promise<Sent[]> {
     const made: Sent[] = [];
     if (!notice) this.h.spoke?.(sessionKey(i));
     // `held` is a batch of progress lines, which a client already saw as they came.
@@ -184,7 +184,7 @@ export class Outbound {
       if (!(held && n === 0)) await this.rateFor(i.platform).acquire(n === 0);
       // After a part with no ack the rest go unconfirmed: each would wait the same 20 s or more, and a
       // long answer would outlast the agent's shell call (L-new-5). The line is not confirmed anyway.
-      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}), ...(asWritten ? { asWritten } : {}) };
+      const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask, ...(askLabels ? { askLabels } : {}) } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}), ...(asWritten ? { asWritten } : {}) };
       try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
       catch (e) { throw failed(e, n); }
     }

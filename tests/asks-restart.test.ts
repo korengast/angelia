@@ -1,3 +1,4 @@
+import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { denyMessage, LATE_ANSWER_LINE, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
+import { denyMessage, parseDenyReason, STILL_WAITING_LINE } from '../src/core/deliver/text.js';
 import { KEPT_NOT_AGAIN_LINE } from '../src/core/orchestrator.js';
 import { AsksFile } from '../src/core/session/asks-file.js';
 import { HOOK_GIVE_UP_MS } from '../src/brain/tui-permissions.js';
@@ -195,7 +196,7 @@ test('after a restart, before the pane offers it again: a reply to its line is t
   let typed = false;
   (o as unknown as { brains: Map<string, unknown> }).brains.set('telegram:1', { alive: true, hasPendingPermission: () => false, answerPermission: () => false, on() { return this; }, async stop() {}, async release() {}, async *turn() { typed = true; yield { kind: 'result', text: 'x', isError: false }; } });
   await o.handle(dm('yes', { reply: { id: line.id, ours: true } }));
-  assert.equal(sent.at(-1), LATE_ANSWER_LINE);
+  assert.equal(sent.at(-1), LINES.en.lateAnswer());
   assert.equal(typed, false);
 });
 

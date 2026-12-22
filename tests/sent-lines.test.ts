@@ -9,7 +9,7 @@ import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator, quoteLookalikes } from '../src/core/orchestrator.js';
 import { adoptOldNotes, ChatNotes, localStamp, sentPreface as preface, SENT_CHARS_PER_CHAT, SENT_PER_CHAT, SENT_PREFACE_HEAD as HEAD, SENT_PREFACE_MAX, SENT_TEXT_MAX } from '../src/core/session/notes.js';
 import { API_SOCKET, ApiServer, loadOrMintToken, sessionToken, sourceLabel } from '../src/daemon/api/server.js';
-import { PERMISSION_TIMEOUT_LINE, NO_ANSWER_LINE } from '../src/core/deliver/text.js';
+import { NO_ANSWER_LINE } from '../src/core/deliver/text.js';
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { runJob, JOBS_FILE } from '../src/jobs/jobs.js';
 import { claudeTranscript, exportChat } from '../src/instance/export.js';
@@ -359,7 +359,7 @@ test('a permission that timed out and a turn with no answer are recorded as Ange
   await r.o.handle(dm('1', 'PERM do it'));
   await r.o.handle(dm('1', 'EMPTY'));
   const kept = r.notes()['telegram:1'];
-  assert.ok(kept.some((n) => n.source === 'angelia' && n.text.startsWith(PERMISSION_TIMEOUT_LINE)), kept.map((n) => n.text).join(' | '));
+  assert.ok(kept.some((n) => n.source === 'angelia' && /^No answer to the permission request in time, so it was denied\. \(\w{8}\)$/.test(n.text)), kept.map((n) => n.text).join(' | '));
   assert.ok(kept.some((n) => n.source === 'angelia' && n.text === NO_ANSWER_LINE));
 });
 
