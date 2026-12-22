@@ -157,6 +157,13 @@ test('site build: a phone gets every header link behind one Menu button', () => 
     assert.match(h, /<script src="\/menu\.js" defer><\/script>/, path);
   }
   assert.ok(readFileSync(join(out, 'menu.js'), 'utf8').includes("querySelector('.menu')"));
+  // The menu shows, and the wide links hide, on a phone only.
+  const block = (h: string, px: number) => h.split(`@media (max-width:${px}px){\n`).slice(1).map((x) => x.split('\n}')[0]).join('\n');
+  for (const [path, px, hide] of [['', 640, '.nav ul{display:none}'], ['docs/security', 560, 'header nav>a:not(.install-link){display:none}']] as const) {
+    const h = html(path), phone = block(h, px);
+    assert.ok(h.includes('.menu{display:none;'), `${path}: no menu on a wide screen`);
+    assert.ok(phone.includes('.menu{display:block') && phone.includes(hide), `${path}: the phone rules`);
+  }
   // The version under the hero's buttons is the package's, and links its release.
   const v = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version;
   assert.match(html(''), new RegExp(`Version ${v.replaceAll('.', '\\.')} · <a href="${gh}/releases/tag/v${v.replaceAll('.', '\\.')}">`));
@@ -168,6 +175,9 @@ test('site build: links on the darker ground pass 4.5:1', () => {
   const roots = [...html('docs/security').matchAll(/:root\{([^}]*)\}/g)].map((m) => Object.fromEntries([...m[1].matchAll(/--([\w-]+):(#[0-9A-Fa-f]{6})/g)].map((x) => [x[1], x[2]])));
   assert.equal(roots.length, 2, 'light and dark');
   assert.match(html('docs/security'), /\.try a:not\(\.btn\),th a,a code\{color:var\(--accent-tint\)\}/);
+  // The home page names its colours: the tint and the darker ground, light (the dark tint is the guide's).
+  const home = (name: string) => one(html(''), new RegExp(`--${name}:(#[0-9A-Fa-f]{6})`)) ?? '';
+  assert.ok(ratio(home('accent-tint'), home('paper-2')) >= 4.5, 'the home page, light');
   assert.match(html(''), /\.how \.kicker\{color:var\(--accent-tint\)\}/);
   for (const c of roots) assert.ok(ratio(c['accent-tint'], c['bg-2']) >= 4.5, `${c['accent-tint']} on ${c['bg-2']}`);
 });
