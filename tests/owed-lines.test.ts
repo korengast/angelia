@@ -18,8 +18,8 @@ const FAKE = join(here, 'fake-claude.mjs');
 const dm = (chat: string, text: string): Inbound => ({ platform: 'telegram', chat, sender: 'u1', senderName: 'Owner', text, isGroup: false, mentioned: false, media: [] });
 
 /** One DM chat on the fake CLI, with the log kept and a sender that can be made to fail. */
-function setupWithLog() {
-  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+function setupWithLog(max_out_per_min = 1000) {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min } });
   const sent: string[] = [], log: string[] = [];
   const net = { down: false };
   const sender = { send: async (_c: string, text: string) => { if (net.down) throw new Error('chat is gone'); sent.push(text); } };
@@ -113,7 +113,27 @@ test('an answer whose last line is [SILENT] posts nothing, the reason before it 
   assert.match(sent[0], /reply \[SILENT\]/);
 });
 
+test('a silent answer is never kept for later: when the send fails, only the lines before it are', async (t) => {
+  const { o, log } = setupWithLog(1); t.after(() => o.shutdown());
+  const oo = o as unknown as { keepOwed: (k: string, text: string) => void; replyFromAgent: (...a: unknown[]) => Promise<void> };
+  const owed: string[] = [];
+  oo.keepOwed = (_k, text) => { owed.push(text); };
+  // The rate limit holds the progress lines back to the end; then the send fails with no word of what is left.
+  oo.replyFromAgent = async (...a) => { if (a[3] !== true) throw new Error('no sender'); };
+  await o.handle(dm('1', 'BUSYTURN WHYSILENT'));
+  assert.ok(log.some((l) => l.startsWith('silent key=telegram:1')), log.join('\n'));
+  assert.equal(owed.length, 1);
+  assert.ok(owed[0].includes('step 40') && !/No change|SILENT/.test(owed[0]), owed[0]);
+});
+
+test('unasked: an answer with a reason and the mark is not delivered', async (t) => {
+  const { o, sent, log } = setupWithLog(); t.after(() => o.shutdown());
+  await (o as unknown as { unasked(k: string, a: object): Promise<void> }).unasked('telegram:1', { answer: 'late', text: 'Nothing new.\n\n[SILENT]' });
+  assert.deepEqual(sent, []);
+  assert.ok(log.some((l) => l.startsWith('late answer not delivered key=telegram:1 reason=silent')), log.join('\n'));
+});
+
 test('isSilent: the last line that is not blank is exactly the mark', () => {
-  for (const yes of ['[SILENT]', ' [SILENT]\n', 'why\n\n[SILENT]', 'why\r\n[SILENT]\r\n\r\n', 'why\n  [SILENT]  ']) assert.equal(isSilent(yes), true, JSON.stringify(yes));
-  for (const no of [undefined, '', 'why', 'say [SILENT]', '[SILENT]\nbut this', '> [SILENT]', '```\n[SILENT]\n```', '[silent]', '[SILENT].']) assert.equal(isSilent(no), false, JSON.stringify(no));
+  for (const yes of ['[SILENT]', ' [SILENT]\n', 'why\n\n[SILENT]', 'why\r\n[SILENT]\r\n\r\n', 'why\n  [SILENT]  ', 'why\n[SILENT]\n  \n\t\n']) assert.equal(isSilent(yes), true, JSON.stringify(yes));
+  for (const no of [undefined, '', 'why', 'say [SILENT]', '[SILENT]\nbut this', '> [SILENT]', '```\n[SILENT]\n```', '  ```\n  [SILENT]\n  ```', '[silent]', '[SILENT].']) assert.equal(isSilent(no), false, JSON.stringify(no));
 });

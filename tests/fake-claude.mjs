@@ -140,8 +140,9 @@ rl.on('line', (line) => {
   if (text.includes('BUSYTURN')) {
     // A busy turn: forty lines of commentary, then the answer, which the CLI also sends as text.
     for (let n = 1; n <= 40; n++) out({ type: 'assistant', message: { content: [{ type: 'text', text: `step ${n}` }] } });
-    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'final answer' }] } });
-    out({ type: 'result', subtype: 'success', is_error: false, result: 'final answer', session_id: sid });
+    const last = text.includes('WHYSILENT') ? 'No change since yesterday.\n\n[SILENT]' : 'final answer';
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: last }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, result: last, session_id: sid });
     return;
   }
   if (text.includes('TAILTEXT')) {

@@ -2831,8 +2831,8 @@ export class Orchestrator {
       // later, under "An answer that could not be delivered earlier", it reads as the agent's answer.
       this.log(`deliver failed key=${key} ${(err as Error).message}${own ? ' (a status line of Angelia: dropped, not kept for later)' : ''}`);
       // A send that failed before any part went out says nothing of what is left: then it is the whole
-      // answer. Never the usage limit: of a limited turn only the agent's lines before it are kept.
-      const rest = (err as { unsent?: string }).unsent ?? (limited ? tail.join('\n\n') : result.text);
+      // answer. Never the usage limit or a silent answer: of such a turn only the agent's lines before it are kept.
+      const rest = (err as { unsent?: string }).unsent ?? (limited || isSilent(result.text) ? tail.join('\n\n') : result.text);
       if (rest && !own) this.keepOwed(key, rest);
     }
     this.turnAnswers.set(key, result.text);

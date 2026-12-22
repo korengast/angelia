@@ -104,7 +104,6 @@ const IDLE_POLL_MS = 1000;
 /** How often the reader between turns writes its heartbeat for the permission hook: well inside
  *  RELAY_STALE_MS (30 s), and not a disk write every tick for each pane the daemon holds. */
 const IDLE_BEAT_MS = 5000;
-/** What an agent answers when it has nothing for the chat (jobs.ts reads the same word). */
 /** A tool call must have run this long, with no permission request, before a message is typed into the
  *  turn: the hook and Claude Code's own dialog come within a moment of the call (measured 2.1.332). */
 const CALL_SETTLE_MS = 3000;

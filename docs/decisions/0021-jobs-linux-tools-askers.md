@@ -85,7 +85,7 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   Its requests are decided with its grants and nobody to ask: an `ask` no grant covers is refused,
   and the chat gets one line per tool. Its environment names `job:<chat>`, which no route takes,
   so it reaches no chat through the API, and cannot change jobs in the chat's name while an owner
-  types there; its answer is posted to the chat as the job's line (`[SILENT]` posts nothing). One
+  types there; its answer is posted to the chat as the job's line (`[SILENT]` as its last line posts nothing). One
   run per job at a time. The daemon's stop ends it and tells the chat. Grants hold only here: in the
   chat's own session a job's turn has none (that session may hold a member's, a peer's or another
   job's text, and a grant would last the whole turn), and every `ask` is asked in the chat as before.
