@@ -5,6 +5,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from '../instance/config/schema.js';
 import { isGroupChat } from '../core/types.js';
+import { idsOn } from '../core/members.js';
 import { readKept, writeKept, KEPT_DIR } from '../core/session/kept-file.js';
 import { spanText } from './platform-watch.js';
 import { exec } from './launchd.js';
@@ -113,7 +114,7 @@ export function upText(ms: number, host = hostname()): string {
 export function telegramOwnerChat(cfg: Config): string | undefined {
   const dms = cfg.routes.filter((r) => r.platform === 'telegram' && r.thread === undefined && !isGroupChat('telegram', String(r.chat))).map((r) => ({ chat: String(r.chat), owners: r.owners.map(String) }));
   // The instance's own owners first (onboard.owners): the person who runs it. Then a route's owner.
-  const instance = (cfg.onboard?.owners ?? []).map(String);
+  const instance = idsOn(cfg.onboard?.owners, 'telegram');
   return dms.find((d) => instance.includes(d.chat))?.chat ?? dms.find((d) => d.owners.includes(d.chat))?.chat;
 }
 

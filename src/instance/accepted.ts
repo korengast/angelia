@@ -1,3 +1,4 @@
+import { resolveProfile } from '../capabilities/resolve.js';
 import { createHash } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -24,7 +25,7 @@ export const ACCEPTED_FILE = join('compiled', 'table', 'accepted.json');
  *  outgoing rate is not here: without it a chat could flood the platform into banning the number. */
 const FREE_PROFILE = new Set(['model', 'effort', 'router', 'shell_timeout_seconds']);
 const FREE_ROUTE = new Set(['mention', 'model', 'effort', 'router']);
-const FREE_DEFAULTS = new Set(['idle_exit_minutes', 'pane_idle_hours', 'permission_timeout_minutes', 'turn_stall_minutes', 'platform_down_alert_minutes']);
+const FREE_DEFAULTS = new Set(['idle_exit_minutes', 'pane_idle_hours', 'permission_timeout_minutes', 'turn_stall_minutes', 'platform_down_alert_minutes', 'model', 'effort', 'router']);
 
 const routeName = (r: Config['routes'][number]) => `${r.platform}:${r.chat}${r.thread !== undefined ? `#${r.thread}` : ''}`;
 
@@ -79,14 +80,16 @@ const key = (k: string) => (/^[\p{L}\p{M}\p{N}_@:#()+ .-]+$/u.test(k) ? k : JSON
 /** A place in the table as tableChanges names it (`profiles.home.shell`), each part written the way the
  *  list writes it. Callers of `beyond` build their own paths with this, never by hand: a name the list
  *  quotes would otherwise not match, and their own change would count as someone else's. */
-export const tablePath = (...parts: string[]): string => parts.map(key).join('.');
+export const tablePath = (...parts: string[]): string => parts.map((p, i) => part(i === 1 ? parts[0]! : '', p)).join('.');
+/** A name under profiles: with a dot in it is quoted: `shop.eu` is no field of a profile named `shop`. */
+function part(parent: string, k: string): string { return parent === 'profiles' && k.includes('.') ? JSON.stringify(k) : key(k); }
 
 /** Every difference between two tables, one plain line each, as `profiles.home.shell: false → true`. */
 export function tableChanges(was: Config, now: Config): string[] {
   const out: string[] = [];
   const walk = (a: unknown, b: unknown, path: string, parent = '') => {
     if (JSON.stringify(a) === JSON.stringify(b)) return;
-    const at = (k: string) => (path ? `${path}.${key(k)}` : key(k));
+    const at = (k: string) => (path ? `${path}.${part(path, k)}` : key(k));
     if (isObj(a) && isObj(b)) {
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at(k), path);
       return;
@@ -106,7 +109,12 @@ export function tableChanges(was: Config, now: Config): string[] {
     out.push(`${path}: ${show(a)} → ${show(b)}`);
   };
   walk(view(was), view(now), '');
-  return out;
+  // What a role gives with no field that says so: a new capability reaches every owner and admin profile.
+  return out.map((l) => {
+    const name = Object.keys(now.capabilities).find((n) => l === `${tablePath('capabilities', n)}: new`);
+    const who = name === undefined ? [] : Object.keys(now.profiles).filter((p) => now.profiles[p]!.role && !now.profiles[p]!.capabilities.includes(name) && resolveProfile(now, p).allowed.has(name));
+    return who.length ? `${l}, and by their role these profiles get it: ${who.map(key).join(', ')}` : l;
+  });
 }
 
 /** A short fingerprint of a list of changes: /restart confirm accepts only the list the owner saw. */

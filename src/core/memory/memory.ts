@@ -11,6 +11,7 @@ import { KEPT_DIR, readKept, writeKept } from '../session/kept-file.js';
 import { parseSessionKey, type SessionMapFile, type SessionRow } from '../types.js';
 import { listedOwner } from '../turn-origin.js';
 import { matchRoute } from '../router/match.js';
+import { idsOn } from '../members.js';
 import { breakMentions, parseBlocks, runMarker, sameName, writeBlocks, type Block } from './blocks.js';
 import { MAX_TRIES, MemoryQueue, type NoteJob } from './queue.js';
 import { memoryFor, memoryRuns } from './settings.js';
@@ -324,7 +325,7 @@ export class Memory {
       for (const key of Object.keys(sessions.chats).sort()) {
         const r = matchRoute(cfg, parseSessionKey(key));
         if (r?.profile !== profile) continue;
-        const owners = { route: r.owners, instance: cfg.turn_origin?.owners, onboard: cfg.onboard?.owners };
+        const owners = { route: r.owners, instance: cfg.turn_origin?.owners, onboard: idsOn(cfg.onboard?.owners, parseSessionKey(key).platform) };
         for (const s of sessions.chats[key]?.history ?? []) {
           const used = Math.max(Date.parse(s.last_used_at) || 0, touched(s.id) ?? 0);
           if (!(used > since)) continue;
@@ -606,7 +607,7 @@ export class Memory {
     const said = rows.filter((r) => (r.role === 'user' || r.role === 'assistant') && r.text.trim());
     if (!said.some((r) => r.role === 'user')) return skip('no user text');
     const route = matchRoute(cfg, parseSessionKey(j.key));
-    const owners = { route: route?.owners, instance: cfg.turn_origin?.owners, onboard: cfg.onboard?.owners };
+    const owners = { route: route?.owners, instance: cfg.turn_origin?.owners, onboard: idsOn(cfg.onboard?.owners, parseSessionKey(j.key).platform) };
     // The newest messages up to max_bytes, as the dream does: a long session still fits the context window.
     const max = memoryFor(cfg.defaults, p).max_bytes;
     let kept = said, bytes = 0;

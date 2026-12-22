@@ -918,6 +918,22 @@
                           "folder": {
                             "type": "string"
                           },
+                          "role": {
+                            "description": "The profile's role; absent when it has none.",
+                            "type": "string",
+                            "enum": [
+                              "admin",
+                              "owner",
+                              "customer"
+                            ]
+                          },
+                          "over_role": {
+                            "description": "The role's settings this profile sets otherwise.",
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "chats": {
                             "type": "array",
                             "items": {

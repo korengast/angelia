@@ -34,6 +34,7 @@ import { onboardChat } from '../instance/onboard.js';
 import { connectWiring } from '../instance/connect.js';
 import { apiDeps } from './api/deps.js';
 import { switchBackend as switchProfileBackend } from '../instance/switch-backend.js';
+import { makeCustomer as makeCustomerProfile } from '../instance/set-role.js';
 import { addApproveRule as addProfileApproveRule } from '../instance/approve-rule.js';
 import { setPluginConfig as setProfilePluginConfig } from '../instance/plugin-config.js';
 import { nodeAdvice, nodeFixProblem } from './node-fix.js';
@@ -250,6 +251,8 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   };
   // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
   const addApproveRule = (profile: string, rule: string) => addProfileApproveRule({ table, cfg, profile, rule, instance: STATE_DIR });
+  // /role customer: the owner opens a profile's chat to the people in it (set-role.ts).
+  const makeCustomer = (profile: string, route: Pick<Route, 'platform' | 'chat' | 'thread'>, check?: boolean) => makeCustomerProfile({ table, cfg, profile, route, instance: STATE_DIR, self, check });
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
     const scope = o.scope === 'instance'
       ? { kind: 'instance' as const }
@@ -260,7 +263,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   };
   // A send's waiting files: the folder exists before any agent starts, and leftovers go.
   try { prepareSendStaging(STATE_DIR); } catch (e) { logLine(`send staging: ${(e as Error).message}`); }
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }
@@ -431,9 +434,9 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     void orch.sendHeld();
     orch.expireHeld();
     await orch.reapIdle();
-    const { keep, prefixes } = orch.tuiPanes();
-    const gone = await sweepPanes(keep, prefixes, tmuxEnv);
-    if (gone.length) logLine(`tmux: ended ${gone.length} idle pane(s) no chat uses any more: ${gone.join(', ')}`);
+    const { keep, prefixes, end } = orch.tuiPanes();
+    const gone = await sweepPanes(keep, prefixes, tmuxEnv, end);
+    if (gone.length) logLine(`tmux: ended ${gone.length} pane(s) no chat uses any more: ${gone.join(', ')}`);
     // Parked and active panes too, once idle for hours or on an older build: the next message resumes them.
     const ended = await reapPanes(orch.idlePanes(), tmuxEnv, { idleHours: cfg.defaults.pane_idle_hours, mayEnd: (p) => orch.mayEndPane(p) });
     for (const p of ended) { orch.paneEnded(p); logLine(`tmux: ended pane ${p.name} key=${p.key} (${p.why}); the next message resumes it`); }

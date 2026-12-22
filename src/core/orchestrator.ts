@@ -15,7 +15,7 @@ import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
 import { Memory, type DreamResult } from './memory/memory.js';
-import { platformOwners } from './members.js';
+import { idsOn, platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
 import { LINES, hasRelayMark, langOf, type LineTable } from './lines.js';
@@ -63,6 +63,7 @@ import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, wr
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, personTurn, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
+import { RoleError, type MadeCustomer } from '../instance/set-role.js';
 import { clockAt, readReset, rejectedReset, RESET_GRACE_MS, resendOfferLine, resetLine, usageLine, type PlanUsage } from './limits.js';
 /** Most text a queue-full merge lets one waiting turn grow to (mergeWaiting). */
 const MERGE_TEXT_MAX = 8000;
@@ -216,6 +217,9 @@ export interface OrchestratorOptions {
   /** /always: adds one approve rule to a profile's permissions in the table, accepted, and in the live
    *  config (instance/approve-rule.ts). False when the rule was there already. */
   addApproveRule?: (profile: string, rule: string) => boolean | Promise<boolean>;
+  /** /role customer: opens a profile's one chat to everyone in it, with the customer role's limits, in
+   *  the table, compiled, accepted and in the live config (instance/set-role.ts). */
+  makeCustomer?: (profile: string, route: Pick<Route, 'platform' | 'chat' | 'thread'>, check?: boolean) => MadeCustomer;
   /** What a backend offers for /model and /effort (catalog.ts); a test passes its own. */
   catalog?: (backend: BackendName, bin: string | undefined, env: NodeJS.ProcessEnv) => Promise<Catalog>;
   /** Loaded in-process plugin registry (P0 plugin loader). */
@@ -610,7 +614,7 @@ export class Orchestrator {
     this.mcpCooldown = new TimedMarks(MCP_COOLDOWN_MS, marks('mcp-cooldown.json'), () => this.now());
     this.mcpDeltaBlock = new TimedMarks(30 * 24 * 3600_000, marks('mcp-delta-block.json'), () => this.now());
     this.heldUnmatched = new HeldUnmatched(dir, cfg.defaults.hold_unmatched_minutes ?? 0, (l) => this.log(l), this.now);
-    this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line));
+    this.map = new SessionMap(join(dir, 'sessions.json'), (line) => this.log(line), (key) => { const p = this.profileFor(key); return p && p.role === 'customer'; });
     this.notes = new ChatNotes(join(dir, 'posted-lines.json'), (line) => this.log(line));
     const nd = cfg.defaults.notify;
     this.notices = new NoticeBook({
@@ -734,6 +738,8 @@ export class Orchestrator {
     });
     // session_brief off: messages kept by an earlier run go too.
     if (!cfg.defaults.session_brief) this.recent.drop();
+    // A role changed by hand (a restart takes it up): the messages of the other side go with its session.
+    for (const k of this.recent.keys()) if (this.map.crossedNow(k)) this.recent.forget(k);
     for (const a of this.asksFile.load()) {
       let m = this.restoredAsks.get(a.key);
       if (!m) this.restoredAsks.set(a.key, m = new Map());
@@ -978,6 +984,7 @@ export class Orchestrator {
       case 'backend': return this.backendCommand(i, key, profileName, cmd.value);
       case 'resend': return this.reply(i, this.resendCommand(key, cmd.value));
       case 'log': return this.reply(i, this.logCommand(key, profileName, cmd.value));
+      case 'role': return this.roleCommand(i, key, profileName, cmd.value);
       case 'always': return this.reply(i, await this.alwaysCommand(i, key, profileName, cmd.value));
       case 'resume': {
         const curBackend = this.profileFor(key)?.backend ?? this.cfg.profiles[profileName]?.backend;
@@ -988,6 +995,7 @@ export class Orchestrator {
         if (curBackend && foundBackend && foundBackend !== curBackend) {
           return this.reply(i, `Session ${found.id.slice(0, 8)} belongs to ${LABELS[foundBackend as BackendName] ?? foundBackend}, not ${LABELS[curBackend]}. Switch back with /backend ${foundBackend} to resume it, or use /new for a fresh session.`);
         }
+        if (this.map.crossed(key, found)) return this.reply(i, `Session ${found.id.slice(0, 8)} is from ${found.customer ? 'when this was a customer profile' : 'before this chat was opened to customers'}, so it cannot be resumed here. Use /new for a fresh session.`);
         await this.dropBrain(key);
         const row = this.map.setActive(key, cmd.selector);
         if (!row) return this.reply(i, 'No such session.');
@@ -2341,6 +2349,8 @@ export class Orchestrator {
     // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).
     const cold = !this.brains.get(key)?.alive;
     const b = await this.brainFor(key, name);
+    // The role changed meanwhile (/role customer in another topic): the turn starts over, in the new session.
+    if (!follow && this.map.crossed(key, row)) return this.runTurn(i, key, name, o);
     // What was posted into the chat past its agent since its last turn: told before the envelope, as
     // data. They count as told once the turn reached the agent (given, below): a turn that never did
     // leaves them for the next one. A bare CLI command goes as typed and leaves them, and so does a prompt Angelia wrote
@@ -3131,6 +3141,56 @@ export class Orchestrator {
     void this.notify(key, offerLine(c), undefined, { source: null }).catch((e) => this.log(`always offer not sent key=${key}: ${(e as Error).message}`));
   }
 
+  /**
+   * /role [customer]: the profile's role, or the owner's word that this chat is for customers. The
+   * instance's owner only: in a private chat the other person counts as an owner of that chat.
+   * Every session of the profile ends (a forum group has one per topic) and new ones start, so nobody who
+   * can write here afterwards reaches what was said while it was the owner's, nor an agent with the owner's
+   * rights. Checked first, so a refusal cuts nothing. It runs in the chat's queue: a message that arrives meanwhile waits,
+   * and finds the new role, session and rules. If the daemon dies halfway, the session map still keeps the
+   * old sessions closed (SessionMap.getActive).
+   */
+  private async roleCommand(i: Inbound, key: string, name: string, value?: string): Promise<void> {
+    if (!this.instanceOwner(key, i.sender)) { this.log(`/role refused key=${key} sender=${i.sender} reason=not-the-instance-owner`); return this.reply(i, NOT_OWNER_LINE); }
+    const role = this.cfg.profiles[name]?.role;
+    if (!value) return this.reply(i, `Profile ${name}: ${role ? `role ${role}` : 'no role'}.${role === 'owner' ? ' If this chat is for customers, send /role customer: everyone in it can then talk to the agent, which loses its shell, tools and other folders.' : ''}`);
+    if (value.toLowerCase() !== 'customer') return this.reply(i, 'Only /role customer can be set from a chat. Change any other role in routing.yaml, then /restart confirm.');
+    const route = matchRoute(this.cfg, parseSessionKey(key));
+    if (!this.opts.makeCustomer || !route) return this.reply(i, `This daemon cannot change the routing table. Set role: customer under profiles.${name} in routing.yaml, then /restart confirm.`);
+    const change = (check?: boolean) => this.opts.makeCustomer!(name, { platform: route.platform, chat: route.chat, ...(route.thread !== undefined ? { thread: route.thread } : {}) }, check);
+    const failed = (e: unknown) => {
+      this.log(`role change failed key=${key} profile=${name} ${(e as Error).message}`);
+      return this.reply(i, e instanceof RoleError ? `Nothing changed: ${e.message}.` : 'Nothing changed: the role could not be set. The daemon log says why.');
+    };
+    try { change(true); } catch (e) { return failed(e); }
+    const keys = () => new Set([key, ...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...[...this.background.values()].map((e) => e.key)].filter((k) => this.profileName(k) === name));
+    this.queue.drop(key);
+    for (const k of keys()) this.dropResend(k, 'role change');
+    const stopJobs = () => { for (const [id, j] of this.jobSessions) if (this.profileName(id.split(' ', 1)[0]!) === name) j.stop('the profile became a customer one'); };
+    stopJobs();
+    // Ends the running turns; this chat's holds the queue.
+    await this.pool.endAll(keys());
+    await this.queue.enqueue(key, async () => {
+      let done: MadeCustomer;
+      const all = keys();
+      try { done = change(); } catch (e) { return failed(e); }
+      // At once, before any wait: what a topic started since runs with the old rights.
+      const ended = this.pool.endAll(all);
+      stopJobs();
+      for (const k of all) this.forgetTalk(k);
+      this.log(`role changed key=${key} profile=${name} to=customer sender=${i.sender}${done.removed.length ? ` removed=${done.removed.join(',')}` : ''}`);
+      await ended;
+      // Not a topic where someone wrote meanwhile: its session is a customer one already, and runs their turn.
+      for (const k of all) if (!this.map.getActive(k)) await this.startSession(k, 'new').catch((e) => this.log(`role change: new session failed key=${k} ${(e as Error).message}`));
+      return this.reply(i, `${name} is a customer profile now. Everyone in this chat can talk to it${i.isGroup ? ' by mentioning it' : ''}, in a new session. It can edit its working files, not its instructions, and every other request is refused.${done.removed.length ? ` Taken off the profile: ${done.removed.join(', ')}.` : ''}${done.stays.map((x) => ` ${x}`).join('')} To change its instructions, edit them on the computer or from an admin profile.`);
+    });
+  }
+
+  /** What is kept of a chat's messages, for a brief or for later: gone, so no new session gets it. */
+  private forgetTalk(key: string): void {
+    this.recent.forget(key); this.briefs.delete(key); this.postsDuringTurn.delete(this.chatKey(key) ?? key); this.held.delete(key);
+  }
+
   /** /always [code]: the offers this profile has earned, or the owner's yes to one. Private chats only. */
   private async alwaysCommand(i: Inbound, key: string, name: string, value?: string): Promise<string> {
     if (i.isGroup || isGroupChat(i.platform, i.chat)) return 'Not in a group: send /always in your private chat with the bot.';
@@ -3689,7 +3749,7 @@ export class Orchestrator {
   }
 
   /** The sender is one of `owners` (default onboard.owners); on WhatsApp by phone or by lid (waIs). */
-  private isOwner(i: Inbound, owners: readonly (string | number)[] = this.cfg.onboard?.owners ?? []): boolean {
+  private isOwner(i: Inbound, owners: readonly (string | number)[] = idsOn(this.cfg.onboard?.owners, i.platform)): boolean {
     return owners.some((o) => i.platform === 'whatsapp' ? this.waIs(String(o), i.sender) : String(o) === i.sender);
   }
 
@@ -4113,6 +4173,7 @@ export class Orchestrator {
    *  gone just loses its mark; the session stays in /resume. */
   async restoreBackground(): Promise<void> {
     for (const { key, row } of this.map.background()) {
+      if (this.map.crossed(key, row)) { this.map.setBackground(key, row.id, null); continue; } // the pane sweep ends it
       const name = this.profileName(key);
       const since = Date.parse(row.background_since ?? '');
       const prepared = name ? await this.prepareBrain(key, name, row) : undefined;
@@ -4325,7 +4386,7 @@ export class Orchestrator {
    * or onboard's), else a DM with a session whose route names that chat an owner. Never a group.
    */
   ownerChat(p: Platform): string | undefined {
-    const instance = (this.cfg.onboard?.owners ?? []).map(String);
+    const instance = idsOn(this.cfg.onboard?.owners, p);
     const bare = (chat: string) => chat.replace(/@.*$/, '');
     const pick = (idsOf: (r: Route) => string[]): string | undefined => {
       for (const r of this.cfg.routes) {
@@ -4382,14 +4443,14 @@ export class Orchestrator {
       const k = parseSessionKey(key);
       if (isGroupChat(k.platform, k.chat)) return false;
       const route = matchRoute(this.cfg, k);
-      return route?.profile === name && [...(this.cfg.onboard?.owners ?? []), ...route.owners].map(String).includes(k.chat.replace(/@.*$/, ''));
+      return route?.profile === name && [...idsOn(this.cfg.onboard?.owners, k.platform), ...route.owners].map(String).includes(k.chat.replace(/@.*$/, ''));
     });
   }
 
   private dropBrain(key: string, end = true, restart = false): Promise<void> { return this.pool.dropBrain(key, end, restart); }
   private forget(key: string, end = true, restart = false): Promise<void> { return this.pool.forget(key, end, restart); }
   private end(key: string, b: Brain): Promise<void> { return this.pool.end(key, b); }
-  tuiPanes(): { keep: Set<string>; prefixes: string[] } { return this.pool.tuiPanes(); }
+  tuiPanes(): { keep: Set<string>; prefixes: string[]; end: Set<string> } { return this.pool.tuiPanes(); }
   idlePanes(now = Date.now()): IdlePane[] { return this.pool.idlePanes(now); }
   mayEndPane(p: IdlePane, now = Date.now()): boolean { return this.pool.mayEndPane(p, now); }
   paneEnded(p: IdlePane): void { this.pool.paneEnded(p); }

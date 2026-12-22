@@ -36,6 +36,15 @@ share one profile; each chat still gets its own session.
 The easy way: \`angelia guide onboard\`. A new chat an owner writes in gets its profile by itself,
 or \`angelia profile add <platform:chat> [name]\` makes one before anyone writes.
 
+Roles: \`role:\` fills every setting the profile leaves out; what the profile writes wins.
+  admin     keeps the instance: full access, _shared/ and _capabilities/, the other profiles' folders
+  owner     an everyday profile of the owner's: full access, nothing asked, every capability
+  customer  faces other people: Claude Code only, sandboxed, isolated, no shell, no capability but
+            those listed on it, edits its working files but not its instructions, refuses the rest
+Shortcuts beside it: top-level owners: [platform:id], defaults: { role, backend, model, effort,
+router, tui }, and no cwd at all (profiles/<name> next to the table). An owner opens a new
+profile's chat to customers with /role customer there; an agent cannot. Reference: docs/reference.md, Roles.
+
 By hand:
 1. Create workspace/profiles/<name>/ with its instruction file, CLAUDE.md (every backend reads it).
 2. Add it under \`profiles:\` in routing.yaml. Fields: cwd, backend (claude-code | grok | pi | codex | agy),

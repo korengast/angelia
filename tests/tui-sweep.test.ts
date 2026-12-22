@@ -24,4 +24,7 @@ test('the sweep ends idle panes no chat stands behind, and leaves kept, busy and
   const gone = await sweepPanes(new Set(['angelia-home-aaaaaaaa']), ['angelia-home-'], process.env);
   assert.deepEqual(gone, ['angelia-home-bbbbbbbb']);
   assert.deepEqual(tmux('list-sessions', '-F', '#{session_name}').split('\n').sort(), ['angelia-home-aaaaaaaa', 'angelia-home-cccccccc', 'someone-else']);
+  // A chat opened to customers: its old pane has the owner's rights, so it ends even while it works.
+  assert.deepEqual(await sweepPanes(new Set(['angelia-home-aaaaaaaa']), [], process.env, new Set(['angelia-home-cccccccc'])), ['angelia-home-cccccccc']);
+  assert.deepEqual(tmux('list-sessions', '-F', '#{session_name}').split('\n').sort(), ['angelia-home-aaaaaaaa', 'someone-else']);
 });

@@ -1,5 +1,5 @@
 import { loadConfig } from '../instance/config/load.js';
-import { arm, armedList, ARM_HOURS, ARM_HOURS_MAX, bindChat, cancelArmed, connectRefusal, isChatPlatform, untilText, type Armed } from '../instance/connect.js';
+import { arm, armedList, armOwners, ARM_HOURS, ARM_HOURS_MAX, bindChat, cancelArmed, connectRefusal, isChatPlatform, untilText, type Armed } from '../instance/connect.js';
 import { parseSessionKey } from '../core/types.js';
 import type { Config } from '../instance/config/schema.js';
 import type { RouteSettings } from '../instance/connect.js';
@@ -52,9 +52,9 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
  * mention. Printed by the command, so a widening by --owners, --allow or --mention is in plain sight
  * (review fix M3): the command is a terminal one, and an agent with a shell can run it too.
  */
-function widening(cfg: Config, r: RouteSettings): string {
+function widening(cfg: Config, r: RouteSettings, platform: string): string {
   const ob = cfg.onboard;
-  const owners = ob?.owners ?? [], allow = ob?.allow_from ?? owners, mention = ob?.connect_mention ?? 'required';
+  const owners = armOwners(cfg, platform), allow = ob?.allow_from ?? owners, mention = ob?.connect_mention ?? 'required';
   const parts = [
     r.owners && !sameSet(r.owners, owners) && `owners ${r.owners.join(', ')}`,
     r.allow_from && !sameSet(r.allow_from, allow) && `allow_from ${r.allow_from.join(', ')}`,
@@ -64,7 +64,7 @@ function widening(cfg: Config, r: RouteSettings): string {
 }
 
 /** The arm's flags as the route will have them: --owners added to the block's owners. */
-const armRoute = (cfg: Config, r: RouteSettings): RouteSettings => ({ ...r, ...(r.owners ? { owners: [...new Set([...(cfg.onboard?.owners ?? []), ...r.owners])] } : {}) });
+const armRoute = (cfg: Config, r: RouteSettings, platform: string): RouteSettings => ({ ...r, ...(r.owners ? { owners: [...new Set([...armOwners(cfg, platform), ...r.owners])] } : {}) });
 
 /** Throw a refusal for a profile that cannot take a chat this way. */
 function refuse(cfg: Config, profile: string, platform?: 'whatsapp' | 'telegram'): void {
@@ -116,7 +116,7 @@ export async function connectCommand(all: string[], w: ConnectWiring): Promise<s
       `Armed ${profile} for the next new ${target} chat, until ${when(armed.until)}.${replaced ? ` This replaces ${replaced.profile}, which was armed until ${when(replaced.until)}.` : ''}`,
       // In a group the first message always mentions the bot; the mention setting is for the messages after.
       `Add the bot to the group as an owner: the chat goes to ${profile} at once, with no onboarding. If the add is not seen, write there and mention the bot as an owner: that first message connects it.`,
-      ...(armed.route && widening(cfg, armRoute(cfg, armed.route)) ? [widening(cfg, armRoute(cfg, armed.route))] : []),
+      ...(armed.route && widening(cfg, armRoute(cfg, armed.route, target), target) ? [widening(cfg, armRoute(cfg, armed.route, target), target)] : []),
       `Cancel with: angelia profile connect --cancel ${target}`,
     ].join('\n');
   }
@@ -131,6 +131,6 @@ export async function connectCommand(all: string[], w: ConnectWiring): Promise<s
   log(`connected key=${platform}:${chat} profile=${profile} from=terminal`);
   const git = made.git ? ` Workspace git: ${await made.git}.` : '';
   const r = cfg.routes.find((x) => x.platform === platform && x.chat === chat);
-  const wide = r ? widening(cfg, { owners: r.owners, allow_from: r.allow_from, mention: r.mention }) : '';
+  const wide = r ? widening(cfg, { owners: r.owners, allow_from: r.allow_from, mention: r.mention }, platform) : '';
   return `Connected ${platform}:${chat} to ${profile}.${git}${wide ? `\n${wide}` : ''}\nThe daemon picks it up at the next restart (/restart in a chat you own, or angelia restart).`;
 }

@@ -115,7 +115,15 @@ const MemoryPartial = z.object({
   shared_lessons: z.string().optional(),
 }).strict();
 
+/** What a profile is for (roles.ts, docs/plans/roles.md): admin keeps the instance, owner is an everyday
+ *  profile of the owner's, customer faces other people. Each sets the fields the profile leaves out. */
+export const Role = z.enum(['admin', 'owner', 'customer']);
+
 export const Profile = z.object({
+  /** Expanded before this schema reads the table (roles.ts); kept here for what is no field: which
+   *  capabilities come by themselves, whose folders open, which files are locked. */
+  role: Role.optional(),
+  /** Omitted in the table: profiles/<name> next to it (roles.ts). */
   cwd: z.string(),
   /** Capabilities this profile gets on top of defaults.capabilities; they also lift a default deny. */
   capabilities: z.array(z.string()).default([]),
@@ -279,6 +287,10 @@ export const Route = z.object({
   allow_from: z.array(Id).default([]),
   /** Sender ids that may use /sh and answer permission prompts. In a DM the chat's own user always may. */
   owners: z.array(Id).default([]),
+  /** In a DM the chat's own user counts as an owner (commands, permission answers, no hourly limit).
+   *  `false`: only those listed in `owners` do, for a DM with a customer. Unset: true; a customer
+   *  profile's routes get false. */
+  dm_owner: z.boolean().optional(),
   /** Optional per-route CLI overrides. When `backend` differs from the profile's, the profile's
    *  `model`, `effort`, `tui`, `bin` and `backends` belong to that other CLI and are not inherited;
    *  what the profile saved for this route's CLI under `backends.<cli>` is (effectiveProfile). */
@@ -298,6 +310,9 @@ export const Route = z.object({
 }).strict();
 
 export const Config = z.object({
+  /** The people who own this instance, as platform:id. Fills `owners` of each route (its platform's),
+   *  of onboard: and of turn_origin: where they leave it out (roles.ts). */
+  owners: z.array(z.string().regex(/^(whatsapp|telegram):[^\s:]+$/, 'owners: platform:id, like whatsapp:15551234567')).optional(),
   capabilities: z.record(z.string(), Capability).default({}),
   profiles: z.record(z.string(), Profile),
   routes: z.array(Route),
@@ -417,6 +432,15 @@ export const Config = z.object({
        *  with almost no no, the owner's private chat is offered an approve rule for it (/always). Never
        *  in a group, never for shell or file edits. 0: never offered. */
       always_offer_after: z.number().int().nonnegative().max(10_000).default(30),
+      /** The role of a profile that names none. Never admin: that one is named on its profile. */
+      role: z.enum(['owner', 'customer'], 'defaults.role: owner or customer (admin is given to one profile by name)').optional(),
+      /** The CLI of a profile that names none, and that CLI's settings; a profile on another CLI takes
+       *  none of them (roles.ts). */
+      backend: z.enum(BACKENDS).optional(),
+      model: Model.optional(),
+      effort: Effort.optional(),
+      router: RouterSetting.optional(),
+      tui: z.boolean().optional(),
       /** Capabilities every profile gets, unless it lists them under except. */
       capabilities: z.array(z.string()).default([]),
       /** Denied to every profile, unless it lists them under its own capabilities. */

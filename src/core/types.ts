@@ -92,6 +92,10 @@ export interface SessionRow {
   /** Why this new session's first turn gets the chat's last messages as a brief (an idle reset); kept
    *  on disk so a restart before that turn is answered does not lose it. Cleared when it is answered. */
   brief?: string;
+  /** Made while the chat's profile was a customer one (role: customer). A session never crosses that line,
+   *  either way: what the owner said in it is not a customer's to ask for, nor a customer's text an
+   *  owner's agent's to act on (SessionMap.getActive). */
+  customer?: true;
 }
 
 /** The CLI a session row belongs to, read one way everywhere (ADR 0019): its own stamp; a started row

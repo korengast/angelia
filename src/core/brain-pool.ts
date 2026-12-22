@@ -63,11 +63,17 @@ export class BrainPool {
   constructor(private readonly h: PoolHost) {}
 
   async brainFor(key: string, name: string): Promise<Brain> {
+    // Started before the profile became a customer one, or stopped being one: it has the old rights.
+    const role = (x?: Brain) => (x as { profile?: Profile } | undefined)?.profile?.role;
+    const customer = this.h.cfg.profiles[name]?.role === 'customer';
+    for (const x of [this.brains.get(key), this.parked.get(key)]) if (role(x) !== undefined && (role(x) === 'customer') !== customer) { await this.forget(key); break; }
     const b = this.brains.get(key);
     if (b?.alive) return b;
     const backend = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name].backend;
     const row = this.h.map.ensureActive(key, '', backend);
     const prepared = await this.h.prepareBrain?.(key, name, row);
+    // The role changed while a plugin prepared: that session is closed now, and so is what was prepared for it.
+    if (this.h.map.crossed(key, row)) return this.brainFor(key, name);
     const again = this.brains.get(key);
     if (again?.alive) return again;
     const next = this.h.makeBrain(key, name, row, prepared);
@@ -101,6 +107,14 @@ export class BrainPool {
     await this.end(key, b);
   }
 
+  /** End everything that runs for these chats: live, parked, and read in the background. Each is out of
+   *  the maps before the first wait, so no message reaches one of them after the call. */
+  async endAll(keys: ReadonlySet<string>): Promise<void> {
+    const away = [...this.background].filter(([, e]) => keys.has(e.key));
+    for (const [id, e] of away) { this.background.delete(id); this.h.map.setBackground(e.key, id, null); }
+    await Promise.all([...[...keys].map((k) => this.dropBrain(k)), ...away.map(([, e]) => this.end(e.key, e.brain))]);
+  }
+
   async end(key: string, b: Brain): Promise<void> {
     try { await b.stop(); } catch (err) {
       this.h.log(`stop failed key=${key} ${(err as Error).message}`);
@@ -111,7 +125,7 @@ export class BrainPool {
   /** The tmux sessions this daemon stands behind (each chat's active session on a tui profile, and every
    *  brain it holds), and the name prefixes of its tui profiles: a pane with one of those prefixes and
    *  none of these names is an orphan (brain/tui.ts, sweepPanes). */
-  tuiPanes(): { keep: Set<string>; prefixes: string[] } {
+  tuiPanes(): { keep: Set<string>; prefixes: string[]; end: Set<string> } {
     const keep = new Set<string>();
     for (const b of [...this.brains.values(), ...this.parked.values(), ...[...this.background.values()].map((e) => e.brain)]) { const n = (b as { name?: unknown }).name; if (typeof n === 'string') keep.add(n); }
     for (const key of this.h.map.keys()) {
@@ -124,7 +138,9 @@ export class BrainPool {
       ...this.h.cfg.routes.map((r) => effectiveProfile(this.h.cfg.profiles[r.profile], r)),
     ];
     const prefixes = targets.filter((p) => p.tui && p.backend === 'claude-code').map((p) => remoteControlName(p, { id: '', started: false }));
-    return { keep, prefixes: [...new Set(prefixes)] };
+    // A pane from before its chat was opened to customers runs with the owner's rights: ended, busy or not.
+    const end = new Set(this.h.map.closed().flatMap(({ key, row }) => { const p = this.h.profileFor(key); return p ? [remoteControlName(p, row)] : []; }).filter((n) => !keep.has(n)));
+    return { keep, prefixes: [...new Set(prefixes)], end };
   }
 
   /** The panes the pane reap may end (brain/tui-panes.ts, reapPanes): each parked one, and each chat's

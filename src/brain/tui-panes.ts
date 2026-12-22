@@ -7,14 +7,16 @@ import { exact, listsTeammates, paneIdle, tmux } from './tmux.js';
  * End the panes on Angelia's tmux server that no chat will reach again: a name with one of this
  * table's tui prefixes that is not in `keep`, sitting idle. A daemon restart forgets which panes it
  * released, and a /new after that would otherwise leave the old one running for good, with its MCP
- * servers, its permissions and its Remote Control registration. A busy pane is left alone.
+ * servers, its permissions and its Remote Control registration. A busy pane is left alone,
+ * except one of `end`: its chat is open to customers now, and it has the owner's rights.
  */
-export async function sweepPanes(keep: Set<string>, prefixes: string[], env: NodeJS.ProcessEnv): Promise<string[]> {
-  if (!prefixes.length) return [];
+export async function sweepPanes(keep: Set<string>, prefixes: string[], env: NodeJS.ProcessEnv, end: ReadonlySet<string> = new Set()): Promise<string[]> {
+  if (!prefixes.length && !end.size) return [];
   const list = await tmux(['list-sessions', '-F', '#{session_name}'], { env });
   if (list.code !== 0) return [];
   const gone: string[] = [];
   for (const name of list.out.split('\n').filter(Boolean)) {
+    if (end.has(name)) { if ((await tmux(['kill-session', '-t', exact(name)], { env })).code === 0) gone.push(name); continue; }
     if (keep.has(name) || !prefixes.some((p) => name.startsWith(p))) continue;
     const pane = await tmux(['capture-pane', '-p', '-t', exact(name), '-S', '-30'], { env });
     if (pane.code !== 0 || !paneIdle(pane.out)) continue;

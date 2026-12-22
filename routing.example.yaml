@@ -25,6 +25,19 @@ telegram: { token_env: TELEGRAM_BOT_TOKEN }
 defaults: { unmatched: drop, max_out_per_min: 10, max_in_per_hour: 50, idle_exit_minutes: 30, turn_stall_minutes: 60 }
 # handoff: <profile or platform:chat>  (under defaults) - where /angelia-handoff sends a terminal session from a folder no profile owns or reaches
 
+# The short way: a role sets everything a profile leaves out, and owners, folders and the CLI are said once.
+# admin keeps the instance, owner is an everyday profile of yours (full access, nothing asked), customer
+# faces other people (sandboxed, locked down, answers whoever mentions it). docs/reference.md, Roles.
+# owners: ["whatsapp:15551234567"]
+# defaults: { role: owner, backend: claude-code, model: sonnet }
+# profiles:
+#   keeper: { role: admin }
+#   accounts: {}                                     # an owner profile in profiles/accounts, next to this file
+#   shop: { role: customer }
+# routes:
+#   - { platform: whatsapp, chat: "120363000000000001@g.us", profile: accounts }
+#   - { platform: whatsapp, chat: "120363000000000002@g.us", profile: shop }
+
 # To let a new chat get its own agent when you write in it, set unmatched: onboard above and add:
 # onboard:
 #   owners: ["15551234567"]                          # only these senders start a new agent

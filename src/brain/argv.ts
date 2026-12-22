@@ -1,4 +1,4 @@
-import type { Profile } from '../instance/config/schema.js';
+import { permissionPolicy, type Profile } from '../instance/config/schema.js';
 import type { BrainSession } from './brain.js';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -27,6 +27,17 @@ export const MIN_CLAUDE_VERSION = '2.1.270';
  *  routes, rules and limits: later work goes through `angelia jobs` (ADR 0021). The `=` form keeps the
  *  variadic flag from eating the next argument. */
 export const DISALLOWED_TOOLS = '--disallowed-tools=AskUserQuestion,CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger';
+
+/** The built-in tools a customer profile's agent starts with, besides those its table approves by name: no
+ *  shell, and none that reaches past the chat (messages to other sessions, worktrees, workflows). */
+const CUSTOMER_TOOLS = ['Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep', 'Skill', 'Task', 'TaskStop', 'TodoWrite', 'WebFetch', 'WebSearch', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool'];
+/** A customer profile's launch: those tools, and not the owner's own Claude settings and instructions
+ *  (~/.claude: allow rules, hooks, CLAUDE.md), which every other profile loads. Measured on 2.1.329. */
+export function customerArgs(p: Profile): string[] {
+  if (p.role !== 'customer') return [];
+  const own = permissionPolicy(p).approve.map((r) => r.replace(/\(.*$/s, '')).filter((t) => /^[A-Za-z]+$/.test(t));
+  return ['--setting-sources', 'project,local', '--tools', [...new Set([...CUSTOMER_TOOLS, ...own])].join(',')];
+}
 
 export const STOP_HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));
 
@@ -104,7 +115,7 @@ export function claudeArgv(
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
-  a.push(DISALLOWED_TOOLS);
+  a.push(...customerArgs(p), DISALLOWED_TOOLS);
   for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push(...mcp.args);
   if (extra?.extraArgs?.length) a.push(...extra.extraArgs);
@@ -163,7 +174,7 @@ export function claudeTuiArgv(
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', d);
   if (p.chrome) a.push('--chrome');
-  a.push(DISALLOWED_TOOLS);
+  a.push(...customerArgs(p), DISALLOWED_TOOLS);
   for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
   a.push('--remote-control', name);
   // The MCP keys are in the settings file (tuiSettings); the flags here.
@@ -199,6 +210,7 @@ export function claudeTerminalLine(p: Profile, id: string, home = homedir(), o: 
   if (p.effort) a.push('--effort', p.effort);
   for (const d of p.add_dirs) a.push('--add-dir', w(d));
   if (p.chrome) a.push('--chrome');
+  a.push(...customerArgs(p).map(w));
   const mcp = o.mcp ?? mcpLaunch(p.cwd);
   a.push(...mcp.args.map(w));
   // The file only when it holds exactly these keys: one that is gone or another would start a session
