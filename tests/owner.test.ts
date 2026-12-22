@@ -17,12 +17,12 @@ const { serviceWanted } = await import('../src/daemon/watchdog-cli.js');
 const { askRestartExit, markRunning, offerRestartExit, restartExitOffered, stopExitCode, RESTART_EXIT } = await import('../src/daemon/watchdog.js');
 type Owner = ReturnType<typeof daemonOwner>;
 
-const me = { username: 'angelia', uid: 1001, homedir: '/home/angelia' };
+const me = { username: 'angelia', uid: 1001, homedir: '/srv/angelia' };
 /** `systemctl show`, in the shape systemd prints it. */
 const show = (o: Record<string, string> = {}): string => Object.entries({
   Restart: 'on-failure', RestartUSec: '10s', RestartPreventExitStatus: '', SuccessExitStatus: '', MainPID: '0', Result: 'success',
   ExecStart: '{ path=/usr/bin/node ; argv[]=/usr/bin/node /opt/angelia/cli.js daemon /etc/angelia/routing.yaml ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }',
-  Environment: `PATH=/usr/bin HOME=/home/angelia ANGELIA_STATE_DIR=${state}`, User: 'angelia', LoadState: 'loaded', ActiveState: 'active',
+  Environment: `PATH=/usr/bin HOME=/srv/angelia ANGELIA_STATE_DIR=${state}`, User: 'angelia', LoadState: 'loaded', ActiveState: 'active',
   FragmentPath: '/etc/systemd/system/angelia.service', UnitFileState: 'enabled', ...o,
 }).map(([k, v]) => `${k}=${v}`).join('\n');
 const NONE = 'Restart=no\nMainPID=0\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nUnitFileState=';
@@ -55,12 +55,12 @@ test('owner: a check that fails is unknown, never "none"', () => {
 
 test("owner: another user's or another instance's system unit is not ours", () => {
   const other = { User: 'bob', Environment: 'PATH=/usr/bin' };
-  assert.equal(own(show(other), { homeOf: () => '/home/bob', user: true }).kind, 'user');
+  assert.equal(own(show(other), { homeOf: () => '/srv/bob', user: true }).kind, 'user');
   assert.equal(own(show(other)).kind, 'none', 'a user nobody knows');
   assert.equal(own(show({ Environment: 'ANGELIA_STATE_DIR=/srv/second' })).kind, 'none', 'same user, another state folder');
   // The default folder: the unit names none, so it is its user's ~/.angelia, by name or by uid.
-  for (const User of ['angelia', '1001']) assert.equal(own(show({ User, Environment: '' }), { dir: '/home/angelia/.angelia' }).kind, 'system');
-  assert.equal(own(show({ User: '', Environment: '' }), { dir: '/home/angelia/.angelia', homeOf: () => '/root' }).kind, 'none', 'no User= is root');
+  for (const User of ['angelia', '1001']) assert.equal(own(show({ User, Environment: '' }), { dir: '/srv/angelia/.angelia' }).kind, 'system');
+  assert.equal(own(show({ User: '', Environment: '' }), { dir: '/srv/angelia/.angelia', homeOf: () => '/root' }).kind, 'none', 'no User= is root');
   // Root asks about the instance of the unit's user.
   assert.equal(own(show({ User: 'bob' })).kind, 'system', 'the state folder decides');
   assert.equal(own(show({ Environment: '', EnvironmentFiles: '/etc/angelia.env (ignore_errors=no)' })).kind, 'unknown', 'the folder may be named in a file we do not read');
