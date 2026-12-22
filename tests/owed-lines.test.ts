@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { NO_ANSWER_LINE } from '../src/core/deliver/text.js';
+import { isSilent } from '../src/core/deliver/silent.js';
 import type { Inbound } from '../src/core/types.js';
 
 // What the chat is told when a turn ends with nothing for it, and what is kept for later when a line
@@ -98,4 +99,21 @@ test('an answer that is exactly [SILENT] posts nothing, not even the no-answer l
   assert.deepEqual(sent, []);
   assert.ok(log.includes('silent key=telegram:1'));
   assert.ok(!log.some((l) => l.startsWith('no answer')));
+});
+
+test('an answer whose last line is [SILENT] posts nothing, the reason before it included', async (t) => {
+  const { o, sent, log } = setupWithLog(); t.after(() => o.shutdown());
+  await o.handle(dm('1', 'WHYSILENT'));
+  assert.deepEqual(sent, []);
+  assert.ok(log.includes('silent key=telegram:1 (26 chars before it not posted)'), log.join('\n'));
+  assert.ok(!log.some((l) => l.includes('No change') || l.startsWith('no answer')), 'a count in the log, never the words');
+  // Only the mark on its own last line counts.
+  await o.handle(dm('1', 'reply [SILENT]'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /reply \[SILENT\]/);
+});
+
+test('isSilent: the last line that is not blank is exactly the mark', () => {
+  for (const yes of ['[SILENT]', ' [SILENT]\n', 'why\n\n[SILENT]', 'why\r\n[SILENT]\r\n\r\n', 'why\n  [SILENT]  ']) assert.equal(isSilent(yes), true, JSON.stringify(yes));
+  for (const no of [undefined, '', 'why', 'say [SILENT]', '[SILENT]\nbut this', '> [SILENT]', '```\n[SILENT]\n```', '[silent]', '[SILENT].']) assert.equal(isSilent(no), false, JSON.stringify(no));
 });

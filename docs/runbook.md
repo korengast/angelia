@@ -329,6 +329,8 @@ the chat's `key=`:
   the log is where the reading stopped; not after a daemon restart
   until the chat's next message. The answer is in the Claude app and in the session: ask the agent.
 - `no text`, `[SILENT]`, `an API error of the CLI`, `a usage limit of the CLI`: nothing to send.
+  An answer is silent when its last line that is not blank is `[SILENT]`; what stands before it is not
+  posted either. For a turn the log says `silent key=<chat>`, with how many characters were not posted.
 
 
 **"This chat's agent was not started: ...".** The launch check refused. "Its profile was never

@@ -76,6 +76,7 @@ test('a command job sends its output, stays quiet on none, and reports a failure
     'jobs:',
     '  out: {every: 1h, run: "echo made in $PWD"}',
     '  quiet: {every: 1h, run: "echo [SILENT]"}',
+    '  why: {every: 1h, run: "echo no change; echo; echo [SILENT]"}',
     '  none: {every: 1h, run: "true"}',
     '  bad: {every: 1h, run: "echo nope >&2; exit 3"}',
     '  slow: {every: 1h, run: "sleep 5", timeout_seconds: 0.3}',
@@ -85,6 +86,7 @@ test('a command job sends its output, stays quiet on none, and reports a failure
   await runJob(cfg, 'p', 'out', r.deliver);
   assert.match(r.calls[0][2], new RegExp(`made in .*${cwd.split('/').pop()}`), 'runs in the profile folder');
   assert.equal(await runJob(cfg, 'p', 'quiet', r.deliver), 'ran, nothing to send');
+  assert.equal(await runJob(cfg, 'p', 'why', r.deliver), 'ran, nothing to send (9 chars before it not posted)');
   assert.equal(await runJob(cfg, 'p', 'none', r.deliver), 'ran, nothing to send');
   assert.equal(r.calls.length, 1);
   await runJob(cfg, 'p', 'bad', r.deliver);

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { isSilent, silentNote } from '../core/deliver/silent.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -337,8 +338,6 @@ export function jobSandbox(cfg: Config, profile: string, stateDir?: string, home
   return sb;
 }
 
-const SILENT = '[SILENT]';
-
 /** One run of a job: what the timer calls, and `angelia jobs run` by hand. Returns a log line.
  *  `chatToken`: the job's chat token, put in the command's environment so a script can `angelia send`
  *  to its own chat (inside the sandbox the owner's token file is closed). */
@@ -401,7 +400,7 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
     return `failed ${why}`;
   }
   const text = r.out.trim();
-  if (!text || text === SILENT) return 'ran, nothing to send';
+  if (!text || isSilent(text)) return `ran, nothing to send${text ? silentNote(text) : ''}`;
   await deliver('send', chat, text, true, source);
   return `ran, sent ${text.length} chars to ${chat}`;
 }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isSilent } from '../core/deliver/silent.js';
 import { EventEmitter } from 'node:events';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -104,7 +105,6 @@ const IDLE_POLL_MS = 1000;
  *  RELAY_STALE_MS (30 s), and not a disk write every tick for each pane the daemon holds. */
 const IDLE_BEAT_MS = 5000;
 /** What an agent answers when it has nothing for the chat (jobs.ts reads the same word). */
-const SILENT = '[SILENT]';
 /** A tool call must have run this long, with no permission request, before a message is typed into the
  *  turn: the hook and Claude Code's own dialog come within a moment of the call (measured 2.1.332). */
 const CALL_SETTLE_MS = 3000;
@@ -2875,7 +2875,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         ours();
         if (failedRow) return no('a message typed into the last turn, and an API error of the CLI');
         if (!text) return no('a message typed into the last turn, with no text');
-        if (text === SILENT) return no('a message typed into the last turn, and [SILENT]');
+        if (isSilent(text)) return no('a message typed into the last turn, and [SILENT]');
         if (isLimitText(text)) return no('a message typed into the last turn, and a usage limit of the CLI');
         return { answer: 'midturn', text };
       }
@@ -2914,7 +2914,7 @@ export class TuiBrain extends EventEmitter implements Brain {
         if (isLimitText(text)) return no('late, and a usage limit of the CLI');
         if (failedRow) return no('late, and an API error of the CLI, not an answer');
         if (!text) return no('late, with no text');
-        if (text === SILENT) return no('late, and [SILENT]');
+        if (isSilent(text)) return no('late, and [SILENT]');
         // The same words, or the lines before them too, which went out as progress lines.
         if (sameAnswer(text, late.said)) return no('late, and the chat has it as the turn\'s answer');
         return { answer: 'late', text, ...(late.said ? {} : { afterNoAnswer: true }) };
@@ -2944,7 +2944,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (isLimitText(text)) return no('a usage limit of the CLI');
     if (failedRow) return no('an API error of the CLI, not an answer');
     if (!text) return no('no text');
-    if (text === SILENT) return no(m.origin_idle === true ? 'a teammate\'s idle note, and [SILENT]' : '[SILENT]');
+    if (isSilent(text)) return no(m.origin_idle === true ? 'a teammate\'s idle note, and [SILENT]' : '[SILENT]');
     // ADR 0018: the transcript is shared with turns nobody typed for the chat, so the words of a turn the
     // CLI started by itself are never sent from it, tied or not. The agent posts its result itself
     // (`angelia send`); the orchestrator says one line with no content when it did not (wokenLine).
