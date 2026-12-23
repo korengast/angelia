@@ -28,7 +28,7 @@ export function plugins(ids: string[], runs: Record<string, ReplyHandler | null>
     reg.addStartHook(id, (r) => { rt[id] = r; });
   }
   /** Hands each plugin its runtime, made by the daemon's own builder. */
-  const start = (o: Orchestrator) => reg.startAll(pluginRuntimeOf(o, { log: (l: string) => log.push(l) } as never));
+  const start = (o: Orchestrator) => reg.startAll(pluginRuntimeOf(o, { cfg: (o as any).cfg, log: (l: string) => log.push(l) } as never));
   return { reg, calls, rt, log, start };
 }
 
@@ -42,6 +42,7 @@ export const A = 'telegram:-1', B = 'telegram:-2';
 export async function setup(t: { after(fn: () => unknown): void }, ids = ['one'], runs: Record<string, ReplyHandler | null> = {}, o2: { timeouts?: object; stateDir?: string; defaults?: object; send?: (chat: string, text: string, n: number) => Promise<Sent | void> } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'angelia-reply-'));
   const cfg = Config.parse({
+    plugins: Object.fromEntries(ids.map((id) => [id, true])),
     profiles: { a: { cwd } },
     routes: [-1, -2].map((chat) => ({ platform: 'telegram', chat, profile: 'a', mention: 'required', owners: ['7'], allow_from: ['7', '9'] })),
     defaults: { max_out_per_min: 1000, burst_ms: 0, ...o2.defaults },

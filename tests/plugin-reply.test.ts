@@ -34,15 +34,16 @@ test('without trackReplies send gives nothing back, and a reply is a message for
   assert.equal(s.fa.turns.length, 1);
 });
 
-test('only the id in the same chat counts: another chat, no id, an equal quote, no reply at all go to the agent', async (t) => {
+test('only the id in the same chat counts: another chat, a person\'s message, no id, an equal quote, no reply at all go to the agent', async (t) => {
   const s = await setup(t);
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
   await s.reply(B, 'other chat', '501');
+  await s.reply(A, 'a person\'s', '501', { reply: { id: '501', ours: false }, quoted: 'Approve?' });
   await s.reply(A, 'no id', undefined, { quoted: 'Approve?' });
   await s.reply(A, 'equal quote', '499', { quoted: 'Approve?' });
   await s.reply(A, 'no reply', undefined, { reply: undefined });
   assert.equal(s.calls.one.length, 0);
-  assert.deepEqual([s.fa.turns.length, s.fb.turns.length], [3, 1]);
+  assert.deepEqual([s.fa.turns.length, s.fb.turns.length], [4, 1]);
 });
 
 test('a chat\'s rules come first: someone the chat does not let in reaches no handler', async (t) => {
@@ -107,7 +108,8 @@ test('a handler that throws: the chat gets one line, the agent nothing; so for a
   assert.equal(s.reg.isActive('one'), false);
   await s.reply(A, 'yes', '501');
   assert.equal(s.calls.one.length, 1);
-  assert.equal(s.texts().length, 3, 'said once an hour');
+  await s.reply(A, 'yes', '501');
+  assert.equal(s.texts().length, 4, 'the throw\'s own line, then one an hour');
   assert.equal(s.fa.turns.length, 0);
   await s.reply(A, 'yes', '502');
   assert.equal(s.calls.two.length, 1, 'the other plugin goes on');

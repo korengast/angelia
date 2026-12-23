@@ -52,7 +52,7 @@ import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import { effectivePluginConfig } from '../plugin/config.js';
-import type { PluginRegistry, ReplyMatch } from '../plugin/registry.js';
+import type { PluginRegistry, ReplyMatch, ReplyOutcome } from '../plugin/registry.js';
 import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck, TurnFate, AnswerNotMoved } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
@@ -370,7 +370,7 @@ export class Orchestrator {
   /** When each profile and sender key was last told it is over the limit. Told again only an hour
    *  later: with a sliding window, one message gets through each time an old one leaves it. */
   private limitTold = new Map<string, number>();
-  /** When a chat was last told that a disabled plugin took no reply (pluginFailureTold). */
+  /** When a sender in a chat was last told that no handler ran for a reply (pluginNotRunTold). */
   private pluginOffTold = new Map<string, number>();
   private readonly now: () => number;
   private unmatchedNotified = new Map<string, number>();
@@ -851,11 +851,12 @@ export class Orchestrator {
     // A reply to a message a plugin sent and keeps track of (registerReplyHandler): the plugin's to take,
     // before anything here reads it as an answer, a command or a turn. By the message's id in this chat and
     // only when the adapter says the message is ours, never by the quote. A file is no answer. A reply that
-    // is not one of these does not wait here. One no handler can get (the id was dropped, the plugin is
-    // disabled, the author named is not us: a WhatsApp client writes that, and may write an id of ours the
-    // adapter does not know) is not passed on either: the chat is told.
-    if (!replayed && i.reply?.id !== undefined && !i.media.length && !i.mediaFailed && !i.mediaNotFetched) {
-      const found = this.opts.plugins?.matchReply(key, i.reply.id);
+    // is not one of these does not wait here. One no handler can get (the id was dropped, the plugin is off,
+    // the adapter cannot tell whether the message is ours) is not passed on either: the chat is told. An
+    // owner's /stop waits for no plugin.
+    const stop = parseCommand(i.text)?.name === 'stop' && isOwner(i, route);
+    if (!replayed && !stop && i.reply?.id !== undefined && (i.reply.ours || i.reply.unsure) && !i.media.length && !i.mediaFailed && !i.mediaNotFetched) {
+      const found = this.matchPluginReply(key, i.reply.id, route);
       const hit = found && { ...found, live: found.live && i.reply.ours };
       if (hit && (hit.handler.ownerOnly === false || isOwner(i, route)) && (hit.live || !this.namesItself(i, key))) {
         if (await this.pluginReply(i, key, route, hit, i.reply.id)) return;
@@ -959,28 +960,38 @@ export class Orchestrator {
   private async pluginReply(i: Inbound, key: string, route: Route, hit: ReplyMatch, messageId: string): Promise<boolean> {
     // The handler's lines wait for its answer, so the outgoing limit never counts against its time.
     const lines: string[] = [];
-    let got: Awaited<ReturnType<PluginRegistry['runReply']>> | undefined;
+    let got: ReplyOutcome | undefined;
     let sent = Promise.resolve();
     const say = (text: string) => { sent = sent.then(() => this.reply(i, text)).catch((e: Error) => this.log(`plugin reply line failed key=${key} plugin=${hit.pluginId}: ${e.message}`)); };
     got = await this.opts.plugins!.runReply(hit, {
       key, profileName: route.profile, inbound: handlerCopy(i), messageId, sentAt: hit.sentAt, ...(i.at !== undefined ? { at: i.at } : {}), text: i.text, isOwner: isOwner(i, route),
       reply: async (text) => {
         if (got === undefined) lines.push(text);
-        else if (got === 'failed') this.log(`plugin reply line dropped key=${key} plugin=${hit.pluginId} reason=handler-failed`);
+        else if (got === 'failed' || got === 'not-run') this.log(`plugin reply line dropped key=${key} plugin=${hit.pluginId} reason=handler-failed`);
         else say(text);
       },
     });
     this.log(`plugin reply key=${key} plugin=${hit.pluginId} sender=${i.sender} ${got}${lines.length && got === 'failed' ? ` lines-dropped=${lines.length}` : ''}`);
-    if (got !== 'failed') for (const l of lines) say(l);
+    if (got === 'handled' || got === 'passed') for (const l of lines) say(l);
     else if (this.namesItself(i, key)) return false;
-    else if (this.pluginFailureTold(key, hit.pluginId)) await this.reply(i, this.lineTable(key).pluginReplyFailed());
+    else if (got === 'failed' || this.pluginNotRunTold(`${key} ${hit.pluginId} ${i.sender}`)) await this.reply(i, this.lineTable(key).pluginReplyFailed());
     return got !== 'passed';
   }
 
-  /** May the chat be told that no handler took a reply? A disabled plugin answers none until a restart: once an hour. */
-  private pluginFailureTold(key: string, pluginId: string): boolean {
-    if (this.opts.plugins!.isActive(pluginId)) return true;
-    const k = `${key} ${pluginId}`, at = this.now(), last = this.pluginOffTold.get(k);
+  /** The plugin's message `id` replied to in this chat; in a WhatsApp DM also one sent under the person's other id. */
+  private matchPluginReply(key: string, id: string, route: Route): ReplyMatch | undefined {
+    const plugins = this.opts.plugins;
+    if (!plugins) return undefined;
+    for (const k of new Set([key, ...this.dmKeysOf(key)])) {
+      const hit = plugins.matchReply(k, id, this.cfg, route);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  /** May the chat be told that no handler ran for a reply? Once an hour for each chat, plugin and sender (`k`). */
+  private pluginNotRunTold(k: string): boolean {
+    const at = this.now(), last = this.pluginOffTold.get(k);
     if (last !== undefined && at - last < HOUR_MS) return false;
     if (this.pluginOffTold.size >= 1000) this.pluginOffTold.clear();
     this.pluginOffTold.set(k, at);
@@ -3059,15 +3070,20 @@ export class Orchestrator {
   /** Is this key a routed chat? */
   routed(key: string): boolean { return this.profileFor(key) !== undefined; }
 
-  /** The key messages from chat `key` arrive under, undefined when no route takes it. A WhatsApp DM comes by
+  /** The key messages from chat `key` arrive under, and its route; undefined when no route takes it. A WhatsApp DM comes by
    *  the id its route names, the lid or the phone, whichever of the two `key` has (as noticeRouted). */
-  replyKey(key: string): string | undefined {
+  replyChat(key: string): { key: string; route: ResolvedRoute } | undefined {
+    const at = this.resolveRoute(key) ? sessionKey(parseSessionKey(key)) : this.dmKeysOf(key)[0];
+    const route = at !== undefined ? this.resolveRoute(at) : undefined;
+    return at !== undefined && route ? { key: at, route } : undefined;
+  }
+
+  /** The routed WhatsApp DMs of the person whose DM `key` is, by lid or by phone; none for any other chat. */
+  private dmKeysOf(key: string): string[] {
     const k = parseSessionKey(key);
-    if (this.resolveRoute(key)) return sessionKey(k);
-    if (k.platform !== 'whatsapp' || isGroupChat(k.platform, k.chat)) return undefined;
+    if (k.platform !== 'whatsapp' || isGroupChat(k.platform, k.chat)) return [];
     const bare = (jid: string) => jid.split('@')[0], same = this.samePerson('whatsapp');
-    const r = this.cfg.routes.find((x) => x.platform === 'whatsapp' && !isGroupChat(x.platform, x.chat) && same(bare(x.chat), bare(k.chat)));
-    return r && sessionKey({ platform: r.platform, chat: r.chat });
+    return this.cfg.routes.filter((x) => x.platform === 'whatsapp' && !isGroupChat(x.platform, x.chat) && same(bare(x.chat), bare(k.chat))).map((x) => sessionKey({ platform: x.platform, chat: x.chat }));
   }
 
   /** A chat's sessions for a client: the active id, and every session it has had, last used first. */
@@ -3938,12 +3954,14 @@ export class Orchestrator {
   /** A chat's lines: its route's profile's language, else defaults.language, else English. */
   private lineTable(key: string): LineTable { return LINES[langOf(this.cfg, this.resolveRoute(key)?.profile)]; }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
-  private async noticeTold(i: Inbound, text: string): Promise<void> { await this.outbound.told(i, text, true); }
+  private noticeTold(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text, true); }
   /** A line about the request that waits (why a word was not taken, that it waits): kept as its follow-up. */
   private async noticeReply(i: Inbound, text: string, told = false): Promise<void> {
     const w = this.notices.waitingIn(sessionKey(i));
-    const made = told ? await this.outbound.told(i, text, true) : await this.outbound.post(i, text, false, false, undefined, false, false, false, true);
-    for (const m of made) if (m.id) w?.followIds.add(m.id);
+    // As soon as it is out: it can be replied to while the chat's kept answers still go out after it.
+    const keep = (m: Sent) => { if (m.id) w?.followIds.add(m.id); };
+    if (told) await this.outbound.told(i, text, true, keep);
+    else await this.outbound.post(i, text, false, false, undefined, false, false, false, true, undefined, keep);
   }
 
   /** Is this WhatsApp chat one a route takes, by its number or (a DM routed by it) its lid? */
@@ -4465,7 +4483,7 @@ export class Orchestrator {
 
   private rateFor(p: Platform): RateLimiter { return this.outbound.rateFor(p); }
   private reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { return this.outbound.reply(i, text, held, mentions, plain); }
-  private async told(i: Inbound, text: string): Promise<void> { await this.outbound.told(i, text); }
+  private told(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text); }
   private post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> { return this.outbound.post(i, text, held, mentions, ask, plain, false, false, false, ask !== undefined ? this.lineTable(sessionKey(i)).buttons() : undefined); }
   flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> { return this.outbound.flushOwedOn(p, o); }
   owedDue(p: Platform): number { return this.outbound.owedDue(p); }

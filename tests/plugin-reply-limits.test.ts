@@ -4,10 +4,12 @@ import { LINES } from '../src/core/lines.js';
 import { REPLY_KEEP_MS } from '../src/plugin/replies.js';
 import type { ReplyContext } from '../src/plugin/types.js';
 import { openAsks } from './asker.js';
-import { A, pause, setup, until } from './plugin-reply-rig.js';
+import { A, B, pause, setup, until } from './plugin-reply-rig.js';
 
 /** What a reply handler cannot do to the chat, and what happens to a reply no handler can take. */
 const FAILED = LINES.en.pluginReplyFailed();
+/** A promise a test settles itself. */
+function gate() { let open!: () => void; const wait = new Promise<void>((r) => { open = r; }); return { wait, open }; }
 const ASK = 'aaaa1111-0000-4000-8000-000000000001';
 
 test('the send is over when its text is out: a chat\'s kept answers that go out after it hold neither send nor a reply', async (t) => {
@@ -43,12 +45,14 @@ test('the handler\'s lines go out in order after its answer, and one sent later 
   assert.deepEqual(s.texts().slice(1), ['1', '2', '3']);
 });
 
-test('past its time the chat gets one line: the handler\'s own, before and after, are dropped; and no number of timeouts disables the plugin', async (t) => {
-  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async (ctx) => { await ctx.reply('early'); await pause(130); await ctx.reply('late'); return true; } } });
+test('past its time the chat gets one line each time: the handler\'s own, before and after, are dropped; and timeouts never disable the plugin', async (t) => {
+  const g = gate();
+  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async (ctx) => { await ctx.reply('early'); await g.wait; await ctx.reply('late'); return true; } } });
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
-  for (let n = 0; n < 4; n++) await s.reply(A, 'yes', '501');
-  await until(() => s.logs.filter((l) => /line dropped .*handler-failed/.test(l)).length === 4, 'the late lines');
-  assert.deepEqual(s.texts(), ['Approve?', FAILED, FAILED, FAILED, FAILED]);
+  for (let n = 0; n < 3; n++) await s.reply(A, 'yes', '501');
+  g.open();
+  await until(() => s.logs.filter((l) => /line dropped .*handler-failed/.test(l)).length === 3, 'the late lines');
+  assert.deepEqual(s.texts(), ['Approve?', FAILED, FAILED, FAILED]);
   assert.equal(s.reg.isActive('one'), true);
   assert.equal(s.fa.turns.length, 0);
   assert.ok(!s.log.some((l) => l.includes('Infinity')), s.log.join('\n'));
@@ -89,53 +93,106 @@ test('the handler gets a frozen copy without the quote, with both times: nothing
   assert.match(s.fa.turns[0], /hello$/);
 });
 
-test('core calls the handler again for a second reply, also while a call past its time still works: once is the plugin\'s to guard', async (t) => {
-  let running = 0, most = 0;
-  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async () => { most = Math.max(most, ++running); await pause(250); running--; return true; } } });
+test('core calls the handler again while a call past its time still works, at most 3 at once in a chat; past that the line and no call', async (t) => {
+  const g = gate();
+  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async () => { await g.wait; return true; } } });
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
+  await s.rt.one.send(B, 'Approve?', { trackReplies: true });
+  for (let n = 0; n < 3; n++) await s.reply(A, 'yes', '501');
+  assert.equal(s.calls.one.length, 3, 'once is the plugin\'s to guard');
   await s.reply(A, 'yes', '501');
   await s.reply(A, 'yes', '501');
-  assert.deepEqual([s.calls.one.length, most], [2, 2]);
+  assert.equal(s.calls.one.length, 3);
+  assert.equal(s.texts().filter((x) => x === FAILED).length, 4, 'three timeouts, then one for the hour');
+  assert.equal(s.fa.turns.length, 0);
+  await s.reply(B, 'yes', '502');
+  assert.equal(s.calls.one.length, 4, 'another chat has its own count');
+  g.open();
+  await pause(0);
+  await s.reply(A, 'yes', '501');
+  assert.equal(s.calls.one.length, 5, 'the ended calls made room');
 });
 
 test('a throw after the handler\'s time is logged and disables the plugin, as one in time does', async (t) => {
-  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async () => { await pause(150); throw new Error('late boom'); } } });
+  const g = gate();
+  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async () => { await g.wait; throw new Error('late boom'); } } });
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
   await s.reply(A, 'yes', '501');
   assert.equal(s.reg.isActive('one'), true);
+  g.open();
   await until(() => !s.reg.isActive('one'), 'the late throw');
   assert.equal(s.log.filter((l) => /disabled \(replyHandler\): late boom/.test(l)).length, 1);
 });
 
-test('/stop and a yes with the id of an open request go through when the handler fails on that very message', async (t) => {
-  const s = await setup(t, ['hang', 'boom'], { hang: { timeoutMs: 100, run: () => new Promise(() => {}) }, boom: { run: () => { throw new Error('x'); } } });
-  await s.rt.hang.send(A, 'Approve?', { trackReplies: true });
-  await s.rt.boom.send(A, 'Or this?', { trackReplies: true });
+test('a yes with the id of an open request, and another member\'s /stop, go through when the handler fails on that very message', async (t) => {
+  const s = await setup(t, ['boom', 'boom2'], Object.fromEntries(['boom', 'boom2'].map((id) => [id, { ownerOnly: false, run: () => { throw new Error('x'); } }])));
+  await s.rt.boom.send(A, 'Approve?', { trackReplies: true });
+  await s.rt.boom2.send(A, 'Or this?', { trackReplies: true });
   const turn = s.reply(A, `ASK:${ASK}`, undefined, { reply: undefined });
   await until(() => openAsks(s.o, A).length === 1, 'the request');
   await s.reply(A, 'yes aaaa1111', '501');
   await turn;
   assert.deepEqual(s.fa.answers, [[ASK, true]]);
-  await s.reply(A, '/stop', '502');
-  assert.equal(s.texts().at(-1), LINES.en.stopDone());
-  assert.deepEqual([s.calls.hang.length, s.calls.boom.length], [1, 1]);
+  await s.reply(A, '/stop', '502', { sender: '9' });
+  assert.equal(s.texts().at(-1), LINES.en.notOwner());
+  assert.deepEqual([s.calls.boom.length, s.calls.boom2.length], [1, 1]);
   assert.ok(!s.texts().includes(FAILED));
 });
 
-test('a reply with a tracked id under another author: the line, no handler, no turn; every other message goes on', async (t) => {
+test('an owner\'s /stop as a reply waits for neither the send nor the handler', async (t) => {
+  const g = gate();
+  const s = await setup(t, ['one'], {}, { send: async (_c, _t, n) => { if (n === 502) await g.wait; return { id: String(n) }; } });
+  const sending = s.rt.one.send(A, `${'a'.repeat(3000)}\n\n${'b'.repeat(3000)}`, { trackReplies: true });
+  await until(() => s.sent.length === 2, 'the second part under way');
+  await s.reply(A, '/stop', '501');
+  assert.equal(s.texts().at(-1), LINES.en.stopDone());
+  g.open();
+  await sending;
+  await s.reply(A, '/stop', '501');
+  assert.equal(s.calls.one.length, 0);
+});
+
+test('a reply whose author the adapter cannot tell: no handler, no turn, and one line an hour for each sender; a person\'s message is a message', async (t) => {
+  let now = 1_000_000;
   const s = await setup(t, ['one', 'open'], { open: { ownerOnly: false, run: () => true } });
+  (s.o as any).now = () => now;
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
+  await s.rt.open.send(A, 'Vote?', { trackReplies: true });
+  const lines = () => s.texts().filter((x) => x === FAILED).length;
+  const unsure = (id: string) => ({ reply: { id, ours: false, unsure: true as const } });
+  for (let n = 0; n < 3; n++) await s.reply(A, 'yes', '502', { sender: '9', ...unsure('502') });
+  assert.equal(lines(), 1);
+  await s.reply(A, 'yes', '502', unsure('502'));
+  assert.equal(lines(), 2, 'another sender has its own hour');
+  await s.reply(A, 'yes', '501', unsure('501'));
+  assert.equal(lines(), 3, 'and another plugin');
+  now += 3600_000;
+  await s.reply(A, 'yes', '502', { sender: '9', ...unsure('502') });
+  assert.equal(lines(), 4);
+  assert.deepEqual([s.calls.one.length, s.calls.open.length, s.fa.turns.length], [0, 0, 0]);
+  // ownerOnly: another member's is a message, as is a reply to a person's message with a tracked id.
+  await s.reply(A, 'yes', '501', { sender: '9', ...unsure('501') });
   await s.reply(A, 'yes', '501', { reply: { id: '501', ours: false } });
-  assert.deepEqual(s.texts().slice(1), [FAILED]);
-  assert.deepEqual([s.calls.one.length, s.fa.turns.length], [0, 0]);
-  // Another member's forged one is a message like any other of theirs, and costs nobody else anything.
-  await s.reply(A, 'yes', '501', { sender: '9', reply: { id: '501', ours: false } });
-  await s.reply(A, 'to a person', '77', { reply: { id: '77', ours: false } });
-  await s.reply(A, 'no reply', undefined, { reply: undefined });
-  assert.equal(s.fa.turns.length, 3);
+  assert.equal(s.fa.turns.length, 2);
   await s.reply(A, 'yes', '501');
   assert.equal(s.calls.one.length, 1, 'the real reply still counts');
-  assert.equal(s.texts().filter((x) => x === FAILED).length, 1);
+});
+
+test('the plugin must be on for the chat: trackReplies rejects where it is off, and turned off later its handler gets no reply', async (t) => {
+  const s = await setup(t);
+  const [a, b] = s.cfg.routes;
+  b.plugins = { one: false };
+  await assert.rejects(s.rt.one.send(B, 'Approve?', { trackReplies: true }), /plugin one is not on for telegram:-2/);
+  assert.deepEqual(s.sent, []);
+  await s.rt.one.send(B, 'Just so you know');
+  await s.rt.one.send(A, 'Approve?', { trackReplies: true });
+  a.plugins = { one: false };
+  await s.reply(A, 'yes', '502');
+  assert.equal(s.texts().at(-1), FAILED);
+  assert.deepEqual([s.calls.one.length, s.fa.turns.length], [0, 0]);
+  a.plugins = { one: true };
+  await s.reply(A, 'yes', '502');
+  assert.equal(s.calls.one.length, 1);
 });
 
 test('a reply the handler passes on meets the table as it is then', async (t) => {
@@ -145,7 +202,7 @@ test('a reply the handler passes on meets the table as it is then', async (t) =>
   const route = s.cfg.routes[0];
   // The sender is no owner any more: a command only an owner may run is refused.
   change = () => { s.cfg.routes[0] = { ...route, owners: ['1'] }; };
-  await s.reply(A, '/stop', '501');
+  await s.reply(A, '/new', '501');
   assert.equal(s.texts().at(-1), LINES.en.notOwner());
   s.cfg.routes[0] = route;
   // The chat has no route any more: no turn.

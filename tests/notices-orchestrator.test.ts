@@ -487,6 +487,28 @@ test('in a DM, a yes that replies to notify\'s own follow-up line is a bare yes 
   assert.equal(f.turns.length, 0);
 });
 
+test('notify\'s follow-up line is known as soon as it is out, while the chat\'s kept answers still go out after it', async (t) => {
+  const { o, to, ids } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, D);
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  const wa = (o as any).senders.whatsapp, send = wa.send;
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  wa.send = async (...a: unknown[]) => { if (String(a[1]).startsWith('An answer that could not')) await held; return send(...a); };
+  (o as any).outbound.keepOwed(D, 'an old answer');
+  const early = o.handle({ ...dm('yes'), at: undefined });
+  const find = () => to('111@s.whatsapp.net').find((l) => l.includes('has no time on it'));
+  await until(() => !!find(), 'the follow-up line');
+  await sleep(0);
+  // The kept answer is a line after the preview, so the bare word is not taken: the chat is told how to answer.
+  await o.handle({ ...dm('yes'), reply: { id: ids.get(find()!)!, ours: true } });
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 More messages came after notification ${id}`)), 'the notify line');
+  await until(() => f.turns.length === 1, 'the word goes to the agent');
+  release();
+  await early;
+});
+
 test('N7: after a request just ended, a bare word is told to reply to the preview or use the id', async (t) => {
   const { o, to } = setup(); t.after(() => o.shutdown());
   asker(o, D);

@@ -148,10 +148,9 @@ export class Outbound {
   }
 
   /** A line of Angelia's own that ends or replaces a turn's answer: said to the chat and recorded as `angelia`. */
-  async told(i: Inbound, text: string, notice = false): Promise<Sent[]> {
-    const made = await this.post(i, text, false, false, undefined, false, false, false, notice);
+  async told(i: Inbound, text: string, notice = false, onSent?: (s: Sent) => void): Promise<void> {
+    await this.post(i, text, false, false, undefined, false, false, false, notice, undefined, onSent);
     this.h.keepSent(sessionKey(i), text, undefined, 'angelia');
-    return made;
   }
 
   /** `reply`, giving back what each part's send said of its message (nothing for a line that went to

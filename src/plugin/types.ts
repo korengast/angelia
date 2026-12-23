@@ -226,10 +226,11 @@ export interface ReplyHandler {
    * `true`: the reply is dealt with; it is no turn, no command and no answer to a permission request.
    * Anything else: it goes on as the message it would be without the handler. When this throws or runs
    * past its time, the reply does not reach the agent and the chat is told so (a `/stop`, or a yes or no
-   * with the id of an open request, goes on all the same).
+   * with the id of an open request, goes on all the same). An owner's `/stop` never comes here.
    *
    * It can be called more than once for one message, also while an earlier call still works: a second
-   * reply, a reply the platform delivers again, a new try after a call that ran past its time. A plugin
+   * reply, a reply the platform delivers again, a new try after a call that ran past its time. At most 3
+   * calls work at once in one chat; past that a reply is not handed over, and the chat is told. A plugin
    * whose action must happen once notes that itself, before its first `await`.
    */
   run(ctx: ReplyContext): boolean | void | Promise<boolean | void>;
@@ -431,8 +432,8 @@ export type PluginSendResult<O extends PluginSendOptions> = O extends { trackRep
 export type SharedRuntime = Omit<DaemonRuntime, 'send'> & {
   /** `onSent`: each message as soon as it is out; `last`: the text is all out with it. */
   send(key: string, text: string, opts?: PluginSendOptions, onSent?: (s: Sent, last: boolean) => void): Promise<void>;
-  /** The key messages from chat `key` arrive under; undefined when no route takes it. Not given to plugins. */
-  replyKey(key: string): string | undefined;
+  /** The key messages from chat `key` arrive under, and its route; undefined when no route takes it. Not given to plugins. */
+  replyChat(key: string): { key: string; route: ResolvedRoute } | undefined;
 };
 
 /** Runtime handles passed to `onStart(runtime)` once the daemon's orchestrator and API are ready. */
@@ -453,7 +454,7 @@ export interface DaemonRuntime {
    * went out as (a long text is several; none on a platform that names no messages), and a reply to one of
    * them in that chat goes to this plugin's reply handler (PluginApi.registerReplyHandler) for 24 hours or
    * until a restart. When the send fails part way, no reply to it goes to the handler. It rejects, and
-   * sends nothing, for a chat no route takes: no reply from there would arrive.
+   * sends nothing, for a chat no route takes, or where this plugin is off: no reply from there would reach it.
    */
   send<O extends PluginSendOptions = { trackReplies?: false }>(key: string, text: string, opts?: O): Promise<PluginSendResult<O>>;
   /**

@@ -58,6 +58,8 @@ const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 
 export const CHAT_COMMAND_MAX_TIMEOUT_MS = 30_000;
 export const TURN_HOOK_MAX_TIMEOUT_MS = 30_000;
 export const REPLY_HANDLER_MAX_TIMEOUT_MS = 30_000;
+/** Reply handler calls of one plugin at work in one chat at once. */
+export const REPLY_RUNS_MAX = 3;
 const CHAT_CMD_FAILED = Symbol('chatCommandFailed');
 const REPLY_FAILED = Symbol('replyFailed');
 
@@ -149,7 +151,11 @@ export interface ChatCommandMatch {
   args: string;
 }
 
-/** `live` false: the id was dropped, or the plugin is disabled. */
+/** `passed`: the plugin did not take it, a message like any other. `failed`: the handler threw or ran past
+ *  its time, so nobody knows what became of the answer. `not-run`: no handler was asked. */
+export type ReplyOutcome = 'handled' | 'passed' | 'failed' | 'not-run';
+
+/** `live` false: the id was dropped, or the plugin is disabled or off for the chat's route. */
 export interface ReplyMatch extends FoundReply { handler: ReplyHandler }
 
 /**
@@ -172,6 +178,8 @@ export class PluginRegistry {
   private readonly stopHooks: Tagged<() => void | Promise<void>>[] = [];
   private readonly replyHandlers = new Map<string, ReplyHandler>();
   private readonly replies = new PluginReplies();
+  /** Reply handler calls that have not ended, by plugin and chat. */
+  private readonly replyRuns = new Map<string, number>();
   private readonly statusProviders: Tagged<() => unknown>[] = [];
   private readonly configCheckers: Tagged<(cfg: Config, stateDir: string) => string[] | Promise<string[]>>[] = [];
   private readonly turnHooks: Tagged<TurnHook>[] = [];
@@ -473,13 +481,14 @@ export class PluginRegistry {
 
   /** The runtime of one plugin: what it sends with `trackReplies` is kept as its own. */
   private runtimeFor(pluginId: string, shared: SharedRuntime): DaemonRuntime {
-    const { replyKey, ...own } = shared;
+    const { replyChat, ...own } = shared;
     const send = async (key: string, text: string, opts: PluginSendOptions = {}): Promise<{ ids: string[] } | void> => {
       if (opts.trackReplies !== true) return shared.send(key, text, opts);
       const ids: string[] = [];
-      const from = replyKey(key);
-      if (from === undefined) throw new Error(`trackReplies: no route takes ${key}, so no reply from there would arrive; nothing was sent`);
-      const tracked = this.replies.open(pluginId, from);
+      const chat = replyChat(key);
+      if (!chat) throw new Error(`trackReplies: no route takes ${key}, so no reply from there would arrive; nothing was sent`);
+      if (!this.hookConfig(shared.cfg, chat.route.profile, pluginId, chat.route)) throw new Error(`trackReplies: plugin ${pluginId} is not on for ${key}, so no reply from there would reach it; nothing was sent`);
+      const tracked = this.replies.open(pluginId, chat.key);
       // The text is out with its last message. What the send still does after that (the chat's kept answers,
       // which can take minutes) is not waited for, or a reply that comes meanwhile would wait for it too.
       let out = false;
@@ -752,28 +761,30 @@ export class PluginRegistry {
 
   // ---- Replies to a plugin's messages ----
 
-  /** The plugin whose tracked message `id` is in chat `key`, when it has a reply handler. */
-  matchReply(key: string, id: string): ReplyMatch | undefined {
+  /** The plugin whose tracked message `id` is in chat `key`, when it has a reply handler. `route`: the one the reply came by. */
+  matchReply(key: string, id: string, cfg: Config, route: Pick<Route, 'profile' | 'plugins'>): ReplyMatch | undefined {
     const hit = this.replies.find(key, id);
     const handler = hit && this.replyHandlers.get(hit.pluginId);
-    return handler ? { ...hit, handler, live: hit.live && this.isActive(hit.pluginId) } : undefined;
+    return handler ? { ...hit, handler, live: hit.live && this.isActive(hit.pluginId) && !!this.hookConfig(cfg, route.profile, hit.pluginId, route) } : undefined;
   }
 
-  /** `passed`: the plugin did not take it, a message like any other. `failed`: it threw, ran past its time
-   *  or cannot be asked (`live` false), so nobody knows what became of the answer. */
-  async runReply(m: ReplyMatch, ctx: ReplyContext): Promise<'handled' | 'passed' | 'failed'> {
-    if (!m.live) return 'failed';
+  async runReply(m: ReplyMatch, ctx: ReplyContext): Promise<ReplyOutcome> {
+    if (!m.live) return 'not-run';
     // A reply to the first part of a text still going out waits for the rest: only then has the plugin the ids.
     let sent: boolean;
     try { sent = await withTimeout(m.send.over, REPLY_HANDLER_MAX_TIMEOUT_MS, 'the send replied to'); }
-    catch { return 'failed'; }
-    if (!sent) return 'failed';
+    catch { return 'not-run'; }
+    // A call that ran past its time still counts until it ends: nothing else bounds how many hang.
+    const slot = `${m.pluginId}\n${ctx.key}`, busy = this.replyRuns.get(slot) ?? 0;
+    if (!sent || !this.isActive(m.pluginId) || busy >= REPLY_RUNS_MAX) return 'not-run';
+    this.replyRuns.set(slot, busy + 1);
+    const ended = () => { const n = this.replyRuns.get(slot)! - 1; if (n) this.replyRuns.set(slot, n); else this.replyRuns.delete(slot); };
     const raw = m.handler.timeoutMs;
     const timeoutMs = typeof raw === 'number' && Number.isFinite(raw)
       ? Math.min(Math.max(raw, 100), REPLY_HANDLER_MAX_TIMEOUT_MS)
       : this.timeouts.hookMs;
     // A throw past the time is a throw too: nobody waits for it any more, so it is taken here.
-    const run = async () => { try { return await m.handler.run(ctx); } catch (e) { this.fail(m.pluginId, 'replyHandler', e); throw e; } };
+    const run = async () => { try { return await m.handler.run(ctx); } catch (e) { this.fail(m.pluginId, 'replyHandler', e); throw e; } finally { ended(); } };
     // Never disabled for its time: how often it is called is up to the people in the chat.
     const out = await this.runAsync<boolean | void | typeof REPLY_FAILED>(m.pluginId, 'replyHandler', run, REPLY_FAILED, timeoutMs, Infinity);
     return out === REPLY_FAILED ? 'failed' : out === true ? 'handled' : 'passed';
