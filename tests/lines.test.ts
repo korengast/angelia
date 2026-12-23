@@ -43,7 +43,7 @@ const chat = (l: typeof LINES.en): Record<string, string> => ({
   resumed: l.resumed('ab12cd34', 'digest', false), resumedRunning: l.resumed('ab12cd34', 'digest', true), resumedNoLabel: l.resumed('ab12cd34', '', false),
   resumeOtherBackend: l.resumeOtherBackend('ab12cd34', 'Codex', 'Claude Code', 'codex'),
   resumeCrossedCustomer: l.resumeCrossed('ab12cd34', true), resumeCrossed: l.resumeCrossed('ab12cd34', false),
-  commandFailed: l.commandFailed(), stall: l.stall(5, 10), scheduledRefused: l.scheduledRefused('job digest', 'Bash'), scheduledFailed: l.scheduledFailed('job digest', 'boom'),
+  commandFailed: l.commandFailed(), pluginReplyFailed: l.pluginReplyFailed(), stall: l.stall(5, 10), scheduledRefused: l.scheduledRefused('job digest', 'Bash'), scheduledFailed: l.scheduledFailed('job digest', 'boom'),
   permission: l.permission('d640cc6a', 'Bash', 'touch x'),
   permAllowedPane: l.permAnswered(true, 'pane'), permDeniedPane: l.permAnswered(false, 'pane'), permAllowedApp: l.permAnswered(true, 'app'), permDeniedApp: l.permAnswered(false, 'app'),
   deniedNoReason: l.deniedNoReason('Codex'), permJoined: l.permJoined('d640cc6a', 2),

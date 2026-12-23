@@ -154,6 +154,7 @@ const chatUserLines = (lang: Lang) => {
     resumeOtherBackend: (id: string, found: string, cur: string, foundKey: string): string => c('resumeOtherBackend', { id, found, cur, foundKey }),
     resumeCrossed: (id: string, customer: boolean): string => c(customer ? 'resumeCrossedCustomer' : 'resumeCrossed', { id }),
     commandFailed: (): string => c('commandFailed'),
+    pluginReplyFailed: (): string => c('pluginReplyFailed'),
     stall: (minutes: number, max: number): string => c('stall', { minutes: c('minutes', { count: minutes }), max: c('minutes', { count: max }) }),
     resumeNone: (): string => c('resumeNone'),
     /** One row of the /resume list; `turns` and `label` as the row has them, `diff`: the row's other backend, if any. */

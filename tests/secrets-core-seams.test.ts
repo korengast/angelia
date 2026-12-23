@@ -705,7 +705,7 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
   t.after(async () => { await api.close(); await orch.shutdown(); });
 
   const pkgVersion = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
-  assert.deepEqual(CORE_FEATURES, ['private-paths', 'cli-call', 'is-silent']);
+  assert.deepEqual(CORE_FEATURES, ['private-paths', 'cli-call', 'is-silent', 'reply-handler']);
   assert.equal(Object.isFrozen(CORE_FEATURES), true);
 
   // Verify PluginApi version & frozen features.
@@ -713,7 +713,7 @@ test('angelia call CLI seam, live plugin routes, denied STATE_PRIVATE, security 
   const infoRes = await apiRequest({ method: 'GET', path: '/demo/info', socket: sock, env: ownerEnv });
   const infoBody = infoRes.json as { angeliaVersion: string; features: string[]; frozen: boolean; supportsPrivatePaths: boolean; supportsCliCall: boolean };
   assert.equal(infoBody.angeliaVersion, pkgVersion);
-  assert.deepEqual(infoBody.features, ['private-paths', 'cli-call', 'is-silent']);
+  assert.deepEqual(infoBody.features, ['private-paths', 'cli-call', 'is-silent', 'reply-handler']);
   assert.equal(infoBody.frozen, true);
   assert.equal(infoBody.supportsPrivatePaths, true);
   assert.equal(infoBody.supportsCliCall, true);

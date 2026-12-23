@@ -457,6 +457,58 @@ test('N2: once another line is in the DM after the preview, a bare yes goes to t
   assert.deepEqual(to(DANA_JID), ['hi']);
 });
 
+test('in a DM, a yes that replies to or quotes another message is not an answer to the waiting request; to the preview, it is', async (t) => {
+  const { o, to, ids } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, D);
+  await o.postLine(D, 'Approve the other thing?');
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  await o.handle({ ...dm('yes'), reply: { id: ids.get('Approve the other thing?')!, ours: true }, quoted: 'Approve the other thing?' });
+  await o.handle({ ...dm('yes'), reply: { id: 'mine', ours: false, own: true } });
+  await o.handle({ ...dm('yes'), quoted: 'something' });
+  await until(() => f.turns.length === 3, 'three messages for the agent');
+  assert.deepEqual(to(DANA_JID), []);
+  // The preview itself still takes it.
+  await o.handle({ ...dm('yes'), reply: { id: ids.get(to('111@s.whatsapp.net')[1])!, ours: true } });
+  await report(to, '111@s.whatsapp.net', id);
+  assert.deepEqual(to(DANA_JID), ['hi']);
+});
+
+test('in a DM, a yes that replies to notify\'s own follow-up line is a bare yes for the request, as with no reply', async (t) => {
+  const { o, to, ids } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, D);
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  await o.handle({ ...dm('yes'), at: undefined });
+  const line = to('111@s.whatsapp.net').find((l) => l.includes('has no time on it'))!;
+  await o.handle({ ...dm('yes'), reply: { id: ids.get(line)!, ours: true }, quoted: line });
+  await report(to, '111@s.whatsapp.net', id);
+  assert.deepEqual(to(DANA_JID), ['hi']);
+  assert.equal(f.turns.length, 0);
+});
+
+test('notify\'s follow-up line is known as soon as it is out, while the chat\'s kept answers still go out after it', async (t) => {
+  const { o, to, ids } = setup(); t.after(() => o.shutdown());
+  const f = asker(o, D);
+  turnOf(o, D, [['owner', '111']]);
+  const { id } = await o.requestNotice(D, { targets: [DANA], text: 'hi' });
+  const wa = (o as any).senders.whatsapp, send = wa.send;
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  wa.send = async (...a: unknown[]) => { if (String(a[1]).startsWith('An answer that could not')) await held; return send(...a); };
+  (o as any).outbound.keepOwed(D, 'an old answer');
+  const early = o.handle({ ...dm('yes'), at: undefined });
+  const find = () => to('111@s.whatsapp.net').find((l) => l.includes('has no time on it'));
+  await until(() => !!find(), 'the follow-up line');
+  await sleep(0);
+  // The kept answer is a line after the preview, so the bare word is not taken: the chat is told how to answer.
+  await o.handle({ ...dm('yes'), reply: { id: ids.get(find()!)!, ours: true } });
+  await until(() => to('111@s.whatsapp.net').some((l) => l.startsWith(`📨 More messages came after notification ${id}`)), 'the notify line');
+  await until(() => f.turns.length === 1, 'the word goes to the agent');
+  release();
+  await early;
+});
+
 test('N7: after a request just ended, a bare word is told to reply to the preview or use the id', async (t) => {
   const { o, to } = setup(); t.after(() => o.shutdown());
   asker(o, D);

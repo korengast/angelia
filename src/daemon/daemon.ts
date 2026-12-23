@@ -45,12 +45,11 @@ import { clearRestart, clearRunning, installWatchdog, markRunning, offerRestartE
 import { redactLog } from './redact.js';
 import { PlatformWatch } from './platform-watch.js';
 import { KEPT_DIR } from '../core/session/kept-file.js';
-import type { AppCommand } from '../core/commands.js';
 import type { Inbound } from '../core/types.js';
 import { loadPlugins } from '../plugin/loader.js';
 import { pinPlugins } from '../plugin/pins.js';
 import { loadLocales } from '../core/locale.js';
-import type { DaemonRuntime } from '../plugin/types.js';
+import { pluginRuntimeOf } from './plugin-runtime.js';
 
 export const STATE_DIR = process.env.ANGELIA_STATE_DIR ?? join(homedir(), '.angelia');
 
@@ -395,7 +394,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     });
   };
   plugins.setOwnerAlert((id, error) => { void notifyOwnerRef(`Plugin ${id} was disabled after an error: ${error}`); });
-  const pluginRuntime: DaemonRuntime = {
+  const pluginRuntime = pluginRuntimeOf(orch, {
     cfg,
     stateDir: STATE_DIR,
     workspaceDir: workspaceDir(STATE_DIR),
@@ -405,16 +404,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     log: logLine,
     notifyOwner: notifyOwnerRef,
     emitEvent: emitEventRef,
-    routed: (key) => orch.routed(key),
-    profileFor: (key) => orch.profileFor(key),
-    send: (key, text, o) => orch.notify(key, text, o?.fromKey, o),
-    turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner', undefined, undefined, {
-      midturn: o?.midturn === true,
-      ...(o?.answerTo && typeof o.answerTo.key === 'string' ? { answerTo: { key: o.answerTo.key, ...(typeof o.answerTo.line === 'string' ? { line: o.answerTo.line } : {}) } } : {}),
-      ...(o?.source && o.source !== 'owner' ? { via: { plugin: o.source, owner: o.owner === true } } : {}),
-    }),
-    command: (key, name) => orch.appCommand(key, name as AppCommand),
-  };
+  });
   await plugins.startAll(pluginRuntime);
   adapters.push({ stop: () => plugins.stopAll() });
   heldUp();

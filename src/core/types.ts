@@ -38,7 +38,8 @@ export interface Inbound {
    *  chat), and whether that message is one this bot sent. The adapter's facts, never the sender's text:
    *  a reply picks a permission request by this id (orchestrator.ts, bareAnswer), not by what it quotes. */
   /** `own`: the platform names the sender of this DM as the author of the message replied to (WhatsApp). */
-  reply?: { id?: string; ours: boolean; own?: true };
+  /** `unsure`: not `ours`, but the adapter cannot tell that the author is someone else (WhatsApp). */
+  reply?: { id?: string; ours: boolean; own?: true; unsure?: true };
   /** The @tokens in `text` that name the bot itself, as written ("@Angelia_bot", "@15550000000").
    *  Another member's mention is never here: "@someone yes" is said to someone. */
   botMentions?: string[];

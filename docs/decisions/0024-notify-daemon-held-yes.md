@@ -39,7 +39,8 @@ recalled, and many messages to people who did not write first can get the number
 3. **Only the requester answers, and only to the preview.** Owner or not; an owner's answer to someone
    else's request does nothing. On WhatsApp the requester by lid or by phone is one person. Nothing
    answers a request before its preview is posted. In a DM: a reply to the preview, `yes <id>`, or a
-   bare `yes` or `no`. A bare word is held to the rules of a permission request's (BARE_ANSWER_MIN_MS,
+   bare `yes` or `no`. A word that replies to or quotes another message is not bare (since 2026-12-23;
+   notify's own follow-up lines about the request aside). A bare word is held to the rules of a permission request's (BARE_ANSWER_MIN_MS,
    BARE_AFTER_CLOSE_MS): its platform time must be at least 3 seconds after the preview's, it must have
    a time, and no request of the chat may have ended unanswered in the last three minutes. So a "yes"
    typed to the agent's own question before the preview, or sent offline and delivered after a

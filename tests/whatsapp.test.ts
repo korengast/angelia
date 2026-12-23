@@ -231,7 +231,11 @@ test('a DM reply says when the quoted message is the sender\'s own: by the autho
   assert.deepEqual(dm('15550000000@s.whatsapp.net'), { id: 'Q1', ours: true });
   // Not told: another id, or none. It is then no proof of anything (relayIn shows no text by it).
   assert.deepEqual(dm('22222222222222@lid'), { id: 'Q1', ours: false });
-  assert.deepEqual(dm(undefined), { id: 'Q1', ours: false });
+  // No author named: it may be ours. So may one by lid while our own lid is not known; one by phone may not.
+  assert.deepEqual(dm(undefined), { id: 'Q1', ours: false, unsure: true });
+  const noLid = (participant: string) => parseMessage(group({ extendedTextMessage: { text: 'x', contextInfo: { stanzaId: 'Q1', participant } } }), US.filter((u) => !u.endsWith('@lid')))!.reply;
+  assert.deepEqual(noLid('33333333333333@lid'), { id: 'Q1', ours: false, unsure: true });
+  assert.deepEqual(noLid('15559990000@s.whatsapp.net'), { id: 'Q1', ours: false });
   const inGroup = parseMessage(group({ extendedTextMessage: { text: 'x', contextInfo: { stanzaId: 'Q1', participant: '22222222222222@lid' } } }), US)!.reply;
   assert.deepEqual(inGroup, { id: 'Q1', ours: false });
 });
