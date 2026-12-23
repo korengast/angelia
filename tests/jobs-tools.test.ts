@@ -11,7 +11,7 @@ import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } fro
 import { apiDeps } from '../src/daemon/api/deps.js';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
-import { grantRefusal, jobEditOpenTasks, type OriginItem, type TurnOrigin } from '../src/core/turn-origin.js';
+import { grantRefusal, jobEditOpenTasks, personTurn, type OriginItem, type TurnOrigin } from '../src/core/turn-origin.js';
 import { CodexBrain } from '../src/brain/codex.js';
 import { PiBrain } from '../src/brain/pi.js';
 import { GrokBrain } from '../src/brain/grok.js';
@@ -325,6 +325,38 @@ test('an agent\'s own job turn (by_agent) is recorded with its job origin, and s
   const edit = await s.agent(DM, undefined, { action: 'add', name: 'x', job: { every: '1d', send: 'hi', chat: DM } });
   assert.equal(edit.status, 403);
   assert.match(edit.body.error, /not a person's in this chat \(job\)/);
+});
+
+test('a new session\'s brief does not stop the person who asks in its first turn; the brief itself asks for nothing', async (t) => {
+  const s = await rig(t);
+  const add = (name: string) => ({ action: 'add', name, job: { every: '1d', send: 'hi', chat: GROUP } });
+  const say = (sender: string, text: string) => s.orch.handle({ platform: 'telegram', chat: '-100', sender, senderName: sender, text, isGroup: true, mentioned: true, media: [] });
+  const started = async () => { await until(() => { const o = s.orch.turnOrigin(GROUP); return o.running && o.items.length === 2 && !o.pending; }); return s.orch.turnOrigin(GROUP) as Extract<TurnOrigin, { running: true }>; };
+  const briefs = (s.orch as unknown as { briefs: Map<string, string> }).briefs;
+  // The chat's last messages hold one of someone who may not ask (30): as in any later turn, that is no request.
+  await say('30', 'hello');
+  // The person asking is still checked.
+  briefs.set(GROUP, 'it was idle for 9 h');
+  const other = say('30', 'SLOW remind me');
+  await started();
+  const no = await s.agent(GROUP, undefined, add('y'));
+  assert.equal(no.status, 403);
+  assert.match(no.body.error, /telegram:30 may not ask for jobs here/);
+  await other;
+  briefs.set(GROUP, 'it was idle for 9 h');
+  const turn = say('10', 'SLOW remind me');
+  const o = await started();
+  assert.deepEqual(o.items.map((x) => [x.kind, x.brief]), [['member', undefined], ['turn', true]]);
+  assert.match(grantRefusal(o, { owners: true, openTasks: 0 }) ?? '', /not every message in this turn is from an owner/, 'an owner grant is still refused');
+  const ok = await s.agent(GROUP, undefined, add('x'));
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(s.jobs().x.asked_by, ['telegram:10']);
+  await turn;
+  // A brief beside a job's turn, or alone, is no person's message.
+  const item = (kind: OriginItem['kind'], brief?: true): OriginItem => ({ kind, sender: 'x', chat: GROUP, at: '', ...(brief ? { brief } : {}) });
+  const run = (...items: OriginItem[]): TurnOrigin => ({ ...turnOf(GROUP, []), items } as TurnOrigin);
+  assert.match(String(personTurn(run(item('job'), item('turn', true)), GROUP, () => 0)), /not a person's in this chat \(job\)/);
+  assert.equal(personTurn(run(item('turn', true)), GROUP, () => 0), 'this turn holds no message');
 });
 
 test('a file valid in 0.4.35 still reads: a run: job past 86400 s, an owner\'s turn with 51 tools and no session: new', async () => {

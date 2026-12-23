@@ -2120,6 +2120,11 @@
                               "at": {
                                 "type": "string",
                                 "description": "ISO time the daemon took it."
+                              },
+                              "brief": {
+                                "description": "The brief of a new session (this chat's last messages, quoted). It bars an owner grant, but not a job change or a notify asked for in the same turn.",
+                                "type": "boolean",
+                                "const": true
                               }
                             },
                             "required": [
