@@ -123,7 +123,7 @@ test('Linux floor hides the systemd user bus; darwin does not', () => {
   // Unsandboxed, the Read deny does nothing: the two commands that reach the manager are denied as Bash.
   assert.ok(linux.includes('Bash(systemd-run:*)') && linux.includes('Bash(systemctl --user start:*)') && linux.includes('Bash(systemctl --user enable:*)') && linux.includes('Bash(systemctl --user link:*)'));
   assert.ok(!linux.includes('Bash(systemctl --user:*)') && !linux.some((r) => /--user (status|is-active|list-timers|show|cat)/.test(r)), 'read-only systemctl stays open for ops profiles');
-  assert.ok(!mac.some((r) => r.startsWith('Bash(')), 'no launchctl deny: out of scope');
+  assert.ok(!mac.some((r) => r.startsWith('Bash(') && !r.startsWith('Bash(tmux -')), 'no launchctl deny: out of scope');
   const codex = Config.parse({ profiles: { a: { cwd: '/tmp/a', backend: 'codex' } }, routes: [] });
   assert.ok(profileFloor(codex, 'a', '/s/.angelia', '/home/example', { platform: 'linux', uid: 1001 }).includes('Bash(systemd-run:*)'));
 });

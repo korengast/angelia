@@ -25,7 +25,7 @@ import { gate as routeGate } from '../core/router/gate.js';
 import { API_SOCKET, ApiServer, claimSocket, groupId, loadOrMintToken, sessionToken } from './api/server.js';
 import { selfPrompt, selfOverrideWarning, upsertSelfBlock, FILE_BACKENDS } from './self.js';
 import { blockText, floorWarnings, nestingWarnings, originSandboxRefusal, readRecord, seedGuards } from '../capabilities/compile.js';
-import { makeLaunchGuard } from './launch-guard.js';
+import { makeLaunchGuard, refreshAtStart } from './launch-guard.js';
 import { launchChatRestart, takeRestartNote } from './restart.js';
 import { CUT_LINE, takeCutTurns } from '../core/cut-turns.js';
 import { DEFERRED_GO_LINE, DeferredRestart } from './deferred-restart.js';
@@ -144,6 +144,8 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     // Fails closed, as jobs do: running on the table as it stands would take every change nobody saw.
     throw new Error(`the accepted routing table cannot be read (${(e as Error).message}), so the daemon does not start. See the changes with angelia accept --check; take the table with angelia accept, then start again.`);
   }
+  // Before the warnings: what an update added to the floor is then in place, not reported as missing.
+  refreshAtStart(cfg, STATE_DIR, logLine);
   for (const w of configWarnings(cfg, workspaceDir(STATE_DIR))) logLine(`config warning: ${w}`);
   for (const w of [...tuiHookWarnings(cfg.profiles, undefined, cfg.routes), ...tmuxWarnings(cfg.profiles, undefined, undefined, cfg.routes), ...floorWarnings(cfg, STATE_DIR), ...nestingWarnings(cfg)]) logLine(`config warning: ${w}`);
   const missing = cliWarnings(cfg);
