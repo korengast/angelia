@@ -52,7 +52,10 @@ export async function setup(t: { after(fn: () => unknown): void }, ids = ['one']
   let n = 500;
   const send = async (chat: string, text: string) => { sent.push({ chat, text }); const id = ++n; return o2.send ? o2.send(chat, text, id) : { id: String(id) }; };
   const o = new Orchestrator(cfg, { telegram: { send } }, { stateDir: o2.stateDir ?? mkdtempSync(join(tmpdir(), 'angelia-reply-orch-')), plugins: p.reg, bareAnswerMinMs: 0, sendRetryMs: [], chunkGapMs: [0, 0], log: (l) => logs.push(l) });
-  t.after(() => o.shutdown());
+  // The daemon's sockets keep its process up; the plugin time limit's timer does not. Without this, Node 22
+  // ends a test that waits for that limit alone.
+  const up = setInterval(() => {}, 1000);
+  t.after(() => { clearInterval(up); return o.shutdown(); });
   await p.start(o);
   const fa = brainIn(o, A), fb = brainIn(o, B);
   const reply = (key: string, text: string, id: string | undefined, extra: Partial<Inbound> = {}): Promise<void> =>
