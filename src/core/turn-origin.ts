@@ -44,6 +44,9 @@ export interface OriginItem {
   chat: string;
   /** ISO time the daemon took it into the turn. */
   at: string;
+  /** The brief of a new session: this chat's own last messages, quoted. Set by the daemon alone (never
+   *  from an OriginTag). It asks for nothing, so personTurn passes over it; it still bars a grant. */
+  brief?: true;
 }
 
 export type TurnOrigin =
@@ -219,15 +222,17 @@ export const NO_TASK_COUNT = 'this session\'s CLI does not count its background 
  *  the agent (jobs-edit askers) and a notify request both need it. A turn runs; every message in it is
  *  a person's (owner or member) in `key`; the CLI showed it typed into an idle session (a prompt not
  *  yet shown may be what calls); no background task an earlier turn left is open (it may be what
- *  calls). `openTasks` is read last; undefined fails closed with `noCount`. */
+ *  calls). A new session's brief is passed over: the same messages are in the session at its next turn
+ *  too, and do not bar that one. `openTasks` is read last; undefined fails closed with `noCount`. */
 export function personTurn(o: TurnOrigin | undefined, key: string, openTasks: () => number | undefined, noCount = NO_TASK_COUNT): OriginItem[] | string {
   if (!o?.running) return 'no turn of this chat runs now';
-  const other = o.items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
+  const items = o.items.filter((x) => !x.brief);
+  const other = items.find((x) => (x.kind !== 'owner' && x.kind !== 'member') || x.chat !== key);
   if (other) return `this turn holds a message that is not a person's in this chat (${other.kind})`;
-  if (!o.items.length) return 'this turn holds no message';
+  if (!items.length) return 'this turn holds no message';
   if (o.pending) return 'the CLI has not shown yet that this turn\'s prompt was typed into an idle session';
   const tasks = openTasks();
   if (tasks === undefined) return noCount;
   if (tasks) return `${tasks} background task(s) of this session are still open`;
-  return o.items;
+  return items;
 }

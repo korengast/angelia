@@ -64,7 +64,13 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   not make its change while an owner types. Unlike grantRefusal, a CLI that keeps no background work
   between turns (codex, pi, grok: one prompt in flight, nothing outlives it) reads 0 open tasks here.
   agy runs background commands and subagents it does not count, so it stays fail-closed: on agy only
-  the owner changes jobs. The daemon writes who asked into the job
+  the owner changes jobs. A new session's brief (the chat's last messages, after a long idle, a lost
+  conversation or `/backend`) is passed over: the same messages are in the session at its next turn,
+  where they never barred a change, so refusing the first turn only failed the first request after a
+  quiet spell. The brief can also hold text no session of this chat has read yet (a turn that failed, an
+  answer moved here from another chat, what the CLI before `/backend` was told). That is accepted: any
+  later turn of a person passes with it in the session, and who asks is still checked. It still bars an
+  owner grant. The daemon writes who asked into the job
   (`asked_in`, `asked_by`); every run checks them again against the table and routes as they are
   then. An owner's edit drops them with the `by: agent` mark. Agent jobs written before this have no
   `asked_in` and are not held to it.

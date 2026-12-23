@@ -2452,7 +2452,7 @@ export class Orchestrator {
       if (pluginTurn.system !== undefined) add('turn', 'a plugin\'s system text');
       if (pluginTurn.model !== undefined || pluginTurn.effort !== undefined) add('turn', 'a plugin\'s model or effort choice');
       if (preface) add('turn', 'a preface Angelia wrote');
-      if (brief) add('turn', 'the brief of a new session (the chat\'s last messages)');
+      if (brief) this.addOrigin(key, { kind: 'turn', sender: 'the brief of a new session (the chat\'s last messages)', chat: key, at: new Date().toISOString(), brief: true });
       if (sent) {
         // Angelia's own fixed lines (a desk app command's receipt) carry no one's text: not an input.
         const shown = (lines?.notes ?? []).filter((n) => this.peerLineShown(name, n.source) && !(n.source === 'angelia' && this.fixedNotes.has(n.text)));
