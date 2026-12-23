@@ -524,7 +524,7 @@ At most notify.max_recipients targets (default 20) in one request.
 
 It works only in a turn of this chat whose every message is from one person (the requester): not
 in a job, another profile's task, angelia turn, the app, or a turn with messages from two people.
-A new session's brief (the chat's last messages) does not count as one.
+A new session's brief (the chat's last messages) does not count as a message of the turn.
 It prints waiting for yes. Then the daemon itself posts the preview in this chat and asks the
 requester for yes or no. So:
 - do not repeat the preview, and do not ask for the yes yourself;
