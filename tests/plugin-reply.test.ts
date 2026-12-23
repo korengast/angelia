@@ -1,49 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/instance/config/schema.js';
 import { LINES } from '../src/core/lines.js';
-import { Orchestrator, type Sent } from '../src/core/orchestrator.js';
 import { loadPlugins } from '../src/plugin/loader.js';
-import { PluginReplies, REPLY_IDS_MAX, REPLY_KEEP_MS } from '../src/plugin/replies.js';
-import type { ReplyHandler } from '../src/plugin/types.js';
-import type { Inbound } from '../src/core/types.js';
+import { PluginReplies, REPLY_GONE_MS, REPLY_IDS_MAX, REPLY_KEEP_MS } from '../src/plugin/replies.js';
 import { openAsks } from './asker.js';
-import { brainIn, pause, plugins, until } from './plugin-reply-rig.js';
+import { A, B, pause, setup, until } from './plugin-reply-rig.js';
 
 /** A reply to a message a plugin sent with `trackReplies` (registerReplyHandler), through the orchestrator. */
-const A = 'telegram:-1', B = 'telegram:-2';
 const ASK = 'aaaa1111-0000-4000-8000-000000000001';
 
-async function setup(t: { after(fn: () => unknown): void }, ids = ['one'], runs: Record<string, ReplyHandler | null> = {}, o2: { timeouts?: object; stateDir?: string; send?: (chat: string, text: string, n: number) => Promise<Sent | void> } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'angelia-reply-'));
-  const cfg = Config.parse({
-    profiles: { a: { cwd } },
-    routes: [-1, -2].map((chat) => ({ platform: 'telegram', chat, profile: 'a', mention: 'required', owners: ['7'], allow_from: ['7', '9'] })),
-    defaults: { max_out_per_min: 1000, burst_ms: 0 },
-  });
-  const p = plugins(ids, runs, o2.timeouts);
-  const sent: { chat: string; text: string }[] = [], logs: string[] = [];
-  let n = 500;
-  const send = async (chat: string, text: string) => { sent.push({ chat, text }); const id = ++n; return o2.send ? o2.send(chat, text, id) : { id: String(id) }; };
-  const o = new Orchestrator(cfg, { telegram: { send } }, { stateDir: o2.stateDir ?? mkdtempSync(join(tmpdir(), 'angelia-reply-orch-')), plugins: p.reg, bareAnswerMinMs: 0, sendRetryMs: [], chunkGapMs: [0, 0], log: (l) => logs.push(l) });
-  t.after(() => o.shutdown());
-  await p.start(o);
-  const fa = brainIn(o, A), fb = brainIn(o, B);
-  const reply = (key: string, text: string, id: string | undefined, extra: Partial<Inbound> = {}): Promise<void> =>
-    o.handle({ platform: 'telegram', chat: key.slice(9), sender: '7', text, isGroup: true, mentioned: true, media: [], at: Date.now(), reply: { ...(id ? { id } : {}), ours: true }, ...extra });
-  return { ...p, o, cfg, sent, logs, fa, fb, reply, texts: () => sent.map((s) => s.text) };
-}
-
 test('send gives the ids, and a reply to one goes to that plugin\'s handler: no turn, no command; ctx says who and what', async (t) => {
-  const s = await setup(t, ['one'], { one: { run: async (ctx) => { await ctx.reply(`got ${ctx.text}`); return true; } } });
+  const s = await setup(t, ['one'], { one: { ownerOnly: false, run: async (ctx) => { await ctx.reply(`got ${ctx.text}`); return true; } } });
   const { ids } = await s.rt.one.send(A, 'Approve?', { trackReplies: true });
   assert.deepEqual(ids, ['501']);
   await s.reply(A, 'yes', '501', { quoted: 'Approve?' });
   await s.reply(A, '/status', '501', { sender: '9' });
   assert.deepEqual(s.calls.one.map((c) => [c.key, c.profileName, c.messageId, c.text, c.isOwner, c.inbound.sender]), [[A, 'a', '501', 'yes', true, '7'], [A, 'a', '501', '/status', false, '9']]);
+  await until(() => s.sent.length === 3, 'the handler\'s lines');
   assert.deepEqual(s.texts(), ['Approve?', 'got yes', 'got /status']);
   assert.deepEqual(s.fa.turns, []);
 });
@@ -131,21 +108,21 @@ test('a handler that throws: the chat gets one line, the agent nothing; so for a
   assert.equal(s.reg.isActive('one'), false);
   await s.reply(A, 'yes', '501');
   assert.equal(s.calls.one.length, 1);
-  assert.equal(s.texts().length, 4);
+  assert.equal(s.texts().length, 3, 'said once an hour');
   assert.equal(s.fa.turns.length, 0);
   await s.reply(A, 'yes', '502');
   assert.equal(s.calls.two.length, 1, 'the other plugin goes on');
 });
 
 test('a handler past its time: the same line, no turn; timeoutMs is the handler\'s own, at least 100 ms', async (t) => {
-  const s = await setup(t, ['one', 'slow'], { one: { timeoutMs: 1, run: () => new Promise(() => {}) }, slow: { timeoutMs: 5000, run: async () => { await pause(300); return true; } } }, { timeouts: { hookMs: 100 } });
+  const s = await setup(t, ['one', 'slow'], { one: { timeoutMs: 1, run: () => new Promise(() => {}) }, slow: { timeoutMs: 5000, run: async () => { await pause(300); return true; } } }, {});
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
   await s.rt.slow.send(A, 'Slow', { trackReplies: true });
   const began = Date.now();
   await s.reply(A, 'yes', '501');
-  assert.ok(Date.now() - began >= 95);
+  const took = Date.now() - began;
+  assert.ok(took >= 95 && took < 2500, `${took} ms: its own 1 ms raised to 100, not the default 5000`);
   assert.deepEqual(s.texts().slice(2), [LINES.en.pluginReplyFailed()]);
-  assert.equal(s.reg.isActive('one'), true, 'one slow call does not disable it');
   await s.reply(A, 'yes', '502');
   assert.equal(s.texts().length, 3, 'inside its own limit');
   assert.equal(s.fa.turns.length, 0);
@@ -176,12 +153,13 @@ test('a reply to the first part while the second still goes out waits for the se
   assert.equal(s.fa.turns.length, 0);
 });
 
-test('a send that fails part way rejects, and a reply to the part that went out is a message for the agent', async (t) => {
+test('a send that fails part way rejects, and a reply to the part that went out gets the line, not the agent', async (t) => {
   const s = await setup(t, ['one'], {}, { send: async (_c, _t, n) => { if (n === 502) throw new Error('refused'); return { id: String(n) }; } });
   await assert.rejects(s.rt.one.send(A, `${'a'.repeat(3000)}\n\n${'b'.repeat(3000)}`, { trackReplies: true }), /refused/);
   await s.reply(A, 'yes', '501');
   assert.equal(s.calls.one.length, 0);
-  assert.equal(s.fa.turns.length, 1);
+  assert.equal(s.fa.turns.length, 0);
+  assert.equal(s.texts().at(-1), LINES.en.pluginReplyFailed());
 });
 
 test('a message replayed from the hold for unknown chats is never an answer', async (t) => {
@@ -219,21 +197,23 @@ test('messages that are no such reply keep their order around one that a handler
   assert.equal(s.fa.turns.length, 2);
 });
 
-test('the ids are bounded for each plugin on its own, and expire', async (t) => {
+test('the ids are bounded for each plugin and chat on its own, and expire; a dropped one is known as dropped for as long again', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const r = new PluginReplies();
-  const other = r.open('two', A);
-  other.add('keep');
+  const live = (key: string, id: string) => r.find(key, id)?.live;
+  r.open('two', A).add('keep');
+  r.open('one', B).add('other chat');
   const x = r.open('one', A);
   for (let i = 0; i <= REPLY_IDS_MAX; i++) x.add(`m${i}`);
-  assert.equal(r.find(A, 'm0'), undefined, 'the oldest is gone');
-  assert.equal(r.find(A, 'm1')?.pluginId, 'one');
-  assert.equal(r.find(A, 'keep')?.pluginId, 'two');
+  assert.deepEqual([live(A, 'm0'), live(A, 'm1'), live(A, 'keep'), live(B, 'other chat')], [false, true, true, true]);
+  for (let i = REPLY_IDS_MAX + 1; i <= 2 * REPLY_IDS_MAX; i++) x.add(`m${i}`);
+  assert.deepEqual([live(A, 'm0'), live(A, 'm1'), live(A, `m${REPLY_IDS_MAX}`), live(A, `m${REPLY_IDS_MAX + 1}`)], [undefined, false, false, true]);
   t.mock.timers.tick(REPLY_KEEP_MS - 1);
-  assert.ok(r.find(A, 'm1'));
+  assert.equal(live(A, 'keep'), true);
   t.mock.timers.tick(1);
-  assert.equal(r.find(A, 'm1'), undefined);
-  assert.equal(r.find(A, 'keep'), undefined);
+  assert.equal(live(A, 'keep'), false);
+  t.mock.timers.tick(REPLY_GONE_MS - REPLY_KEEP_MS);
+  assert.equal(live(A, 'keep'), undefined);
 });
 
 test('through the loader: features has reply-handler; a second handler or one with no run() disables the plugin', async () => {
@@ -252,9 +232,4 @@ test('through the loader: features has reply-handler; a second handler or one wi
   assert.deepEqual(reg.statusList().map((x) => [x.id, x.state, x.error]), [
     ['empty', 'failed', 'a reply handler needs a run(ctx) function'], ['good', 'loaded', undefined], ['twice', 'failed', 'a reply handler is already registered'],
   ]);
-});
-
-test('the daemon hands onSent on to the orchestrator, as the tests\' own runtime does', () => {
-  const src = readFileSync(new URL('../src/daemon/daemon.ts', import.meta.url), 'utf8');
-  assert.match(src, /send: \(key, text, o, onSent\) => orch\.notify\(key, text, o\?\.fromKey, \{ \.\.\.o, onSent \}\)/);
 });

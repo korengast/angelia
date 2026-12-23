@@ -370,6 +370,8 @@ export class Orchestrator {
   /** When each profile and sender key was last told it is over the limit. Told again only an hour
    *  later: with a sliding window, one message gets through each time an old one leaves it. */
   private limitTold = new Map<string, number>();
+  /** When a chat was last told that a disabled plugin took no reply (pluginFailureTold). */
+  private pluginOffTold = new Map<string, number>();
   private readonly now: () => number;
   private unmatchedNotified = new Map<string, number>();
   /** The profiles, with the connectors their start named as blocked, whose owner heard that a start
@@ -848,11 +850,12 @@ export class Orchestrator {
     const replayed = i.heldAt !== undefined;
     // A reply to a message a plugin sent and keeps track of (registerReplyHandler): the plugin's to take,
     // before anything here reads it as an answer, a command or a turn. By the message's id in this chat and
-    // only when the platform says the message is ours, never by the quote. A file is no answer. A reply that
-    // is not one of these does not wait here.
+    // only when the adapter says the message is ours, never by the quote. A file is no answer. A reply that
+    // is not one of these does not wait here. One no handler can get (the id was dropped, the plugin is
+    // disabled) is not passed on either: the chat is told.
     if (!replayed && i.reply?.ours && i.reply.id !== undefined && !i.media.length && !i.mediaFailed && !i.mediaNotFetched) {
       const hit = this.opts.plugins?.matchReply(key, i.reply.id);
-      if (hit && await this.pluginReply(i, key, route, hit, i.reply.id)) return;
+      if (hit && (hit.handler.ownerOnly === false || isOwner(i, route)) && (hit.live || !this.namesItself(i, key)) && await this.pluginReply(i, key, route, hit, i.reply.id)) return;
     }
     // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
     const notice = replayed ? undefined : this.noticeAnswer(i, key, route);
@@ -943,15 +946,43 @@ export class Orchestrator {
     await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare }), { inbound: i, bare } satisfies AdoptWaiting);
   }
 
-  /** A reply to a plugin's message: true when it ends here (taken, or the plugin failed and the chat was told). */
+  /** A reply to a plugin's message: true when it ends here (taken, or no handler could take it and the chat was told). */
   private async pluginReply(i: Inbound, key: string, route: Route, hit: ReplyMatch, messageId: string): Promise<boolean> {
-    const got = await this.opts.plugins!.runReply(hit, {
-      key, profileName: route.profile, inbound: i, messageId, text: i.text, isOwner: isOwner(i, route),
-      reply: (text) => this.reply(i, text),
+    // The handler's lines wait for its answer, so the outgoing limit never counts against its time.
+    const lines: string[] = [];
+    let got: Awaited<ReturnType<PluginRegistry['runReply']>> | undefined;
+    let sent = Promise.resolve();
+    const say = (text: string) => { sent = sent.then(() => this.reply(i, text)).catch((e: Error) => this.log(`plugin reply line failed key=${key} plugin=${hit.pluginId}: ${e.message}`)); };
+    got = await this.opts.plugins!.runReply(hit, {
+      key, profileName: route.profile, inbound: handlerCopy(i), messageId, sentAt: hit.sentAt, ...(i.at !== undefined ? { at: i.at } : {}), text: i.text, isOwner: isOwner(i, route),
+      reply: async (text) => {
+        if (got === undefined) lines.push(text);
+        else if (got === 'failed') this.log(`plugin reply line dropped key=${key} plugin=${hit.pluginId} reason=handler-failed`);
+        else say(text);
+      },
     });
-    this.log(`plugin reply key=${key} plugin=${hit.pluginId} sender=${i.sender} ${got}`);
-    if (got === 'failed') await this.reply(i, this.lineTable(key).pluginReplyFailed());
+    this.log(`plugin reply key=${key} plugin=${hit.pluginId} sender=${i.sender} ${got}${lines.length && got === 'failed' ? ` lines-dropped=${lines.length}` : ''}`);
+    if (got !== 'failed') for (const l of lines) say(l);
+    else if (this.pluginFailureTold(key, hit.pluginId)) await this.reply(i, this.lineTable(key).pluginReplyFailed());
     return got !== 'passed';
+  }
+
+  /** May the chat be told that no handler took a reply? A disabled plugin answers none until a restart: once an hour. */
+  private pluginFailureTold(key: string, pluginId: string): boolean {
+    if (this.opts.plugins!.isActive(pluginId)) return true;
+    const k = `${key} ${pluginId}`, at = this.now(), last = this.pluginOffTold.get(k);
+    if (last !== undefined && at - last < HOUR_MS) return false;
+    if (this.pluginOffTold.size >= 1000) this.pluginOffTold.clear();
+    this.pluginOffTold.set(k, at);
+    return true;
+  }
+
+  /** A /stop, or a yes or no with the id of a request open in this chat: it names what it is for, whatever it replies to. */
+  private namesItself(i: Inbound, key: string): boolean {
+    if (parseCommand(i.text)?.name === 'stop') return true;
+    const id = parsePermissionReply(i.text)?.id ?? parseDenyReason(i.text)?.id;
+    if (id === undefined) return false;
+    return !!this.brains.get(key)?.hasPendingPermission(id) || this.notices.waitingIn(key)?.id === id.toLowerCase() || !!this.notices.sendingIn(key, id.toLowerCase());
   }
 
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
@@ -3617,6 +3648,9 @@ export class Orchestrator {
     if (allow === null || allow === undefined) return undefined;
     const replyTo = i.reply?.ours ? i.reply.id : undefined;
     const named = (replyTo !== undefined && w.lineIds.has(replyTo)) || id !== null;
+    // As for a permission request (bareAnswer): a word that replies to or quotes another message is said to
+    // that one. Notify's own follow-up lines about this request leave it the bare word it was.
+    if (!named && (i.reply || i.quoted !== undefined) && !(replyTo !== undefined && w.followIds.has(replyTo))) return undefined;
     // A bare word while a permission request also waits here is that request's to take, as before.
     if (!named && (this.waitingPermissions().some((x) => x.key === key) || i.isGroup)) return undefined;
     if (!isRequester(w)) return undefined;
@@ -3837,7 +3871,10 @@ export class Orchestrator {
       await this.openNotice(key, this.profileName(key)!, i.sender, [target], i.text.trim(), i.id !== undefined ? { msg: i.id } : {});
     } catch (e) {
       const why = e instanceof NoticeError ? e.why : undefined;
-      if (why === 'waiting') return no(why, L.relayWaiting());
+      if (why === 'waiting') {
+        this.log(`notify ${w.id} relay answer refused key=${mask(key)} reason=${why}`);
+        return this.noticeReply(i, L.relayWaiting(), true).catch((err: Error) => this.log(`notify relay line failed key=${mask(key)}: ${err.message}`));
+      }
       if (why === 'cap') return no(why, L.relayOverCap(w));
       if (why === 'long') return no(why, L.relayTooLong(w, (e as NoticeError).over));
       if (why === 'routed') return no(why, L.relayRouted(w));
@@ -3880,8 +3917,13 @@ export class Orchestrator {
   /** A chat's lines: its route's profile's language, else defaults.language, else English. */
   private lineTable(key: string): LineTable { return LINES[langOf(this.cfg, this.resolveRoute(key)?.profile)]; }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
-  private noticeTold(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text, true); }
-  private async noticeReply(i: Inbound, text: string): Promise<void> { await this.outbound.post(i, text, false, false, undefined, false, false, false, true); }
+  private async noticeTold(i: Inbound, text: string): Promise<void> { await this.outbound.told(i, text, true); }
+  /** A line about the request that waits (why a word was not taken, that it waits): kept as its follow-up. */
+  private async noticeReply(i: Inbound, text: string, told = false): Promise<void> {
+    const w = this.notices.waitingIn(sessionKey(i));
+    const made = told ? await this.outbound.told(i, text, true) : await this.outbound.post(i, text, false, false, undefined, false, false, false, true);
+    for (const m of made) if (m.id) w?.followIds.add(m.id);
+  }
 
   /** Is this WhatsApp chat one a route takes, by its number or (a DM routed by it) its lid? */
   private noticeRouted(jid: string): boolean {
@@ -4233,13 +4275,13 @@ export class Orchestrator {
     return 'moved';
   }
 
-  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent) => void } = {}): Promise<void> {
+  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent, last: boolean) => void } = {}): Promise<void> {
     await this.postLine(key, text, fromKey, o);
   }
 
   /** notify, giving back the messages made: the chat's own agent's line (`angelia send`), with the
    *  platform's ids and how far each got; nothing for any other line. */
-  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent) => void } = {}): Promise<Sent[]> {
+  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent, last: boolean) => void } = {}): Promise<Sent[]> {
     const k = parseSessionKey(key);
     // The agent's own post: its chat's token, no label of a job or script (`source` null).
     const own = !!o.byChat && !fromKey && o.source === null;
@@ -4402,7 +4444,7 @@ export class Orchestrator {
 
   private rateFor(p: Platform): RateLimiter { return this.outbound.rateFor(p); }
   private reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { return this.outbound.reply(i, text, held, mentions, plain); }
-  private told(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text); }
+  private async told(i: Inbound, text: string): Promise<void> { await this.outbound.told(i, text); }
   private post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> { return this.outbound.post(i, text, held, mentions, ask, plain, false, false, false, ask !== undefined ? this.lineTable(sessionKey(i)).buttons() : undefined); }
   flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> { return this.outbound.flushOwedOn(p, o); }
   owedDue(p: Platform): number { return this.outbound.owedDue(p); }
@@ -4909,6 +4951,14 @@ function noteSource(source: string): { kind: 'profile' | 'job' | 'turn'; sender:
   if (source.startsWith('profile ')) return { kind: 'profile', sender: source };
   if (source.startsWith('job ')) return { kind: 'job', sender: source.slice(4) };
   return { kind: 'turn', sender: `a line posted into the chat (${source})` };
+}
+
+/** The message as a plugin's reply handler gets it: a copy nothing can change, so what it does with it never
+ *  reaches the checks that follow, and without the quote, which the sender's client writes. */
+function handlerCopy(i: Inbound): Readonly<Omit<Inbound, 'quoted'>> {
+  const { quoted: _sendersText, ...rest } = structuredClone(i);
+  for (const v of Object.values(rest)) if (v && typeof v === 'object') Object.freeze(v);
+  return Object.freeze(rest);
 }
 
 /** A message read back from a file after a restart: its kind is `turn`, whatever sender the file says (H5). */

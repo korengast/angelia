@@ -11,6 +11,8 @@ export type Target = { key: string; jid: string; name?: string; group: boolean }
 export type Notice = {
   id: string; chat: string; profile: string; requester: string; targets: Target[]; text: string;
   at: number; lineIds: Set<string>;
+  /** Notify's later lines about it while it waits: a bare word that replies to one is still a bare word for it. */
+  followIds: Set<string>;
   /** When the preview was in the chat (the platform's time where the send gave one): unset, nothing answers it. */
   shownAt?: number;
   /** The requester or an owner stopped the sends: the targets not reached yet are skipped. */
@@ -210,12 +212,12 @@ export class NoticeBook {
   /** Targets that requests of `profile` hold, not sent yet. */
   private heldBy(p: string): number { return [...this.held].reduce((a, [n, k]) => a + (n.profile === p ? k : 0), 0); }
 
-  open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'shownAt' | 'stopped'>): Notice {
+  open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'followIds' | 'shownAt' | 'stopped'>): Notice {
     if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR, 'waiting');
     this.checkCap(r.targets.length, r.profile);
     let id: string;
     do id = randomBytes(4).toString('hex'); while (!/\d/.test(id)); // the permission-reply pattern needs a digit
-    const n: Notice = { ...r, id, at: this.now(), lineIds: new Set() };
+    const n: Notice = { ...r, id, at: this.now(), lineIds: new Set(), followIds: new Set() };
     // Every request is on the ledger from the start (a restart drops it: the next start says so); none
     // is opened while the ledger cannot be written.
     try { appendFileSync(this.o.file, JSON.stringify(this.rowOf(n, 'open', { targets: n.targets.map((t) => t.key), ...(n.relay?.msg ? { msg: n.relay.msg } : {}) })) + '\n', { mode: 0o600 }); }

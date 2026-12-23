@@ -45,7 +45,7 @@ import { redactLog } from '../daemon/redact.js';
 import { COMMANDS as CHAT_COMMANDS } from '../core/commands.js';
 import { COMMANDS } from '../cli/cli-args.js';
 import { routeFor } from '../daemon/api/routes.js';
-import { PluginReplies } from './replies.js';
+import { PluginReplies, type FoundReply } from './replies.js';
 import { effectivePluginConfig, pluginScopedToRoute } from './config.js';
 
 const PLATFORM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -150,12 +150,8 @@ export interface ChatCommandMatch {
   args: string;
 }
 
-export interface ReplyMatch {
-  pluginId: string;
-  handler: ReplyHandler;
-  /** The send of the message replied to is over; false when it failed. */
-  over: Promise<boolean>;
-}
+/** `live` false: the id was dropped, or the plugin is disabled. */
+export interface ReplyMatch extends FoundReply { handler: ReplyHandler }
 
 /**
  * Runtime registry of loaded plugins with per-plugin fault isolation. Every callback invocation
@@ -307,7 +303,7 @@ export class PluginRegistry {
 
   /** Awaited plugin callback with a time limit (`hookMs` unless given): a throw or a rejection
    *  disables only that plugin and returns `fallback`; a timeout does so after `strikes` in a row
-   *  (one-shot start callbacks pass 1). */
+   *  (one-shot start callbacks pass 1; Infinity: never). */
   async runAsync<T>(id: string, phase: string, fn: () => T | Promise<T>, fallback: T, timeoutMs = this.timeouts.hookMs, strikes = PLUGIN_TIMEOUT_STRIKES): Promise<T> {
     if (!this.isActive(id)) return fallback;
     // Counted per hook: a fast hook of the same plugin does not hide one that always hangs.
@@ -327,7 +323,7 @@ export class PluginRegistry {
         const n = (prev?.n ?? 0) + 1;
         this.timeoutStrikes.set(strikeKey, { n, at: performance.now() });
         if (n < strikes) {
-          this.log(`plugin ${id} ${phase}: ${errorText(e)} (${n} of ${strikes} before it is disabled)`);
+          this.log(`plugin ${id} ${phase}: ${errorText(e)}${strikes === Infinity ? '' : ` (${n} of ${strikes} before it is disabled)`}`);
           return fallback;
         }
       }
@@ -481,9 +477,20 @@ export class PluginRegistry {
     const send = async (key: string, text: string, opts: PluginSendOptions = {}): Promise<{ ids: string[] } | void> => {
       if (opts.trackReplies !== true) return shared.send(key, text, opts);
       const ids: string[] = [];
-      const tracked = this.replies.open(pluginId, sessionKey(parseSessionKey(key)));
-      try { await shared.send(key, text, opts, (s) => { if (s.id !== undefined) { ids.push(s.id); tracked.add(s.id); } }); }
-      catch (e) { tracked.done(false); throw e; }
+      const tracked = this.replies.open(pluginId, sessionKey(parseSessionKey(key)), opts.once === true);
+      // The text is out with its last message. What the send still does after that (the chat's kept answers,
+      // which can take minutes) is not waited for, or a reply that comes meanwhile would wait for it too.
+      let out = false;
+      let allOut!: () => void;
+      const whole = new Promise<void>((r) => { allOut = r; });
+      try {
+        const sending = shared.send(key, text, opts, (s, last) => {
+          if (s.id !== undefined) { ids.push(s.id); tracked.add(s.id); }
+          if (last) { out = true; allOut(); }
+        });
+        sending.catch((e: unknown) => { if (out) this.log(`plugin ${pluginId} send: after the text went out: ${errorText(e)}`); });
+        await Promise.race([sending, whole]);
+      } catch (e) { tracked.done(false); throw e; }
       tracked.done(true);
       return { ids };
     };
@@ -747,22 +754,40 @@ export class PluginRegistry {
   matchReply(key: string, id: string): ReplyMatch | undefined {
     const hit = this.replies.find(key, id);
     const handler = hit && this.replyHandlers.get(hit.pluginId);
-    return handler ? { ...hit, handler } : undefined;
+    return handler ? { ...hit, handler, live: hit.live && this.isActive(hit.pluginId) } : undefined;
   }
 
   /** `passed`: the plugin did not take it, a message like any other. `failed`: it threw, ran past its time
-   *  or is disabled, so nobody knows what became of the answer. */
+   *  or cannot be asked (`live` false), so nobody knows what became of the answer. */
   async runReply(m: ReplyMatch, ctx: ReplyContext): Promise<'handled' | 'passed' | 'failed'> {
-    // A reply to the first part of a send still going out waits for it: only then has the plugin the ids.
+    if (!m.live) return 'failed';
+    // A reply to the first part of a text still going out waits for the rest: only then has the plugin the ids.
     let sent: boolean;
-    try { sent = await withTimeout(m.over, REPLY_HANDLER_MAX_TIMEOUT_MS, 'the send replied to'); }
+    try { sent = await withTimeout(m.send.over, REPLY_HANDLER_MAX_TIMEOUT_MS, 'the send replied to'); }
     catch { return 'failed'; }
-    if (!sent) return 'passed';
+    if (!sent) return 'failed';
+    if (!m.send.once) return this.callReply(m, ctx);
+    while (m.send.busy) await m.send.busy;
+    // The reply before this one was taken: the ids are forgotten.
+    if (!this.replies.find(ctx.key, ctx.messageId)) return 'passed';
+    const run = this.callReply(m, ctx);
+    m.send.busy = run;
+    try { return await run; } finally { m.send.busy = undefined; }
+  }
+
+  private async callReply(m: ReplyMatch, ctx: ReplyContext): Promise<'handled' | 'passed' | 'failed'> {
     const raw = m.handler.timeoutMs;
     const timeoutMs = typeof raw === 'number' && Number.isFinite(raw)
       ? Math.min(Math.max(raw, 100), REPLY_HANDLER_MAX_TIMEOUT_MS)
       : this.timeouts.hookMs;
-    const out = await this.runAsync<boolean | void | typeof REPLY_FAILED>(m.pluginId, 'replyHandler', () => m.handler.run(ctx), REPLY_FAILED, timeoutMs);
+    const run = async () => {
+      const got = await m.handler.run(ctx);
+      // Also when it comes past the time: the plugin did take it.
+      if (got === true && m.send.once) m.send.forget();
+      return got;
+    };
+    // Never disabled for its time: how often it is called is up to the people in the chat.
+    const out = await this.runAsync<boolean | void | typeof REPLY_FAILED>(m.pluginId, 'replyHandler', run, REPLY_FAILED, timeoutMs, Infinity);
     return out === REPLY_FAILED ? 'failed' : out === true ? 'handled' : 'passed';
   }
 

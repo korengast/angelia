@@ -196,19 +196,29 @@ export interface PluginChatCommand {
 export interface ReplyContext {
   key: string;
   profileName: string;
-  inbound: Inbound;
+  /** A frozen copy of the message. Without `quoted`: the sender's client writes that text. */
+  inbound: Readonly<Omit<Inbound, 'quoted'>>;
   /** The id of the message replied to, one of the ids `send` gave back. */
   messageId: string;
+  /** When that message went out, by this machine's clock (ms). */
+  sentAt: number;
+  /** When the reply was sent, as its platform says (ms, in whole seconds, so it can read a little before
+   *  `sentAt`); absent when it does not say. A reply can arrive long after it was typed: core sets no
+   *  limit, so a plugin that wants a fresh answer compares this. */
+  at?: number;
   text: string;
-  /** Whether the sender is an owner of this chat. Anyone the chat lets in can reply: check it before an
-   *  answer that only an owner may give. */
+  /** Whether the sender is an owner of this chat; always true unless the handler has `ownerOnly: false`. */
   isOwner: boolean;
-  /** Post a line in this chat. */
+  /** Post a line in this chat. It returns at once: the line goes out after the handler's answer. When the
+   *  handler throws or runs past its time, its lines are dropped, and the chat gets Angelia's own instead. */
   reply(text: string): Promise<void>;
 }
 
 export interface ReplyHandler {
-  /** Execution timeout in ms (clamped to 100..30000 ms; default 5000). */
+  /** Default true: a reply from anyone but an owner of the chat is a message like any other. */
+  ownerOnly?: boolean;
+  /** Execution timeout in ms (clamped to 100..30000 ms; default: the hook timeout, 5000 ms unless changed).
+   *  A handler that runs past it is not stopped. A timeout never disables the plugin; a throw does. */
   timeoutMs?: number;
   /**
    * `true`: the reply is dealt with; it is no turn, no command and no answer to a permission request.
@@ -399,12 +409,24 @@ export interface ResolvedStopCheck {
   config: Record<string, unknown>;
 }
 
-export type PluginSendOptions = SendOptions & { source?: string | null; fromKey?: string; trackReplies?: boolean };
+export type PluginSendOptions = SendOptions & {
+  source?: string | null;
+  fromKey?: string;
+  /** Resolve to the messages' ids, and hand a reply to one of them to this plugin's reply handler. */
+  trackReplies?: boolean;
+  /** With `trackReplies`: once the handler returned true for a reply to it, all ids of this send are
+   *  forgotten, and a later reply is a message like any other. Replies to it are handled one at a time. */
+  once?: boolean;
+};
+
+/** What `send` resolves to: the ids with `trackReplies: true`, nothing without it, either for a flag only known at run time. */
+export type PluginSendResult<O extends PluginSendOptions> = O extends { trackReplies: true } ? { ids: string[] }
+  : 'trackReplies' extends keyof O ? (O['trackReplies'] extends false | undefined ? void : { ids: string[] } | void) : void;
 
 /** What the daemon gives the registry, which makes each plugin its own DaemonRuntime from it (startAll). */
 export type SharedRuntime = Omit<DaemonRuntime, 'send'> & {
-  /** `onSent`: each message as soon as it is out. */
-  send(key: string, text: string, opts?: PluginSendOptions, onSent?: (s: Sent) => void): Promise<void>;
+  /** `onSent`: each message as soon as it is out; `last`: the text is all out with it. */
+  send(key: string, text: string, opts?: PluginSendOptions, onSent?: (s: Sent, last: boolean) => void): Promise<void>;
 };
 
 /** Runtime handles passed to `onStart(runtime)` once the daemon's orchestrator and API are ready. */
@@ -426,8 +448,7 @@ export interface DaemonRuntime {
    * them in that chat goes to this plugin's reply handler (PluginApi.registerReplyHandler) for 24 hours or
    * until a restart. When the send fails part way, no reply to it goes to the handler.
    */
-  send(key: string, text: string, opts: PluginSendOptions & { trackReplies: true }): Promise<{ ids: string[] }>;
-  send(key: string, text: string, opts?: PluginSendOptions): Promise<void>;
+  send<O extends PluginSendOptions = { trackReplies?: false }>(key: string, text: string, opts?: O): Promise<PluginSendResult<O>>;
   /**
    * Run a turn in chat `key`. Queued behind the chat's running turn by default. `midturn: true` (tmux
    * mode): typed into the chat's running turn the way a chat message is, under the same checks (the

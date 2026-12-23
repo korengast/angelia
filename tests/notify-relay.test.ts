@@ -827,3 +827,19 @@ test('a relayed line kept by a build before the relay field: still never the age
   assert.deepEqual(notes.unseen(A).notes.map((x) => x.text), ['job line', '↩️ job']);
   assert.equal(notes.dropRelays((_k, who) => who !== DANA_D), 1);
 });
+
+test('in a DM, a yes that replies to "another notification waits" is still a bare yes for the one that waits', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  await notifyDana(s, D, '111', 'from D');
+  await s.o.handle(fromDana('see you'));
+  await until(() => s.to('111@s.whatsapp.net').some((l) => l.startsWith('↩️')), 'the relayed line');
+  const relayed = s.to('111@s.whatsapp.net').find((l) => l.startsWith('↩️'))!;
+  turnOf(s.o, D, [['member', '111']]);
+  await s.o.requestNotice(D, { targets: [DANA], text: 'second' });
+  const dm = (text: string, id: string): Inbound => ({ platform: 'whatsapp', chat: '111@s.whatsapp.net', sender: '111', text, isGroup: false, mentioned: false, media: [], at: at(), reply: { id, ours: true } });
+  await s.o.handle(dm('ok', s.ids.get(relayed)!));
+  const waiting = s.to('111@s.whatsapp.net').at(-1)!;
+  assert.equal(waiting, LINES.he.relayWaiting());
+  await s.o.handle({ ...dm('yes', s.ids.get(waiting)!), at: at() + 2000 });
+  await until(() => s.to(DANA_JID).includes('second'), 'the send');
+});

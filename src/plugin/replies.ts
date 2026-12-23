@@ -1,20 +1,34 @@
 /** How long a reply to a message a plugin sent with `trackReplies` still reaches its reply handler. */
 export const REPLY_KEEP_MS = 24 * 3600_000;
-/** Message ids kept for one plugin; past it its oldest go. Each plugin has its own count, so one that
- *  sends a lot never drops another's. */
+/** After that, and for an id dropped early, how long after the send a reply is still known for what it is:
+ *  it is not passed on as a message, where a "yes" could be read as the answer to something else. */
+export const REPLY_GONE_MS = 2 * REPLY_KEEP_MS;
+/** Message ids that still reach the handler, for one plugin in one chat; the oldest go first. Each chat has
+ *  its own count, so what a plugin sends in one never drops a question of its that waits in another. */
 export const REPLY_IDS_MAX = 500;
 
-interface Kept {
-  at: number;
-  /** The send that made the message is over: true when all of it went out and the plugin has the ids. */
-  over: Promise<boolean>;
+/** One send with `trackReplies`: its messages share it. */
+export interface TrackedSend {
+  /** `once`: its ids are forgotten once the handler took a reply to it. */
+  readonly once: boolean;
+  /** True when all of it is out and the plugin has the ids; false when it failed part way. */
+  readonly over: Promise<boolean>;
+  /** The handler runs for a reply to it (`once`: a second reply waits for the first one's end). */
+  busy?: Promise<unknown>;
+  add(id: string): void;
+  done(ok: boolean): void;
+  forget(): void;
 }
 
-/** One tracked send, while its messages go out. */
-export interface TrackedSend {
-  add(id: string): void;
-  /** The send is over. `ok` false: it failed part way, the plugin never gets the ids, so they are forgotten. */
-  done(ok: boolean): void;
+interface Kept { at: number; send: TrackedSend; gone?: true }
+
+export interface FoundReply {
+  pluginId: string;
+  send: TrackedSend;
+  /** When the message went out, by this machine's clock (ms). */
+  sentAt: number;
+  /** False: its id was dropped (age, the count, a send that failed part way), so no handler gets the reply. */
+  live: boolean;
 }
 
 /**
@@ -22,43 +36,61 @@ export interface TrackedSend {
  * key, never the text. In memory only: after a restart a reply to an older message is a message like any other.
  */
 export class PluginReplies {
-  private readonly byPlugin = new Map<string, Map<string, Kept>>();
+  /** chat key -> plugin -> message id. */
+  private readonly chats = new Map<string, Map<string, Map<string, Kept>>>();
 
   /** Each message is known from the moment it is out: the first part of a long text can be replied to
    *  while the rest still waits for its turn. */
-  open(pluginId: string, key: string): TrackedSend {
+  open(pluginId: string, key: string, once = false): TrackedSend {
     let settle!: (ok: boolean) => void;
     const over = new Promise<boolean>((r) => { settle = r; });
     const mine: string[] = [];
-    let ids = this.byPlugin.get(pluginId);
-    if (!ids) this.byPlugin.set(pluginId, ids = new Map());
-    const kept = ids;
-    return {
+    const ids = this.idsOf(pluginId, key);
+    const send: TrackedSend = {
+      once, over,
       add: (id) => {
-        const k = at(key, id), now = Date.now();
-        mine.push(k);
-        kept.delete(k);
-        kept.set(k, { at: now, over });
-        for (const [old, v] of kept) { if (kept.size <= REPLY_IDS_MAX && now - v.at < REPLY_KEEP_MS) break; kept.delete(old); }
+        mine.push(id);
+        ids.delete(id);
+        ids.set(id, { at: Date.now(), send });
+        trim(ids);
       },
       done: (ok) => {
-        if (!ok) for (const k of mine) kept.delete(k);
+        if (!ok) for (const id of mine) { const k = ids.get(id); if (k) k.gone = true; }
         // Not in this step: the plugin's own code after `await send()` runs first and can note the ids.
         setImmediate(() => settle(ok));
       },
+      forget: () => { for (const id of mine) if (ids.get(id)?.send === send) ids.delete(id); },
     };
+    return send;
   }
 
-  find(key: string, id: string): { pluginId: string; over: Promise<boolean> } | undefined {
-    const k = at(key, id);
-    for (const [pluginId, ids] of this.byPlugin) {
-      const v = ids.get(k);
-      if (v && Date.now() - v.at < REPLY_KEEP_MS) return { pluginId, over: v.over };
+  find(key: string, id: string): FoundReply | undefined {
+    for (const [pluginId, ids] of this.chats.get(key) ?? []) {
+      const k = ids.get(id), age = k ? Date.now() - k.at : Infinity;
+      if (k && age < REPLY_GONE_MS) return { pluginId, send: k.send, sentAt: k.at, live: !k.gone && age < REPLY_KEEP_MS };
     }
     return undefined;
   }
 
-  clear(): void { this.byPlugin.clear(); }
+  clear(): void { this.chats.clear(); }
+
+  private idsOf(pluginId: string, key: string): Map<string, Kept> {
+    let plugins = this.chats.get(key);
+    if (!plugins) this.chats.set(key, plugins = new Map());
+    let ids = plugins.get(pluginId);
+    if (!ids) plugins.set(pluginId, ids = new Map());
+    return ids;
+  }
 }
 
-const at = (key: string, id: string): string => `${key}\n${id}`;
+/** Past REPLY_IDS_MAX the oldest are gone for the handler; as many again are still known as gone. */
+function trim(ids: Map<string, Kept>): void {
+  const now = Date.now();
+  let extra = ids.size - REPLY_IDS_MAX;
+  for (const [id, k] of ids) {
+    if (ids.size > 2 * REPLY_IDS_MAX || now - k.at >= REPLY_GONE_MS) ids.delete(id);
+    else if (extra > 0) k.gone = true;
+    else break;
+    extra--;
+  }
+}

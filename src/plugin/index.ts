@@ -40,6 +40,7 @@ export type {
   PluginProfileSubcommand,
   PluginStatus,
   PluginSendOptions,
+  PluginSendResult,
   ReplyContext,
   ReplyHandler,
   ResolvedRoute,
