@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { Catalog } from '../brain/catalog.js';
 import type { BrainSession } from '../brain/brain.js';
 import type { ChatEvent, ChatListener } from '../core/events.js';
-import type { Sender, SendOptions } from '../core/orchestrator.js';
+import type { Sender, SendOptions, Sent } from '../core/orchestrator.js';
 import type { RecentItem } from '../core/session/recent.js';
 import type { BrainEvent, Inbound } from '../core/types.js';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
@@ -12,7 +12,7 @@ import type { Config, Profile, Route } from '../instance/config/schema.js';
 export const PLUGIN_API_VERSION = 1 as const;
 
 /** Core capability flags exposed on `PluginApi.features` so plugins can check runtime support cleanly. */
-export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent'] as const);
+export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler'] as const);
 export type CoreFeature = (typeof CORE_FEATURES)[number];
 
 export type PluginMode = 'daemon' | 'cli' | 'check';
@@ -190,6 +190,32 @@ export interface PluginChatCommand {
   /** Execution timeout in ms (clamped to 100..30000 ms). */
   timeoutMs?: number;
   run(ctx: ChatCommandContext): string | void | Promise<string | void>;
+}
+
+/** A chat member's reply (swipe-reply) to a message this plugin sent with `trackReplies`. */
+export interface ReplyContext {
+  key: string;
+  profileName: string;
+  inbound: Inbound;
+  /** The id of the message replied to, one of the ids `send` gave back. */
+  messageId: string;
+  text: string;
+  /** Whether the sender is an owner of this chat. Anyone the chat lets in can reply: check it before an
+   *  answer that only an owner may give. */
+  isOwner: boolean;
+  /** Post a line in this chat. */
+  reply(text: string): Promise<void>;
+}
+
+export interface ReplyHandler {
+  /** Execution timeout in ms (clamped to 100..30000 ms; default 5000). */
+  timeoutMs?: number;
+  /**
+   * `true`: the reply is dealt with; it is no turn, no command and no answer to a permission request.
+   * Anything else: it goes on as the message it would be without the handler. When this throws or runs
+   * past its time, the reply does not reach the agent and the chat is told so.
+   */
+  run(ctx: ReplyContext): boolean | void | Promise<boolean | void>;
 }
 
 export interface ChatStatusContext {
@@ -373,6 +399,14 @@ export interface ResolvedStopCheck {
   config: Record<string, unknown>;
 }
 
+export type PluginSendOptions = SendOptions & { source?: string | null; fromKey?: string; trackReplies?: boolean };
+
+/** What the daemon gives the registry, which makes each plugin its own DaemonRuntime from it (startAll). */
+export type SharedRuntime = Omit<DaemonRuntime, 'send'> & {
+  /** `onSent`: each message as soon as it is out. */
+  send(key: string, text: string, opts?: PluginSendOptions, onSent?: (s: Sent) => void): Promise<void>;
+};
+
 /** Runtime handles passed to `onStart(runtime)` once the daemon's orchestrator and API are ready. */
 export interface DaemonRuntime {
   cfg: Config;
@@ -386,7 +420,14 @@ export interface DaemonRuntime {
   emitEvent(key: string, event: Record<string, unknown>): void;
   routed(key: string): boolean;
   profileFor(key: string): Profile | undefined;
-  send(key: string, text: string, opts?: SendOptions & { source?: string | null; fromKey?: string }): Promise<void>;
+  /**
+   * Post into chat `key`. `trackReplies: true`: resolves to the platform's ids of every message the text
+   * went out as (a long text is several; none on a platform that names no messages), and a reply to one of
+   * them in that chat goes to this plugin's reply handler (PluginApi.registerReplyHandler) for 24 hours or
+   * until a restart. When the send fails part way, no reply to it goes to the handler.
+   */
+  send(key: string, text: string, opts: PluginSendOptions & { trackReplies: true }): Promise<{ ids: string[] }>;
+  send(key: string, text: string, opts?: PluginSendOptions): Promise<void>;
   /**
    * Run a turn in chat `key`. Queued behind the chat's running turn by default. `midturn: true` (tmux
    * mode): typed into the chat's running turn the way a chat message is, under the same checks (the
@@ -434,6 +475,10 @@ export interface PluginApi {
   registerProfileSubcommand(command: PluginProfileSubcommand): void;
   registerChatCommand(command: PluginChatCommand): void;
   registerChatStatus(fn: (ctx: ChatStatusContext) => string | string[] | undefined): void;
+  /** Called for a reply to a message this plugin sent with `trackReplies`, also while a turn runs in that
+   *  chat. One per plugin. Matched by the message's id only, never by the text it quotes. In the core
+   *  since `features` has 'reply-handler'. */
+  registerReplyHandler(handler: ReplyHandler): void;
   registerStatusProvider(fn: () => unknown): void;
   registerConfigChecker(fn: (cfg: Config, stateDir: string) => string[] | Promise<string[]>): void;
   registerTurnHook(hook: TurnHook): void;

@@ -22,9 +22,13 @@ import type {
   PluginCliCommand,
   PluginProfileSubcommand,
   PluginStatus,
+  PluginSendOptions,
+  ReplyContext,
+  ReplyHandler,
   ResolvedRoute,
   ResolvedStopCheck,
   SessionResetContext,
+  SharedRuntime,
   StopCheckSpec,
   StreamRowContext,
   StreamRowResult,
@@ -36,10 +40,12 @@ import type {
 import type { Sender } from '../core/orchestrator.js';
 import type { Config, Route } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
+import { parseSessionKey, sessionKey } from '../core/types.js';
 import { redactLog } from '../daemon/redact.js';
 import { COMMANDS as CHAT_COMMANDS } from '../core/commands.js';
 import { COMMANDS } from '../cli/cli-args.js';
 import { routeFor } from '../daemon/api/routes.js';
+import { PluginReplies } from './replies.js';
 import { effectivePluginConfig, pluginScopedToRoute } from './config.js';
 
 const PLATFORM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -52,7 +58,9 @@ const RESERVED_CHAT_COMMANDS = new Set([...CHAT_COMMANDS.map((c) => c.command), 
 
 export const CHAT_COMMAND_MAX_TIMEOUT_MS = 30_000;
 export const TURN_HOOK_MAX_TIMEOUT_MS = 30_000;
+export const REPLY_HANDLER_MAX_TIMEOUT_MS = 30_000;
 const CHAT_CMD_FAILED = Symbol('chatCommandFailed');
+const REPLY_FAILED = Symbol('replyFailed');
 
 function errorText(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -142,6 +150,13 @@ export interface ChatCommandMatch {
   args: string;
 }
 
+export interface ReplyMatch {
+  pluginId: string;
+  handler: ReplyHandler;
+  /** The send of the message replied to is over; false when it failed. */
+  over: Promise<boolean>;
+}
+
 /**
  * Runtime registry of loaded plugins with per-plugin fault isolation. Every callback invocation
  * passes through `runSync` / `runAsync`; on throw, only that plugin is disabled, logged once,
@@ -160,6 +175,8 @@ export class PluginRegistry {
   private readonly chatStatusHooks: Tagged<(ctx: ChatStatusContext) => string | string[] | undefined>[] = [];
   private readonly startHooks: Tagged<(runtime: DaemonRuntime) => void | Promise<void>>[] = [];
   private readonly stopHooks: Tagged<() => void | Promise<void>>[] = [];
+  private readonly replyHandlers = new Map<string, ReplyHandler>();
+  private readonly replies = new PluginReplies();
   private readonly statusProviders: Tagged<() => unknown>[] = [];
   private readonly configCheckers: Tagged<(cfg: Config, stateDir: string) => string[] | Promise<string[]>>[] = [];
   private readonly turnHooks: Tagged<TurnHook>[] = [];
@@ -414,6 +431,12 @@ export class PluginRegistry {
     this.chatStatusHooks.push({ pluginId, value: fn });
   }
 
+  addReplyHandler(pluginId: string, handler: ReplyHandler): void {
+    if (typeof handler?.run !== 'function') throw new Error('a reply handler needs a run(ctx) function');
+    if (this.replyHandlers.has(pluginId)) throw new Error('a reply handler is already registered');
+    this.replyHandlers.set(pluginId, handler);
+  }
+
   addStartHook(pluginId: string, fn: (runtime: DaemonRuntime) => void | Promise<void>): void {
     this.startHooks.push({ pluginId, value: fn });
   }
@@ -453,14 +476,29 @@ export class PluginRegistry {
 
   // ---- Lifecycle & inspection ----
 
-  async startAll(runtime: DaemonRuntime): Promise<void> {
+  /** The runtime of one plugin: what it sends with `trackReplies` is kept as its own. */
+  private runtimeFor(pluginId: string, shared: SharedRuntime): DaemonRuntime {
+    const send = async (key: string, text: string, opts: PluginSendOptions = {}): Promise<{ ids: string[] } | void> => {
+      if (opts.trackReplies !== true) return shared.send(key, text, opts);
+      const ids: string[] = [];
+      const tracked = this.replies.open(pluginId, sessionKey(parseSessionKey(key)));
+      try { await shared.send(key, text, opts, (s) => { if (s.id !== undefined) { ids.push(s.id); tracked.add(s.id); } }); }
+      catch (e) { tracked.done(false); throw e; }
+      tracked.done(true);
+      return { ids };
+    };
+    return { ...shared, send: send as DaemonRuntime['send'] };
+  }
+
+  async startAll(runtime: SharedRuntime): Promise<void> {
     this.startedAll = true;
     for (const h of this.startHooks) {
-      await this.runAsync(h.pluginId, 'onStart', () => h.value(runtime), undefined, this.timeouts.startMs, 1);
+      await this.runAsync(h.pluginId, 'onStart', () => h.value(this.runtimeFor(h.pluginId, runtime)), undefined, this.timeouts.startMs, 1);
     }
   }
 
   async stopAll(timeoutMs = 5000): Promise<void> {
+    this.replies.clear();
     for (const h of [...this.stopHooks].reverse()) {
       if (!this.isActive(h.pluginId)) continue;
       let timer: NodeJS.Timeout | undefined;
@@ -701,6 +739,31 @@ export class PluginRegistry {
     );
     if (out === CHAT_CMD_FAILED) return { ok: false };
     return { ok: true, ...(typeof out === 'string' && out ? { reply: out } : {}) };
+  }
+
+  // ---- Replies to a plugin's messages ----
+
+  /** The plugin whose tracked message `id` is in chat `key`, when it has a reply handler. */
+  matchReply(key: string, id: string): ReplyMatch | undefined {
+    const hit = this.replies.find(key, id);
+    const handler = hit && this.replyHandlers.get(hit.pluginId);
+    return handler ? { ...hit, handler } : undefined;
+  }
+
+  /** `passed`: the plugin did not take it, a message like any other. `failed`: it threw, ran past its time
+   *  or is disabled, so nobody knows what became of the answer. */
+  async runReply(m: ReplyMatch, ctx: ReplyContext): Promise<'handled' | 'passed' | 'failed'> {
+    // A reply to the first part of a send still going out waits for it: only then has the plugin the ids.
+    let sent: boolean;
+    try { sent = await withTimeout(m.over, REPLY_HANDLER_MAX_TIMEOUT_MS, 'the send replied to'); }
+    catch { return 'failed'; }
+    if (!sent) return 'passed';
+    const raw = m.handler.timeoutMs;
+    const timeoutMs = typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(Math.max(raw, 100), REPLY_HANDLER_MAX_TIMEOUT_MS)
+      : this.timeouts.hookMs;
+    const out = await this.runAsync<boolean | void | typeof REPLY_FAILED>(m.pluginId, 'replyHandler', () => m.handler.run(ctx), REPLY_FAILED, timeoutMs);
+    return out === REPLY_FAILED ? 'failed' : out === true ? 'handled' : 'passed';
   }
 
   chatStatusLines(cfg: Config, ctx: Omit<ChatStatusContext, 'config'>): string[] {

@@ -129,6 +129,8 @@ chat:
   resumeCrossedCustomer: "Session {id} is from when this was a customer profile, so it cannot be resumed here. Use /new for a fresh session."
   resumeCrossed: "Session {id} is from before this chat was opened to customers, so it cannot be resumed here. Use /new for a fresh session."
   commandFailed: "That command failed; check the daemon log."
+  # A reply to a message that a plugin sent: the plugin failed or did not finish in time.
+  pluginReplyFailed: "Your reply was not confirmed as handled, and it was not passed to the agent. Check the daemon log."
   minutes: "{count} minutes"
   stall: "Nothing new from the agent for {minutes}. It may be stuck; Angelia stops it at {max}, or send /stop now."
   stallStop: "The agent gave no output for {max}, so Angelia stopped it. Send your message again, or /new for a fresh session."

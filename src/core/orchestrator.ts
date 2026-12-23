@@ -52,7 +52,7 @@ import { runShell } from './shell.js';
 import { LABELS, type Catalog } from '../brain/catalog.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import { effectivePluginConfig } from '../plugin/config.js';
-import type { PluginRegistry } from '../plugin/registry.js';
+import type { PluginRegistry, ReplyMatch } from '../plugin/registry.js';
 import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, ResolvedRoute, ResolvedStopCheck, TurnFate, AnswerNotMoved } from '../plugin/types.js';
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
@@ -846,6 +846,14 @@ export class Orchestrator {
     // A message held while its chat had no route (replayHeld) was typed before anyone routed the chat:
     // plain text for the agent, never a permission answer, a router command or a CLI command.
     const replayed = i.heldAt !== undefined;
+    // A reply to a message a plugin sent and keeps track of (registerReplyHandler): the plugin's to take,
+    // before anything here reads it as an answer, a command or a turn. By the message's id in this chat and
+    // only when the platform says the message is ours, never by the quote. A file is no answer. A reply that
+    // is not one of these does not wait here.
+    if (!replayed && i.reply?.ours && i.reply.id !== undefined && !i.media.length && !i.mediaFailed && !i.mediaNotFetched) {
+      const hit = this.opts.plugins?.matchReply(key, i.reply.id);
+      if (hit && await this.pluginReply(i, key, route, hit, i.reply.id)) return;
+    }
     // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
     const notice = replayed ? undefined : this.noticeAnswer(i, key, route);
     // A bare word that may be for a later line of the agent's: it goes on to the agent, and the chat is told.
@@ -933,6 +941,17 @@ export class Orchestrator {
     this.chatTurns.add(i);
     if (inQueue) { await this.turn(i, key, route.profile, { bare }); return; }
     await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare }), { inbound: i, bare } satisfies AdoptWaiting);
+  }
+
+  /** A reply to a plugin's message: true when it ends here (taken, or the plugin failed and the chat was told). */
+  private async pluginReply(i: Inbound, key: string, route: Route, hit: ReplyMatch, messageId: string): Promise<boolean> {
+    const got = await this.opts.plugins!.runReply(hit, {
+      key, profileName: route.profile, inbound: i, messageId, text: i.text, isOwner: isOwner(i, route),
+      reply: (text) => this.reply(i, text),
+    });
+    this.log(`plugin reply key=${key} plugin=${hit.pluginId} sender=${i.sender} ${got}`);
+    if (got === 'failed') await this.reply(i, this.lineTable(key).pluginReplyFailed());
+    return got !== 'passed';
   }
 
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
@@ -4214,13 +4233,13 @@ export class Orchestrator {
     return 'moved';
   }
 
-  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<void> {
+  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent) => void } = {}): Promise<void> {
     await this.postLine(key, text, fromKey, o);
   }
 
   /** notify, giving back the messages made: the chat's own agent's line (`angelia send`), with the
    *  platform's ids and how far each got; nothing for any other line. */
-  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean } = {}): Promise<Sent[]> {
+  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent) => void } = {}): Promise<Sent[]> {
     const k = parseSessionKey(key);
     // The agent's own post: its chat's token, no label of a job or script (`source` null).
     const own = !!o.byChat && !fromKey && o.source === null;
@@ -4236,7 +4255,7 @@ export class Orchestrator {
     const i: Inbound = { ...k, sender: '', text: '', isGroup: isGroupChat(k.platform, k.chat), mentioned: false, media: [] };
     // The agent's own line waits for the platform's ack and is kept, with its ids, for export (B051).
     if (own) { const sent = await this.outbound.postOwn(i, said); this.keepPost(key, text); return sent; }
-    await this.reply(i, said, false, !!o.mentions);
+    await this.outbound.post(i, said, false, !!o.mentions, undefined, false, false, false, false, undefined, o.onSent);
     this.keepSent(key, said, fromKey, o.source);
     return [];
   }

@@ -254,6 +254,7 @@ function buildPluginApi(
     registerProfileSubcommand: (command) => guard('registerProfileSubcommand', () => registry.addProfileSubcommand(id, command)),
     registerChatCommand: (command) => guard('registerChatCommand', () => registry.addChatCommand(id, command)),
     registerChatStatus: (fn) => guard('registerChatStatus', () => registry.addChatStatus(id, fn)),
+    registerReplyHandler: (handler) => guard('registerReplyHandler', () => registry.addReplyHandler(id, handler)),
     registerStatusProvider: (fn) => guard('registerStatusProvider', () => registry.addStatusProvider(id, fn)),
     registerConfigChecker: (fn) => guard('registerConfigChecker', () => registry.addConfigChecker(id, fn)),
     registerTurnHook: (hook) => guard('registerTurnHook', () => registry.addTurnHook(id, hook)),

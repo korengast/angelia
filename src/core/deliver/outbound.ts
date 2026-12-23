@@ -156,8 +156,9 @@ export class Outbound {
   /** `reply`, giving back what each part's send said of its message (nothing for a line that went to
    *  no platform). `ask`: the line is that permission request's (SendOptions). `asWritten`: the adapter
    *  rewrites nothing (a notify preview, sent the way its text will be). `notice`: a line of notify's own,
-   *  which its caller marks; every other line, held progress included, is told to the host (spoke). */
-  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false, asWritten = false, notice = false, askLabels?: { yes: string; no: string }): Promise<Sent[]> {
+   *  which its caller marks; every other line, held progress included, is told to the host (spoke).
+   *  `onSent`: each message, the file of a long text too, as soon as it is out. */
+  async post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false, confirm = false, asWritten = false, notice = false, askLabels?: { yes: string; no: string }, onSent?: (s: Sent) => void): Promise<Sent[]> {
     const made: Sent[] = [];
     if (!notice) this.h.spoke?.(sessionKey(i));
     // `held` is a batch of progress lines, which a client already saw as they came.
@@ -185,7 +186,7 @@ export class Outbound {
       // After a part with no ack the rest go unconfirmed: each would wait the same 20 s or more, and a
       // long answer would outlast the agent's shell call (L-new-5). The line is not confirmed anyway.
       const o: SendOptions = { ...(ask !== undefined && n === parts.length - 1 ? { mentions, ask, ...(askLabels ? { askLabels } : {}) } : { mentions }), ...(confirm && !unacked() ? { confirm } : {}), ...(asWritten ? { asWritten } : {}) };
-      try { made.push((await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}); }
+      try { const s = (await send(() => sender.send(i.chat, parts[n], i.thread, o))) ?? {}; made.push(s); onSent?.(s); }
       catch (e) { throw failed(e, n); }
     }
     if (whole) {
@@ -199,6 +200,7 @@ export class Outbound {
         const file = await this.retrySend(() => sender.sendMedia!(i.chat, { path, kind: 'document', mime: 'text/markdown', bytes: statSync(path).size, fileName: 'answer.md' }, i.thread, confirm && !unacked() ? { confirm } : {}));
         // A confirmed line counts its file too; for every other caller the parts stay the text's alone.
         if (confirm) made.push(file ?? {});
+        onSent?.(file ?? {});
       } catch (e) { throw failed(e, parts.length); }
       finally { rmSync(dir, { recursive: true, force: true }); }
     }
