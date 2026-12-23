@@ -50,7 +50,7 @@ test('tmux panes: no secret from a server an older daemon started, only their ow
 
   // Before any clean-up: the pane's own unset list keeps the old server's secrets out.
   const money = await launch('money');
-  assert.deepEqual(money.seen, ['CANARY_BANK=canary-bank'], 'its own login, the current value, nothing else');
+  assert.deepEqual(money.seen, ['CANARY_BANK=canary-bank'], 'its own login, the current value, nothing else: no secret, and no TMUX or TMUX_PANE');
   const family = await launch('family');
   assert.deepEqual(family.seen, [], 'the old server has the bank login; this pane does not');
 

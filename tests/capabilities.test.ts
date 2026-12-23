@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { tmuxSocketDirs } from '../src/brain/tmux.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,7 @@ import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, ConfigError, configWarnings } from '../src/instance/config/load.js';
 import { resolveProfile } from '../src/capabilities/resolve.js';
-import { planProfile, planText, readRecord, strictMcpArgs, pathRule, linkText, RECORD, launchCheck, seedGuards, floorWarnings, profileFloor, nestingWarnings, originOpenedRefusal } from '../src/capabilities/compile.js';
+import { planProfile, planText, readRecord, strictMcpArgs, pathRule, linkText, RECORD, launchCheck, recordTmuxBase, seedGuards, floorWarnings, profileFloor, nestingWarnings, originOpenedRefusal } from '../src/capabilities/compile.js';
 import { claudeArgv, piArgv } from '../src/brain/argv.js';
 import { SELF_START } from '../src/daemon/self.js';
 
@@ -349,7 +350,7 @@ test('sandbox: the API socket is always reachable; sandbox: true turns it on wit
   writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ sandbox: { network: { allowedDomains: ['example.com'] } } }));
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state }).apply();
   // On Linux every Claude Code profile also gets the literal projects deny (bwrap ignores globs).
-  const linuxDeny = process.platform === 'linux' ? { filesystem: { denyRead: [join(r.home, '.claude', 'projects')] } } : {};
+  const linuxDeny = process.platform === 'linux' ? { filesystem: { denyRead: [join(r.home, '.claude', 'projects'), ...tmuxSocketDirs()] } } : {};
   assert.deepEqual(settings().sandbox, { ...linuxDeny, network: { allowedDomains: ['example.com'], allowUnixSockets: [join(state, 'api.sock')] } }, 'the socket, next to what the owner wrote');
   assert.equal(settings().sandbox.enabled, undefined, 'off unless the profile asks');
 
@@ -727,22 +728,22 @@ test('a Claude Code profile: Linux sandbox denies the projects folders by path; 
   const r = rig();
   const state = join(r.home, '.angelia');
   const settings = () => JSON.parse(readFileSync(join(r.cwd, '.claude', 'settings.json'), 'utf8'));
-  const projects = join(r.home, '.claude', 'projects');
+  const projects = join(r.home, '.claude', 'projects'), tmux = tmuxSocketDirs();
   writeTable(r.path, (t) => { t.profiles.home.sandbox = true; });
   const linux = planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' });
   linux.apply();
-  assert.deepEqual(settings().sandbox.filesystem, { denyRead: [projects] }, 'literal, no glob: bwrap skips globs');
+  assert.deepEqual(settings().sandbox.filesystem, { denyRead: [projects, ...tmux] }, 'literal, no glob: bwrap skips globs');
   assert.ok(settings().permissions.deny.includes('Read(~/.claude/projects/**/*.jsonl)'), 'the Read tool keeps its glob rules');
   assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
   assert.doesNotMatch(originOpenedRefusal(r.cfg(), 'home') ?? '', /filesystem/, 'a denyRead of our own opens nothing');
   writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ ...settings(), sandbox: { ...settings().sandbox, filesystem: {} } }));
-  assert.deepEqual(launchCheck(r.cfg(), 'home', state), [`sandbox denyRead ${projects}`], 'removed by hand: refused');
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), [projects, ...tmux].map((x) => `sandbox denyRead ${x}`), 'removed by hand: refused');
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'darwin' }).apply();
   assert.equal(settings().sandbox.filesystem, undefined, 'macOS: the sandbox takes the glob rules (measured on 2.1.339)');
   assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: { CLAUDE_CONFIG_DIR: '/cfg' }, platform: 'linux' }).apply();
-  assert.deepEqual(settings().sandbox.filesystem.denyRead, [projects, '/cfg/projects']);
+  assert.deepEqual(settings().sandbox.filesystem.denyRead, [projects, '/cfg/projects', ...tmux]);
   // M1: an allowRead in either file may re-open the folder, so the start is refused.
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
   const s0 = settings();
@@ -755,14 +756,29 @@ test('a Claude Code profile: Linux sandbox denies the projects folders by path; 
   // M2: sandbox off in the table still writes and checks it, for a sandbox turned on by hand.
   writeTable(r.path, (t) => { t.profiles.home.sandbox = false; });
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
-  assert.deepEqual(settings().sandbox.filesystem, { denyRead: [projects] }, 'kept with sandbox: false (M2)');
+  assert.deepEqual(settings().sandbox.filesystem, { denyRead: [projects, ...tmux] }, 'kept with sandbox: false (M2)');
   assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
   writeFileSync(join(r.cwd, '.claude', 'settings.json'), JSON.stringify({ ...settings(), sandbox: { enabled: true } }));
-  assert.deepEqual(launchCheck(r.cfg(), 'home', state), [`sandbox denyRead ${projects}`], 'hand-made sandbox without it: refused');
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), [projects, ...tmux].map((x) => `sandbox denyRead ${x}`), 'hand-made sandbox without it: refused');
   // L9: a profile that lifts the projects folder in add_dirs gets no denyRead for it.
   writeTable(r.path, (t) => { t.profiles.home.add_dirs = [join(projects, 'x')]; });
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
-  assert.equal(settings().sandbox?.filesystem, undefined, 'lifted: no denyRead (L9)');
+  assert.deepEqual(settings().sandbox?.filesystem, { denyRead: tmux }, 'lifted: only the tmux folders (L9)');
+  // The tmux folders alone do not refuse a start that an allowRead was fine for before them.
+  writeFileSync(join(r.cwd, '.claude', 'settings.local.json'), JSON.stringify({ sandbox: { filesystem: { allowRead: [projects] } } }));
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
+  // Nor when the record holds the folder of an earlier TMUX_TMPDIR.
+  recordTmuxBase(state, { TMUX_TMPDIR: r.home });
+  planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'linux' }).apply();
+  recordTmuxBase(state, {});
+  assert.ok(settings().sandbox.filesystem.denyRead.some((d: string) => d.startsWith(join(r.home, 'tmux-'))));
+  assert.deepEqual(launchCheck(r.cfg(), 'home', state), []);
+  // An allowRead at or below a tmux folder is refused, the one of an earlier TMUX_TMPDIR too.
+  for (const d of [tmux[0], join(tmux[0], 'x'), join(r.home, tmux[0].slice('/tmp/'.length))]) {
+    writeFileSync(join(r.cwd, '.claude', 'settings.local.json'), JSON.stringify({ sandbox: { filesystem: { allowRead: [d] } } }));
+    assert.match(launchCheck(r.cfg(), 'home', state).join('\n'), /allowRead .* opens the folder of Angelia's tmux socket again/, d);
+  }
+  rmSync(join(r.cwd, '.claude', 'settings.local.json'));
   planProfile(r.cfg(), 'home', { home: r.home, stateDir: state, env: {}, platform: 'darwin' }).apply();
   assert.equal(settings().sandbox?.filesystem, undefined, 'macOS: none');
 });

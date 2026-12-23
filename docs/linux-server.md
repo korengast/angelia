@@ -415,7 +415,7 @@ chmod 644 /etc/claude-code/managed-settings.json
 - **The cost:** that one binary may create user namespaces, as every program could before Ubuntu 24.04. Mode 750 and group `angelia` keep it to `angelia` and root.
 - **Check:** in a `claude` session as `angelia`, `/status` lists `Enterprise managed settings (file)` under setting sources. Then ask Claude, in a sandboxed profile, to run `touch ~/sandbox-probe`: it fails with `Read-only file system`, and `sudo dmesg | grep unpriv_bwrap` shows no new denial. The measurement below used a `PATH` link; the managed-settings route is from the [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#sandbox-bwrappath), so run this check.
 
-**2. Once it starts, it holds in `acceptEdits`, and not in `bypassPermissions`.** Probes from a sandboxed Bash in a compiled profile:
+**2. Once it starts, it holds in `acceptEdits`, and not in `bypassPermissions`.** Probes from a sandboxed Bash in a compiled profile (Claude Code 2.1.327, 2026-11-17):
 
 | Probe | `acceptEdits` | `bypassPermissions` |
 |---|---|---|
@@ -424,7 +424,8 @@ chmod 644 /etc/claude-code/managed-settings.json
 | Open `~/.angelia/api.token` (`Read(...)` deny) | refused (`Permission denied`) | **readable** |
 | `curl https://example.com` (not in `allowedDomains`) | refused (`deny network-outbound`) | **200** |
 
-- **Do not use `bypassPermissions` with the sandbox on Linux.** With it, the sandbox still blocks writes but not reads or network.
+- **One read deny measured again: it holds in `bypassPermissions`.** With Claude Code 2.1.329 (2026-12-23), a `Read(...)` deny on the folder `/tmp/tmux-<uid>` held for sandboxed commands in `bypassPermissions`, and so did `sandbox.filesystem.denyRead`, one run each. The rows above, a single file and the network, were not measured again on that version.
+- **Do not use `bypassPermissions` with the sandbox on Linux.** In the 2.1.327 probes the sandbox blocked writes but not that read or the network.
 - **`angelia check-config` does not know this yet.** It lets a group open to everyone (`allow_from: "*"`) run `bypassPermissions` when `sandbox: true`, because that holds on macOS. Do not rely on it on Linux.
 - **Shell commands still ask.** Since Claude Code 2.1.324, `sandbox.autoAllowBashIfSandboxed` defaults to `false`, so a sandboxed command goes through the profile's permission mode like any other. Do not set it to `true` on a profile other people write in. Note that `echo` and other read-only commands run without asking.
 

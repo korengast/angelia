@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import type { Config } from '../instance/config/schema.js';
-import { floorMissing, launchCheck, refreshFloor } from '../capabilities/compile.js';
+import { makeTmuxSocketDirs, tmuxBase } from '../brain/tmux.js';
+import { floorMissing, launchCheck, recordTmuxBase, refreshFloor, withCompileLock } from '../capabilities/compile.js';
 
 /**
  * The daemon's launch guard: why a profile's agent may not start, empty when it may. Fails closed.
@@ -13,11 +14,16 @@ import { floorMissing, launchCheck, refreshFloor } from '../capabilities/compile
  * writes nothing (L3) and answers with launchCheck alone, what was compiled.
  */
 export function makeLaunchGuard(cfg: Config, stateDir: string, log: (line: string) => void, home = homedir()): (name: string, start?: boolean) => string[] {
+  const said = new Set<string>();
   return (name, start = false) => {
     try {
       let floor: string[] | undefined;
       if (start) {
+        // Before the agent runs: a folder made later would be in view of a command already running.
+        // Each problem is logged once per daemon: it is the same at every start.
+        for (const w of makeTmuxSocketDirs(tmuxBase())) if (!said.has(w)) { said.add(w); log(`launch guard: the folder of the tmux socket, which the sandbox hides: ${w}`); }
         try {
+          recordTmuxBase(stateDir);
           // A short wait for the compile lock: it blocks the daemon's event loop (review fix N3).
           const r = refreshFloor(cfg, name, stateDir, home, { waitMs: 200 });
           const { added, dropped, denyReadAdded } = r;
@@ -42,4 +48,27 @@ export function makeLaunchGuard(cfg: Config, stateDir: string, log: (line: strin
       return [`the check failed: ${(e as Error).message}`];
     }
   };
+}
+
+/**
+ * Once at the daemon's start: every compiled profile gets the floor rules and denyRead paths its settings
+ * lack (an update that grew the floor), so `compile --check`, the commit gate and check-config agree with
+ * the table before each agent's own next start. Only adds. A profile never compiled is left alone
+ * (refreshFloor), and one that cannot be written is logged and refused at its own start, not here. No pane
+ * is touched: a pane reads its settings when it is launched, and is compared with them at its next message.
+ */
+export function refreshAtStart(cfg: Config, stateDir: string, log: (line: string) => void, home = homedir()): void {
+  const done: string[] = [];
+  try {
+    recordTmuxBase(stateDir);
+    withCompileLock(stateDir, () => {
+      for (const name of Object.keys(cfg.profiles)) {
+        try {
+          const r = refreshFloor(cfg, name, stateDir, home, { addOnly: true });
+          if (r.added.length || r.denyReadAdded?.length) done.push(name);
+        } catch (e) { log(`floor refresh: ${name}: its deny rules could not be added now, and its next start tries again: ${(e as Error).message}`); }
+      }
+    }, 2000);
+  } catch (e) { log(`floor refresh: not done at this start; each agent's own start does it: ${(e as Error).message}`); }
+  if (done.length) log(`floor refresh: missing deny rules added to ${done.join(', ')}`);
 }

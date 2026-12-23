@@ -1,20 +1,63 @@
 import { execFile } from 'node:child_process';
-import { realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join, resolve } from 'node:path';
+import { readPlainText } from '../core/paths.js';
 import { inServiceCgroup } from '../daemon/systemd.js';
 
 /** Angelia's own tmux server. Sessions on this socket outlive the daemon, so a restart — or the
  *  crash the launchd unit is meant to catch — leaves every agent exactly where it was, and nothing
  *  else on the machine shares the socket. ANGELIA_TMUX_SOCKET moves it (tests). */
 export const TMUX_SOCKET = process.env.ANGELIA_TMUX_SOCKET ?? 'angelia';
+/** Its name in every real install: what the deny floor writes, whatever the shell that compiles has set. */
+export const TMUX_SOCKET_NAME = 'angelia';
+
+/** $TMUX_TMPDIR when it is an absolute path. A relative one would name another folder in every working
+ *  directory, so it is ignored, here and in every call (tmux()). */
+export const tmuxBase = (env: NodeJS.ProcessEnv = process.env): string | undefined =>
+  (env.TMUX_TMPDIR && isAbsolute(env.TMUX_TMPDIR) ? resolve(env.TMUX_TMPDIR) : undefined);
 
 /** Where that server's socket is: tmux puts `-L <name>` in `$TMUX_TMPDIR` (or /tmp)/tmux-<uid>/. */
 export function tmuxSocketPath(env: NodeJS.ProcessEnv = process.env): string {
-  const dir = env.TMUX_TMPDIR || '/tmp';
+  const dir = tmuxBase(env) ?? '/tmp';
   let base = dir;
   try { base = realpathSync(dir); } catch { /* not there: tmux makes it */ }
   return join(base, `tmux-${process.getuid?.() ?? 0}`, TMUX_SOCKET);
 }
+
+/** Every folder that server's socket can be in, as written and with links resolved: the one in `base`
+ *  (tmuxBase), and /tmp's always, since tmux falls back to it when `base` is not there. The deny floor closes them. */
+export function tmuxSocketDirs(base?: string, uid = process.getuid?.() ?? 0): string[] {
+  return [...new Set([...(base ? [base] : []), '/tmp'].flatMap((b) => {
+    let real = b;
+    try { real = realpathSync(b); } catch { /* not there */ }
+    return [b, real];
+  }).map((b) => join(b, `tmux-${uid}`)))];
+}
+
+/** Make those folders as tmux makes them (mode 700) where they are missing: the Linux sandbox hides only a
+ *  folder that is there when a command starts. Returns what is wrong with one, a line each. */
+export function makeTmuxSocketDirs(base?: string, uid = process.getuid?.() ?? 0): string[] {
+  return tmuxSocketDirs(base, uid).flatMap((d) => {
+    try { mkdirSync(d, { mode: 0o700 }); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return [`${d} cannot be made (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`];
+    }
+    try {
+      const s = lstatSync(d);
+      if (!s.isDirectory()) return [`${d} is not a folder`];
+      if (s.uid !== uid) return [`${d} belongs to uid ${s.uid}, not ${uid}`];
+    } catch (e) { return [`${d} cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`]; }
+    return [];
+  });
+}
+
+/** The daemon's $TMUX_TMPDIR, kept in the state folder: the floor is computed from it, never from the
+ *  environment of the shell that asks, so a compile in a terminal writes what the daemon's start writes. */
+export const TMUX_BASE_FILE = 'tmux-tmpdir';
+export function recordedTmuxBase(stateDir: string): string | undefined {
+  try { return tmuxBase({ TMUX_TMPDIR: readPlainText(join(stateDir, TMUX_BASE_FILE)).replace(/\n$/, '') }); } catch { return undefined; }
+}
+/** The folder names tmux makes: a compiled record can hold one of an earlier $TMUX_TMPDIR. */
+export const isTmuxDir = (path: string): boolean => /^tmux-\d+$/.test(basename(path));
 
 /** A tmux target for exactly this session. A bare name is a prefix match: with only `foo-12` there,
  *  `-t foo-1` reaches it (has-session answers 0, kill-session ends it). `=name` is exact but a session
@@ -39,11 +82,13 @@ export function scopedArgv(bin: string, args: string[]): [string, string[]] {
  *  runs once instead: tmux's own errors never start with "Failed to". `inService` overrides the cgroup check (tests). */
 export function tmux(args: string[], opts: { bin?: string; socket?: string; env?: NodeJS.ProcessEnv; scope?: boolean; inService?: boolean; timeoutMs?: number } = {}): Promise<TmuxResult> {
   const full = ['-L', opts.socket ?? TMUX_SOCKET, ...args];
+  const from = opts.env ?? process.env;
+  const env = from.TMUX_TMPDIR && !tmuxBase(from) ? { ...from, TMUX_TMPDIR: undefined } : opts.env;
   const run = (bin: string, argv: string[]): Promise<TmuxResult & { missing?: boolean }> => new Promise((resolve) => {
     // A tmux server that does not answer must not hold a caller for ever (a restart's adoption runs before
     // the daemon listens): every call is a short one, so past TMUX_TIMEOUT_MS the client is killed and the
     // call fails.
-    execFile(bin, argv, { env: opts.env, maxBuffer: 8 << 20, timeout: opts.timeoutMs ?? TMUX_TIMEOUT_MS, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
+    execFile(bin, argv, { env, maxBuffer: 8 << 20, timeout: opts.timeoutMs ?? TMUX_TIMEOUT_MS, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
       const e = err as (NodeJS.ErrnoException & { code?: number | string }) | null;
       resolve({ code: e ? Number(e.code ?? 1) : 0, out: stdout ?? '', err: stderr ?? '', missing: e?.code === 'ENOENT', ...((e as { killed?: boolean } | null)?.killed ? { timedOut: true } : {}) });
     });

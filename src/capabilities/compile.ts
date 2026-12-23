@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { projectFolder } from '../brain/transcripts.js';
 import { jobSandboxed, profileJobSandboxed } from '../jobs/jobs.js';
 import { onDisk } from '../brain/pi-gate.js';
+import { TMUX_BASE_FILE, TMUX_SOCKET_NAME, isTmuxDir, recordedTmuxBase, tmuxBase, tmuxSocketDirs } from '../brain/tmux.js';
 
 /**
  * `angelia compile`: turn a profile's capabilities into the profile's own files, the ones its CLI
@@ -424,8 +425,14 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   if (g.denyRead?.length) {
     const dr: unknown = settings.sandbox?.filesystem?.denyRead;
     for (const x of g.denyRead) if (!Array.isArray(dr) || !dr.includes(x)) out.push(`sandbox denyRead ${x}`);
+    // The tmux folders alone do not refuse every allowRead: a profile whose projects folders are lifted starts
+    // as before. One at or below a tmux folder is refused, in any settings file. By the folder's name, so a
+    // record from an earlier TMUX_TMPDIR counts as one.
+    const others = g.denyRead.some((d) => !isTmuxDir(d));
     for (const [f, x] of [['settings.json', settings], ['settings.local.json', local]] as const)
-      if (x.sandbox?.filesystem?.allowRead !== undefined) out.push(`sandbox allowRead in .claude/${f} may open the projects folders again; remove it`);
+      if (others && x.sandbox?.filesystem?.allowRead !== undefined) out.push(`sandbox allowRead in .claude/${f} may open the projects folders again; remove it`);
+    const at = insideTmux(claudeReadGrants(p.cwd, home, env), [...g.denyRead.filter(isTmuxDir), ...tmuxSocketDirs(recordedTmuxBase(stateDir))], p.cwd, home);
+    if (at) out.push(`sandbox allowRead ${at} in its Claude Code settings opens the folder of Angelia's tmux socket again; remove it`);
   }
   // Codex's and pi's sandboxes come from the table, not a settings file: turning one off there needs
   // a compile. (A guard from another backend returned above.)
@@ -838,7 +845,7 @@ function grantPlaces(raw: string, kind: 'dir' | 'rule' | 'either', base: string,
   return [join(base, p)];
 }
 
-type ClaudeSettings = { permissions?: { additionalDirectories?: unknown; allow?: unknown }; sandbox?: { filesystem?: { allowWrite?: unknown; allowRead?: unknown } } };
+type ClaudeSettings = { permissions?: { additionalDirectories?: unknown; allow?: unknown }; sandbox?: { enabled?: unknown; filesystem?: { allowWrite?: unknown; allowRead?: unknown }; network?: { allowAllUnixSockets?: unknown } } };
 
 /** The Claude Code settings files a profile runs under, each with the folder its relative paths name:
  *  the project's, the user's and the managed ones. An unreadable file counts as empty. */
@@ -947,9 +954,11 @@ export function sandboxDenyRead(
 
 /** sandboxDenyRead for one profile. A customer's also names the other profiles' folders, which its other
  *  rules close by a glob: that holds the file tools, and on Linux not a command the table gives it. */
-function profileDenyRead(cfg: Config, name: string, home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
-  const p = cfg.profiles[name], base = sandboxDenyRead(home, env, platform, p.add_dirs, cfg.defaults.private_paths);
-  if (platform !== 'linux' || p.role !== 'customer') return base;
+function profileDenyRead(cfg: Config, name: string, stateDir: string, home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  if (platform !== 'linux') return [];
+  // The folder of Angelia's tmux socket is here beside its Read rule (tmuxRules): each alone holds (docs/security.md).
+  const p = cfg.profiles[name], base = [...sandboxDenyRead(home, env, platform, p.add_dirs, cfg.defaults.private_paths), ...tmuxSocketDirs(recordedTmuxBase(stateDir))];
+  if (p.role !== 'customer') return base;
   const reach = [p.cwd, ...p.add_dirs];
   const others = Object.entries(cfg.profiles).flatMap(([n, q]) => (n === name || reach.some((r) => isInside(q.cwd, r, home) || isInside(r, q.cwd, home)) || !existsSync(q.cwd) ? [] : [resolve(q.cwd)]));
   return [...new Set([...base, ...others])];
@@ -1130,6 +1139,33 @@ export function privatePathRules(cfg: Config, backend: Profile['backend'], home 
 const USER_UNIT_VERBS = ['start', 'restart', 'reload-or-restart', 'try-restart', 'enable', 'reenable', 'link', 'edit', 'set-property', 'set-environment', 'import-environment', 'daemon-reload', 'kill', 'stop', 'disable', 'mask', 'unmask', 'preset', 'revert', 'isolate', 'exit', 'add-wants', 'add-requires', 'reload', 'daemon-reexec', 'unset-environment'];
 export const LINUX_BUS_BASH = ['Bash(systemd-run:*)', ...USER_UNIT_VERBS.map((v) => `Bash(systemctl --user ${v}:*)`)];
 
+/**
+ * Angelia's tmux server holds the panes, and is for Angelia and the owner, not for agents. The Read deny on the folder of its socket holds a sandboxed command on Linux (the folder is hidden,
+ * profileDenyRead) and the file tools; on macOS Claude Code's sandbox closes sockets itself. The Bash rules
+ * refuse the plain commands that name this server; what they hold is in docs/security.md. The instance keeper (shared_write) has no Bash rules: its runbook ends and
+ * attaches panes with that command. tmux itself stays open: an owner's agent may use a server of its own.
+ */
+function tmuxRules(p: Profile, backend: Profile['backend'], stateDir: string, home: string, uid?: number): string[] {
+  const dirs = tmuxSocketDirs(recordedTmuxBase(stateDir), uid);
+  return [...dirs.map((d) => pathRule('Read', glob(d), backend, home)),
+    ...(p.shared_write ? [] : [`Bash(tmux -L ${TMUX_SOCKET_NAME}:*)`, ...dirs.map((d) => `Bash(tmux -S ${join(d, TMUX_SOCKET_NAME)}:*)`)])];
+}
+/** Is this one of tmuxRules' rules (any backend, any folder)? */
+const isTmuxRule = (rule: string): boolean => /^Bash\(tmux -[LS] /.test(rule) || /^Read\(.*\/tmux-\d+\/\*\*\)$/.test(rule);
+
+/** The first of `places` that is one of these tmux folders or below one, by its name or its real path. */
+function insideTmux(places: string[], dirs: string[], cwd: string, home: string): string | undefined {
+  return places.map((d) => resolve(cwd, expandHome(d, home))).find((r) => [r, onDisk(r)].some((x) => x && dirs.some((d) => isInside(x, d, home))));
+}
+
+/** Keeps the daemon's $TMUX_TMPDIR for the floor (recordedTmuxBase). The daemon only. No file when the
+ *  variable is not set. Throws when it cannot be written. */
+export function recordTmuxBase(stateDir: string, env: NodeJS.ProcessEnv = process.env): void {
+  const base = tmuxBase(env), file = join(stateDir, TMUX_BASE_FILE);
+  if (base === recordedTmuxBase(stateDir)) return;
+  if (base) replacePlain(stateDir, file, `${base}\n`, 0o600); else rmSync(file, { force: true });
+}
+
 /** All a profile is denied whatever its capabilities: Angelia's state, your credentials, the other profiles. */
 export function profileFloor(cfg: Config, name: string, stateDir: string, home = homedir(), sys: { platform?: string; uid?: number } = {}): string[] {
   const p = cfg.profiles[name], clash = projectFolderClash(cfg, name).length > 0;
@@ -1142,7 +1178,7 @@ export function profileFloor(cfg: Config, name: string, stateDir: string, home =
   // The daemon's own systemctl and systemd-run calls are not agent Bash, so these do not touch them.
   const bus = (b: Profile['backend']) => platform === 'linux' && uid !== undefined ? [pathRule('Read', `/run/user/${uid}/bus`, b, home), pathRule('Read', glob(`/run/user/${uid}/systemd`), b, home), ...LINUX_BUS_BASH] : [];
   return [...new Set(profileBackends(cfg, name).flatMap((b) => [
-    ...bus(b), ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
+    ...bus(b), ...tmuxRules(p, b, stateDir, home, uid), ...floorRules(b, stateDir, home), ...credentialRules(p, home, undefined, b, clash),
     ...otherProfileRules(cfg, name, home, b), ...keyRules(cfg, name, stateDir, home, b),
     ...sharedRules(p, stateDir, home, b), ...agyStateRules(cfg, name, stateDir, home, b),
     ...stateClosedRules(cfg, name, stateDir, home, b), ...privatePathRules(cfg, b, home), ...customerLockRules(cfg, name, stateDir, home, b),
@@ -1504,7 +1540,47 @@ export function customerGrants(cfg: Config, name: string, s: Record<string, any>
  *  the floor grew (an update, a new profile). */
 export function floorWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homedir()): string[] {
   const customers = Object.keys(cfg.profiles).filter((n) => cfg.profiles[n].role === 'customer'), login = customers.length ? userLoginKeys(home) : [];
-  return [...floorDenyWarnings(cfg, stateDir, home), ...mcpGuardWarnings(cfg, stateDir), ...(login.length ? [`profiles.${customers.join(', ')}: ${userLoginLine(login)}`] : [])];
+  return [...floorDenyWarnings(cfg, stateDir, home), ...mcpGuardWarnings(cfg, stateDir), ...socketWarnings(cfg, home), ...tmuxGrantWarnings(cfg, stateDir, home), ...(login.length ? [`profiles.${customers.join(', ')}: ${userLoginLine(login)}`] : [])];
+}
+
+/** One of the sandbox's switches as Claude Code settles it for a profile: the last file that sets it wins,
+ *  from the user's (not loaded for a customer: --setting-sources; CLAUDE_CONFIG_DIR moves it) over the
+ *  project's and its local one to the managed one. */
+function sandboxSwitch(p: Profile, home: string, env: NodeJS.ProcessEnv, managed: string | undefined, get: (s: NonNullable<ClaudeSettings['sandbox']>) => unknown): boolean {
+  const user = join(env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : join(home, '.claude'), 'settings.json');
+  let on = false;
+  for (const f of [...(p.role === 'customer' ? [] : [user]), join(p.cwd, '.claude', 'settings.json'), join(p.cwd, '.claude', 'settings.local.json'), ...(managed ? [managed] : [])]) {
+    try { const v = get((JSON.parse(readPlainText(f)) as ClaudeSettings | null)?.sandbox ?? {}); if (typeof v === 'boolean') on = v; } catch { /* not there, or not readable: Claude Code skips it too */ }
+  }
+  return on;
+}
+
+/**
+ * One warning per sandboxed Claude Code profile whose commands may open every Unix socket: with
+ * `allowAllUnixSockets` Claude Code turns its socket filter off. On Linux the floor still hides the folder
+ * of Angelia's tmux server; on macOS a path deny does not close a socket (measured with sandbox-exec), so
+ * the key is to come out there. A warning and not a refusal: an update must not stop an agent that runs today.
+ */
+export function socketWarnings(cfg: Config, home = homedir(), env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, managed: string | undefined = CLAUDE_MANAGED_SETTINGS[platform === 'darwin' ? 0 : 1]): string[] {
+  return Object.entries(cfg.profiles).filter(([name]) => hasBackend(cfg, name, 'claude-code')).flatMap(([name, p]) => {
+    const on = (get: Parameters<typeof sandboxSwitch>[4]) => sandboxSwitch(p, home, env, managed, get);
+    if (!(p.sandbox || on((s) => s.enabled)) || !on((s) => s.network?.allowAllUnixSockets)) return [];
+    const head = `profiles.${name}: sandbox.network.allowAllUnixSockets is on in the Claude Code settings it loads, so its sandboxed commands can connect to`;
+    return [platform === 'darwin'
+      ? `${head} every Unix socket of your user, Angelia's own tmux server too; on macOS a deny rule does not close a socket. Take it out, and list the sockets the agent needs in sandbox.network.allowUnixSockets, which works on macOS`
+      : `${head} the Unix sockets of other programs, such as Docker or an ssh-agent. Angelia's deny rules hide its own tmux server and the systemd user bus. Take it out where the agent does not need \`angelia send\``];
+  });
+}
+
+/** One warning per profile with a grant at or below the folder of Angelia's tmux socket: the sandbox mounts
+ *  such a path again on top of the hidden folder. */
+export function tmuxGrantWarnings(cfg: Config, stateDir = INSTANCE_DIR, home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
+  const dirs = tmuxSocketDirs(recordedTmuxBase(stateDir));
+  return Object.entries(cfg.profiles).flatMap(([name, p]) => {
+    const claude = hasBackend(cfg, name, 'claude-code') ? [...claudeReadGrants(p.cwd, home, env), ...claudeWriteGrants(p.cwd, home, env)] : [];
+    const at = insideTmux([...p.add_dirs, ...claude], dirs, p.cwd, home);
+    return at ? [`profiles.${name}: ${at} is granted to its agent (add_dirs, or allowRead, allowWrite, additionalDirectories or an Edit rule in its Claude Code settings), and it is in the folder of Angelia's tmux socket, which Angelia keeps closed; remove it`] : [];
+  });
 }
 
 function floorDenyWarnings(cfg: Config, stateDir: string, home: string): string[] {
@@ -1520,8 +1596,12 @@ function floorDenyWarnings(cfg: Config, stateDir: string, home: string): string[
     const missingDr = wantDr.filter((x) => !Array.isArray(haveDr) || !haveDr.includes(x)).map((x) => `sandbox denyRead ${x}`);
     const allMissing = [...missing, ...missingDr];
     const layout = privatePathLayoutProblems(cfg, name, home, stateDir).map((prob) => `profiles.${name}: ${prob}`);
-    const denyWarn = allMissing.length ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${allMissing.length} deny rules missing, such as ${allMissing[0]}); run angelia compile ${name} --write`] : [];
-    return [...denyWarn, ...layout];
+    // The rules for the tmux folder close no secret and no folder of a profile: missing alone (compiled before
+    // them), they get a line of their own.
+    const tmuxOnly = allMissing.length > 0 && allMissing.every(isTmuxRule);
+    const tmuxWarn = tmuxOnly ? [`profiles.${name}: its settings lack ${allMissing.length} deny rule(s) that keep its agent off Angelia's own tmux server, such as ${allMissing[0]}; restart Angelia, which adds them to a compiled profile, or run angelia compile ${name} --write`] : [];
+    const denyWarn = allMissing.length && !tmuxOnly ? [`profiles.${name}: its agent's file tools may open Angelia's secrets, your credentials or another profile's folder (${allMissing.length} deny rules missing, such as ${allMissing[0]}); run angelia compile ${name} --write`] : [];
+    return [...denyWarn, ...tmuxWarn, ...layout];
   });
 }
 
@@ -2237,7 +2317,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
   // which the Read tool opens by globs (claudeProjectsRules), are denied to commands whole, by path.
   // Set for every Claude Code profile, sandbox: true or not, so a sandbox the owner turns on by hand
   // keeps it too (review M2); with no sandbox it binds nothing and costs nothing.
-  const wantDenyRead = has('claude-code') ? profileDenyRead(cfg, name, home, opts.env ?? process.env, opts.platform ?? process.platform) : [];
+  const wantDenyRead = has('claude-code') ? profileDenyRead(cfg, name, stateDir, home, opts.env ?? process.env, opts.platform ?? process.platform) : [];
   {
     const fsb: Record<string, any> = { ...sb.filesystem };
     const dr: string[] = [...(fsb.denyRead ?? [])];
@@ -2560,9 +2640,10 @@ export interface FloorRefresh { added: string[]; dropped: string[]; floor?: stri
  * here waits on it). Not a rule the guard holds and the settings lost: that was removed outside
  * Angelia, and the launch check refuses it. Nothing for a profile never compiled, compiled for another
  * folder or backend, or whose settings cannot be read: the launch check refuses it anyway. Under the
- * compile lock. Throws when a write fails, after putting back what it wrote.
+ * compile lock. Throws when a write fails, after putting back what it wrote. `addOnly`: what is missing
+ * goes in, nothing is dropped and the reach is not seeded (the daemon's own start, refreshAtStart).
  */
-export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR, home = homedir(), o: { waitMs?: number } = {}): FloorRefresh {
+export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR, home = homedir(), o: { waitMs?: number; addOnly?: boolean } = {}): FloorRefresh {
   return withCompileLock(stateDir, () => {
     const none: FloorRefresh = { added: [], dropped: [], undo() {} };
     const p = cfg.profiles[name];
@@ -2578,7 +2659,7 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const ours = g.deny ?? [];
     const floor = profileFloor(cfg, name, stateDir, home);
     const added = floor.filter((r) => !have.includes(r) && !ours.includes(r));
-    const wantDr = hasBackend(cfg, name, 'claude-code') ? profileDenyRead(cfg, name, home, process.env, process.platform) : [];
+    const wantDr = hasBackend(cfg, name, 'claude-code') ? profileDenyRead(cfg, name, stateDir, home, process.env, process.platform) : [];
     const haveDr = Array.isArray(settings.sandbox?.filesystem?.denyRead)
       ? settings.sandbox.filesystem.denyRead.filter((r: unknown): r is string => typeof r === 'string') : [];
     const oursDr = g.denyRead ?? [];
@@ -2596,9 +2677,9 @@ export function refreshFloor(cfg: Config, name: string, stateDir = INSTANCE_DIR,
     const reachNow = reachInState(cfg, name, stateDir, home);
     const lastReach = g.stateReach ?? recReach;
     // (Read rules only: the launch rules close files in the profile's own folder to writing, on purpose.)
-    const seed = !g.stateReach && !ours.some((r) => { const at = r.startsWith('Read(') && rulePath(r, home); return !!at && reachNow.some((x) => isInside(x, at, home) || isInside(at, x, home)); });
+    const seed = !o.addOnly && !g.stateReach && !ours.some((r) => { const at = r.startsWith('Read(') && rulePath(r, home); return !!at && reachNow.some((x) => isInside(x, at, home) || isInside(at, x, home)); });
     const stateOnly = stateOnlyTest(cfg, name, stateDir, home, lastReach ?? (seed ? reachNow : undefined));
-    const dropped = ours.filter((r) => !floor.includes(r) && stateOnly(r) && !existsOrLink(rulePath(r, home)!));
+    const dropped = o.addOnly ? [] : ours.filter((r) => !floor.includes(r) && stateOnly(r) && !existsOrLink(rulePath(r, home)!));
     if (!added.length && !dropped.length && !addedDr.length && !seed) return { ...none, floor };
     const guardPath = guardFile(stateDir, name), guardText = readPlainText(guardPath);
     const next = (list: string[] | undefined) => [...new Set([...(list ?? []).filter((r) => !dropped.includes(r)), ...added])];

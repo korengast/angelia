@@ -983,7 +983,9 @@ export class TuiBrain extends EventEmitter implements Brain {
     // The tmux server is long-lived and carries whatever environment started it, so the billing
     // variables and every secret this profile was not given are unset for the child itself, rather
     // than merely left out of ours.
-    const unset = [...STRIP_ENV, ...(this.opts.withheld ?? [])].flatMap((k) => ['-u', k]);
+    // TMUX and TMUX_PANE name Angelia's own server; a plain `tmux` in the agent's shell is to use the user's
+    // own. No hook or script of Angelia reads them, and Claude Code runs without (docs/security.md).
+    const unset = [...STRIP_ENV, 'TMUX', 'TMUX_PANE', ...(this.opts.withheld ?? [])].flatMap((k) => ['-u', k]);
     // The secrets it was given go through a file only this user can read, which the pane deletes
     // once it has read it: `-e` would leave them in the session's environment for any process of
     // this user to list with `tmux show-environment`.
