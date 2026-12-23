@@ -331,19 +331,22 @@ test('a new session\'s brief does not stop the person who asks in its first turn
   const s = await rig(t);
   const add = (name: string) => ({ action: 'add', name, job: { every: '1d', send: 'hi', chat: GROUP } });
   const say = (sender: string, text: string) => s.orch.handle({ platform: 'telegram', chat: '-100', sender, senderName: sender, text, isGroup: true, mentioned: true, media: [] });
-  const started = async () => { await until(() => { const o = s.orch.turnOrigin(GROUP); return o.running && o.items.length === 2 && !o.pending; }); return s.orch.turnOrigin(GROUP) as Extract<TurnOrigin, { running: true }>; };
-  const briefs = (s.orch as unknown as { briefs: Map<string, string> }).briefs;
+  const started = async () => { await until(() => { const o = s.orch.turnOrigin(GROUP); return o.running && o.items.some((x) => x.brief) && !o.pending; }); return s.orch.turnOrigin(GROUP) as Extract<TurnOrigin, { running: true }>; };
+  // The real trigger: the chat's session was idle past the limit, so its next message starts a new one.
+  s.cfg.defaults.idle_new_hours = 12;
+  const { map } = s.orch as unknown as { map: { getActive(k: string): { last_used_at: string } | undefined; write(): void } };
+  const idle = () => { map.getActive(GROUP)!.last_used_at = new Date(Date.now() - 13 * 3_600_000).toISOString(); map.write(); };
   // The chat's last messages hold one of someone who may not ask (30): as in any later turn, that is no request.
   await say('30', 'hello');
   // The person asking is still checked.
-  briefs.set(GROUP, 'it was idle for 9 h');
+  idle();
   const other = say('30', 'SLOW remind me');
   await started();
   const no = await s.agent(GROUP, undefined, add('y'));
   assert.equal(no.status, 403);
   assert.match(no.body.error, /telegram:30 may not ask for jobs here/);
   await other;
-  briefs.set(GROUP, 'it was idle for 9 h');
+  idle();
   const turn = say('10', 'SLOW remind me');
   const o = await started();
   assert.deepEqual(o.items.map((x) => [x.kind, x.brief]), [['member', undefined], ['turn', true]]);

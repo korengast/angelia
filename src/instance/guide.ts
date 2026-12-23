@@ -445,6 +445,7 @@ from a sender in profiles.<p>.jobs.ask_from (platform:id); a turn a job, a watch
 or angelia turn started takes no change, nor one whose prompt is still pending or whose session
 has a background task open. Codex, pi and grok keep no background work between turns, so they
 pass; agy runs background commands Angelia does not count, so on agy only the owner changes jobs.
+A new session's brief (the chat's last messages) does not count as a message of the turn.
 Who asked is written in the job (asked_in, asked_by) and checked again
 at every run. An agent's job never has grants, whoever asked, and tools: need session: new: one
 whose tools: the profile does not already approve is written off, and the owner turns it on, which
@@ -523,6 +524,7 @@ At most notify.max_recipients targets (default 20) in one request.
 
 It works only in a turn of this chat whose every message is from one person (the requester): not
 in a job, another profile's task, angelia turn, the app, or a turn with messages from two people.
+A new session's brief (the chat's last messages) does not count as one.
 It prints waiting for yes. Then the daemon itself posts the preview in this chat and asks the
 requester for yes or no. So:
 - do not repeat the preview, and do not ask for the yes yourself;

@@ -56,9 +56,9 @@ function setup(opts: OrchestratorOptions = {}, defaults: Record<string, unknown>
 }
 
 /** The running turn of a chat, as the daemon's facts would say: these items, nothing pending, no task open. */
-function turnOf(o: Orchestrator, key: string, items: [OriginKind, string][]) {
+function turnOf(o: Orchestrator, key: string, items: [OriginKind, string, brief?: true][]) {
   o.turnOrigin = (k: string) => (k === key
-    ? { running: true, turn: 't1', started: '', backend: 'claude-code', pending: false, items: items.map(([kind, sender]) => ({ kind, sender, chat: key, at: '' })), session_clean: true }
+    ? { running: true, turn: 't1', started: '', backend: 'claude-code', pending: false, items: items.map(([kind, sender, brief]) => ({ kind, sender, chat: key, at: '', ...(brief ? { brief } : {}) })), session_clean: true }
     : { running: false, session_clean: true });
   o.openTasks = () => 0;
 }
@@ -156,6 +156,22 @@ test('refusals: a job\'s turn, two senders, no turn, a profile without notify, b
   await refused(o.requestNotice('telegram:-1001', req), 403, /stand-in/);
   // H2: none of it asked WhatsApp anything.
   assert.deepEqual(lookups, []);
+});
+
+test('a new session\'s brief in the turn: the person who wrote may ask, and only they answer; the brief alone asks for nothing', async (t) => {
+  const { o, to } = setup(); t.after(() => o.shutdown());
+  const req = { targets: [DANA], text: 'hi' };
+  turnOf(o, G, [['turn', 'brief', true]]);
+  await refused(o.requestNotice(G, req), 403, /holds no message/);
+  turnOf(o, G, [['member', 'u2'], ['turn', 'lines posted into the chat']]);
+  await refused(o.requestNotice(G, req), 403, /not a person's/);
+  turnOf(o, G, [['member', 'u2'], ['turn', 'brief', true]]);
+  const { id } = await o.requestNotice(G, req);
+  await o.handle(grp(`yes ${id}`, 'u1'));
+  assert.deepEqual(to(DANA_JID), [], 'another member\'s yes does not send');
+  await o.handle(grp(`yes ${id}`, 'u2'));
+  await report(to, 'g@g.us', id);
+  assert.deepEqual(to(DANA_JID), ['hi']);
 });
 
 test('L9: the requester answers by their other id (a lid and its phone)', async (t) => {
