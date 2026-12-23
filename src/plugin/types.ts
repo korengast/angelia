@@ -194,6 +194,8 @@ export interface PluginChatCommand {
 
 /** A chat member's reply (swipe-reply) to a message this plugin sent with `trackReplies`. */
 export interface ReplyContext {
+  /** The chat the reply came in: for a WhatsApp DM routed by lid, the lid's key, also when the message was
+   *  sent to the phone's. */
   key: string;
   profileName: string;
   /** A frozen copy of the message. Without `quoted`: the sender's client writes that text. */
@@ -223,7 +225,12 @@ export interface ReplyHandler {
   /**
    * `true`: the reply is dealt with; it is no turn, no command and no answer to a permission request.
    * Anything else: it goes on as the message it would be without the handler. When this throws or runs
-   * past its time, the reply does not reach the agent and the chat is told so.
+   * past its time, the reply does not reach the agent and the chat is told so (a `/stop`, or a yes or no
+   * with the id of an open request, goes on all the same).
+   *
+   * It can be called more than once for one message, also while an earlier call still works: a second
+   * reply, a reply the platform delivers again, a new try after a call that ran past its time. A plugin
+   * whose action must happen once notes that itself, before its first `await`.
    */
   run(ctx: ReplyContext): boolean | void | Promise<boolean | void>;
 }
@@ -414,9 +421,6 @@ export type PluginSendOptions = SendOptions & {
   fromKey?: string;
   /** Resolve to the messages' ids, and hand a reply to one of them to this plugin's reply handler. */
   trackReplies?: boolean;
-  /** With `trackReplies`: once the handler returned true for a reply to it, all ids of this send are
-   *  forgotten, and a later reply is a message like any other. Replies to it are handled one at a time. */
-  once?: boolean;
 };
 
 /** What `send` resolves to: the ids with `trackReplies: true`, nothing without it, either for a flag only known at run time. */
@@ -427,6 +431,8 @@ export type PluginSendResult<O extends PluginSendOptions> = O extends { trackRep
 export type SharedRuntime = Omit<DaemonRuntime, 'send'> & {
   /** `onSent`: each message as soon as it is out; `last`: the text is all out with it. */
   send(key: string, text: string, opts?: PluginSendOptions, onSent?: (s: Sent, last: boolean) => void): Promise<void>;
+  /** The key messages from chat `key` arrive under; undefined when no route takes it. Not given to plugins. */
+  replyKey(key: string): string | undefined;
 };
 
 /** Runtime handles passed to `onStart(runtime)` once the daemon's orchestrator and API are ready. */
@@ -446,7 +452,8 @@ export interface DaemonRuntime {
    * Post into chat `key`. `trackReplies: true`: resolves to the platform's ids of every message the text
    * went out as (a long text is several; none on a platform that names no messages), and a reply to one of
    * them in that chat goes to this plugin's reply handler (PluginApi.registerReplyHandler) for 24 hours or
-   * until a restart. When the send fails part way, no reply to it goes to the handler.
+   * until a restart. When the send fails part way, no reply to it goes to the handler. It rejects, and
+   * sends nothing, for a chat no route takes: no reply from there would arrive.
    */
   send<O extends PluginSendOptions = { trackReplies?: false }>(key: string, text: string, opts?: O): Promise<PluginSendResult<O>>;
   /**

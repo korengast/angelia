@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BotFullInfo, Update } from 'grammy/types';
+import { LINES } from '../src/core/lines.js';
 import { Config } from '../src/instance/config/schema.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { TelegramAdapter } from '../src/adapters/telegram/adapter.js';
@@ -19,7 +20,7 @@ process.env.ANGELIA_TMUX_SOCKET = `angelia-test-plugin-reply-${process.pid}`;
 const dir = (name: string) => mkdtempSync(join(tmpdir(), `angelia-reply-${name}-`));
 const LONG = `${'a'.repeat(3000)}\n\n${'b'.repeat(3000)}`;
 
-test('WhatsApp: a swipe-reply to either part reaches the handler by the socket\'s message id; a second delivery of it does not; a member\'s message with that id or the same quote does not', async (t) => {
+test('WhatsApp: a swipe-reply to either part reaches the handler by the socket\'s message id; a second delivery of it does not; that id under a member\'s name gets the line; the same quote is a message', async (t) => {
   const GROUP = '120363000000000001@g.us', US = { id: '15550000000:12@s.whatsapp.net', lid: '11111111111111:3@lid' };
   const sent: string[] = [];
   const sock = {
@@ -47,11 +48,35 @@ test('WhatsApp: a swipe-reply to either part reaches the handler by the socket\'
   sock.ev.emit('messages.upsert', { type: 'notify', messages: [first, swipe('no', 'M2', 'S-2', '11111111111111@lid', 'part two')] });
   await until(() => p.calls.one.length === 2, 'both replies');
   sock.ev.emit('messages.upsert', { type: 'notify', messages: [swipe('member', 'M3', 'S-1', '99999999999999@lid', 'a'.repeat(3000)), swipe('other', 'M4', 'S-77', US.id, 'a'.repeat(3000))] });
-  await until(() => f.turns.length === 2, 'two turns');
+  await until(() => f.turns.length === 1 && sent.includes(LINES.en.pluginReplyFailed()), 'a turn and the line');
+  assert.match(f.turns[0], /other/);
   assert.deepEqual(p.calls.one.map((c) => [c.messageId, c.text, c.isOwner, c.inbound.id]), [['S-1', 'yes', true, 'M1'], ['S-2', 'no', true, 'M2']]);
 });
 
-test('Telegram: a reply to either part reaches the handler by the message id Telegram gave; another chat\'s message with that id and a person\'s message do not', async (t) => {
+test('WhatsApp: a DM routed by lid: what is sent to the phone is matched when the reply comes by the lid, and the other way round; a number no route takes is refused', async (t) => {
+  const PHONE = '15551234567', LID = '99887766554433', authDir = join(dir('wa-lid'), 'auth');
+  mkdirSync(authDir, { recursive: true });
+  writeFileSync(join(authDir, `lid-mapping-${PHONE}.json`), JSON.stringify(`${LID}@lid`));
+  const wa = new WhatsAppAdapter({ authDir, pairing: 'qr', inboxFor: () => undefined, onInbound: async () => {}, log: () => {}, say: () => {} });
+  for (const [routed, other] of [[`${LID}@lid`, `${PHONE}@s.whatsapp.net`], [`${PHONE}@s.whatsapp.net`, `${LID}@lid`]]) {
+    const sent: string[] = [];
+    let n = 0;
+    wa.send = async (chat) => { sent.push(chat); return { id: `D-${++n}` }; };
+    const cfg = Config.parse({ profiles: { a: { cwd: dir('wa-lid-cwd') } }, routes: [{ platform: 'whatsapp', chat: routed, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+    const p = plugins(['one']);
+    const o = new Orchestrator(cfg, { whatsapp: wa }, { stateDir: dir('wa-lid-state'), plugins: p.reg });
+    t.after(() => o.shutdown());
+    await p.start(o);
+    await p.rt.one.send(`whatsapp:${other}`, 'Approve?', { trackReplies: true });
+    await o.handle({ platform: 'whatsapp', chat: routed, sender: PHONE, text: 'yes', isGroup: false, mentioned: false, media: [], reply: { id: 'D-1', ours: true } });
+    assert.deepEqual(p.calls.one.map((c) => c.key), [`whatsapp:${routed}`]);
+    await assert.rejects(p.rt.one.send('whatsapp:15550009999@s.whatsapp.net', 'Approve?', { trackReplies: true }), /no route takes whatsapp:15550009999/);
+    assert.deepEqual(sent, [other], 'sent where the plugin said, and nothing to the unrouted number');
+    assert.equal('replyKey' in p.rt.one, false);
+  }
+});
+
+test('Telegram: a reply to either part reaches the handler by the message id Telegram gave; another chat\'s message with that id does not', async (t) => {
   const ME: BotFullInfo = { id: 42, is_bot: true, first_name: 'Angelia', username: 'Angelia_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false };
   let o: Orchestrator | undefined, id = 500, n = 0;
   const tg = new TelegramAdapter({ token: '000:fake', botInfo: ME, inboxFor: () => undefined, onInbound: (i) => o!.handle(i), log: () => {} });
@@ -73,7 +98,7 @@ test('Telegram: a reply to either part reaches the handler by the message id Tel
   await reply(-100, 'no', 502);
   await until(() => p.calls.one.length === 2, 'both replies');
   await reply(-200, 'elsewhere', 501);
-  await reply(-100, 'a person', 501, { id: 9, is_bot: false, first_name: 'Ann' });
+  await reply(-100, 'a person', 401, { id: 9, is_bot: false, first_name: 'Ann' });
   await until(() => f.turns.length === 1 && g.turns.length === 1, 'two turns');
   assert.deepEqual(p.calls.one.map((c) => [c.messageId, c.text, c.isOwner]), [['501', 'yes', true], ['502', 'no', true]]);
 });

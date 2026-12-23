@@ -89,29 +89,69 @@ test('the handler gets a frozen copy without the quote, with both times: nothing
   assert.match(s.fa.turns[0], /hello$/);
 });
 
-test('once: after the handler took a reply, every id of that send is forgotten; without it, or before that, replies keep coming', async (t) => {
-  let take = false;
-  const s = await setup(t, ['one'], { one: { run: (ctx) => take || ctx.messageId === '503' } });
-  await s.rt.one.send(A, `${'a'.repeat(3000)}\n\n${'b'.repeat(3000)}`, { trackReplies: true, once: true });
-  await s.rt.one.send(A, 'Many', { trackReplies: true });
-  await s.reply(A, 'what?', '501');
-  take = true;
+test('core calls the handler again for a second reply, also while a call past its time still works: once is the plugin\'s to guard', async (t) => {
+  let running = 0, most = 0;
+  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async () => { most = Math.max(most, ++running); await pause(250); running--; return true; } } });
+  await s.rt.one.send(A, 'Approve?', { trackReplies: true });
   await s.reply(A, 'yes', '501');
-  assert.equal(s.calls.one.length, 2);
-  assert.equal(s.fa.turns.length, 1);
-  await s.reply(A, 'yes', '502');
-  assert.equal(s.calls.one.length, 2);
-  assert.equal(s.fa.turns.length, 2, 'then a message like any other');
-  await s.reply(A, 'yes', '503');
-  await s.reply(A, 'yes', '503');
-  assert.equal(s.calls.one.length, 4);
+  await s.reply(A, 'yes', '501');
+  assert.deepEqual([s.calls.one.length, most], [2, 2]);
 });
 
-test('once: two replies at the same moment run the handler once', async (t) => {
-  const s = await setup(t, ['one'], { one: { run: async () => { await pause(40); return true; } } });
-  await s.rt.one.send(A, 'Approve?', { trackReplies: true, once: true });
-  await Promise.all([s.reply(A, 'yes', '501'), s.reply(A, 'yes', '501')]);
-  assert.equal(s.calls.one.length, 1);
+test('a throw after the handler\'s time is logged and disables the plugin, as one in time does', async (t) => {
+  const s = await setup(t, ['one'], { one: { timeoutMs: 100, run: async () => { await pause(150); throw new Error('late boom'); } } });
+  await s.rt.one.send(A, 'Approve?', { trackReplies: true });
+  await s.reply(A, 'yes', '501');
+  assert.equal(s.reg.isActive('one'), true);
+  await until(() => !s.reg.isActive('one'), 'the late throw');
+  assert.equal(s.log.filter((l) => /disabled \(replyHandler\): late boom/.test(l)).length, 1);
+});
+
+test('/stop and a yes with the id of an open request go through when the handler fails on that very message', async (t) => {
+  const s = await setup(t, ['hang', 'boom'], { hang: { timeoutMs: 100, run: () => new Promise(() => {}) }, boom: { run: () => { throw new Error('x'); } } });
+  await s.rt.hang.send(A, 'Approve?', { trackReplies: true });
+  await s.rt.boom.send(A, 'Or this?', { trackReplies: true });
+  const turn = s.reply(A, `ASK:${ASK}`, undefined, { reply: undefined });
+  await until(() => openAsks(s.o, A).length === 1, 'the request');
+  await s.reply(A, 'yes aaaa1111', '501');
+  await turn;
+  assert.deepEqual(s.fa.answers, [[ASK, true]]);
+  await s.reply(A, '/stop', '502');
+  assert.equal(s.texts().at(-1), LINES.en.stopDone());
+  assert.deepEqual([s.calls.hang.length, s.calls.boom.length], [1, 1]);
+  assert.ok(!s.texts().includes(FAILED));
+});
+
+test('a reply with a tracked id under another author: the line, no handler, no turn; every other message goes on', async (t) => {
+  const s = await setup(t, ['one', 'open'], { open: { ownerOnly: false, run: () => true } });
+  await s.rt.one.send(A, 'Approve?', { trackReplies: true });
+  await s.reply(A, 'yes', '501', { reply: { id: '501', ours: false } });
+  assert.deepEqual(s.texts().slice(1), [FAILED]);
+  assert.deepEqual([s.calls.one.length, s.fa.turns.length], [0, 0]);
+  // Another member's forged one is a message like any other of theirs, and costs nobody else anything.
+  await s.reply(A, 'yes', '501', { sender: '9', reply: { id: '501', ours: false } });
+  await s.reply(A, 'to a person', '77', { reply: { id: '77', ours: false } });
+  await s.reply(A, 'no reply', undefined, { reply: undefined });
+  assert.equal(s.fa.turns.length, 3);
+  await s.reply(A, 'yes', '501');
+  assert.equal(s.calls.one.length, 1, 'the real reply still counts');
+  assert.equal(s.texts().filter((x) => x === FAILED).length, 1);
+});
+
+test('a reply the handler passes on meets the table as it is then', async (t) => {
+  let change = () => {};
+  const s = await setup(t, ['one'], { one: { run: async () => { change(); return false; } } });
+  await s.rt.one.send(A, 'Approve?', { trackReplies: true });
+  const route = s.cfg.routes[0];
+  // The sender is no owner any more: a command only an owner may run is refused.
+  change = () => { s.cfg.routes[0] = { ...route, owners: ['1'] }; };
+  await s.reply(A, '/stop', '501');
+  assert.equal(s.texts().at(-1), LINES.en.notOwner());
+  s.cfg.routes[0] = route;
+  // The chat has no route any more: no turn.
+  change = () => { s.cfg.routes.splice(0, 1); };
+  await s.reply(A, 'hello', '501');
+  assert.equal(s.fa.turns.length, 0);
 });
 
 test('a reply to a message whose id expired gets the line, not the agent and not the handler', async (t) => {

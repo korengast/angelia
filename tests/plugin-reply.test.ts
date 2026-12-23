@@ -34,16 +34,15 @@ test('without trackReplies send gives nothing back, and a reply is a message for
   assert.equal(s.fa.turns.length, 1);
 });
 
-test('only the id in the same chat counts: another chat, a message not ours, no id, an equal quote, no reply at all go to the agent', async (t) => {
+test('only the id in the same chat counts: another chat, no id, an equal quote, no reply at all go to the agent', async (t) => {
   const s = await setup(t);
   await s.rt.one.send(A, 'Approve?', { trackReplies: true });
   await s.reply(B, 'other chat', '501');
-  await s.reply(A, 'not ours', '501', { reply: { id: '501', ours: false }, quoted: 'Approve?' });
   await s.reply(A, 'no id', undefined, { quoted: 'Approve?' });
   await s.reply(A, 'equal quote', '499', { quoted: 'Approve?' });
   await s.reply(A, 'no reply', undefined, { reply: undefined });
   assert.equal(s.calls.one.length, 0);
-  assert.deepEqual([s.fa.turns.length, s.fb.turns.length], [4, 1]);
+  assert.deepEqual([s.fa.turns.length, s.fb.turns.length], [3, 1]);
 });
 
 test('a chat\'s rules come first: someone the chat does not let in reaches no handler', async (t) => {
@@ -197,7 +196,7 @@ test('messages that are no such reply keep their order around one that a handler
   assert.equal(s.fa.turns.length, 2);
 });
 
-test('the ids are bounded for each plugin and chat on its own, and expire; a dropped one is known as dropped for as long again', async (t) => {
+test('ids: a count for each plugin and chat; a dropped one is known as dropped until 48 h after the send, however many follow', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const r = new PluginReplies();
   const live = (key: string, id: string) => r.find(key, id)?.live;
@@ -206,14 +205,26 @@ test('the ids are bounded for each plugin and chat on its own, and expire; a dro
   const x = r.open('one', A);
   for (let i = 0; i <= REPLY_IDS_MAX; i++) x.add(`m${i}`);
   assert.deepEqual([live(A, 'm0'), live(A, 'm1'), live(A, 'keep'), live(B, 'other chat')], [false, true, true, true]);
-  for (let i = REPLY_IDS_MAX + 1; i <= 2 * REPLY_IDS_MAX; i++) x.add(`m${i}`);
-  assert.deepEqual([live(A, 'm0'), live(A, 'm1'), live(A, `m${REPLY_IDS_MAX}`), live(A, `m${REPLY_IDS_MAX + 1}`)], [undefined, false, false, true]);
+  for (let i = REPLY_IDS_MAX + 1; i <= 5 * REPLY_IDS_MAX; i++) x.add(`m${i}`);
+  assert.deepEqual([live(A, 'm0'), live(A, `m${4 * REPLY_IDS_MAX}`), live(A, `m${4 * REPLY_IDS_MAX + 1}`)], [false, false, true]);
   t.mock.timers.tick(REPLY_KEEP_MS - 1);
   assert.equal(live(A, 'keep'), true);
   t.mock.timers.tick(1);
   assert.equal(live(A, 'keep'), false);
-  t.mock.timers.tick(REPLY_GONE_MS - REPLY_KEEP_MS);
-  assert.equal(live(A, 'keep'), undefined);
+  t.mock.timers.tick(REPLY_GONE_MS - REPLY_KEEP_MS - 1);
+  assert.equal(live(A, 'm0'), false);
+  t.mock.timers.tick(1);
+  assert.equal(live(A, 'm0'), undefined);
+  assert.deepEqual(r.size(), { ids: 0, chats: 0, plugins: 0 }, 'a look-up alone clears what is too old, empty maps too');
+});
+
+test('ids: past the bound for all of a plugin\'s, its own oldest are forgotten, no other plugin\'s', () => {
+  const r = new PluginReplies(3);
+  r.open('two', A).add('keep');
+  const x = r.open('one', A), y = r.open('one', B);
+  x.add('m0'); y.add('m1'); y.add('m2'); y.add('m3');
+  assert.deepEqual([r.find(A, 'm0'), r.find(B, 'm1')?.live, r.find(A, 'keep')?.live], [undefined, true, true]);
+  assert.deepEqual(r.size(), { ids: 4, chats: 2, plugins: 2 });
 });
 
 test('through the loader: features has reply-handler; a second handler or one with no run() disables the plugin', async () => {

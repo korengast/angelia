@@ -40,7 +40,6 @@ import type {
 import type { Sender } from '../core/orchestrator.js';
 import type { Config, Route } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
-import { parseSessionKey, sessionKey } from '../core/types.js';
 import { redactLog } from '../daemon/redact.js';
 import { COMMANDS as CHAT_COMMANDS } from '../core/commands.js';
 import { COMMANDS } from '../cli/cli-args.js';
@@ -474,10 +473,13 @@ export class PluginRegistry {
 
   /** The runtime of one plugin: what it sends with `trackReplies` is kept as its own. */
   private runtimeFor(pluginId: string, shared: SharedRuntime): DaemonRuntime {
+    const { replyKey, ...own } = shared;
     const send = async (key: string, text: string, opts: PluginSendOptions = {}): Promise<{ ids: string[] } | void> => {
       if (opts.trackReplies !== true) return shared.send(key, text, opts);
       const ids: string[] = [];
-      const tracked = this.replies.open(pluginId, sessionKey(parseSessionKey(key)), opts.once === true);
+      const from = replyKey(key);
+      if (from === undefined) throw new Error(`trackReplies: no route takes ${key}, so no reply from there would arrive; nothing was sent`);
+      const tracked = this.replies.open(pluginId, from);
       // The text is out with its last message. What the send still does after that (the chat's kept answers,
       // which can take minutes) is not waited for, or a reply that comes meanwhile would wait for it too.
       let out = false;
@@ -494,7 +496,7 @@ export class PluginRegistry {
       tracked.done(true);
       return { ids };
     };
-    return { ...shared, send: send as DaemonRuntime['send'] };
+    return { ...own, send: send as DaemonRuntime['send'] };
   }
 
   async startAll(runtime: SharedRuntime): Promise<void> {
@@ -766,26 +768,12 @@ export class PluginRegistry {
     try { sent = await withTimeout(m.send.over, REPLY_HANDLER_MAX_TIMEOUT_MS, 'the send replied to'); }
     catch { return 'failed'; }
     if (!sent) return 'failed';
-    if (!m.send.once) return this.callReply(m, ctx);
-    while (m.send.busy) await m.send.busy;
-    // The reply before this one was taken: the ids are forgotten.
-    if (!this.replies.find(ctx.key, ctx.messageId)) return 'passed';
-    const run = this.callReply(m, ctx);
-    m.send.busy = run;
-    try { return await run; } finally { m.send.busy = undefined; }
-  }
-
-  private async callReply(m: ReplyMatch, ctx: ReplyContext): Promise<'handled' | 'passed' | 'failed'> {
     const raw = m.handler.timeoutMs;
     const timeoutMs = typeof raw === 'number' && Number.isFinite(raw)
       ? Math.min(Math.max(raw, 100), REPLY_HANDLER_MAX_TIMEOUT_MS)
       : this.timeouts.hookMs;
-    const run = async () => {
-      const got = await m.handler.run(ctx);
-      // Also when it comes past the time: the plugin did take it.
-      if (got === true && m.send.once) m.send.forget();
-      return got;
-    };
+    // A throw past the time is a throw too: nobody waits for it any more, so it is taken here.
+    const run = async () => { try { return await m.handler.run(ctx); } catch (e) { this.fail(m.pluginId, 'replyHandler', e); throw e; } };
     // Never disabled for its time: how often it is called is up to the people in the chat.
     const out = await this.runAsync<boolean | void | typeof REPLY_FAILED>(m.pluginId, 'replyHandler', run, REPLY_FAILED, timeoutMs, Infinity);
     return out === REPLY_FAILED ? 'failed' : out === true ? 'handled' : 'passed';

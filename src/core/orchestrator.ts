@@ -815,8 +815,8 @@ export class Orchestrator {
       if (g.reason === 'unmatched' && this.connectable(i)) return inQueue ? this.connect(i, key) : this.queue.enqueue(key, () => this.connect(i, key));
       return this.notRouted(i, key, g.reason, inQueue);
     }
-    const { route } = g;
-    const profile = effectiveProfile(this.cfg.profiles[route.profile], route);
+    let { route } = g;
+    let profile = effectiveProfile(this.cfg.profiles[route.profile], route);
     // A person wrote: the agents of this chat and any other may message each other again (peer_in_a_row).
     if (i.sender !== '' && i.sender !== 'profile' && i.sender !== 'local') this.personWrote(key);
     // A sender who is not an owner gets max_in_per_hour messages to this profile, every kind counted:
@@ -852,10 +852,19 @@ export class Orchestrator {
     // before anything here reads it as an answer, a command or a turn. By the message's id in this chat and
     // only when the adapter says the message is ours, never by the quote. A file is no answer. A reply that
     // is not one of these does not wait here. One no handler can get (the id was dropped, the plugin is
-    // disabled) is not passed on either: the chat is told.
-    if (!replayed && i.reply?.ours && i.reply.id !== undefined && !i.media.length && !i.mediaFailed && !i.mediaNotFetched) {
-      const hit = this.opts.plugins?.matchReply(key, i.reply.id);
-      if (hit && (hit.handler.ownerOnly === false || isOwner(i, route)) && (hit.live || !this.namesItself(i, key)) && await this.pluginReply(i, key, route, hit, i.reply.id)) return;
+    // disabled, the author named is not us: a WhatsApp client writes that, and may write an id of ours the
+    // adapter does not know) is not passed on either: the chat is told.
+    if (!replayed && i.reply?.id !== undefined && !i.media.length && !i.mediaFailed && !i.mediaNotFetched) {
+      const found = this.opts.plugins?.matchReply(key, i.reply.id);
+      const hit = found && { ...found, live: found.live && i.reply.ours };
+      if (hit && (hit.handler.ownerOnly === false || isOwner(i, route)) && (hit.live || !this.namesItself(i, key))) {
+        if (await this.pluginReply(i, key, route, hit, i.reply.id)) return;
+        // The handler took its time: the table may have changed under the message.
+        const now = gate(i, matchRoute(this.cfg, i));
+        if (!now.ok) return this.notRouted(i, key, now.reason, inQueue);
+        route = now.route;
+        profile = effectiveProfile(this.cfg.profiles[route.profile], route);
+      }
     }
     // A notify request's answer: the requester's own, never passed on (core/notices.ts). Anything else goes on.
     const notice = replayed ? undefined : this.noticeAnswer(i, key, route);
@@ -963,6 +972,7 @@ export class Orchestrator {
     });
     this.log(`plugin reply key=${key} plugin=${hit.pluginId} sender=${i.sender} ${got}${lines.length && got === 'failed' ? ` lines-dropped=${lines.length}` : ''}`);
     if (got !== 'failed') for (const l of lines) say(l);
+    else if (this.namesItself(i, key)) return false;
     else if (this.pluginFailureTold(key, hit.pluginId)) await this.reply(i, this.lineTable(key).pluginReplyFailed());
     return got !== 'passed';
   }
@@ -3048,6 +3058,17 @@ export class Orchestrator {
 
   /** Is this key a routed chat? */
   routed(key: string): boolean { return this.profileFor(key) !== undefined; }
+
+  /** The key messages from chat `key` arrive under, undefined when no route takes it. A WhatsApp DM comes by
+   *  the id its route names, the lid or the phone, whichever of the two `key` has (as noticeRouted). */
+  replyKey(key: string): string | undefined {
+    const k = parseSessionKey(key);
+    if (this.resolveRoute(key)) return sessionKey(k);
+    if (k.platform !== 'whatsapp' || isGroupChat(k.platform, k.chat)) return undefined;
+    const bare = (jid: string) => jid.split('@')[0], same = this.samePerson('whatsapp');
+    const r = this.cfg.routes.find((x) => x.platform === 'whatsapp' && !isGroupChat(x.platform, x.chat) && same(bare(x.chat), bare(k.chat)));
+    return r && sessionKey({ platform: r.platform, chat: r.chat });
+  }
 
   /** A chat's sessions for a client: the active id, and every session it has had, last used first. */
   sessionsOf(key: string): { active: string | null; sessions: SessionRow[] } {

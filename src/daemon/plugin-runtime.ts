@@ -3,12 +3,13 @@ import type { Orchestrator } from '../core/orchestrator.js';
 import type { SharedRuntime } from '../plugin/types.js';
 
 /** What a plugin reaches of the running daemon: `own` is the daemon's part, the rest is the orchestrator's. */
-export function pluginRuntimeOf(orch: Orchestrator, own: Omit<SharedRuntime, 'routed' | 'profileFor' | 'send' | 'turn' | 'command'>): SharedRuntime {
+export function pluginRuntimeOf(orch: Orchestrator, own: Omit<SharedRuntime, 'routed' | 'profileFor' | 'send' | 'replyKey' | 'turn' | 'command'>): SharedRuntime {
   return {
     ...own,
     routed: (key) => orch.routed(key),
     profileFor: (key) => orch.profileFor(key),
     send: (key, text, o, onSent) => orch.notify(key, text, o?.fromKey, { ...o, onSent }),
+    replyKey: (key) => orch.replyKey(key),
     turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner', undefined, undefined, {
       midturn: o?.midturn === true,
       ...(o?.answerTo && typeof o.answerTo.key === 'string' ? { answerTo: { key: o.answerTo.key, ...(typeof o.answerTo.line === 'string' ? { line: o.answerTo.line } : {}) } } : {}),
