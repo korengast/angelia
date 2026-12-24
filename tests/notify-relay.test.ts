@@ -227,10 +227,11 @@ test('the requester swipe-replies to the relayed line: a preview, no turn, nothi
   await until(() => s.to(DANA_JID).includes('Yes, at 18:00'), 'the answer');
   await until(() => s.to('a@g.us').some((l) => l.includes(`${idOf(p)}: נשלחה ל-1`)), 'the report');
   // The swipe-reply's text is a person's: its preview, taken line and report are not Angelia's own lines (OriginItem.own_lines).
-  await sleep(20);
-  const about = (s.o as unknown as { notes: ChatNotes }).notes.unseen(A).notes.filter((x) => x.text.includes(idOf(p)));
-  assert.ok(about.length >= 2, 'the preview and the report');
-  assert.ok(about.every((x) => !x.ownLine));
+  // Read from the file: a turn may have read the preview by now, and it is not in `unseen` then.
+  const about = () => (JSON.parse(readFileSync(join(s.dir, 'posted-lines.json'), 'utf8')).chats[A] as { text: string; ownLine?: true }[]).filter((x) => x.text.includes(idOf(p)));
+  await until(() => about().some((x) => x.text.includes('נשלחה ל-1')), 'the kept report');
+  assert.ok(about().some((x) => x.text === p), 'the preview is kept too');
+  assert.ok(about().every((x) => !x.ownLine));
   const out = s.sent.find((x) => x.chat === DANA_JID && x.text === 'Yes, at 18:00')!;
   assert.equal(out.o?.asWritten, true);
   assert.equal(out.o?.confirm, true);

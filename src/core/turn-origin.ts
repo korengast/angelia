@@ -48,7 +48,7 @@ export interface OriginItem {
    *  from an OriginTag). It asks for nothing, so personTurn passes over it; it still bars a grant. */
   brief?: true;
   /** Lines of Angelia's own posted into this chat, of fixed words and what this chat's own agent or
-   *  requester gave them (a job's receipt, a notify preview, a restart). Set by the daemon alone. They
+   *  requester gave them (a job's receipt, a notify preview, a restart), or the fixed line a retried turn starts with. Set by the daemon alone. They
    *  ask for nothing, so personTurn passes over them; they still bar a grant. */
   own_lines?: true;
 }

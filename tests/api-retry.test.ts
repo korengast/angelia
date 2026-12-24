@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Config } from '../src/instance/config/schema.js';
-import { Orchestrator, RETRY_PREFACE, apiRetryLine } from '../src/core/orchestrator.js';
+import { Orchestrator, RETRY_PREFACE, apiRetryLine, fixedPreface } from '../src/core/orchestrator.js';
 import { LOGIN_LOST_LINE } from '../src/core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorReason, isApiErrorRow, loginLost, retryableApiError } from '../src/brain/api-error.js';
+import { MCP_RETRY_PREFACE } from '../src/brain/mcp-dead.js';
 import type { Inbound } from '../src/core/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -162,4 +163,11 @@ test('Angelia\'s own posted lines and the retry\'s fixed preface stay marked whe
   priv.addOrigin = (key, x) => { items.push([x.kind, !!x.own_lines]); add(key, x); };
   await o.handle(dm('NOLOGINONCE what is new'));
   assert.deepEqual(items, [['job', false], ['turn', true], ['turn', true], ['job', false], ['turn', true]]);
+});
+
+test('a preface is a retry\'s own only when it holds nothing but the fixed lines', () => {
+  assert.equal(fixedPreface(RETRY_PREFACE), true);
+  assert.equal(fixedPreface(`${MCP_RETRY_PREFACE}\n\n${RETRY_PREFACE}`), true);
+  assert.equal(fixedPreface(`${RETRY_PREFACE}\n\na handoff`), false);
+  assert.equal(fixedPreface('a handoff'), false);
 });

@@ -258,6 +258,8 @@ const QUEUE_MAX = 10;
 /** The line in front of a turn typed again after an API error: the first try may have done part of
  *  the work (a message sent, a file written, a commit) before the call failed. */
 export const RETRY_PREFACE = '[Angelia: this message is typed again, because an API call failed on the try before. Check what is already done (messages sent, files changed, commits made), then carry on from there. Do not do it twice.]';
+/** Is a turn's preface only the fixed lines its retries put there, one or both? */
+export const fixedPreface = (p: string): boolean => p.split('\n\n').every((x) => x === RETRY_PREFACE || x === MCP_RETRY_PREFACE);
 /** Said in the chat when the first retry after an API error failed too, before the longer waits. */
 export function apiRetryLine(waits: number[]): string {
   const words = waits.map((m) => (m < 1 ? 'under a minute' : `${Math.round(m)} minute${Math.round(m) === 1 ? '' : 's'}`));
@@ -2420,7 +2422,7 @@ export class Orchestrator {
       const why = refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
         : refused.every((r) => r.startsWith('deny ') || r.startsWith('sandbox off')) ? `${refused.length} of its protections were changed outside Angelia`
         : 'its protections could not be checked (the daemon log says why)';
-      await this.told(i, `This chat's agent was not started: ${why}. Nothing was sent to it. The owner can fix it with: angelia compile --write ${name}`);
+      await this.toldOwn(i, `This chat's agent was not started: ${why}. Nothing was sent to it. The owner can fix it with: angelia compile --write ${name}`);
       return 'launch refused';
     }
     // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).
@@ -2452,7 +2454,7 @@ export class Orchestrator {
       if (pluginTurn.system !== undefined) add('turn', 'a plugin\'s system text');
       if (pluginTurn.model !== undefined || pluginTurn.effort !== undefined) add('turn', 'a plugin\'s model or effort choice');
       // The fixed line a retry of this turn starts with asks for nothing (own_lines).
-      if (preface) this.addOrigin(key, { kind: 'turn', sender: 'a preface Angelia wrote', chat: key, at: new Date().toISOString(), ...([RETRY_PREFACE, MCP_RETRY_PREFACE].includes(preface) ? { own_lines: true as const } : {}) });
+      if (preface) this.addOrigin(key, { kind: 'turn', sender: 'a preface Angelia wrote', chat: key, at: new Date().toISOString(), ...(fixedPreface(preface) ? { own_lines: true as const } : {}) });
       if (brief) this.addOrigin(key, { kind: 'turn', sender: 'the brief of a new session (the chat\'s last messages)', chat: key, at: new Date().toISOString(), brief: true });
       if (sent) {
         // A retry of this turn carries the same lines (o.sent): their items go with it, for its new session.
@@ -2782,7 +2784,7 @@ export class Orchestrator {
         // Logged first: angelia health pairs this line with the `turn failed` just before it (RETRY_PAIR_MS).
         this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s (try ${tries + 1} of ${waits.length})`);
         // The first wait is short and quiet; before a longer one the chat hears what happens, once.
-        if (tries === 1) await this.told(i, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1))).catch(() => {});
+        if (tries === 1) await this.toldOwn(i, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1))).catch(() => {});
         // Looked at each second: /stop, /new or a shutdown in a 15-minute wait must not hold the chat's queue.
         // A stop meanwhile puts the chat on the cut list (cutTurns), so the next daemon tells it to send again.
         this.retryWaiting.add(key);
@@ -2852,7 +2854,7 @@ export class Orchestrator {
     // limit and its hint): when that send fails, the line is not kept for later.
     let own = false, limited = false;
     let how: 'moved' | 'refused' | 'send-failed' | undefined;
-    const status = (line: string): Promise<void> => { own = true; return this.told(i, line); };
+    const status = (line: string, ownLine = false): Promise<void> => { own = true; return this.told(i, line, ownLine); };
     // The CLI often sends its answer as a last progress line too: never deliver it twice.
     const tail = unsent.length && unsent[unsent.length - 1] === result.text ? unsent.slice(0, -1) : unsent;
     const fresh = unsent.length > 0 || result.text !== progress.lastSent;
@@ -2884,22 +2886,22 @@ export class Orchestrator {
       // never the no-answer line, nor a bare command's "done" line. One adopted whose model wrote after the
       // cut: its answer may be lost. A live one the chat's message joined: the chat is told to send it again,
       // once per message (joinedTold, carried through a restart).
-      else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE); else this.log(`held, no answer line key=${key}`); }
+      else if (!result.text && result.reason === HELD_LOST_REASON) { if (!progress.lastSent) await status(RESTART_LOST_LINE, true); else this.log(`held, no answer line key=${key}`); }
       // After a denial, the denied line first (as before): the turn stopped there.
-      else if (!result.text && result.reason?.startsWith('held') && !bare && this.denied.has(key)) await status(this.lineTable(key).denied());
-      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.wasToldJoined(i)) { this.tellJoined(i); await status(JOINED_OTHER_LINE); }
+      else if (!result.text && result.reason?.startsWith('held') && !bare && this.denied.has(key)) await status(this.lineTable(key).denied(), true);
+      else if (!result.text && result.reason === HELD_JOINED_REASON && !o.midturnFollow && !this.wasToldJoined(i)) { this.tellJoined(i); await status(JOINED_OTHER_LINE, true); }
       else if (!result.text && result.reason === HELD_JOINED_REASON) this.log(`held, joined line already given or a follow key=${key}`);
       else if (!result.text && result.reason === HELD_REASON) this.log(`held, no answer line key=${key}`);
       else if (!result.text && !progress.lastSent && bare) await status(`${i.text.trim().split(/\s/)[0]} done.`);
       // Nothing new for the chat at all. After a denial the chat is told whatever was said before it; with
       // no denial, only when nothing at all reached the chat this turn (a progress line is an answer of
       // sorts).
-      else if (!result.text && !bare && this.denied.has(key)) await status(this.lineTable(key).denied());
+      else if (!result.text && !bare && this.denied.has(key)) await status(this.lineTable(key).denied(), true);
       else if (!result.text && !bare && !progress.lastSent && !o.midturnFollow) {
         // Counted in the log: the line means a turn ended with nothing for the chat, which is either an
         // agent that said nothing or a turn whose end was read wrong (tmux mode logs how it ended).
         this.log(`no answer key=${key}`);
-        await status(NO_ANSWER_LINE);
+        await status(NO_ANSWER_LINE, true);
       }
     } catch (err) {
       // Kept, and sent with the next thing this chat is told: the answer exists, the platform was down.
