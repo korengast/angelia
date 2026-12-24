@@ -48,7 +48,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     permissions: () => orch.waitingPermissions(),
     dream: (profile) => orch.dreamMemory(profile),
     jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir) : undefined),
-    ...(stateDir && jobs ? { editJob: jobEditor({ turnOrigin: (key) => orch.turnOrigin(key), openTasks: (key) => orch.openTasks(key), ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text, own) => orch.notify(key, own ? orch.ownLine(key, text) : text, undefined, { source: 'angelia' }) }) } : {}),
+    ...(stateDir && jobs ? { editJob: jobEditor({ turnOrigin: (key) => orch.turnOrigin(key), openTasks: (key) => orch.openTasks(key), ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text, own) => orch.notify(key, text, undefined, { source: 'angelia', ownLine: own }) }) } : {}),
     // The profile views need the state folder (the profile's deny rules, the credential places):
     // without one, as in a bare test, they are absent rather than read from the real instance.
     instructions: (profile) => view(cfg, profile, stateDir, (sd) => readInstructions(cfg.profiles[profile].cwd, profileBackends(cfg, profile), hiddenFor(cfg, profile, sd))),

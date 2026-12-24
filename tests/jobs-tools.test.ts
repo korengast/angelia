@@ -1,16 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
-import { readFileSync } from 'node:fs';
-import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken } from '../src/daemon/api/server.js';
-import { apiDeps } from '../src/daemon/api/deps.js';
-import { Config } from '../src/instance/config/schema.js';
-import { Orchestrator } from '../src/core/orchestrator.js';
+import { join } from 'node:path';
+import { sessionToken } from '../src/daemon/api/server.js';
 import { grantRefusal, jobEditOpenTasks, personTurn, type OriginItem, type TurnOrigin } from '../src/core/turn-origin.js';
 import { CodexBrain } from '../src/brain/codex.js';
 import { PiBrain } from '../src/brain/pi.js';
@@ -21,80 +14,11 @@ import type { PluginRegistry } from '../src/plugin/registry.js';
 import { jobGrants, mayAsk, toolLevel } from '../src/jobs/job-rules.js';
 import { JOBS_FILE, readJobs, runJob, type Deliver, type Job, type JobTurn } from '../src/jobs/jobs.js';
 import { jobsState } from '../src/jobs/jobs-cli.js';
-import { fakeTimers } from './jobs-rig.js';
+import { DM, table, GROUP, rig, turnOf, until } from './jobs-tools-rig.js';
 
-// ADR 0021: who may ask an agent for a job, the tools a job's turn may use, and a job's own session.
-
-const here = dirname(fileURLToPath(import.meta.url));
-const FAKE = join(here, 'fake-claude.mjs');
-const GROUP = 'telegram:-100', DM = 'telegram:1', OWNER_CHAT = 'telegram:9';
 const RM = 'Bash(rm -rf /tmp/*)';
 
-/** Profile a: a group (owner 10, anyone may talk, 20 listed in jobs.ask_from) and a DM; its levels ask. */
-function table(cwd: string, o: { owners?: string[]; permissions?: unknown; askFrom?: string[] } = {}) {
-  return Config.parse({
-    profiles: {
-      a: { cwd, permissions: o.permissions ?? 'ask', jobs: { agent_edit: true, turn_runs_per_day: 10, ask_from: o.askFrom ?? ['telegram:20'] } },
-      m: { cwd: join(cwd, '..', 'm') },
-    },
-    routes: [
-      { platform: 'telegram', chat: -100, profile: 'a', owners: o.owners ?? ['10'], allow_from: ['*'] },
-      { platform: 'telegram', chat: 1, profile: 'a' },
-      { platform: 'telegram', chat: 9, profile: 'm' },
-    ],
-    telegram: {},
-    defaults: { max_out_per_min: 1000, handoff: OWNER_CHAT },
-  });
-}
-
-/** The turn running in `key`, as the daemon would show it: one message from each of `senders`. */
-const turnOf = (key: string, senders: string[], kind: OriginItem['kind'] = 'member'): TurnOrigin => ({
-  running: true, turn: 't', started: '', backend: 'claude-code', pending: false, session_clean: true,
-  items: senders.map((sender) => ({ kind, sender, chat: key, at: '' })),
-});
-
-async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry; env?: NodeJS.ProcessEnv } = {}) {
-  const inst = mkdtempSync(join(tmpdir(), 'angelia-jobtools-'));
-  const cwd = join(inst, 'a');
-  mkdirSync(cwd, { recursive: true });
-  mkdirSync(join(inst, 'm'), { recursive: true });
-  const cfg = table(cwd, o);
-  const sent: [string, string][] = [];
-  const orch = new Orchestrator(cfg, { telegram: { send: async (chat: string, text: string) => { sent.push([chat, text]); } } },
-    { stateDir: inst, bins: { 'claude-code': FAKE }, sendRetryMs: [], sessionToken: (k) => sessionToken(token, k), ...(o.plugins ? { plugins: o.plugins } : {}), ...(o.env ? { env: o.env } : {}) });
-  const token = loadOrMintToken(join(inst, 'api.token'));
-  let origin: ((key: string) => TurnOrigin) | undefined;
-  const openTasks: { n: number | undefined } = { n: 0 };
-  const timers = new Map<string, string>();
-  const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, {
-    timers: fakeTimers(timers), table: join(inst, 'routing.yaml'), commit: async () => 'not committed: a test',
-    turnOrigin: (key) => (origin ? origin(key) : orch.turnOrigin(key)),
-    openTasks: () => openTasks.n,
-  }), token);
-  const socket = join(inst, API_SOCKET);
-  await claimSocket(socket);
-  await api.listen(socket);
-  t.after(async () => { await api.close(); await orch.shutdown(); });
-  const call = (path: string, tok: string, body: Record<string, unknown>) => new Promise<{ status: number; body: any }>((resolve, reject) => {
-    const req = request({ socketPath: socket, path, method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` } }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
-    });
-    req.on('error', reject);
-    req.end(JSON.stringify(body));
-  });
-  /** The agent of `key` changes a job, in a turn `who` typed (none: the daemon's own view, no turn). */
-  const agent = (key: string, who: TurnOrigin | undefined, body: Record<string, unknown>) => {
-    origin = who ? () => who : undefined;
-    return call('/job', sessionToken(token, key), { key, ...body });
-  };
-  const owner = (body: Record<string, unknown>) => call('/job', token, { profile: 'a', ...body });
-  const jobs = () => parse(readFileSync(join(cwd, JOBS_FILE), 'utf8'))?.jobs ?? {};
-  return { inst, cwd, cfg, orch, sent, token, timers, call, agent, owner, jobs, openTasks };
-}
-
-const until = async (ok: () => boolean, ms = 8000) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 20)); } };
+// ADR 0021: who may ask an agent for a job, the tools a job's turn may use, and a job's own session.
 
 test('who may ask: every message of the turn is an owner\'s of the chat or from jobs.ask_from, or the change is refused', async (t) => {
   const s = await rig(t);
@@ -360,37 +284,6 @@ test('a new session\'s brief does not stop the person who asks in its first turn
   const run = (...items: OriginItem[]): TurnOrigin => ({ ...turnOf(GROUP, []), items } as TurnOrigin);
   assert.match(String(personTurn(run(item('job'), item('turn', true)), GROUP, () => 0)), /not a person's in this chat \(job\)/);
   assert.equal(personTurn(run(item('turn', true)), GROUP, () => 0), 'this turn holds no message');
-});
-
-/** A person's turn in GROUP that runs while `f` does; gives the turn, and its items beside the person's. */
-async function during(s: Awaited<ReturnType<typeof rig>>, f: () => Promise<void>) {
-  const turn = s.orch.handle({ platform: 'telegram', chat: '-100', sender: '10', senderName: '10', text: 'SLOW please', isGroup: true, mentioned: true, media: [] });
-  await until(() => { const o = s.orch.turnOrigin(GROUP); return o.running && !o.pending; });
-  const o = s.orch.turnOrigin(GROUP) as Extract<TurnOrigin, { running: true }>;
-  await f();
-  await turn;
-  return { o, rest: o.items.slice(1).map((x) => [x.kind, x.own_lines]) };
-}
-const change = async (s: Awaited<ReturnType<typeof rig>>, body: Record<string, unknown>, status: number) => { const r = await s.agent(GROUP, undefined, body); assert.equal(r.status, status, JSON.stringify(r.body)); };
-const addHi = (name: string) => ({ action: 'add', name, job: { every: '1d', send: 'hi', chat: GROUP } });
-
-test('"Job x added" does not stop the next request; a script\'s line beside it does', async (t) => {
-  const s = await rig(t);
-  await during(s, () => change(s, addHi('x'), 200));
-  const second = await during(s, () => change(s, addHi('y'), 200));
-  assert.deepEqual(second.rest, [['turn', true]]);
-  assert.match(grantRefusal(second.o, { owners: true, openTasks: 0 }) ?? '', /not every message in this turn is from an owner/, 'an owner grant is still refused');
-  assert.equal((await s.call('/send', s.token, { key: GROUP, text: 'from a script', source: 'job digest' })).status, 200);
-  assert.deepEqual((await during(s, () => change(s, addHi('z'), 403))).rest, [['job', undefined], ['turn', true]]);
-});
-
-test('the receipt of the owner\'s own change, and of the agent\'s edit of the owner\'s job, still stop the next request', async (t) => {
-  const s = await rig(t);
-  assert.equal((await s.owner(addHi('x'))).status, 200);
-  assert.deepEqual((await during(s, () => change(s, addHi('z'), 403))).rest, [['turn', undefined]]);
-  // This receipt quotes the owner's text.
-  await during(s, () => change(s, { action: 'edit', name: 'x', job: { send: 'new' } }, 200));
-  assert.deepEqual((await during(s, () => change(s, addHi('z'), 403))).rest, [['turn', undefined]]);
 });
 
 test('a file valid in 0.4.35 still reads: a run: job past 86400 s, an owner\'s turn with 51 tools and no session: new', async () => {

@@ -50,7 +50,7 @@ export interface OutboundHost {
   profileFor(key: string): Profile | undefined;
   chatOf(key: string): Inbound;
   emit(key: string, body: ChatEventBody): void;
-  keepSent(key: string, text: string, fromKey?: string, source?: string | null, o?: OwnSend): void;
+  keepSent(key: string, text: string, fromKey?: string, source?: string | null, o?: OwnSend, ownLine?: boolean): void;
   /** Something other than a notify line of its own goes to this chat (notify: a bare word may be meant for it). */
   spoke?(key: string): void;
   log(line: string): void;
@@ -148,9 +148,9 @@ export class Outbound {
   }
 
   /** A line of Angelia's own that ends or replaces a turn's answer: said to the chat and recorded as `angelia`. */
-  async told(i: Inbound, text: string, notice = false, onSent?: (s: Sent) => void): Promise<void> {
+  async told(i: Inbound, text: string, notice = false, onSent?: (s: Sent) => void, ownLine = false): Promise<void> {
     await this.post(i, text, false, false, undefined, false, false, false, notice, undefined, onSent);
-    this.h.keepSent(sessionKey(i), text, undefined, 'angelia');
+    this.h.keepSent(sessionKey(i), text, undefined, 'angelia', undefined, ownLine);
   }
 
   /** `reply`, giving back what each part's send said of its message (nothing for a line that went to

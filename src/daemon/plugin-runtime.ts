@@ -8,7 +8,7 @@ export function pluginRuntimeOf(orch: Orchestrator, own: Omit<SharedRuntime, 'ro
     ...own,
     routed: (key) => orch.routed(key),
     profileFor: (key) => orch.profileFor(key),
-    send: (key, text, o, onSent) => orch.notify(key, text, o?.fromKey, { ...o, onSent }),
+    send: (key, text, o, onSent) => orch.notify(key, text, o?.fromKey, { ...o, onSent, ownLine: false }),
     replyChat: (key) => orch.replyChat(key),
     turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner', undefined, undefined, {
       midturn: o?.midturn === true,

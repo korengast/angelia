@@ -70,6 +70,8 @@ const notifyLines = (lang: Lang) => {
         id: x.id, reached: reached(r), total: r.length,
         items: r.map((y) => `${held(short(y.target))}: ${n('status.' + y.status)}${y.error ? ` (${has(lang, 'notify.reason.' + y.error) ? n('reason.' + y.error) : held(y.error)})` : ''}.`).join(' '),
       }),
+    /** Is this result's reason one of Angelia's own words, not an error's text? */
+    knownReason: (e: string): boolean => has(lang, 'notify.reason.' + e),
     expired: (x: Notice): string => n('expired', { id: x.id }),
     cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
     taken: (x: Notice, bare: boolean): string => n(bare ? 'takenBare' : 'taken', { id: x.id, count: x.targets.length }),

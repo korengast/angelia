@@ -12,6 +12,9 @@ export interface SentNote {
   /** Each id's own status: the line's `status` is the least of them (worstStatus), or `failed` when a
    *  part never went out (`lost`). A receipt for one part never lifts another's failure. */
   statuses?: Record<string, DeliveryStatus>; lost?: true;
+  /** A line of Angelia's own that asks for nothing (OriginItem.own_lines), marked by the code that posted
+   *  it. Only `unseen` gives it. */
+  ownLine?: true;
 }
 
 /** How far a message got. `sent`: handed to the platform, no answer yet; `acked`: the platform's
@@ -91,14 +94,14 @@ export class ChatNotes {
    *  `o.ids` / `o.status`: the platform's message ids and delivery status (SentNote). */
   /** `o.statuses` / `o.lost`: each id's own status, and whether a part never went out; `ids` and
    *  `status` then follow from them. */
-  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean; relay?: string } = {}): void {
+  add(key: string, session: string | null, text: string, source: string, at = new Date(), o: { seen?: boolean; ids?: string[]; status?: DeliveryStatus; statuses?: Record<string, DeliveryStatus>; lost?: boolean; relay?: string; ownLine?: boolean } = {}): void {
     if (o.statuses) o = { ...o, ids: Object.keys(o.statuses), status: lineStatus(o.statuses, o.lost) };
     const cut = text.length > SENT_TEXT_MAX ? `${text.slice(0, SENT_TEXT_MAX)} [... ${text.length - SENT_TEXT_MAX} more characters not kept]` : text;
     const all = this.read();
     all[key] = newest([...(all[key] ?? []), {
       at: at.toISOString(), kind: 'sent', text: cut, source, session,
       ...(o.ids?.length ? { ids: o.ids } : {}), ...(o.status ? { status: o.status } : {}),
-      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}), ...(o.relay !== undefined ? { relay: o.relay } : {}),
+      ...(o.statuses ? { statuses: { ...o.statuses } } : {}), ...(o.lost ? { lost: true as const } : {}), ...(o.seen ? { seen: true as const } : {}), ...(o.relay !== undefined ? { relay: o.relay } : {}), ...(o.ownLine ? { ownLine: true as const } : {}),
     }]);
     this.save();
   }
@@ -150,7 +153,7 @@ export class ChatNotes {
   unseen(key: string): { notes: SentNote[]; given: () => void } {
     const list = (this.read()[key] ?? []).filter((n) => !n.seen && !isRelay(n));
     return {
-      notes: list.map(pub),
+      notes: list.map((n) => ({ ...pub(n), ...(n.ownLine ? { ownLine: true as const } : {}) })),
       given: () => {
         const left = list.filter((n) => !n.seen);
         if (!left.length) return;
@@ -208,7 +211,7 @@ export class ChatNotes {
             ...(Array.isArray(n.ids) && n.ids.every((x) => typeof x === 'string') && n.ids.length ? { ids: n.ids } : {}),
             ...(typeof n.status === 'string' && STATUSES.has(n.status) ? { status: n.status } : {}),
             ...(okStatuses(n.statuses) ? { statuses: n.statuses } : {}), ...(n.lost === true ? { lost: true as const } : {}),
-            ...(n.seen === true ? { seen: true as const } : {}), ...(relayOf(n) !== undefined ? { relay: relayOf(n) } : {}),
+            ...(n.seen === true ? { seen: true as const } : {}), ...(n.ownLine === true && n.source === 'angelia' ? { ownLine: true as const } : {}), ...(relayOf(n) !== undefined ? { relay: relayOf(n) } : {}),
           }));
       }
     } catch (e) {

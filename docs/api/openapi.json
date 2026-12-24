@@ -2127,7 +2127,7 @@
                                 "const": true
                               },
                               "own_lines": {
-                                "description": "Lines of Angelia's own posted into this chat (a job's receipt, a notify preview, a restart). They bar an owner grant, but not a job change or a notify asked for in the same turn.",
+                                "description": "Lines of Angelia's own posted into this chat (a job added by its agent, a notify preview or report, a restart, a stall). They bar an owner grant, but not a job change or a notify asked for in the same turn.",
                                 "type": "boolean",
                                 "const": true
                               }

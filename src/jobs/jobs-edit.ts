@@ -363,9 +363,9 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     const L = chatLines(cfg, key);
     return line(L, profile, req, by, now, old, chat, oldChat) + (waiting.length ? L.jobWaiting(quote(L, waiting.join(', '), profile, req.name), req.name, profile) : '');
   };
-  // The chat whose agent made this change reads its own text back. An old job someone else wrote (another
-  // chat, the owner) is quoted too, so that line is not its own.
-  const ownIn = (key: string): boolean => by.kind === 'chat' && key === by.key && (!old || (old.by === 'agent' && old.asked_in === by.key));
+  // The chat whose agent adds a job reads its own text back. An edit or a removal quotes the old job,
+  // whose text may be another's (the file does not say who wrote which field), so it is never its own.
+  const ownIn = (key: string): boolean => by.kind === 'chat' && key === by.key && !old;
   const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.

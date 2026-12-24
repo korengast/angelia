@@ -30,7 +30,7 @@ import type { BrainOptions } from '../brain/brain.js';
 import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { connectorDownLine, connectorLabel, connectorStartLine, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
-import { ChatNotes, relaySource, sentPreface, type DeliveryStatus } from './session/notes.js';
+import { type SentNote, ChatNotes, relaySource, sentPreface, type DeliveryStatus } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
@@ -242,7 +242,7 @@ export interface OrchestratorOptions {
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
-type TurnOptions = { bare?: boolean; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
+type TurnOptions = { bare?: boolean; sentItems?: Pick<OriginItem, 'kind' | 'sender' | 'own_lines'>[]; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
 
 const DROP_LOG_MS = 10 * 60_000;
 export const ALWAYS_FAILED_LINE = 'Nothing changed: the rule could not be added. The daemon log says why; you can add it under the profile\'s permissions.approve in routing.yaml by hand, then /restart confirm.';
@@ -622,7 +622,7 @@ export class Orchestrator {
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap, profileCap: (p) => this.cfg.profiles[p]?.notify?.daily_cap ?? nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
       replyMs: nd.reply_hours * HOUR_MS, relayPerHour: nd.relay_per_hour, relayPerChatHour: nd.relay_per_chat_hour,
-      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n), n).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
+      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n), true).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
       log: (l) => this.log(l),
     });
     this.dropOldRelays();
@@ -638,7 +638,7 @@ export class Orchestrator {
       chatOf: (key) => this.chatOf(key),
       emit: (key, body) => this.emit(key, body),
       spoke: (key) => this.noticeSpoken(key),
-      keepSent: (key, text, fromKey, source, own) => this.keepSent(key, text, fromKey, source, own),
+      keepSent: (key, text, fromKey, source, own, ownLine) => this.keepSent(key, text, fromKey, source, own, ownLine),
       log: (line) => this.log(line),
     });
     this.pool = new BrainPool({
@@ -2031,7 +2031,7 @@ export class Orchestrator {
       this.answered(key, id, false, 'timeout');
       // An app turn's request was never in the chat, so neither is its timeout; the client has the event.
       if (this.running.get(key)?.surface === 'app') return;
-      void this.notify(key, this.ownLine(key, this.lineTable(key).permTimeout(shortId(id)))).catch((e) => this.log(`permission timeout note: ${(e as Error).message}`));
+      void this.notify(key, this.lineTable(key).permTimeout(shortId(id)), undefined, { ownLine: true }).catch((e) => this.log(`permission timeout note: ${(e as Error).message}`));
     });
     // tmux mode, between turns: an answer no turn waits for (a late one, or to a turn the agent started itself).
     b.on('unasked', (a: UnaskedAnswer) => { void this.unasked(key, a); });
@@ -2400,7 +2400,7 @@ export class Orchestrator {
       // Said plainly, not as the generic failure line: nothing is wrong with the chat or the session,
       // and no retry will help until the CLI is installed or `bin:` points at it.
       this.log(`turn failed key=${key} reason=${profileBin(profile)} not found`);
-      await this.told(i, `This chat's agent (${profileBin(profile)}) is not installed where Angelia can find it. Nothing was sent to it. Run angelia check-config on the host.`);
+      await this.toldOwn(i, `This chat's agent (${profileBin(profile)}) is not installed where Angelia can find it. Nothing was sent to it. Run angelia check-config on the host.`);
       return 'cli not found';
     }
     // A session starts only with the protections its last compile wrote. An edit that removed a deny
@@ -2451,15 +2451,13 @@ export class Orchestrator {
       if (pluginTurn.prompt !== undefined) add('turn', 'a plugin\'s prompt');
       if (pluginTurn.system !== undefined) add('turn', 'a plugin\'s system text');
       if (pluginTurn.model !== undefined || pluginTurn.effort !== undefined) add('turn', 'a plugin\'s model or effort choice');
-      if (preface) add('turn', 'a preface Angelia wrote');
+      // The fixed line a retry of this turn starts with asks for nothing (own_lines).
+      if (preface) this.addOrigin(key, { kind: 'turn', sender: 'a preface Angelia wrote', chat: key, at: new Date().toISOString(), ...([RETRY_PREFACE, MCP_RETRY_PREFACE].includes(preface) ? { own_lines: true as const } : {}) });
       if (brief) this.addOrigin(key, { kind: 'turn', sender: 'the brief of a new session (the chat\'s last messages)', chat: key, at: new Date().toISOString(), brief: true });
       if (sent) {
-        // Angelia's own fixed lines (a desk app command's receipt) carry no one's text: not an input.
-        const shown = (lines?.notes ?? []).filter((n) => this.peerLineShown(name, n.source) && !(n.source === 'angelia' && this.fixedNotes.has(n.text)));
-        if (!shown.length && !(lines?.notes ?? []).some((n) => this.peerLineShown(name, n.source))) add('turn', 'lines posted into the chat');
-        const own = (n: { source: string; text: string }) => n.source === 'angelia' && this.ownLines.has(ownLineId(key, n.text));
-        for (const src of new Set(shown.filter((n) => !own(n)).map((n) => noteSource(n.source)))) add(src.kind, src.sender);
-        if (shown.some(own)) this.addOrigin(key, { kind: 'turn', sender: 'lines of Angelia\'s own posted into the chat', chat: key, at: new Date().toISOString(), own_lines: true });
+        // A retry of this turn carries the same lines (o.sent): their items go with it, for its new session.
+        o.sentItems ??= this.postedItems(name, lines?.notes ?? []);
+        for (const x of o.sentItems) this.addOrigin(key, { ...x, chat: key, at: new Date().toISOString() });
       }
     }
     // A turn another profile asked for (sender `profile`): what it starts is a peer's work (TurnFlags.peer).
@@ -3515,6 +3513,15 @@ export class Orchestrator {
     return { kind: listedOwner(this.cfg.turn_origin?.owners, i.platform, i.sender) ? 'owner' : 'member', sender: i.sender, chat, at };
   }
 
+  /** The origin items of the posted lines a turn starts with: one for each source, one for Angelia's own
+   *  lines (own_lines), none for its fixed ones. */
+  private postedItems(name: string, notes: SentNote[]): Pick<OriginItem, 'kind' | 'sender' | 'own_lines'>[] {
+    // Angelia's own fixed lines (a desk app command's receipt) carry no one's text: not an input.
+    const shown = notes.filter((n) => this.peerLineShown(name, n.source) && !(n.source === 'angelia' && this.fixedNotes.has(n.text)));
+    const from = new Map(shown.filter((n) => !n.ownLine).map((n) => [n.source, noteSource(n.source)]));
+    return [...from.values(), ...(shown.some((n) => n.ownLine) ? [{ kind: 'turn' as const, sender: 'lines of Angelia\'s own posted into the chat', own_lines: true as const }] : [])];
+  }
+
   /** Lines of Angelia's own built only from fixed words (fixedNote): not counted as an input. */
   private readonly fixedNotes = new Set<string>();
   private fixedNote(line: string): void {
@@ -3522,18 +3529,10 @@ export class Orchestrator {
     this.fixedNotes.add(line);
   }
 
-  /** Lines of Angelia's own that ask for nothing (OriginItem.own_lines), by chat and whole text. In
-   *  memory: after a restart, or past the limit, such a line bars one request again. */
-  private readonly ownLines = new Set<string>();
-  /** The caller vouches for `line`: Angelia's fixed words, and at most text that this chat's own agent or
-   *  requester gave. Never one that quotes another chat, another profile, a script or a notify recipient. */
-  ownLine(key: string, line: string): string {
-    if (this.ownLines.size >= 500) this.ownLines.clear();
-    this.ownLines.add(ownLineId(key, line));
-    return line;
-  }
-  /** `told`, for such a line. */
-  private toldOwn(i: Inbound, line: string): Promise<void> { return this.told(i, this.ownLine(sessionKey(i), line)); }
+  /** `told`, for a line the caller vouches for (OriginItem.own_lines): Angelia's fixed words, and at most
+   *  what this chat's own agent gave. Never text of another chat, a profile, a script, a notify recipient
+   *  or an error. */
+  private toldOwn(i: Inbound, line: string): Promise<void> { return this.told(i, line, true); }
 
   /** An input went into the running turn (and so into its session). */
   private addOrigin(key: string, x: OriginItem): void {
@@ -3655,7 +3654,7 @@ export class Orchestrator {
     const stamp = made.find((m) => m.at !== undefined)?.at;
     this.notices.shown(n, stamp !== undefined ? stamp + 999 : Date.now(), made.flatMap((m) => (m.id ? [m.id] : [])));
     // A swipe-reply's text is a person's the agent never read: that preview is no line of its own.
-    this.keepSent(key, relay ? line : this.ownLine(key, line), undefined, 'angelia');
+    this.keepSent(key, line, undefined, 'angelia', undefined, !relay);
     this.log(`notify ${n.id} waiting key=${mask(key)} requester=${mask(requester)} targets=${targets.length}`);
     return { id: n.id };
   }
@@ -3740,7 +3739,7 @@ export class Orchestrator {
     if ('stop' in r) {
       this.notices.stop(key, r.stop.id);
       this.log(`notify ${r.stop.id} stopped key=${mask(key)} sender=${mask(i.sender)}`);
-      return this.noticeTold(this.chatOf(key), this.lineTable(key).stopped(r.stop), r.stop).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
+      return this.noticeTold(this.chatOf(key), this.lineTable(key).stopped(r.stop), true).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
     }
     this.noticeAnswered(key, r.n, r.allow, r.bare);
   }
@@ -3750,7 +3749,7 @@ export class Orchestrator {
   private noticeAnswered(key: string, n: Notice, allow: boolean, bare: boolean): void {
     const chat = this.chatOf(key);
     const L = this.lineTable(key);
-    const tell = (line: string) => this.noticeTold(chat, line, n).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
+    const tell = (line: string, own = !n.relay) => this.noticeTold(chat, line, own).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
     if (!allow) { this.notices.cancel(n); void tell(L.cancel(n, bare)); return; }
     // The yes, the gap and the sends before it take time: the table and the window as they are at the send.
     const still = (t: Target) => {
@@ -3768,8 +3767,8 @@ export class Orchestrator {
     };
     void tell(L.taken(n, bare));
     void this.notices.dispatch(n, send, (l) => this.log(l))
-      .then((r) => tell(L.report(n, r)))
-      .catch((e: Error) => { this.log(`notify ${n.id} dispatch failed key=${mask(key)}: ${e.message}`); void tell(L.dispatchFailed(n, e.message)); });
+      .then((r) => tell(L.report(n, r), !n.relay && r.every((x) => !x.error || L.knownReason(x.error))))
+      .catch((e: Error) => { this.log(`notify ${n.id} dispatch failed key=${mask(key)}: ${e.message}`); void tell(L.dispatchFailed(n, e.message), false); });
   }
 
   /** One notify send: the instance's WhatsApp rate limit first, then WhatsApp is asked where the target
@@ -3942,7 +3941,7 @@ export class Orchestrator {
     try { gone = this.notices.dropped(); } catch (e) { this.log(`notify: ledger not read for dropped requests: ${(e as Error).message}`); }
     for (const r of gone) {
       if (!this.profileName(r.chat)) { this.notices.markDropped(r); continue; }
-      whenUp(r.chat, () => void this.noticeTold(this.chatOf(r.chat), this.lineTable(r.chat).dropped(r))
+      whenUp(r.chat, () => void this.noticeTold(this.chatOf(r.chat), this.lineTable(r.chat).dropped(r), true)
         .then(() => this.notices.markDropped(r))
         .catch((e: Error) => this.log(`notify ${r.id} dropped line failed key=${mask(r.chat)}: ${e.message}`)));
     }
@@ -3950,7 +3949,7 @@ export class Orchestrator {
     try { cut = this.notices.interrupted(); } catch (e) { this.log(`notify: ledger not read for cut dispatches: ${(e as Error).message}`); return; }
     for (const x of cut) {
       if (!this.profileName(x.chat)) { this.notices.markInterrupted(x); continue; }
-      whenUp(x.chat, () => void this.noticeTold(this.chatOf(x.chat), this.lineTable(x.chat).interrupted(x))
+      whenUp(x.chat, () => void this.noticeTold(this.chatOf(x.chat), this.lineTable(x.chat).interrupted(x), true)
         .then(() => this.notices.markInterrupted(x))
         .catch((e: Error) => this.log(`notify ${x.id} cut line failed key=${mask(x.chat)}: ${e.message}`)));
     }
@@ -3970,16 +3969,13 @@ export class Orchestrator {
   /** A chat's lines: its route's profile's language, else defaults.language, else English. */
   private lineTable(key: string): LineTable { return LINES[langOf(this.cfg, this.resolveRoute(key)?.profile)]; }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
-  private noticeTold(i: Inbound, text: string, n?: Notice): Promise<void> {
-    // About a request this chat's agent made (not a swipe-reply's): its words are Angelia's or the agent's.
-    return this.outbound.told(i, n && !n.relay ? this.ownLine(sessionKey(i), text) : text, true);
-  }
+  private noticeTold(i: Inbound, text: string, own = false): Promise<void> { return this.outbound.told(i, text, true, undefined, own); }
   /** A line about the request that waits (why a word was not taken, that it waits): kept as its follow-up. */
   private async noticeReply(i: Inbound, text: string, told = false): Promise<void> {
     const w = this.notices.waitingIn(sessionKey(i));
     // As soon as it is out: it can be replied to while the chat's kept answers still go out after it.
     const keep = (m: Sent) => { if (m.id) w?.followIds.add(m.id); };
-    if (told) await this.outbound.told(i, text, true, keep);
+    if (told) await this.outbound.told(i, text, true, keep, true);
     else await this.outbound.post(i, text, false, false, undefined, false, false, false, true, undefined, keep);
   }
 
@@ -4287,7 +4283,7 @@ export class Orchestrator {
         else if (ev.kind === 'permission') {
           this.log(`background permission key=${e.key} session=${id.slice(0, 8)} tool=${ev.tool}`);
           // Read off the screen, where a command can draw anything: nothing of it is quoted, and the chat is not asked.
-          await this.notify(e.key, this.lineTable(e.key).bgPermission(shortId(id)))
+          await this.notify(e.key, this.lineTable(e.key).bgPermission(shortId(id)), undefined, { ownLine: true })
             .catch((err) => this.log(`background note failed key=${e.key} ${(err as Error).message}`));
         }
       }
@@ -4333,13 +4329,14 @@ export class Orchestrator {
     return 'moved';
   }
 
-  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent, last: boolean) => void } = {}): Promise<void> {
+  /** `o.ownLine`: set by the daemon's own code alone (OriginItem.own_lines, toldOwn). */
+  async notify(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; ownLine?: boolean; onSent?: (s: Sent, last: boolean) => void } = {}): Promise<void> {
     await this.postLine(key, text, fromKey, o);
   }
 
   /** notify, giving back the messages made: the chat's own agent's line (`angelia send`), with the
    *  platform's ids and how far each got; nothing for any other line. */
-  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; onSent?: (s: Sent, last: boolean) => void } = {}): Promise<Sent[]> {
+  async postLine(key: string, text: string, fromKey?: string, o: SendOptions & { source?: string | null; byChat?: boolean; ownLine?: boolean; onSent?: (s: Sent, last: boolean) => void } = {}): Promise<Sent[]> {
     const k = parseSessionKey(key);
     // The agent's own post: its chat's token, no label of a job or script (`source` null).
     const own = !!o.byChat && !fromKey && o.source === null;
@@ -4348,7 +4345,7 @@ export class Orchestrator {
     if (await this.opts.plugins?.onNotify(key, said, { fromKey, source: o.source, byChat: o.byChat, mentions: o.mentions }, this.cfg)) {
       // A plugin platform took the line: the agent's own send is still kept for export, with no ids
       // and no ack (the plugin says nothing of either).
-      this.keepSent(key, said, fromKey, o.source, own ? { own: true, statuses: {} } : undefined);
+      this.keepSent(key, said, fromKey, o.source, own ? { own: true, statuses: {} } : undefined, o.ownLine);
       if (own) this.keepPost(key, text);
       return [];
     }
@@ -4356,7 +4353,7 @@ export class Orchestrator {
     // The agent's own line waits for the platform's ack and is kept, with its ids, for export (B051).
     if (own) { const sent = await this.outbound.postOwn(i, said); this.keepPost(key, text); return sent; }
     await this.outbound.post(i, said, false, !!o.mentions, undefined, false, false, false, false, undefined, o.onSent);
-    this.keepSent(key, said, fromKey, o.source);
+    this.keepSent(key, said, fromKey, o.source, undefined, o.ownLine);
     return [];
   }
 
@@ -4394,7 +4391,7 @@ export class Orchestrator {
   /** What the chat saw, kept for its agent's next turn and for `angelia export` (session/notes.ts).
    *  `source`: who posted it (a peer is always `profile <name>`, Angelia's own lines `angelia`);
    *  `null` when the chat's own agent posted it, which it already knows. */
-  private keepSent(key: string, text: string, fromKey?: string, source?: string | null, own?: OwnSend): void {
+  private keepSent(key: string, text: string, fromKey?: string, source?: string | null, own?: OwnSend, ownLine = false): void {
     // The agent's own send: kept for export and delivery checks, already seen (it knows what it sent).
     if (own) {
       this.notes.add(key, this.map.getActive(key)?.id ?? null, text, 'agent send', new Date(), { seen: true, statuses: own.statuses, lost: own.lost });
@@ -4408,7 +4405,7 @@ export class Orchestrator {
     }
     if (source === null) return;
     const label = fromKey ? `profile ${this.profileName(fromKey) ?? fromKey}` : source ?? 'angelia';
-    this.notes.add(key, this.map.getActive(key)?.id ?? null, text, label);
+    this.notes.add(key, this.map.getActive(key)?.id ?? null, text, label, new Date(), ownLine && label === 'angelia' ? { ownLine: true } : {});
   }
 
   /** May profile `name`'s agent read a posted line from `source`? A peer's (`profile <p>`) only when
@@ -4502,7 +4499,7 @@ export class Orchestrator {
 
   private rateFor(p: Platform): RateLimiter { return this.outbound.rateFor(p); }
   private reply(i: Inbound, text: string, held = false, mentions = false, plain = false): Promise<void> { return this.outbound.reply(i, text, held, mentions, plain); }
-  private told(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text); }
+  private told(i: Inbound, text: string, ownLine = false): Promise<void> { return this.outbound.told(i, text, false, undefined, ownLine); }
   private post(i: Inbound, text: string, held = false, mentions = false, ask?: string, plain = false): Promise<Sent[]> { return this.outbound.post(i, text, held, mentions, ask, plain, false, false, false, ask !== undefined ? this.lineTable(sessionKey(i)).buttons() : undefined); }
   flushOwedOn(p: Platform, o: { up?: () => boolean; gapMs?: number; fresh?: boolean } = {}): Promise<number> { return this.outbound.flushOwedOn(p, o); }
   owedDue(p: Platform): number { return this.outbound.owedDue(p); }
@@ -5005,8 +5002,6 @@ const RESEND_STALE_MS = 3_600_000;
 
 /** The origin kind of a line posted into the chat (SentNote.source): another profile's, a job's, or
  *  any other (`angelia send` with the owner's or the chat's token, Angelia's own): none is a person's. */
-const ownLineId = (key: string, text: string): string => `${key}\0${text}`;
-
 function noteSource(source: string): { kind: 'profile' | 'job' | 'turn'; sender: string } {
   if (source.startsWith('profile ')) return { kind: 'profile', sender: source };
   if (source.startsWith('job ')) return { kind: 'job', sender: source.slice(4) };
