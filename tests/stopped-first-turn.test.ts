@@ -51,11 +51,20 @@ async function stopFirst(c: ReturnType<typeof setup>): Promise<void> {
 test('a first turn that was stopped keeps its session: the next message resumes it', async (t) => {
   const c = setup(); t.after(() => c.o.shutdown());
   await stopFirst(c);
-  // The owner's /status names the session to resume at a terminal, and it counts as one for the idle reset.
+  // The owner's /status names the session to resume at a terminal.
   await c.say('/status');
   assert.match(c.sent.at(-1)!, /--resume/);
   c.sent.length = 0;
+  // Long idle: still resumed, not reset. A plugin's beforeTurn hears that the session has begun.
+  const priv = c.o as unknown as { cfg: Config; map: { getActive(k: string): { last_used_at: string } }; opts: { plugins?: unknown } };
+  priv.cfg.defaults.idle_new_hours = 12;
+  priv.map.getActive('telegram:1').last_used_at = new Date(Date.now() - 13 * 3_600_000).toISOString();
+  const begun: boolean[] = [];
+  priv.opts.plugins = new Proxy({}, { get: (_, k) => (k === 'runBeforeTurn' ? async (_c: unknown, x: { sessionStarted: boolean }) => { begun.push(x.sessionStarted); return {}; }
+    : k === 'customizeBrain' || k === 'runBeforeLaunch' ? async () => [] : () => undefined) });
   await c.say('go on');
+  priv.opts.plugins = undefined;
+  assert.deepEqual(begun, [true]);
   const l = c.launched();
   assert.deepEqual(l.map((x) => x[0]), ['--session-id', '--resume']);
   assert.equal(l[1][1], l[0][1], 'the same session');
