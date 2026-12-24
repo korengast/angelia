@@ -1100,7 +1100,7 @@ export class Orchestrator {
   private statusOf(key: string, profileName: string, owner: boolean): string {
     const row = this.map.getActive(key);
     const p = this.profileFor(key) ?? this.cfg.profiles[profileName];
-    const terminal = owner && row?.started && p && rowBackend(row, p.backend) === 'claude-code'
+    const terminal = owner && row && p && this.hasConversation(row, p) && rowBackend(row, p.backend) === 'claude-code'
       ? claudeTerminalLine(withOverrides(p, row), row.id, undefined, this.terminalMcp(profileName, p.cwd))
       : undefined;
     const off = this.brains.get(key)?.midturnOff;
@@ -1176,6 +1176,8 @@ export class Orchestrator {
     if (Number.isNaN(used)) return;
     // A tmux session's transcript counts as use too: work typed in the Claude app or the pane.
     const touched = Math.max(used, this.pool.transcriptTouched(key, row));
+    // row.started, not hasConversation: a stopped message is not in the recent ones, so a reset would lose
+    // a stopped first turn's context with no brief of it. That session is resumed, however long it waited.
     if (!idleDue({ started: row.started, last_used_at: new Date(touched).toISOString() }, hours, now)) return;
     const skip = (why: string): IdleOutcome => { this.log(`idle reset skipped key=${key} reason=${why}`); return undefined; };
     const live = this.brains.get(key);
@@ -1366,7 +1368,9 @@ export class Orchestrator {
     if (this.briefs.has(key) && !this.recent.of(key).length) { this.briefs.delete(key); return undefined; }
     const why = this.briefs.get(key);
     if (why) {
-      // Kept until a turn that carries it answers (runTurn): a turn that fails takes it again next time.
+      // Kept until a turn that carries it answers (runTurn): a turn that fails takes it again next time. A
+      // stopped first turn's session is resumed (hasConversation), so there it can stand twice: a second
+      // copy costs little, and a turn stopped before its prompt went in never had the first.
       const set = briefText(this.recent.of(key), why);
       if (set) this.log(`session brief key=${key} reason=set items=${this.recent.of(key).length}`);
       return set || undefined;
@@ -1913,13 +1917,24 @@ export class Orchestrator {
     return this.chatCommands.catalogForBackend(profileName, backend, key);
   }
 
+  /** Is there a conversation to resume? A row is marked started only when a turn ends well, but Claude Code
+   *  keeps a transcript from the first prompt on: after a first turn that was stopped or cut, a launch
+   *  with --session-id is refused ("already in use") and the context would be lost. The row stays not
+   *  started, so a resume that fails still gets the one retry under a fresh id (freshRetry). Every
+   *  project's folder is looked in, as placeTranscript does before the resume; Claude Code's own check
+   *  may see the cwd's folder only. `angelia ask` still answers fresh for such a row. */
+  private hasConversation(row: SessionRow, profile: Profile): boolean {
+    if (row.started || rowBackend(row, profile.backend) !== 'claude-code' || !this.opts.transcripts) return row.started;
+    return findTranscripts(row.id, this.opts.transcripts === true ? projectsDir() : this.opts.transcripts).length > 0;
+  }
+
   /** Async plugin preparation resolved before synchronous `makeBrain`. */
   private async prepareBrain(key: string, name: string, row: SessionRow): Promise<PreparedBrain> {
     const plugins = this.opts.plugins;
     if (!plugins) return { customPatches: [], launchPatches: [] };
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const route = this.resolveRoute(key);
-    const session: { id: string; started: boolean } = { id: row.id, started: row.started };
+    const session: { id: string; started: boolean } = { id: row.id, started: this.hasConversation(row, profile) };
     const customPatches = await plugins.customizeBrain({ key, profileName: name, profile, session }, this.cfg);
     const launchPatches = await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, route, session });
     return { customPatches, launchPatches };
@@ -1933,7 +1948,7 @@ export class Orchestrator {
     const profile = own ? { ...routed, tui: false } : routed;
     const route = this.resolveRoute(key);
     const plugins = this.opts.plugins;
-    const session: { id: string; started: boolean } = { id: row.id, started: row.started };
+    const session: { id: string; started: boolean } = { id: row.id, started: this.hasConversation(row, profile) };
     const turnOverride = own ? undefined : this.turnOverrides.get(key);
     const customPatches = prepared?.customPatches ?? [];
     const launchPatches = prepared?.launchPatches ?? [];
@@ -2352,7 +2367,7 @@ export class Orchestrator {
         // A message replayed from the hold for unknown chats (heldAt) is never an owner's for a hook.
         isOwner: !!route && i.heldAt === undefined && (app || (humanSender && isOwner(i, route))),
         sessionId: row.id,
-        sessionStarted: row.started,
+        sessionStarted: this.hasConversation(row, profile),
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
         activeModel: effectiveRouterModel(activeProf, available),
         activeEffort: activeProf.effort,
