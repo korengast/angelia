@@ -101,6 +101,10 @@ test('angelia notify: prints "waiting for yes" and never the id; one --name a ta
     await assert.rejects(notifyCall(['whatsapp:15551234567,whatsapp:15551234568', '--name', 'Dana', 'hi'], socket), /1 --name for 2 targets/);
     await assert.rejects(notifyCall(['whatsapp:15551234567'], socket), /usage/);
     await assert.rejects(notifyCall(['whatsapp:15551234567', '--name'], socket), /usage/);
+    await notifyCall(['--answer', 'whatsapp:15551234567', 'It', 'is', '--name', 'ok'], socket);
+    assert.deepEqual(calls.pop(), { key: 'whatsapp:1@g.us', req: { targets: ['whatsapp:15551234567'], text: 'It is --name ok', answer: true } });
+    assert.match(out.pop()!, /^on its way/);
+    await assert.rejects(notifyCall(['--answer', 'whatsapp:15551234567'], socket), /usage/);
     delete process.env.ANGELIA_SESSION_KEY; delete process.env.ANGELIA_API_TOKEN;
     await assert.rejects(notifyCall(['whatsapp:15551234567', 'hi'], socket), /chat's agent/);
     process.env.ANGELIA_STATE_DIR = dir;
@@ -118,7 +122,7 @@ test('angelia guide notify: what an agent must know, and the help line points to
   const { COMMANDS } = await import('../src/cli/cli-args.js');
   const g = guideText('notify').replace(/\s+/g, ' ');
   assert.match(g, /^notify: /);
-  for (const must of ['international form without +', 'drop the leading 0', 'country code', 'mention: required', '@g.us', '--name', 'one person', 'preview', 'do not answer for', 'do not say', 'daily_cap', 'gap_seconds', 'never reach you'])
+  for (const must of ['international form without +', 'drop the leading 0', 'country code', 'mention: required', '@g.us', '--name', 'one person', 'preview', 'do not answer for', 'do not say', 'daily_cap', 'gap_seconds', 'never reach you', '--answer', 'any doubt'])
     assert.ok(g.includes(must), must);
   assert.match(COMMANDS.notify.line, /angelia guide notify/);
 });

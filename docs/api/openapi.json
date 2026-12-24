@@ -2520,7 +2520,7 @@
     "/notify": {
       "post": {
         "summary": "Ask to send a WhatsApp text to numbers or groups, after the requester's yes (`angelia notify`)",
-        "description": "Only a chat's own token, with its own chat as key; the owner's token is refused, since no person's turn runs to own the yes. The profile needs `notify.enabled`. The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. WhatsApp is asked nothing before the yes: a number not on WhatsApp, or a group the bot is not in, shows as `unreachable` in the report. 400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person's in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance's or the profile's daily cap. 503: the ledger cannot be written.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "description": "Only a chat's own token, with its own chat as key; the owner's token is refused, since no person's turn runs to own the yes. The profile needs `notify.enabled`. The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. With `answer`, in the turn of the asker's own swipe-reply to a recipient's relayed line, the text goes to that recipient with no yes, and the chat is shown it. WhatsApp is asked nothing before the yes: a number not on WhatsApp, or a group the bot is not in, shows as `unreachable` in the report. 400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person's in this chat, or (with `answer`) holds no unanswered swipe-reply to that recipient's line. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance's or the profile's daily cap. 503: the ledger cannot be written.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
         "operationId": "postNotify",
         "tags": [
           "internal"
@@ -2556,6 +2556,11 @@
                   "text": {
                     "type": "string",
                     "description": "1 to 4000 characters, sent as written once bidi, zero-width and control characters are taken out; the preview must fit one message of the chat."
+                  },
+                  "answer": {
+                    "description": "An answer to the one target, with no yes: only in the turn of the asker's own swipe-reply to that recipient's relayed line, once for each such message (`angelia notify --answer`).",
+                    "type": "boolean",
+                    "const": true
                   },
                   "token": {
                     "deprecated": true,
@@ -2714,7 +2719,7 @@
                             }
                           },
                           "msg": {
-                            "description": "An `open` row of a request that a person's reply to a relayed line made: that reply's platform message id.",
+                            "description": "An `open` row of an answer sent for a person's swipe-reply to a relayed line: that reply's platform message id.",
                             "type": "string"
                           },
                           "recipient": {

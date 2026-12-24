@@ -81,8 +81,8 @@ export const COMMANDS: Record<string, Spec> = {
   ask: { line: L.ask, text: true },
   handoff: { line: L.handoff, flags: { '--where': false, '--session': true, '--cwd': true } },
   memory: { line: L.memory, usage: 'usage: angelia memory dream <profile>' },
-  // Free text: notifyCall reads --name and --list itself (listed here for the table), and the message may hold any word.
-  notify: { line: L.notify, usage: 'usage: angelia notify <whatsapp:target>[,<whatsapp:target>...] [--name <name>]... <text | - | @file>\n       (one --name for each target, in order, or none)\n       angelia notify --list', text: true, flags: { '--name': true, '--list': false } },
+  // Free text: notifyCall reads --name, --answer and --list itself (listed here for the table), and the message may hold any word.
+  notify: { line: L.notify, usage: 'usage: angelia notify <whatsapp:target>[,<whatsapp:target>...] [--name <name>]... <text | - | @file>\n       (one --name for each target, in order, or none)\n       angelia notify --answer <whatsapp:number> <text | - | @file>\n       (only in the turn of the person\'s swipe-reply to that number\'s ↩️ line; no yes)\n       angelia notify --list', text: true, flags: { '--name': true, '--answer': false, '--list': false } },
   worktree: { line: L.worktree, usage: 'usage: angelia worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>', flags: { '--from': true, '--repo': true } },
   call: { line: L.call, usage: 'usage: angelia call <GET|POST|PUT|DELETE> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]', flags: { '--data': true, '--key': true, '--raw': false } },
   api: { line: L.api, flags: { '--plugins': false, '--config': true } },

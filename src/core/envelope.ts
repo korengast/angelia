@@ -24,7 +24,20 @@ export function agentCommandName(text: string): string {
  *  (`bare`), a CLI command as typed. */
 export function agentText(i: Inbound, bare = isAgentCommand(i)): string {
   if (bare && isAgentCommand(i)) return i.text.trim();
-  return envelope(i) + quoteBlock(i.quoted) + '\n\n' + quoteLookalikes(i.text) + i.media.map(mediaLine).join('');
+  return envelope(i) + answerLine(i.answers) + quoteBlock(i.quoted) + '\n\n' + quoteLookalikes(i.text) + i.media.map(mediaLine).join('');
+}
+
+/** Angelia's line under the envelope of a swipe-reply to a notify recipient's relayed line: whom it answers,
+ *  and what the agent does with it. In brackets with a " · ", so a sender's lookalike is quoted
+ *  (quoteLookalikes); a forged one would open nothing anyway (Orchestrator.answerNotice checks). */
+export const ANSWER_LINE = '[↩️ swipe-reply to what ';
+function answerLine(a: Inbound['answers']): string {
+  if (!a) return '';
+  const to = `whatsapp:${a.recipient}`, who = a.name ? cleanName(a.name) : `+${a.recipient}`;
+  return `\n${ANSWER_LINE}${who} (+${a.recipient}) answered to a notification; you are not shown their words`
+    + ` · Clear what to tell them ("ok", "tell them it's fine"): write it as said to them, angelia notify --answer ${to} <text>, sent at once, then answer [SILENT]`
+    + ` · Any doubt about the meaning, or whether it is for them: angelia notify ${to}${a.name ? ` --name "${who}"` : ''} <text>, which waits for a yes`
+    + ' · Meant for you: just answer here]';
 }
 
 /** At most this many characters of a quoted message reach the agent: a reply to a long answer must

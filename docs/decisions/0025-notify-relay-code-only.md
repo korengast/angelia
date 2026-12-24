@@ -1,6 +1,6 @@
 # ADR 0025 — Notify: the reply relay is code only
 
-Status: accepted 2026-12-21, changed after review 2026-12-22 (off by default; an answer needs a yes; export shows lengths).
+Status: accepted 2026-12-21, changed after review 2026-12-22 (off by default; an answer needs a yes; export shows lengths), and 2026-12-24 (the agent reads the asker's swipe-reply and may answer with no yes: point 6).
 
 ## Context
 
@@ -16,7 +16,7 @@ not a model.
 ## Options
 
 - **A. Relay by code only (taken).** The daemon shows the reply in the chat of the request as a line,
-  and turns the requester's answer into a notify request. No turn, no model.
+  with no turn and no model. (Since 2026-12-24 the requester's answer is a turn: point 6.)
 - **B. Route the recipient.** A route for the number gives the recipient the agent. It is the case
   0024 closed.
 - **C. Pass the reply to the agent as a turn.** A prompt guards it. A recipient's text is then a prompt.
@@ -38,17 +38,22 @@ not a model.
 5. **Check first.** The relay check runs first in `take()`, before `connectable()` and `unmatched:
    onboard`. A number with an open window therefore does not onboard from its own DM until the window
    closes. `angelia profile connect` is the other way.
-6. **Answers need a yes.** Nothing goes to a recipient without the asker's yes (0024), an answer included.
-   A swipe-reply to a relayed line, from the person whose request opened or last renewed the window (by phone
-   or lid), makes an ordinary request for that one recipient (`openNotice`, the agent's own path): preview, yes
-   rules, expiry, caps, gap, `/stop`, ledger. It needs no turn, since the person is a platform fact of the
-   message itself. There is no second send path. A sent answer renews the window as every send does. Anyone
-   else's reply, one that tags the bot, a `/command` and an answer that names an open request are normal
-   messages with the quote removed. As first built, any member's swipe-reply was sent at once: a reply meant
-   for a colleague or for the agent could reach an outside person. Media from the recipient is one line; its
-   caption is not passed on.
+6. **The agent reads the asker's swipe-reply (2026-12-24).** A swipe-reply to a relayed line, from the person
+   whose request opened or last renewed the window (by phone or lid), is a turn with a line of Angelia's: whom
+   it answers, and that their words are not shown. When it is clear, the agent sends its wording of it with
+   `angelia notify --answer`, with no yes: the person wrote what to say and picked the line, so a yes asks the
+   same thing twice. In any doubt it asks with a preview, as 0024. A model is needed for "tell them it's ok",
+   which is not text for the recipient. The daemon does not judge what is clear; it holds the agent to one text,
+   to that recipient, in a turn that holds that swipe-reply and nobody else's message (posted lines wait for the
+   next turn), once for each message id (from the ledger). The send is the one of every request (`dispatch`): caps, gap,
+   `/stop`, `no <id>`, the checks at the send. The chat is shown the text. Anyone else's reply, one that tags
+   the bot, a `/command` and an answer that names an open request are normal messages with the quote removed.
+   The recipient's words stay hidden from the agent: a stranger's text could steer it. An answer that leans on
+   them is a doubt. Media from the recipient is one line; its caption is not passed on.
+   *Before:* as first built, any member's swipe-reply was sent as written; from the review of 2026-12-22 to this
+   change, the asker's own made a preview of its literal text, with no model.
 7. **Ledger.** An answer has the rows of every request. Its `open` row also has the id of the reply (`msg`),
-   so a message delivered twice makes one request, over a restart too.
+   so one message gives one send with no yes, over a restart too.
    The route, `notify.enabled` and (for an answer) the window are checked again at the send.
 8. **Language.** `language` (`en | he`, default `en`) on a profile and in `defaults` sets the language
    of the notify and jobs lines of a chat, taken from the route profile of that chat. `כן <id>` and
@@ -75,6 +80,8 @@ Security-review choices:
 
 ## Consequences
 
+- The agent may misread a swipe-reply and send the wrong words, which cannot be recalled. The chat's `↪️` line shows
+  what went to whom.
 - The agent does not know what a recipient said. The guide says so, and the agent must not claim it.
 - The relayed line is a real WhatsApp message in the chat. A tool that reads the chat's history, and an
   API or plugin `out` listener, can see it. Code-only covers the daemon's paths, not those.

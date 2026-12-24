@@ -20,12 +20,14 @@ export type Notice = {
   /** A line other than notify's own went to the chat after the preview (the agent's question, say): a
    *  bare word may be meant for it, so only a reply to the preview or the id answers from then on. */
   spokenAfter?: boolean;
-  /** Asked for by a swipe-reply to a recipient's relayed line (Orchestrator.relayAsk), not by the agent:
-   *  sent only while the reply window is still open. `msg`: that reply's message id. */
-  relay?: { msg?: string };
+  /** The agent's answer to a recipient for the requester's own swipe-reply to their relayed line
+   *  (Orchestrator.answerNotice): sent with no yes, and only while the reply window is still open. `msg`: that reply's message id. */
+  relay?: { msg: string };
 };
-/** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. */
-export type NoticeRequest = { targets: string[]; names?: string[]; text: string };
+type NewNotice = Omit<Notice, 'id' | 'at' | 'lineIds' | 'followIds' | 'shownAt' | 'stopped'>;
+/** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. `answer`:
+ *  to the one recipient the running turn's swipe-reply answers, with no yes (`--answer`). */
+export type NoticeRequest = { targets: string[]; names?: string[]; text: string; answer?: true };
 /** A target's status after a yes: how far the send got (sentStatus), `failed`, `unreachable` (not on
  *  WhatsApp, not a member: nothing sent), or `skipped` (stopped, a daily cap). */
 export const NOTICE_STATUSES = ['sent', 'acked', 'delivered', 'read', 'failed', 'unreachable', 'skipped'] as const;
@@ -35,7 +37,7 @@ export const NOTICE_TEXT_MAX = 4000;
 export const WAITING_ERROR = 'a notification is already waiting for an answer in this chat';
 export type Result = { target: Target; status: NoticeStatus; error?: string };
 /** A recipient's replies go to `chat` until `until`. `id`, `requester`: the notice that opened or renewed
- *  it last, and who asked for it: only that person's swipe-reply to a relayed line asks for an answer.
+ *  it last, and who asked for it: only that person's swipe-reply to a relayed line lets the agent answer with no yes.
  *  `msgIds`: the daemon's messages to the recipient under it (the last WINDOW_MSG_IDS), for a quoted reply. */
 export type ReplyWindow = { recipient: string /* digits */; chat: string; profile: string; requester: string; name?: string; until: number; id: string; msgIds: string[] };
 const WINDOW_MSG_IDS = 20;
@@ -50,8 +52,8 @@ export type LedgerRow = {
    *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
    *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat. */
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
-  /** An `open` row of a request a swipe-reply to a relayed line made: that reply's message id, so the same
-   *  message delivered again makes no second request (askedBy). */
+  /** An `open` row of an answer for a swipe-reply to a relayed line: that reply's message id, so one
+   *  message gives one send with no yes, over a retry or a restart too (askedBy). */
   msg?: string;
   /** A `window` row: the window as opened (sha256 and length are empty). The newest row of a
    *  recipient and chat is the window. Never a send: it has no `target`. */
@@ -60,8 +62,7 @@ export type LedgerRow = {
 type Send = (t: Target) => Promise<Exclude<NoticeStatus, 'skipped' | 'unreachable'>>;
 
 export class NoticeError extends Error {
-  /** `why`: a refusal the relay says in the chat's language (Orchestrator.relayAsk); `over`: the characters too many. */
-  constructor(public status: 400 | 403 | 404 | 429 | 503, message: string, public why?: 'waiting' | 'cap' | 'long' | 'routed' | 'empty', public over = 0) { super(message); }
+  constructor(public status: 400 | 403 | 404 | 429 | 503, message: string) { super(message); }
 }
 /** A target the send found it cannot reach (not on WhatsApp, not a member): nothing went out, the cap is not used. */
 export class Unreachable extends Error {}
@@ -204,16 +205,28 @@ export class NoticeBook {
   private checkCap(targets: number, profile: string): void {
     // A request not answered yet holds its targets against its own profile only: unanswered requests
     // of one profile cannot use up the number's day for the others.
-    if (this.sentToday() + targets > this.o.dailyCap) throw new NoticeError(429, `daily cap of ${this.o.dailyCap} notifications reached`, 'cap');
+    if (this.sentToday() + targets > this.o.dailyCap) throw new NoticeError(429, `daily cap of ${this.o.dailyCap} notifications reached`);
     const cap = this.o.profileCap?.(profile);
-    if (cap !== undefined && this.sentToday(profile) + this.heldBy(profile) + targets > cap) throw new NoticeError(429, `this profile's daily cap of ${cap} notifications reached`, 'cap');
+    if (cap !== undefined && this.sentToday(profile) + this.heldBy(profile) + targets > cap) throw new NoticeError(429, `this profile's daily cap of ${cap} notifications reached`);
   }
 
   /** Targets that requests of `profile` hold, not sent yet. */
   private heldBy(p: string): number { return [...this.held].reduce((a, [n, k]) => a + (n.profile === p ? k : 0), 0); }
 
-  open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'followIds' | 'shownAt' | 'stopped'>): Notice {
-    if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR, 'waiting');
+  open(r: NewNotice): Notice {
+    if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR);
+    const n = this.make(r);
+    const timer = setTimeout(() => this.expire(n), this.o.approveMs);
+    timer.unref();
+    this.waiting.set(n.chat, { n, timer });
+    return n;
+  }
+
+  /** A request that waits for no answer (an answer for the requester's own swipe-reply): on the
+   *  ledger and held against the cap like any other, for `dispatch` at once. One that waits in the chat stays. */
+  direct(r: NewNotice & { relay: NonNullable<Notice['relay']> }): Notice { return this.make(r); }
+
+  private make(r: NewNotice): Notice {
     this.checkCap(r.targets.length, r.profile);
     let id: string;
     do id = randomBytes(4).toString('hex'); while (!/\d/.test(id)); // the permission-reply pattern needs a digit
@@ -222,9 +235,6 @@ export class NoticeBook {
     // is opened while the ledger cannot be written.
     try { appendFileSync(this.o.file, JSON.stringify(this.rowOf(n, 'open', { targets: n.targets.map((t) => t.key), ...(n.relay?.msg ? { msg: n.relay.msg } : {}) })) + '\n', { mode: 0o600 }); }
     catch (e) { throw new NoticeError(503, `the notify ledger cannot be written (${(e as Error).message.split('\n')[0]}), so no notification is asked for now`); }
-    const timer = setTimeout(() => this.expire(n), this.o.approveMs);
-    timer.unref();
-    this.waiting.set(n.chat, { n, timer });
     this.held.set(n, n.targets.length);
     return n;
   }
@@ -238,6 +248,9 @@ export class NoticeBook {
     this.row(n, 'expired', { targets: n.targets.map((t) => t.key) });
     this.o.onExpire(n);
   }
+
+  /** Whether a send asked for now has to wait: others under way, or the gap after the last one. */
+  busy(): boolean { return this.sending.size > 0 || (this.lastSend > 0 && this.lastSend + this.o.gapMs > this.now()); }
 
   waitingIn(chat: string): Notice | undefined { return this.waiting.get(chat)?.n; }
   sendingIn(chat: string, id?: string): Notice | undefined {
@@ -392,7 +405,7 @@ export class NoticeBook {
   /** The window of this recipient and chat, one that is over too: whose it was, and what its lines were. */
   lastWindow(digits: string, chat: string): ReplyWindow | undefined { return this.windows.get(winKey(digits, chat)); }
 
-  /** Did this message already make a request here? From the ledger, so a restart does not forget it. */
+  /** Was a swipe-reply with this message id already answered for here? From the ledger, so a restart does not forget it. */
   askedBy(chat: string, msg: string): boolean { return this.rows().some((r) => r.msg === msg && r.chat === chat); }
 
   /** Whether one more line of this recipient may be relayed this hour (`ok` counts it). `first-over`:

@@ -66,6 +66,9 @@ export interface Inbound {
   /** Set only on a message replayed from the hold for unknown chats: when the daemon received it (ms).
    *  Such a message is plain text to the agent: never a command, a permission answer or a CLI command. */
   heldAt?: number;
+  /** Set only by the orchestrator (relayAnswers), never by an adapter: the message is the asker's swipe-reply
+   *  to the relayed line of this notify recipient (digits), whom the agent may answer once with no yes. */
+  answers?: { recipient: string; name?: string };
   /** Set only on a plugin's turn (DaemonRuntime.turn), never from text: the plugin that asked for it, and
    *  whether that plugin says the owner wrote what it carries. The envelope says so in Angelia's line. */
   via?: { plugin: string; owner: boolean };

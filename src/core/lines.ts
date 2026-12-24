@@ -84,7 +84,7 @@ const notifyLines = (lang: Lang) => {
     dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: held(firstLine(why)) }),
     interrupted: (x: Interrupted): string => n('interrupted', { id: x.id, done: x.done, total: x.total, rest: x.total - x.done }),
 
-    // The reply relay: a recipient's message in the chat of the request (↩️), and why an answer to one was not asked for (↪️).
+    // The reply relay: a recipient's message in the chat of the request (↩️), and what became of an answer to one (↪️).
     // Only the daemon's parts are held left to right in Hebrew, never the text.
     /** The text, already cleaned and cut; `more`: the characters cut off it. Every line marked, as the preview's. */
     relayed: (w: Who, text: string, more: number): string => n(more ? 'relayedMore' : 'relayed', { mark: RELAY_MARK, who: held(whoFull(w)), body: body(text), more }),
@@ -93,14 +93,10 @@ const notifyLines = (lang: Lang) => {
     relayChatOverHour: (k: number): string => n('relayChatOverHour', { mark: RELAY_MARK, n: k }),
     /** Two or more chats have an open window: the text is shown in none, and no other chat is named. */
     relayUnclear: (w: Who): string => n('relayUnclear', { mark: RELAY_MARK, who: held(whoFull(w)) }),
-    relayFailed: (w: Who, why: string): string => n('relayFailed', { who: held(whoShort(w)), why: held(firstLine(why)) }),
     relayClosed: (w: Who): string => n('relayClosed', { who: held(whoShort(w)) }),
-    relayOverCap: (w: Who): string => n('relayOverCap', { who: held(whoShort(w)) }),
-    relayWaiting: (): string => n('relayWaiting'),
-    relayRouted: (w: Who): string => n('relayRouted', { who: held(whoShort(w)) }),
-    relayMediaRefused: (): string => n('relayMediaRefused'),
-    relayEmpty: (): string => n('relayEmpty'),
-    relayTooLong: (w: Who, over: number): string => n('relayTooLong', { who: held(whoShort(w)), over }),
+    /** An answer that went out, with its text (without it when relaySoon showed it). */
+    relaySent: (w: Who, text?: string): string => n(text === undefined ? 'relaySent' : 'relaySentText', { who: held(whoFull(w)), ...(text === undefined ? {} : { body: body(text) }) }),
+    relaySoon: (w: Who, id: string, text: string): string => n('relaySoon', { who: held(whoFull(w)), id, body: body(text) }),
   };
 };
 

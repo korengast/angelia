@@ -1,6 +1,6 @@
 # ADR 0024 — Notify: the daemon holds the yes
 
-Status: accepted 2026-12-21.
+Status: accepted 2026-12-21. Since 2026-12-24 one send needs no yes: the agent's answer in the turn of the asker's own swipe-reply to a relayed reply ([ADR 0025](0025-notify-relay-code-only.md), point 6).
 
 ## Context
 

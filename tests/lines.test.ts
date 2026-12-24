@@ -30,8 +30,7 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
   expired: l.expired(n), cancel: l.cancel(n), cancelBare: l.cancel(n, true), taken: l.taken(n, false), takenBare: l.taken(n, true),
   stopped: l.stopped(n), stopAll: l.stopAll([n.id]), stopAllMany: l.stopAll([n.id, 'ef56ab78']), readFirst: l.readFirst(), noTime: l.noTime(n.id), afterClose: l.afterClose(n.id), spokenAfter: l.spokenAfter(n.id),
   relayed: l.relayed(who, 'hi', 3), relayMedia: l.relayMedia(who, 'audio', true), relayOverHour: l.relayOverHour(who, 2), relayChatOverHour: l.relayChatOverHour(2), relayUnclear: l.relayUnclear(who),
-  relayFailed: l.relayFailed(who, 'boom'), relayClosed: l.relayClosed(who), relayOverCap: l.relayOverCap(who), relayWaiting: l.relayWaiting(), relayRouted: l.relayRouted(who),
-  relayMediaRefused: l.relayMediaRefused(), relayEmpty: l.relayEmpty(), relayTooLong: l.relayTooLong(who, 5),
+  relayClosed: l.relayClosed(who), relaySent: l.relaySent(who), relaySentText: l.relaySent(who, 'hi'), relaySoon: l.relaySoon(who, n.id, 'hi'),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
   ...jobs(l), ...chat(l),
 });

@@ -71,14 +71,16 @@ notify:
   relayOverHour: "{mark} יותר מ-{n} הודעות בשעה הזו מאת {who}: שאר ההודעות של השעה הזו לא מועברות."
   relayChatOverHour: "{mark} יותר מ-{n} תשובות מנמענים הגיעו לצ'אט הזה בשעה הזו: שאר התשובות של השעה הזו לא מועברות."
   relayUnclear: "{mark} התקבלה מ-{who} תשובה להתראה, אבל לא ברור לאיזו התראה, ולכן התשובה לא מוצגת. כדאי לבקש תשובה חוזרת כתגובה להודעת ההתראה עצמה."
-  relayFailed: "↪️ לא נשלח אל {who}: {why}."
   relayClosed: "↪️ לא נשלח: חלון התשובות של {who} נסגר. כדי לכתוב שוב יש לשלוח התראה חדשה."
-  relayOverCap: "↪️ לא נשלח אל {who}: המכסה היומית של ההתראות נוצלה."
-  relayWaiting: "↪️ לא נשלח: התראה אחרת מחכה כאן לתשובה. יש לענות עליה קודם, ואז להשיב שוב."
-  relayRouted: "↪️ לא נשלח אל {who}: ל-Angelia יש עכשיו צ'אט עם המספר הזה."
-  relayMediaRefused: "↪️ לא נשלח: לנמען אפשר לענות רק בטקסט."
-  relayEmpty: "↪️ לא נשלח: בתשובה אין טקסט."
-  relayTooLong: "↪️ לא נשלח אל {who}: הטקסט ארוך מדי. יש לקצר אותו ב-{over} תווים."
+  relaySent: "↪️ נשלח אל {who}."
+  relaySentText: |-
+    ↪️ נשלח אל {who}:
+    {body}
+    ┗
+  relaySoon: |-
+    ↪️ יישלח אל {who} בקרוב, אחרי הודעות אחרות. כדי לעצור יש לכתוב לא {id}.
+    {body}
+    ┗
 jobs:
   # A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
   kind:

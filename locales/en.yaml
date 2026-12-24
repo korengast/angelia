@@ -65,14 +65,16 @@ notify:
   relayOverHour: "{mark} {who} sent more than {n} messages this hour: the rest of this hour's are not passed on."
   relayChatOverHour: "{mark} More than {n} replies from recipients came to this chat this hour: the rest of this hour's are not passed on."
   relayUnclear: "{mark} {who} answered a notification, but it is not clear which one, so the answer is not shown. Ask them to reply to the notification itself."
-  relayFailed: "↪️ Not sent to {who}: {why}."
   relayClosed: "↪️ Not sent: the reply window of {who} is over. Send a new notification to write to them again."
-  relayOverCap: "↪️ Not sent to {who}: the daily cap of notifications is reached."
-  relayWaiting: "↪️ Not sent: another notification waits for an answer here. Answer it first, then reply again."
-  relayRouted: "↪️ Not sent to {who}: Angelia has a chat with this number now."
-  relayMediaRefused: "↪️ Not sent: an answer to a recipient is text only."
-  relayEmpty: "↪️ Not sent: the answer has no text."
-  relayTooLong: "↪️ Not sent to {who}: the text is too long. Shorten it by {over} characters."
+  relaySent: "↪️ Sent to {who}."
+  relaySentText: |-
+    ↪️ Sent to {who}:
+    {body}
+    ┗
+  relaySoon: |-
+    ↪️ Sending to {who} soon, other messages go first. Write no {id} to stop it.
+    {body}
+    ┗
 jobs:
   kind:
     turn: turn

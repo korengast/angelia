@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Config } from '../../instance/config/schema.js';
 import { AskError } from '../../brain/ask.js';
 import { claudeTranscript, exportChat, type Row } from '../../instance/export.js';
-import { QUOTE_LABEL } from '../envelope.js';
+import { ANSWER_LINE, QUOTE_LABEL } from '../envelope.js';
 import type { Questions } from '../questions.js';
 import { expandHome, isInside, openNoFollow } from '../paths.js';
 import { KEPT_DIR, readKept, writeKept } from '../session/kept-file.js';
@@ -106,6 +106,8 @@ export function rowParts(text: string, key: string, owners: Owners): { who: Who;
   for (const l of lines) {
     const t = l.trim();
     if (ENVELOPE.test(t)) { author = rowWho(t, key, owners); quote = false; parts.push({ who: author, lines: [l] }); continue; }
+    // Angelia's own line about a swipe-reply: nobody's words (a sender's lookalike is quoted).
+    if (l.startsWith(ANSWER_LINE)) continue;
     if (t === QUOTE_LABEL) { quote = true; parts.push({ who: 'quoted', lines: [l] }); continue; }
     if (quote && !l.startsWith('>')) { quote = false; parts.push({ who: author, lines: [] }); }
     if (!parts.length) parts.push({ who: author, lines: [] });

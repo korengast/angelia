@@ -203,6 +203,7 @@ export const NotifyBody = z.object({
   targets: z.array(z.string()).min(1).describe('Each `whatsapp:<8 to 15 digits>` (E.164 without +, for example `whatsapp:15551234567`) or `whatsapp:<id>@g.us`.'),
   names: z.array(z.string()).optional().describe('A name for each target, in order (`\'\'` for none), shown in the preview beside the number; exactly as many as `targets`. No digits, `+` or parentheses.'),
   text: z.string().describe(`1 to ${NOTICE_TEXT_MAX} characters, sent as written once bidi, zero-width and control characters are taken out; the preview must fit one message of the chat.`),
+  answer: z.literal(true).optional().describe('An answer to the one target, with no yes: only in the turn of the asker\'s own swipe-reply to that recipient\'s relayed line, once for each such message (`angelia notify --answer`).'),
   token: legacyToken,
 });
 export const LedgerRowSchema = z.object({
@@ -212,7 +213,7 @@ export const LedgerRowSchema = z.object({
   answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
   target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
   error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.'),
-  msg: z.string().optional().describe('An `open` row of a request that a person\'s reply to a relayed line made: that reply\'s platform message id.'),
+  msg: z.string().optional().describe('An `open` row of an answer sent for a person\'s swipe-reply to a relayed line: that reply\'s platform message id.'),
   recipient: z.string().optional().describe('A `window` row: the recipient, digits only.'), until: z.number().optional().describe('A `window` row: when it closes, epoch milliseconds.'),
   name: z.string().optional().describe('A `window` row: the name the request gave the recipient.'), msgIds: z.array(z.string()).optional().describe('A `window` row: the platform ids of the daemon\'s messages to the recipient under it, at most 20.'),
 });
@@ -380,9 +381,9 @@ export const ROUTES: Route[] = [
   {
     method: 'POST', path: '/notify', summary: 'Ask to send a WhatsApp text to numbers or groups, after the requester\'s yes (`angelia notify`)', token: 'chat', stability: 'internal',
     description: 'Only a chat\'s own token, with its own chat as key; the owner\'s token is refused, since no person\'s turn runs to own the yes. The profile needs `notify.enabled`. '
-      + 'The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. '
+      + 'The daemon posts a preview in the chat and sends only after the one person whose turn asked answers yes there, within `defaults.notify.approve_minutes`; then it posts a report. With `answer`, in the turn of the asker\'s own swipe-reply to a recipient\'s relayed line, the text goes to that recipient with no yes, and the chat is shown it. '
       + 'WhatsApp is asked nothing before the yes: a number not on WhatsApp, or a group the bot is not in, shows as `unreachable` in the report. '
-      + '400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person\'s in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance\'s or the profile\'s daily cap. 503: the ledger cannot be written.',
+      + '400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person\'s in this chat, or (with `answer`) holds no unanswered swipe-reply to that recipient\'s line. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance\'s or the profile\'s daily cap. 503: the ledger cannot be written.',
     body: NotifyBody, response: ok, // Not the id: the chat's agent has no use for it, and with it could write the answer itself.
     errors: [400, 404, 429, 503], answer: { ok: true },
   },
