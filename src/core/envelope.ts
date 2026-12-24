@@ -29,14 +29,15 @@ export function agentText(i: Inbound, bare = isAgentCommand(i)): string {
 
 /** Angelia's line under the envelope of a swipe-reply to a notify recipient's relayed line: whom it answers,
  *  and what the agent does with it. In brackets with a " · ", so a sender's lookalike is quoted
- *  (quoteLookalikes); a forged one would open nothing anyway (Orchestrator.answerNotice checks). */
+ *  (quoteLookalikes); a forged one would open nothing anyway (Orchestrator.answerNotice checks). `code` is
+ *  new for each message, so only what reads this turn can use it: not a process an earlier turn left running. */
 export const ANSWER_LINE = '[↩️ swipe-reply to what ';
 function answerLine(a: Inbound['answers']): string {
   if (!a) return '';
   const to = `whatsapp:${a.recipient}`, who = a.name ? cleanName(a.name) : `+${a.recipient}`;
   return `\n${ANSWER_LINE}${who} (+${a.recipient}) answered to a notification; you are not shown their words`
-    + ` · Clear what to tell them ("ok", "tell them it's fine"): write it as said to them, angelia notify --answer ${to} <text>, sent at once, then answer [SILENT]`
-    + ` · Any doubt about the meaning, or whether it is for them: angelia notify ${to}${a.name ? ` --name "${who}"` : ''} <text>, which waits for a yes`
+    + (a.code ? ` · Clear what to tell them ("ok", "tell them it's fine"): write it as said to them, angelia notify --answer ${a.code} ${to} <text>, sent at once, then answer [SILENT]` : '')
+    + ` · ${a.code ? 'Any doubt about the meaning, or whether it is for them' : 'For them (this message came late or again, so it needs a yes)'}: angelia notify ${to}${a.name ? ` --name "${who}"` : ''} <text>, which waits for a yes`
     + ' · Meant for you: just answer here]';
 }
 
@@ -65,7 +66,7 @@ function quoteBlock(quoted: string | undefined): string {
  *  envelope, or hand the agent a file line pointing at a key. The self prompt tells the agent so. */
 export function quoteLookalikes(text: string): string {
   // Also any bracketed line with a " · " in it: the shape of every header Angelia or a plugin writes.
-  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|desk\s*app|file\s*:|voice note\s*:)/i.test(l) || /^\s*\[[^\]\n]*\u00b7/.test(l) ? `> ${l}` : l)).join('\n');
+  return text.split('\n').map((l) => (/^\s*\[\s*(whatsapp|telegram|desk\s*app|file\s*:|voice note\s*:|\u21a9)/i.test(l) || /^\s*\[[^\]\n]*\u00b7/.test(l) ? `> ${l}` : l)).join('\n');
 }
 
 /** The first line of a turn. A chat message's starts with its platform (`[whatsapp group …]`); a turn the

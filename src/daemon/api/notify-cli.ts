@@ -3,7 +3,7 @@ import { COMMANDS } from '../../cli/cli-args.js';
 import { apiRequest, apiSocket, failed, post, textArg } from './client.js';
 
 /** `angelia notify <whatsapp:target>[,…] [--name <name>]… <text | - | @file>`, from a chat's agent: the
- *  daemon posts a preview and sends after the requester's yes (POST /notify). `--answer <whatsapp:number>`:
+ *  daemon posts a preview and sends after the requester's yes (POST /notify). `--answer <code> <whatsapp:number>`:
  *  to the recipient the person's swipe-reply answers, with no yes. `--list`: the ledger,
  *  for the owner (GET /notify). */
 export async function notifyCall(argv: string[], socket = apiSocket()): Promise<void> {
@@ -19,11 +19,13 @@ export async function notifyCall(argv: string[], socket = apiSocket()): Promise<
   }
   const key = process.env.ANGELIA_SESSION_KEY, tok = process.env.ANGELIA_API_TOKEN;
   if (!key || !tok) throw new Error('angelia notify is for a chat\'s agent: it runs in a turn of a person who then answers yes in that chat');
-  const answer = argv[0] === '--answer';
-  const [targets, ...rest] = answer ? argv.slice(1) : argv;
+  const answer = argv[0] === '--answer' ? argv[1] ?? '' : undefined;
+  const [targets, ...rest] = answer !== undefined ? argv.slice(2) : argv;
+  // After the target it would be text the recipient gets.
+  if (answer === '' || rest[0] === '--answer') throw new Error(usage);
   // One --name flag a target: a name is never split, so a comma in it cannot shift the rest.
   let names: string[] | undefined;
-  while (!answer && rest[0] === '--name') { if (rest[1] === undefined) throw new Error(usage); (names ??= []).push(rest.splice(0, 2)[1]); }
+  while (answer === undefined && rest[0] === '--name') { if (rest[1] === undefined) throw new Error(usage); (names ??= []).push(rest.splice(0, 2)[1]); }
   if (!targets || targets.startsWith('--') || !rest.length) throw new Error(usage);
   const list = targets.split(',');
   if (names && names.length !== list.length) throw new Error(`not asked: ${names.length} --name for ${list.length} targets; give one for each target, in order, or none`);

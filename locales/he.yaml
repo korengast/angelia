@@ -81,6 +81,10 @@ notify:
     ↪️ יישלח אל {who} בקרוב, אחרי הודעות אחרות. כדי לעצור יש לכתוב לא {id}.
     {body}
     ┗
+  relaySoonTag: |-
+    ↪️ יישלח אל {who} בקרוב, אחרי הודעות אחרות. כדי לעצור יש לתייג אותי ולכתוב לא {id}.
+    {body}
+    ┗
 jobs:
   # A job is משימה (feminine). The job's own words (its text, its schedule, an error) stay as they came.
   kind:

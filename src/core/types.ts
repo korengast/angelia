@@ -67,8 +67,9 @@ export interface Inbound {
    *  Such a message is plain text to the agent: never a command, a permission answer or a CLI command. */
   heldAt?: number;
   /** Set only by the orchestrator (relayAnswers), never by an adapter: the message is the asker's swipe-reply
-   *  to the relayed line of this notify recipient (digits), whom the agent may answer once with no yes. */
-  answers?: { recipient: string; name?: string };
+   *  to the relayed line of this notify recipient (digits), whom the agent may answer. `code`: what
+   *  `angelia notify --answer` must carry to do it with no yes; absent when only a preview is open. */
+  answers?: { recipient: string; name?: string; code?: string };
   /** Set only on a plugin's turn (DaemonRuntime.turn), never from text: the plugin that asked for it, and
    *  whether that plugin says the owner wrote what it carries. The envelope says so in Angelia's line. */
   via?: { plugin: string; owner: boolean };

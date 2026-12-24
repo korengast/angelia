@@ -65,11 +65,12 @@ const notifyLines = (lang: Lang) => {
         how: n('how.' + form, { id: x.id }), minutes: n('minutes', { count: minutes(approveMs) }),
         length: x.text.length, mark: BAR.trim(), body: body(x.text),
       }),
-    report: (x: Notice, r: Result[]): string =>
+    /** `text`: with the text, for a send the chat was not shown it of. */
+    report: (x: Pick<Notice, 'id'>, r: Result[], text?: string): string =>
       n('report', {
         id: x.id, reached: reached(r), total: r.length,
         items: r.map((y) => `${held(short(y.target))}: ${n('status.' + y.status)}${y.error ? ` (${has(lang, 'notify.reason.' + y.error) ? n('reason.' + y.error) : held(y.error)})` : ''}.`).join(' '),
-      }),
+      }) + (text === undefined ? '' : `\n${body(text)}\n┗`),
     expired: (x: Notice): string => n('expired', { id: x.id }),
     cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
     taken: (x: Notice, bare: boolean): string => n(bare ? 'takenBare' : 'taken', { id: x.id, count: x.targets.length }),
@@ -96,7 +97,7 @@ const notifyLines = (lang: Lang) => {
     relayClosed: (w: Who): string => n('relayClosed', { who: held(whoShort(w)) }),
     /** An answer that went out, with its text (without it when relaySoon showed it). */
     relaySent: (w: Who, text?: string): string => n(text === undefined ? 'relaySent' : 'relaySentText', { who: held(whoFull(w)), ...(text === undefined ? {} : { body: body(text) }) }),
-    relaySoon: (w: Who, id: string, text: string): string => n('relaySoon', { who: held(whoFull(w)), id, body: body(text) }),
+    relaySoon: (w: Who, id: string, text: string, form: AnswerForm): string => n(form === 'tag' ? 'relaySoonTag' : 'relaySoon', { who: held(whoFull(w)), id, body: body(text) }),
   };
 };
 

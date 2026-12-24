@@ -123,6 +123,8 @@ export type { Switched } from '../instance/switch-backend.js';
 
 /** How long one notify send may take before it counts as failed (timed out). */
 const NOTICE_SEND_MS = 60_000;
+/** How old a swipe-reply to a relayed line may be, by the platform's time, for an answer with no yes. */
+const SWIPE_FRESH_MS = 10 * 60_000;
 /** How long a relayed line is kept after its reply window closed. */
 const RELAY_KEEP_MS = 7 * 24 * HOUR_MS;
 /** Telegram's stand-ins for people it hides (adapters/telegram STAND_IN_IDS): many people share each id. */
@@ -401,8 +403,8 @@ export class Orchestrator {
   /** `pending`: the CLI has not shown yet that this turn's prompt was typed into an idle session
    *  (refreshOrigin); `brain`: the brain the turn was typed into, asked for that proof. */
   private origins = new Map<string, { i: Inbound; turn: string; started: string; backend: string; items: OriginItem[]; pending: boolean; brain?: Brain; joinedSeen?: boolean }>();
-  /** The messages of running turns that are swipe-replies to a recipient's relayed line (Inbound.answers): whom, and the message's id. */
-  private readonly swipes = new WeakMap<OriginItem, { recipient: string; msg: string }>();
+  /** The messages of running turns that are swipe-replies to a recipient's relayed line (Inbound.answers): whom, the message's id, and the code its line carries. */
+  private readonly swipes = new WeakMap<OriginItem, { recipient: string; msg: string; code: string }>();
   /** Per chat, what went into its CLI session since this daemon saw it begin (a grant needs it clean). */
   private readonly sessionLedger = new SessionLedger();
   /** Each CLI process's turn secret (ANGELIA_TURN_SECRET): a grant and its check need it. */
@@ -853,7 +855,10 @@ export class Orchestrator {
         this.log(`notify ${answers.id} relay answer refused key=${mask(key)} reason=window-over`);
         return this.noticeTold(i, this.lineTable(key).relayClosed(answers)).catch((e: Error) => this.log(`notify relay line failed key=${mask(key)}: ${e.message}`));
       }
-      i.answers = { recipient: answers.recipient, ...(answers.name ? { name: answers.name } : {}) };
+      // With no yes only for a message just written and seen for the first time: one delivered late or again
+      // (after a restart) still says whom it answers, and the agent asks for a yes.
+      const fresh = i.id !== undefined && i.at !== undefined && Date.now() - i.at < SWIPE_FRESH_MS && this.notices.firstSwipe(answers, i.id);
+      i.answers = { recipient: answers.recipient, ...(answers.name ? { name: answers.name } : {}), ...(fresh ? { code: randomBytes(6).toString('hex') } : {}) };
     }
     // A message held while its chat had no route (replayHeld) was typed before anyone routed the chat:
     // plain text for the agent, never a permission answer, a router command or a CLI command.
@@ -3524,7 +3529,7 @@ export class Orchestrator {
     // Made on this machine with no tag (a line of Angelia's own).
     if (i.sender === 'local' || i.sender === '') return { kind: 'turn', sender: i.senderName ?? 'local', chat, at };
     const item: OriginItem = { kind: listedOwner(this.cfg.turn_origin?.owners, i.platform, i.sender) ? 'owner' : 'member', sender: i.sender, chat, at };
-    if (i.answers && i.id !== undefined) this.swipes.set(item, { recipient: i.answers.recipient, msg: i.id });
+    if (i.answers?.code && i.id !== undefined) this.swipes.set(item, { recipient: i.answers.recipient, msg: i.id, code: i.answers.code });
     return item;
   }
 
@@ -3622,7 +3627,7 @@ export class Orchestrator {
     if (!name || !p?.notify?.enabled) throw new NoticeError(403, `profile ${name ?? '(none)'} does not have notify.enabled`);
     const requester = this.noticeAsker(key);
     const targets: Target[] = parseTargets(req.targets, req.names, p.notify.groups, p.notify.max_recipients);
-    if (req.answer) return this.answerNotice(key, name, requester, targets, req.text);
+    if (req.answer !== undefined) return this.answerNotice(key, name, requester, targets, req.text, req.answer);
     return this.openNotice(key, name, requester, targets, req.text);
   }
 
@@ -3637,13 +3642,18 @@ export class Orchestrator {
     return text;
   }
 
+  /** How the chat answers a request: in a group with mention: required, only a tag or a reply gets past the gate. */
+  private answerForm(key: string): AnswerForm {
+    return !this.chatOf(key).isGroup ? 'dm' : (this.resolveRoute(key)?.mention ?? 'required') === 'required' ? 'tag' : 'group';
+  }
+
   /** The agent's notify request: the checks, the preview in the chat, and the wait for `requester`'s yes. */
   private async openNotice(key: string, profile: string, requester: string, targets: Target[], raw: string): Promise<{ id: string }> {
     const text = this.noticeBody(targets, raw);
     // The preview is one message, so what the requester reads is the whole of what goes out.
     const chat = this.chatOf(key), limit = (LIMITS as Record<string, number>)[chat.platform] ?? 4000;
     // mention: required: a `yes <id>` that does not tag the bot never gets past the gate, so the preview says so.
-    const form: AnswerForm = !chat.isGroup ? 'dm' : (this.resolveRoute(key)?.mention ?? 'required') === 'required' ? 'tag' : 'group';
+    const form = this.answerForm(key);
     const over = this.lineTable(key).preview({ id: 'x'.repeat(8), targets, text }, this.notices.approveMs, form).length - limit;
     if (over > 0) throw new NoticeError(400, `the text is too long for its preview to fit one message here: shorten it by ${over} characters`);
     if (this.notices.waitingIn(key)) throw new NoticeError(429, WAITING_ERROR);
@@ -3921,32 +3931,35 @@ export class Orchestrator {
   /** `angelia notify --answer`: the agent read the requester's swipe-reply to a relayed line and found it
    *  clear, so its text goes to that one recipient with no yes (ADR 0025). The daemon holds the agent to
    *  it: a turn of that person alone (requester, from noticeAsker) that holds the swipe-reply itself, to
-   *  this recipient, once for each such message. The chat is shown the text as it goes. */
-  private async answerNotice(key: string, profile: string, requester: string, targets: Target[], raw: string): Promise<{ id: string }> {
+   *  this recipient, with the code of its line, once for each such message. The chat is shown the text as it goes. */
+  private async answerNotice(key: string, profile: string, requester: string, targets: Target[], raw: string, code: string): Promise<{ id: string }> {
     const digits = targets.length === 1 && !targets[0].group ? targets[0].jid.split('@')[0] : '';
     const o = this.turnOrigin(key);
-    const mine = (o.running ? o.items : []).flatMap((x) => { const s = this.swipes.get(x); return s && s.recipient === digits ? [s] : []; });
-    const yes = 'Without --answer the same command asks for a yes first';
-    if (!mine.length) throw new NoticeError(403, `--answer goes only to the one person whose ↩️ line was swiped in this turn. ${yes}`);
-    const swipe = mine.find((s) => !this.notices.askedBy(key, s.msg));
-    if (!swipe) throw new NoticeError(403, `that swipe-reply was already answered for: one message goes with no yes. ${yes}`);
+    const items = o.running ? o.items : [], yes = 'Without --answer and its code the same command asks for a yes first';
+    const swipe = items.map((x) => this.swipes.get(x)).find((s) => s && s.recipient === digits && s.code === code);
+    if (!swipe) throw new NoticeError(403, `--answer goes only to the one person whose ↩️ line was swiped in this turn, with the code of that message. ${yes}`);
+    // personTurn passes over a brief; here it would put other people's words into a turn that needs no yes.
+    if (items.some((x) => x.brief)) throw new NoticeError(403, `this session just began with the chat's last messages, other people's too, so this one needs a yes. ${yes}`);
+    if (this.notices.askedBy(key, swipe.msg)) throw new NoticeError(403, `that swipe-reply was already answered for: one message goes with no yes. ${yes}`);
     const w = this.notices.windowOf(digits, key);
     if (!w || !this.samePerson(parseSessionKey(key).platform)(requester, w.requester)) throw new NoticeError(403, `the reply window of this person is over, or is someone else's now. ${yes}`);
     const target: Target = { key: `whatsapp:${digits}`, jid: `${digits}@s.whatsapp.net`, group: false, ...(w.name ? { name: w.name } : {}) };
     const text = this.noticeBody([target], raw), L = this.lineTable(key), chat = this.chatOf(key);
     // What goes out is shown whole, in one message.
-    const over = L.relaySoon(w, 'x'.repeat(8), text).length - ((LIMITS as Record<string, number>)[chat.platform] ?? 4000);
+    const form = this.answerForm(key);
+    const over = Math.max(L.relaySoon(w, 'x'.repeat(8), text, form).length, L.report({ id: 'x'.repeat(8) }, [{ target, status: 'failed', error: 'x'.repeat(200) }], text).length) - ((LIMITS as Record<string, number>)[chat.platform] ?? 4000);
     if (over > 0) throw new NoticeError(400, `the text is too long to show in one message here: shorten it by ${over} characters`);
     // Nothing is awaited from the check above to the ledger row, so two calls at once make one send.
     const n = this.notices.direct({ chat: key, profile, requester, targets: [target], text, relay: { msg: swipe.msg } });
     this.log(`notify ${n.id} answer key=${mask(key)} requester=${mask(requester)}`);
-    const tell = (line: string) => this.outbound.post(chat, line, false, false, undefined, true, false, true, true).then(() => this.keepSent(key, line, undefined, 'angelia'))
+    let shown = false;
+    const tell = (line: string) => this.outbound.post(chat, line, false, false, undefined, true, false, true, true).then(() => { shown = true; this.keepSent(key, line, undefined, 'angelia'); })
       .catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
     // It may wait minutes behind other sends: say so, with the text and the id that stops it.
-    const waits = this.notices.busy();
-    if (waits) void tell(L.relaySoon(w, n.id, text));
-    // The sent line only when WhatsApp took the message; anything less gets the full report, with its status and why.
-    this.noticeDispatch(key, n, tell, (r) => r.every((x) => ['acked', 'delivered', 'read'].includes(x.status)) ? L.relaySent(w, waits ? undefined : text) : L.report(n, r));
+    if (this.notices.busy()) void tell(L.relaySoon(w, n.id, text, form));
+    // The sent line only when WhatsApp took the message; anything less gets the full report, with its status
+    // and why. Both with the text unless a line that is in the chat has it: a send with no ack may arrive too.
+    this.noticeDispatch(key, n, tell, (r) => { const t = shown ? undefined : text; return r.every((x) => ['acked', 'delivered', 'read'].includes(x.status)) ? L.relaySent(w, t) : L.report(n, r, t); });
     return { id: n.id };
   }
 
@@ -4209,7 +4222,8 @@ export class Orchestrator {
     if (bare || this.stopping || i.quoted !== undefined || i.reply !== undefined) return false;
     const last = this.queue.waitingTags(key).at(-1) as Partial<AdoptWaiting> | undefined;
     const w = last?.inbound;
-    if (!w || last.bare || w.sender !== i.sender || w.surface !== i.surface || w.origin !== i.origin || w.heldAt !== undefined) return false;
+    // Nor into a swipe-reply to a recipient's line: its words may go out with no yes.
+    if (!w || w.answers || last.bare || w.sender !== i.sender || w.surface !== i.surface || w.origin !== i.origin || w.heldAt !== undefined) return false;
     // Bounded: no more files than a burst, no more text than MERGE_TEXT_MAX; past that the drop path.
     if (w.media.length + i.media.length > BURST_MAX_FILES || w.text.length + i.text.length > MERGE_TEXT_MAX) return false;
     w.text = [w.text.trim(), i.text.trim()].filter(Boolean).join('\n');

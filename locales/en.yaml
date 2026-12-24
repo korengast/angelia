@@ -75,6 +75,10 @@ notify:
     ↪️ Sending to {who} soon, other messages go first. Write no {id} to stop it.
     {body}
     ┗
+  relaySoonTag: |-
+    ↪️ Sending to {who} soon, other messages go first. To stop it, tag me and write no {id}.
+    {body}
+    ┗
 jobs:
   kind:
     turn: turn

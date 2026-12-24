@@ -45,7 +45,8 @@ not a model.
    same thing twice. In any doubt it asks with a preview, as 0024. A model is needed for "tell them it's ok",
    which is not text for the recipient. The daemon does not judge what is clear; it holds the agent to one text,
    to that recipient, in a turn that holds that swipe-reply and nobody else's message (posted lines wait for the
-   next turn), once for each message id (from the ledger). The send is the one of every request (`dispatch`): caps, gap,
+   next turn), once for each message id (from the ledger), with a code
+   that only that turn's text holds. An old or repeated swipe-reply, or a turn with a new session's brief, needs a yes. The send is the one of every request (`dispatch`): caps, gap,
    `/stop`, `no <id>`, the checks at the send. The chat is shown the text. Anyone else's reply, one that tags
    the bot, a `/command` and an answer that names an open request are normal messages with the quote removed.
    The recipient's words stay hidden from the agent: a stranger's text could steer it. An answer that leans on

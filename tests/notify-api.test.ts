@@ -101,10 +101,10 @@ test('angelia notify: prints "waiting for yes" and never the id; one --name a ta
     await assert.rejects(notifyCall(['whatsapp:15551234567,whatsapp:15551234568', '--name', 'Dana', 'hi'], socket), /1 --name for 2 targets/);
     await assert.rejects(notifyCall(['whatsapp:15551234567'], socket), /usage/);
     await assert.rejects(notifyCall(['whatsapp:15551234567', '--name'], socket), /usage/);
-    await notifyCall(['--answer', 'whatsapp:15551234567', 'It', 'is', '--name', 'ok'], socket);
-    assert.deepEqual(calls.pop(), { key: 'whatsapp:1@g.us', req: { targets: ['whatsapp:15551234567'], text: 'It is --name ok', answer: true } });
+    await notifyCall(['--answer', 'c0de', 'whatsapp:15551234567', 'It', 'is', '--name', 'ok'], socket);
+    assert.deepEqual(calls.pop(), { key: 'whatsapp:1@g.us', req: { targets: ['whatsapp:15551234567'], text: 'It is --name ok', answer: 'c0de' } });
     assert.match(out.pop()!, /^on its way/);
-    await assert.rejects(notifyCall(['--answer', 'whatsapp:15551234567'], socket), /usage/);
+    for (const bad of [['--answer', 'c0de', 'whatsapp:15551234567'], ['--answer', 'whatsapp:15551234567', 'ok'], ['whatsapp:15551234567', '--answer', 'c0de', 'ok']]) await assert.rejects(notifyCall(bad, socket), /usage/);
     delete process.env.ANGELIA_SESSION_KEY; delete process.env.ANGELIA_API_TOKEN;
     await assert.rejects(notifyCall(['whatsapp:15551234567', 'hi'], socket), /chat's agent/);
     process.env.ANGELIA_STATE_DIR = dir;

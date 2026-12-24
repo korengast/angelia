@@ -26,8 +26,8 @@ export type Notice = {
 };
 type NewNotice = Omit<Notice, 'id' | 'at' | 'lineIds' | 'followIds' | 'shownAt' | 'stopped'>;
 /** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. `answer`:
- *  to the one recipient the running turn's swipe-reply answers, with no yes (`--answer`). */
-export type NoticeRequest = { targets: string[]; names?: string[]; text: string; answer?: true };
+ *  the code of the running turn's swipe-reply, to send its one recipient the text with no yes (`--answer`). */
+export type NoticeRequest = { targets: string[]; names?: string[]; text: string; answer?: string };
 /** A target's status after a yes: how far the send got (sentStatus), `failed`, `unreachable` (not on
  *  WhatsApp, not a member: nothing sent), or `skipped` (stopped, a daily cap). */
 export const NOTICE_STATUSES = ['sent', 'acked', 'delivered', 'read', 'failed', 'unreachable', 'skipped'] as const;
@@ -46,14 +46,15 @@ const winKey = (recipient: string, chat: string): string => `${recipient} ${chat
 export const HOUR_MS = 3600_000;
 export type LedgerRow = {
   id: string; at: number; profile: string; chat: string; requester: string;
-  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window';
+  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window' | 'swipe';
   /** A send row has `target` and `status`. A `yes` row with `targets` only is the start of a dispatch;
    *  a `no`, `expired`, `failed` (the preview could not be posted) or `interrupted` (a restart cut the
    *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
    *  later row of its id was dropped by a restart, and the next start writes `dropped` once it told the chat. */
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
   /** An `open` row of an answer for a swipe-reply to a relayed line: that reply's message id, so one
-   *  message gives one send with no yes, over a retry or a restart too (askedBy). */
+   *  message gives one send with no yes, over a retry or a restart too (askedBy). A
+   *  `swipe` row (its `id` is empty): that message reached the agent, answered for or not (firstSwipe). */
   msg?: string;
   /** A `window` row: the window as opened (sha256 and length are empty). The newest row of a
    *  recipient and chat is the window. Never a send: it has no `target`. */
@@ -353,8 +354,8 @@ export class NoticeBook {
     return profile === undefined ? this.count : this.perProfile.get(profile) ?? 0;
   }
 
-  /** The last `n` rows for `angelia notify --list`: requests and sends; the relay's `window` rows are bookkeeping, left out. */
-  list(n: number): LedgerRow[] { return this.rows().filter((r) => r.answer !== 'window').slice(-n); }
+  /** The last `n` rows for `angelia notify --list`: requests and sends; the relay's `window` and `swipe` rows are bookkeeping, left out. */
+  list(n: number): LedgerRow[] { return this.rows().filter((r) => r.answer !== 'window' && r.answer !== 'swipe').slice(-n); }
 
   /** Dispatches a restart cut: started, not every target on the ledger, not told yet. */
   interrupted(): Interrupted[] {
@@ -406,7 +407,14 @@ export class NoticeBook {
   lastWindow(digits: string, chat: string): ReplyWindow | undefined { return this.windows.get(winKey(digits, chat)); }
 
   /** Was a swipe-reply with this message id already answered for here? From the ledger, so a restart does not forget it. */
-  askedBy(chat: string, msg: string): boolean { return this.rows().some((r) => r.msg === msg && r.chat === chat); }
+  askedBy(chat: string, msg: string): boolean { return this.rows().some((r) => r.answer === 'open' && r.msg === msg && r.chat === chat); }
+
+  /** The swipe-reply `msg` goes to the agent now: true the first time, false for one delivered again (from the ledger). */
+  firstSwipe(w: ReplyWindow, msg: string): boolean {
+    if (this.rows().some((r) => r.msg === msg && r.chat === w.chat)) return false;
+    this.write({ id: '', at: this.now(), profile: w.profile, chat: w.chat, requester: w.requester, sha256: '', length: 0, answer: 'swipe', msg });
+    return true;
+  }
 
   /** Whether one more line of this recipient may be relayed this hour (`ok` counts it). `first-over`:
    *  a refusal the chat is told of, at most once an hour; `over`: the rest. */
