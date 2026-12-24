@@ -1913,13 +1913,22 @@ export class Orchestrator {
     return this.chatCommands.catalogForBackend(profileName, backend, key);
   }
 
+  /** Is there a conversation to resume? A row is marked started only when a turn ends well, but Claude Code
+   *  keeps a transcript from the first prompt on: after a first turn that was stopped or cut, a launch
+   *  with --session-id is refused ("already in use") and the context would be lost. The row stays not
+   *  started, so a resume that fails still gets the one retry under a fresh id (freshRetry). */
+  private hasConversation(row: SessionRow, profile: Profile): boolean {
+    if (row.started || rowBackend(row, profile.backend) !== 'claude-code' || !this.opts.transcripts) return row.started;
+    return findTranscripts(row.id, this.opts.transcripts === true ? projectsDir() : this.opts.transcripts).length > 0;
+  }
+
   /** Async plugin preparation resolved before synchronous `makeBrain`. */
   private async prepareBrain(key: string, name: string, row: SessionRow): Promise<PreparedBrain> {
     const plugins = this.opts.plugins;
     if (!plugins) return { customPatches: [], launchPatches: [] };
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const route = this.resolveRoute(key);
-    const session: { id: string; started: boolean } = { id: row.id, started: row.started };
+    const session: { id: string; started: boolean } = { id: row.id, started: this.hasConversation(row, profile) };
     const customPatches = await plugins.customizeBrain({ key, profileName: name, profile, session }, this.cfg);
     const launchPatches = await plugins.runBeforeLaunch(this.cfg, { key, profileName: name, profile, route, session });
     return { customPatches, launchPatches };
@@ -1933,7 +1942,7 @@ export class Orchestrator {
     const profile = own ? { ...routed, tui: false } : routed;
     const route = this.resolveRoute(key);
     const plugins = this.opts.plugins;
-    const session: { id: string; started: boolean } = { id: row.id, started: row.started };
+    const session: { id: string; started: boolean } = { id: row.id, started: this.hasConversation(row, profile) };
     const turnOverride = own ? undefined : this.turnOverrides.get(key);
     const customPatches = prepared?.customPatches ?? [];
     const launchPatches = prepared?.launchPatches ?? [];
