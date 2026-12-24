@@ -32,7 +32,7 @@ recalled, and many messages to people who did not write first can get the number
 2. **One requester, from the daemon's facts.** The request is taken only in a turn of the chat whose
    every message is from one person in that chat, not pending, with no background task open: the rules
    an agent's job change has (ADR 0021), with any member, not only owners, allowed to ask. A new session's brief in
-   that turn is passed over, as there: it asks for nothing, and the yes is still the requester's. A job, a watch,
+   that turn is passed over, as there: it asks for nothing, and the yes is still the requester's. So are Angelia's own lines (ADR 0021). A job, a watch,
    another profile, `angelia turn`, the app and the owner's token cannot ask: no person is behind them
    to own the yes, and neither can a Telegram anonymous admin or channel post (many people, one id).
    Neither `angelia notify` nor `POST /notify` gives the chat's agent the id (the API answers

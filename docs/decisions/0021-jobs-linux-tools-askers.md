@@ -70,7 +70,12 @@ approval paths and two timer writers, and a model call in the daemon, which Ange
   quiet spell. The brief can also hold text no session of this chat has read yet (a turn that failed, an
   answer moved here from another chat, what the CLI before `/backend` was told). That is accepted: any
   later turn of a person passes with it in the session, and who asks is still checked. It still bars an
-  owner grant. The daemon writes who asked into the job
+  owner grant. Angelia's own lines posted into the chat since its last turn are passed over too, when the
+  code that posts them vouches that they hold only fixed words and what this chat's own agent wrote: the
+  receipt of a job it changed (not when the old job, quoted there, was another's), a notify preview and
+  its report (not a swipe-reply's), a restart. Without this, "Job x added" refused the next job. Any other
+  posted line (a job's, a script's, another profile's, the owner's change) still bars the turn, and
+  these still bar an owner grant. The daemon writes who asked into the job
   (`asked_in`, `asked_by`); every run checks them again against the table and routes as they are
   then. An owner's edit drops them with the `by: agent` mark. Agent jobs written before this have no
   `asked_in` and are not held to it.

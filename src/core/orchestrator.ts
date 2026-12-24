@@ -622,7 +622,7 @@ export class Orchestrator {
       file: join(dir, 'notify.jsonl'), dailyCap: nd.daily_cap, profileCap: (p) => this.cfg.profiles[p]?.notify?.daily_cap ?? nd.daily_cap,
       gapMs: opts.noticeGapMs ?? nd.gap_seconds * 1000, approveMs: opts.noticeApproveMs ?? nd.approve_minutes * 60_000,
       replyMs: nd.reply_hours * HOUR_MS, relayPerHour: nd.relay_per_hour, relayPerChatHour: nd.relay_per_chat_hour,
-      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n)).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
+      onExpire: (n) => void this.noticeTold(this.chatOf(n.chat), this.lineTable(n.chat).expired(n), n).catch((e: Error) => this.log(`notify ${n.id} expired line failed: ${e.message}`)),
       log: (l) => this.log(l),
     });
     this.dropOldRelays();
@@ -1268,7 +1268,7 @@ export class Orchestrator {
       if (this.stopping || !this.profileFor(key)) { this.log(`resend dropped key=${key}: ${this.stopping ? 'the daemon stops' : 'not routed'}`); return; }
       this.log(`resend key=${key}: the usage limit reset`);
       this.chatTurns.add(r.i);
-      void this.told(r.i, 'The usage limit has reset: your message goes to the agent again now.').catch(() => {});
+      void this.toldOwn(r.i, 'The usage limit has reset: your message goes to the agent again now.').catch(() => {});
       void this.queue.enqueue(key, () => this.turn(r.i, key, r.name, { resending: true }), { inbound: r.i, bare: false } satisfies AdoptWaiting).catch((e) => this.log(`resend failed key=${key}: ${(e as Error).message}`));
     }, wait);
     r.timer.unref?.();
@@ -2031,7 +2031,7 @@ export class Orchestrator {
       this.answered(key, id, false, 'timeout');
       // An app turn's request was never in the chat, so neither is its timeout; the client has the event.
       if (this.running.get(key)?.surface === 'app') return;
-      void this.notify(key, this.lineTable(key).permTimeout(shortId(id))).catch((e) => this.log(`permission timeout note: ${(e as Error).message}`));
+      void this.notify(key, this.ownLine(key, this.lineTable(key).permTimeout(shortId(id)))).catch((e) => this.log(`permission timeout note: ${(e as Error).message}`));
     });
     // tmux mode, between turns: an answer no turn waits for (a late one, or to a turn the agent started itself).
     b.on('unasked', (a: UnaskedAnswer) => { void this.unasked(key, a); });
@@ -2074,7 +2074,7 @@ export class Orchestrator {
       if (++n.denied > AUTO_DENY_MAX) {
         this.log(`permission auto-denied ${AUTO_DENY_MAX} times key=${key} between turns: session stopped`);
         await this.stop(key);
-        await this.told(chat, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
+        await this.toldOwn(chat, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
         return;
       }
       if (b.answerPermission(e.id, false, { message: AUTO_DENY_MESSAGE })) { this.log(`permission auto-denied key=${key} tool=${e.tool} ${by}`); this.decisions.add(name, { key, decision: 'refused', tool: e.tool, what: e.preview, by: 'rule, between turns', ...(d.rule ? { rule: d.rule } : {}) }); this.denied.add(key); }
@@ -2457,7 +2457,9 @@ export class Orchestrator {
         // Angelia's own fixed lines (a desk app command's receipt) carry no one's text: not an input.
         const shown = (lines?.notes ?? []).filter((n) => this.peerLineShown(name, n.source) && !(n.source === 'angelia' && this.fixedNotes.has(n.text)));
         if (!shown.length && !(lines?.notes ?? []).some((n) => this.peerLineShown(name, n.source))) add('turn', 'lines posted into the chat');
-        for (const src of new Set(shown.map((n) => noteSource(n.source)))) add(src.kind, src.sender);
+        const own = (n: { source: string; text: string }) => n.source === 'angelia' && this.ownLines.has(ownLineId(key, n.text));
+        for (const src of new Set(shown.filter((n) => !own(n)).map((n) => noteSource(n.source)))) add(src.kind, src.sender);
+        if (shown.some(own)) this.addOrigin(key, { kind: 'turn', sender: 'lines of Angelia\'s own posted into the chat', chat: key, at: new Date().toISOString(), own_lines: true });
       }
     }
     // A turn another profile asked for (sender `profile`): what it starts is a peer's work (TurnFlags.peer).
@@ -2652,12 +2654,12 @@ export class Orchestrator {
       // Progress lines the rate limit held back never went out, so they go as the agent's words and may
       // tag; the same on the failure path below.
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-      await this.told(i, this.lineTable(key).stallStop(this.cfg.defaults.turn_stall_minutes)).catch(() => {});
+      await this.toldOwn(i, this.lineTable(key).stallStop(this.cfg.defaults.turn_stall_minutes)).catch(() => {});
       return 'stalled';
     }
     if (overDenied) {
       if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-      await this.told(i, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
+      await this.toldOwn(i, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
       return 'denied';
     }
     // No turn ran for messages typed into the last one (Claude Code took them after all, unseen): nothing to say.
@@ -2746,7 +2748,7 @@ export class Orchestrator {
       if (result?.reason === 'released' && result.keep && this.handoffEra.get(key) === (this.era.get(key) ?? 0)) {
         this.log(`turn failed key=${key} reason=released`);
         if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        await this.told(i, RELEASED_LINE).catch(() => {});
+        await this.toldOwn(i, RELEASED_LINE).catch(() => {});
         return 'released';
       }
       const stopped = (this.era.get(key) ?? 0) !== era;
@@ -2757,7 +2759,7 @@ export class Orchestrator {
       if (result?.reason === TMUX_STALLED) {
         // The message reached the session; only the reading stopped. Its answer comes late (unasked).
         if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        await this.told(i, TMUX_STALLED_LINE).catch(() => {});
+        await this.toldOwn(i, TMUX_STALLED_LINE).catch(() => {});
         return TMUX_STALLED;
       }
       if (result?.keep) {
@@ -2817,7 +2819,7 @@ export class Orchestrator {
       // Out of usage: say so, when it resets, and how to switch model, instead of "something broke".
       if (result?.text && isLimitText(result.text)) await this.told(i, [result.text, ...this.limitLines(i, key, name, profile, result.text, b, true)].join('\n'));
       // The retry failed the same way: what to do about it, not the CLI's own words.
-      else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.told(i, LOGIN_LOST_LINE);
+      else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.toldOwn(i, LOGIN_LOST_LINE);
       else await this.told(i, failureLine(result?.reason, homedir(), i.isGroup));
       return result?.reason ?? 'exception';
     }
@@ -2967,7 +2969,7 @@ export class Orchestrator {
           if (!full) return await this.sendHeldOf(key, now);
           if (now - sent.toldAt < 3600_000) return;
           sent.toldAt = now;
-          await this.told(chat, selfCapLine(max)).catch((e) => this.log(`self-started limit line failed key=${key} ${(e as Error).message}`));
+          await this.toldOwn(chat, selfCapLine(max)).catch((e) => this.log(`self-started limit line failed key=${key} ${(e as Error).message}`));
           return;
         }
         sent.at.push(now);
@@ -3002,7 +3004,7 @@ export class Orchestrator {
       if ((this.agentPostedAt.get(chat) ?? 0) >= since - WOKEN_SLACK_MS) return no('the agent posted to the chat');
       const now = Date.now();
       if (now - (this.wokenToldAt.get(chat) ?? 0) < WOKEN_LINE_MS) return no('said in the last 30 minutes');
-      await this.told(this.chatOf(key), WOKEN_LINE);
+      await this.toldOwn(this.chatOf(key), WOKEN_LINE);
       // Only once it went out: a platform that was down leaves the next one free to say it (L3).
       this.wokenToldAt.set(chat, now);
       this.log(`woken turn: waiting line sent key=${key}`);
@@ -3520,6 +3522,19 @@ export class Orchestrator {
     this.fixedNotes.add(line);
   }
 
+  /** Lines of Angelia's own that ask for nothing (OriginItem.own_lines), by chat and whole text. In
+   *  memory: after a restart, or past the limit, such a line bars one request again. */
+  private readonly ownLines = new Set<string>();
+  /** The caller vouches for `line`: Angelia's fixed words, and at most text that this chat's own agent or
+   *  requester gave. Never one that quotes another chat, another profile, a script or a notify recipient. */
+  ownLine(key: string, line: string): string {
+    if (this.ownLines.size >= 500) this.ownLines.clear();
+    this.ownLines.add(ownLineId(key, line));
+    return line;
+  }
+  /** `told`, for such a line. */
+  private toldOwn(i: Inbound, line: string): Promise<void> { return this.told(i, this.ownLine(sessionKey(i), line)); }
+
   /** An input went into the running turn (and so into its session). */
   private addOrigin(key: string, x: OriginItem): void {
     this.origins.get(key)?.items.push(x);
@@ -3639,7 +3654,8 @@ export class Orchestrator {
     // time is in whole seconds, so the preview counts as there from the end of its second.
     const stamp = made.find((m) => m.at !== undefined)?.at;
     this.notices.shown(n, stamp !== undefined ? stamp + 999 : Date.now(), made.flatMap((m) => (m.id ? [m.id] : [])));
-    this.keepSent(key, line, undefined, 'angelia');
+    // A swipe-reply's text is a person's the agent never read: that preview is no line of its own.
+    this.keepSent(key, relay ? line : this.ownLine(key, line), undefined, 'angelia');
     this.log(`notify ${n.id} waiting key=${mask(key)} requester=${mask(requester)} targets=${targets.length}`);
     return { id: n.id };
   }
@@ -3724,7 +3740,7 @@ export class Orchestrator {
     if ('stop' in r) {
       this.notices.stop(key, r.stop.id);
       this.log(`notify ${r.stop.id} stopped key=${mask(key)} sender=${mask(i.sender)}`);
-      return this.noticeTold(this.chatOf(key), this.lineTable(key).stopped(r.stop)).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
+      return this.noticeTold(this.chatOf(key), this.lineTable(key).stopped(r.stop), r.stop).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
     }
     this.noticeAnswered(key, r.n, r.allow, r.bare);
   }
@@ -3734,7 +3750,7 @@ export class Orchestrator {
   private noticeAnswered(key: string, n: Notice, allow: boolean, bare: boolean): void {
     const chat = this.chatOf(key);
     const L = this.lineTable(key);
-    const tell = (line: string) => this.noticeTold(chat, line).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
+    const tell = (line: string) => this.noticeTold(chat, line, n).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
     if (!allow) { this.notices.cancel(n); void tell(L.cancel(n, bare)); return; }
     // The yes, the gap and the sends before it take time: the table and the window as they are at the send.
     const still = (t: Target) => {
@@ -3954,7 +3970,10 @@ export class Orchestrator {
   /** A chat's lines: its route's profile's language, else defaults.language, else English. */
   private lineTable(key: string): LineTable { return LINES[langOf(this.cfg, this.resolveRoute(key)?.profile)]; }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
-  private noticeTold(i: Inbound, text: string): Promise<void> { return this.outbound.told(i, text, true); }
+  private noticeTold(i: Inbound, text: string, n?: Notice): Promise<void> {
+    // About a request this chat's agent made (not a swipe-reply's): its words are Angelia's or the agent's.
+    return this.outbound.told(i, n && !n.relay ? this.ownLine(sessionKey(i), text) : text, true);
+  }
   /** A line about the request that waits (why a word was not taken, that it waits): kept as its follow-up. */
   private async noticeReply(i: Inbound, text: string, told = false): Promise<void> {
     const w = this.notices.waitingIn(sessionKey(i));
@@ -4986,6 +5005,8 @@ const RESEND_STALE_MS = 3_600_000;
 
 /** The origin kind of a line posted into the chat (SentNote.source): another profile's, a job's, or
  *  any other (`angelia send` with the owner's or the chat's token, Angelia's own): none is a person's. */
+const ownLineId = (key: string, text: string): string => `${key}\0${text}`;
+
 function noteSource(source: string): { kind: 'profile' | 'job' | 'turn'; sender: string } {
   if (source.startsWith('profile ')) return { kind: 'profile', sender: source };
   if (source.startsWith('job ')) return { kind: 'job', sender: source.slice(4) };

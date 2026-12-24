@@ -174,6 +174,20 @@ test('a new session\'s brief in the turn: the person who wrote may ask, and only
   assert.deepEqual(to(DANA_JID), ['hi']);
 });
 
+test('the preview and the report of the agent\'s own request are known as Angelia\'s own lines, in that chat only', async (t) => {
+  const { o, to } = setup(); t.after(() => o.shutdown());
+  turnOf(o, G, [['member', 'u2'], ['turn', 'own lines']]);
+  await refused(o.requestNotice(G, { targets: [DANA], text: 'hi' }), 403, /not a person's/);
+  o.turnOrigin = () => ({ running: true, turn: 't1', started: '', backend: 'claude-code', pending: false, session_clean: true, items: [{ kind: 'member', sender: 'u2', chat: G, at: '' }, { kind: 'turn', sender: 'own lines', chat: G, at: '', own_lines: true }] });
+  const { id } = await o.requestNotice(G, { targets: [DANA], text: 'hi' });
+  await o.handle(grp(`yes ${id}`, 'u2'));
+  await report(to, 'g@g.us', id);
+  const own = (o as unknown as { ownLines: Set<string> }).ownLines;
+  const posted = to('g@g.us');
+  assert.ok(posted.length >= 3, 'preview, taken, report');
+  assert.deepEqual([...own].sort(), posted.map((x) => `${G}\0${x}`).sort());
+});
+
 test('L9: the requester answers by their other id (a lid and its phone)', async (t) => {
   const { o, ids, to } = setup(); t.after(() => o.shutdown());
   asker(o, G);

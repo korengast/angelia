@@ -362,6 +362,37 @@ test('a new session\'s brief does not stop the person who asks in its first turn
   assert.equal(personTurn(run(item('turn', true)), GROUP, () => 0), 'this turn holds no message');
 });
 
+/** A person's turn in GROUP that runs while `f` does; gives the turn, and its items beside the person's. */
+async function during(s: Awaited<ReturnType<typeof rig>>, f: () => Promise<void>) {
+  const turn = s.orch.handle({ platform: 'telegram', chat: '-100', sender: '10', senderName: '10', text: 'SLOW please', isGroup: true, mentioned: true, media: [] });
+  await until(() => { const o = s.orch.turnOrigin(GROUP); return o.running && !o.pending; });
+  const o = s.orch.turnOrigin(GROUP) as Extract<TurnOrigin, { running: true }>;
+  await f();
+  await turn;
+  return { o, rest: o.items.slice(1).map((x) => [x.kind, x.own_lines]) };
+}
+const change = async (s: Awaited<ReturnType<typeof rig>>, body: Record<string, unknown>, status: number) => { const r = await s.agent(GROUP, undefined, body); assert.equal(r.status, status, JSON.stringify(r.body)); };
+const addHi = (name: string) => ({ action: 'add', name, job: { every: '1d', send: 'hi', chat: GROUP } });
+
+test('"Job x added" does not stop the next request; a script\'s line beside it does', async (t) => {
+  const s = await rig(t);
+  await during(s, () => change(s, addHi('x'), 200));
+  const second = await during(s, () => change(s, addHi('y'), 200));
+  assert.deepEqual(second.rest, [['turn', true]]);
+  assert.match(grantRefusal(second.o, { owners: true, openTasks: 0 }) ?? '', /not every message in this turn is from an owner/, 'an owner grant is still refused');
+  assert.equal((await s.call('/send', s.token, { key: GROUP, text: 'from a script', source: 'job digest' })).status, 200);
+  assert.deepEqual((await during(s, () => change(s, addHi('z'), 403))).rest, [['job', undefined], ['turn', true]]);
+});
+
+test('the receipt of the owner\'s own change, and of the agent\'s edit of the owner\'s job, still stop the next request', async (t) => {
+  const s = await rig(t);
+  assert.equal((await s.owner(addHi('x'))).status, 200);
+  assert.deepEqual((await during(s, () => change(s, addHi('z'), 403))).rest, [['turn', undefined]]);
+  // This receipt quotes the owner's text.
+  await during(s, () => change(s, { action: 'edit', name: 'x', job: { send: 'new' } }, 200));
+  assert.deepEqual((await during(s, () => change(s, addHi('z'), 403))).rest, [['turn', undefined]]);
+});
+
 test('a file valid in 0.4.35 still reads: a run: job past 86400 s, an owner\'s turn with 51 tools and no session: new', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'angelia-jobtools-old-'));
   const many = Array.from({ length: 51 }, (_, k) => `"Bash(echo ${k}:*)"`).join(', ');

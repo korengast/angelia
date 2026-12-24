@@ -87,7 +87,8 @@ export interface JobEditWiring {
   /** The profile a chat's key reaches; undefined for one no route takes. */
   profileOf(key: string): string | undefined;
   /** Post a line of Angelia's own into a chat. Rejects when it could not be posted. */
-  notify(key: string, text: string): Promise<void>;
+  /** `own`: the line holds only what this chat's own agent wrote (OriginItem.own_lines). */
+  notify(key: string, text: string, own?: boolean): Promise<void>;
   /** Commit the job file; a line on what happened. Default: commitJobFile. */
   commit?(file: string, message: string): Promise<string>;
   log?(line: string): void;
@@ -362,6 +363,9 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     const L = chatLines(cfg, key);
     return line(L, profile, req, by, now, old, chat, oldChat) + (waiting.length ? L.jobWaiting(quote(L, waiting.join(', '), profile, req.name), req.name, profile) : '');
   };
+  // The chat whose agent made this change reads its own text back. An old job someone else wrote (another
+  // chat, the owner) is quoted too, so that line is not its own.
+  const ownIn = (key: string): boolean => by.kind === 'chat' && key === by.key && (!old || (old.by === 'agent' && old.asked_in === by.key));
   const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
@@ -369,7 +373,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     reached();
     // A platform that is down is tried again for minutes (outbound.ts); the caller is not kept that long.
     const ms = w.ownerLineMs ?? OWNER_LINE_MS;
-    const sending = w.notify(owner, said(owner));
+    const sending = w.notify(owner, said(owner), ownIn(owner));
     let clock: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, no) => { clock = setTimeout(() => no(new Error(`no answer in ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`)), ms); });
     try { await Promise.race([sending, late]); told.push(owner); }
@@ -403,7 +407,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const quiet = cfg.profiles[profile]?.jobs?.tell_chat === false && told.includes(owner!);
   const chats = quiet ? [] : [...new Set([...(agent ? [by.key] : []), chat, ...(oldChat ? [oldChat] : [])])].filter((k) => k !== owner);
   for (const here of chats) {
-    try { await w.notify(here, said(here)); told.push(here); }
+    try { await w.notify(here, said(here), ownIn(here)); told.push(here); }
     catch (e) { warnings.push(`chat ${here} was not told: ${(e as Error).message}`); }
   }
   const message = `Job ${req.name} ${req.action === 'add' ? 'added' : req.action === 'rm' ? 'removed' : 'changed'} in ${profile} by ${agent ? 'its agent' : 'the owner'}`;

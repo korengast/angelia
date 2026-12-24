@@ -302,7 +302,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   // over the API with the agent's own token.
   const deferred: DeferredRestart = new DeferredRestart({
     running: () => orch.runningKeys(), queued: (key) => orch.queuedFor(key), log: logLine,
-    launch: (key) => void orch.notify(key, DEFERRED_GO_LINE).catch((e) => logLine(`restart line: ${(e as Error).message}`)).finally(() => launchChatRestart(key, table, (why) => {
+    launch: (key) => void orch.notify(key, orch.ownLine(key, DEFERRED_GO_LINE)).catch((e) => logLine(`restart line: ${(e as Error).message}`)).finally(() => launchChatRestart(key, table, (why) => {
       deferred.failed();
       logLine(`restart failed key=${key}: ${why}`);
       void orch.notify(key, `The restart failed. Angelia is still running as before (pid ${process.pid}).\n${why}`).catch((e) => logLine(`restart failure note: ${(e as Error).message}`));
@@ -445,11 +445,11 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   const reapTimer = setInterval(() => void reap().catch((e) => logLine(`idle reap failed: ${(e as Error).message}`)), 60_000);
   // A /restart asked for this: tell that chat we are back.
   const note = takeRestartNote(STATE_DIR);
-  if (note) whenUp(note.key, () => void orch.notify(note.key, `Angelia is back up (pid ${process.pid}).`).catch((e) => logLine(`restart note: ${(e as Error).message}`)));
+  if (note) whenUp(note.key, () => void orch.notify(note.key, orch.ownLine(note.key, `Angelia is back up (pid ${process.pid}).`)).catch((e) => logLine(`restart note: ${(e as Error).message}`)));
   // Chats whose turn the last shutdown cut (core/cut-turns.ts): one line each, so nobody waits on an answer that is not coming.
   for (const key of new Set([...cutBefore, ...lost])) {
     if (key === note?.key) { toldCut.add(key); continue; } // that chat asked for the restart and is told it is done
-    whenUp(key, () => { toldCut.add(key); void orch.notify(key, CUT_LINE).catch((e) => logLine(`cut turn note: ${(e as Error).message}`)); });
+    whenUp(key, () => { toldCut.add(key); void orch.notify(key, orch.ownLine(key, CUT_LINE)).catch((e) => logLine(`cut turn note: ${(e as Error).message}`)); });
   }
   const deferTimer = setInterval(() => deferred.tick(), 2000);
   // Each platform's connection: kept answers go out when it is back (also after this start), and the
