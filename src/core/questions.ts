@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, type Config, type Profile, type Route } from '../instance/config/schema.js';
-import type { Inbound, Platform } from './types.js';
+import type { Inbound, Platform, SessionRow } from './types.js';
 import { cleanText, isGroupChat, parseSessionKey, rowBackend } from './types.js';
 import { withOverrides, type SessionMap } from './session/map.js';
 import { AskError, ASK_KILL_MS, ASK_NOTE, claudeAskArgv, codexAskArgv, fileAnswer, grokAnswer, grokAskArgv, grokAskSandbox, grokHome, grokSessionFolder, piAskArgv, piSessionFile, runAsk, sandboxedArgv, textAnswer, type AskReader } from '../brain/ask.js';
@@ -37,6 +37,8 @@ export interface QuestionHost {
   routeOf(i: Inbound): ResolvedRoute | undefined;
   profileName(key: string): string | undefined;
   peerAllowed(kind: 'ask' | 'turn', from: string, to: string): string | undefined;
+  /** Is there a conversation to copy: a started session, or one whose first turn was stopped. */
+  hasConversation(row: SessionRow, profile: Profile): boolean;
   binFor(profile: Profile): string | undefined;
   childEnv(profileName?: string): ChildEnv;
   notify(key: string, text: string): Promise<void>;
@@ -151,7 +153,7 @@ export class Questions {
     const row = this.h.map.getActive(canon);
     const sameBackend = !row || rowBackend(row, profile.backend) === profile.backend;
     const effective = row && sameBackend ? withOverrides(profile, row) : profile;
-    const session = row?.started && sameBackend ? row.id : undefined;
+    const session = row && sameBackend && this.h.hasConversation(row, profile) ? row.id : undefined;
     const system = this.h.opts.selfPrompt?.(route.profile);
     // No capability secrets: the copy has no shell to use them with.
     const env = this.h.childEnv().env;
@@ -182,7 +184,7 @@ export class Questions {
     let list = this.asked.get(canon);
     if (!list) this.asked.set(canon, list = []);
     list.push(entry);
-    this.h.log(`ask key=${canon} from=${fromKey ?? 'owner'} session=${row?.started ? row.id.slice(0, 8) : 'fresh'}`);
+    this.h.log(`ask key=${canon} from=${fromKey ?? 'owner'} session=${session ? session.slice(0, 8) : 'fresh'}`);
     try {
       const answer = await runAsk(argv, profile.cwd, env, prompt, undefined, stop.signal, read);
       if (fromKey) {

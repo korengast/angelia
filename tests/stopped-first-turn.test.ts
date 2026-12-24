@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { Config } from '../src/instance/config/schema.js';
 import { projectFolder } from '../src/brain/transcripts.js';
+import { START_EXIT } from '../src/brain/tui.js';
+import { stubChat, until } from './tui-stub.js';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.mjs');
 
@@ -49,6 +51,10 @@ async function stopFirst(c: ReturnType<typeof setup>): Promise<void> {
 test('a first turn that was stopped keeps its session: the next message resumes it', async (t) => {
   const c = setup(); t.after(() => c.o.shutdown());
   await stopFirst(c);
+  // The owner's /status names the session to resume at a terminal, and it counts as one for the idle reset.
+  await c.say('/status');
+  assert.match(c.sent.at(-1)!, /--resume/);
+  c.sent.length = 0;
   await c.say('go on');
   const l = c.launched();
   assert.deepEqual(l.map((x) => x[0]), ['--session-id', '--resume']);
@@ -65,4 +71,33 @@ test('when that session cannot be resumed, the message still gets one retry in a
   assert.deepEqual(l.map((x) => x[0]), ['--session-id', '--resume', '--session-id']);
   assert.notEqual(l[2][1], l[0][1]);
   assert.equal(c.sent.length, 1, c.sent.join(' | '));
+});
+
+test('tmux mode: the pane is launched with --resume after a stopped first turn; one that dies at that is a start exit', { timeout: 18_000 }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-stopped-root-')));
+  const c = await stubChat({}, {}, {}, { orch: { transcripts: root } }); t.after(() => c.o.shutdown());
+  // The first prompt goes in, a tool call runs, and the user stops it.
+  c.onEnter((n, p) => { if (n === 1) { p.show('busy'); p.rows(p.prompt()); } });
+  const first = c.say('build it');
+  await until(() => c.pane()?.enters === 1);
+  const old = c.brain();
+  const folder = join(root, projectFolder(c.cwd));
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${old.session.id}.jsonl`), '{"type":"user"}\n');
+  await c.say('/stop');
+  await first;
+  // The next message's brain, and what its real launch asks tmux for.
+  c.onEnter((n, p) => { if (n === 2) { p.rows(p.prompt()); p.stop('Done.'); } });
+  void c.say('go on');
+  await until(() => c.brain() !== old);
+  const b = c.brain(), p = c.pane();
+  assert.equal(b.session.id, old.session.id);
+  p.die();
+  const tm = b.tm;
+  b.tm = async (a: string[], ...rest: unknown[]) => { const r = await tm(a, ...rest); if (a[0] === 'new-session') p.die(); return r; };
+  const why = await b.ensure();
+  const argv = p.launches.at(-1)!;
+  assert.equal(argv[argv.indexOf('--resume') + 1], old.session.id);
+  assert.ok(!argv.includes('--session-id'));
+  assert.ok(why.startsWith(START_EXIT), why);
 });

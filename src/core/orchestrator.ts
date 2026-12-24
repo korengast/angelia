@@ -674,6 +674,7 @@ export class Orchestrator {
       routeOf: (i) => this.resolveRoute(sessionKey(i)),
       profileName: (key) => this.profileName(key),
       peerAllowed: (kind, from, to) => this.peerAllowed(kind, from, to),
+      hasConversation: (row, profile) => this.hasConversation(row, profile),
       binFor: (profile) => this.binFor(profile),
       childEnv: (profileName) => this.childEnv(profileName),
       notify: (key, text) => this.notify(key, text),
@@ -1100,7 +1101,7 @@ export class Orchestrator {
   private statusOf(key: string, profileName: string, owner: boolean): string {
     const row = this.map.getActive(key);
     const p = this.profileFor(key) ?? this.cfg.profiles[profileName];
-    const terminal = owner && row?.started && p && rowBackend(row, p.backend) === 'claude-code'
+    const terminal = owner && row && p && this.hasConversation(row, p) && rowBackend(row, p.backend) === 'claude-code'
       ? claudeTerminalLine(withOverrides(p, row), row.id, undefined, this.terminalMcp(profileName, p.cwd))
       : undefined;
     const off = this.brains.get(key)?.midturnOff;
@@ -1176,7 +1177,7 @@ export class Orchestrator {
     if (Number.isNaN(used)) return;
     // A tmux session's transcript counts as use too: work typed in the Claude app or the pane.
     const touched = Math.max(used, this.pool.transcriptTouched(key, row));
-    if (!idleDue({ started: row.started, last_used_at: new Date(touched).toISOString() }, hours, now)) return;
+    if (!idleDue({ started: this.hasConversation(row, profile), last_used_at: new Date(touched).toISOString() }, hours, now)) return;
     const skip = (why: string): IdleOutcome => { this.log(`idle reset skipped key=${key} reason=${why}`); return undefined; };
     const live = this.brains.get(key);
     const b = live ?? this.pool.parked.get(key);
@@ -1211,7 +1212,9 @@ export class Orchestrator {
     // A /stop meanwhile keeps the new session and its brief for the next message; a /new or /resume keeps its own.
     if (!ours || (this.era.get(key) ?? 0) !== era + 1) {
       // The reset's own row, left unstarted behind a /new or /resume, goes: it is nobody's session.
-      if (newId && !ours) this.idleBook(() => this.map.dropUnstarted(key, newId!));
+      // One whose first turn ran and was stopped holds a conversation, and stays for /resume.
+      const left = newId && !ours ? this.map.list(key, Number.MAX_SAFE_INTEGER).find((r) => r.id === newId) : undefined;
+      if (left && !this.hasConversation(left, profile)) this.idleBook(() => this.map.dropUnstarted(key, left.id));
       this.undoState.delete(key);
       const why = ours ? 'stopped meanwhile, the new session waits for the next message' : newId === undefined ? 'stopped or moved while the old CLI stopped' : 'the chat moved to another session meanwhile';
       this.log(`idle reset dropped key=${key}: ${why}`);
@@ -1366,7 +1369,9 @@ export class Orchestrator {
     if (this.briefs.has(key) && !this.recent.of(key).length) { this.briefs.delete(key); return undefined; }
     const why = this.briefs.get(key);
     if (why) {
-      // Kept until a turn that carries it answers (runTurn): a turn that fails takes it again next time.
+      // Kept until a turn that carries it answers (runTurn): a turn that fails takes it again next time. A
+      // stopped first turn's session is resumed (hasConversation), so there it can stand twice: a second
+      // copy costs little, and a turn stopped before its prompt went in never had the first.
       const set = briefText(this.recent.of(key), why);
       if (set) this.log(`session brief key=${key} reason=set items=${this.recent.of(key).length}`);
       return set || undefined;
@@ -1916,7 +1921,9 @@ export class Orchestrator {
   /** Is there a conversation to resume? A row is marked started only when a turn ends well, but Claude Code
    *  keeps a transcript from the first prompt on: after a first turn that was stopped or cut, a launch
    *  with --session-id is refused ("already in use") and the context would be lost. The row stays not
-   *  started, so a resume that fails still gets the one retry under a fresh id (freshRetry). */
+   *  started, so a resume that fails still gets the one retry under a fresh id (freshRetry). Every
+   *  project's folder is looked in, as placeTranscript does before the resume; Claude Code's own check
+   *  may see the cwd's folder only. */
   private hasConversation(row: SessionRow, profile: Profile): boolean {
     if (row.started || rowBackend(row, profile.backend) !== 'claude-code' || !this.opts.transcripts) return row.started;
     return findTranscripts(row.id, this.opts.transcripts === true ? projectsDir() : this.opts.transcripts).length > 0;
@@ -2361,7 +2368,7 @@ export class Orchestrator {
         // A message replayed from the hold for unknown chats (heldAt) is never an owner's for a hook.
         isOwner: !!route && i.heldAt === undefined && (app || (humanSender && isOwner(i, route))),
         sessionId: row.id,
-        sessionStarted: row.started,
+        sessionStarted: this.hasConversation(row, profile),
         recentMessages: this.recent.of(key).map((m) => ({ ...m })),
         activeModel: effectiveRouterModel(activeProf, available),
         activeEffort: activeProf.effort,
