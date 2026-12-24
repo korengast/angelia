@@ -9,6 +9,7 @@ import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src
 import { NoticeError } from '../src/core/notices.js';
 import type { Inbound } from '../src/core/types.js';
 import type { OriginKind } from '../src/core/turn-origin.js';
+import type { ChatNotes } from '../src/core/session/notes.js';
 import { asker } from './asker.js';
 
 /**
@@ -172,6 +173,33 @@ test('a new session\'s brief in the turn: the person who wrote may ask, and only
   await o.handle(grp(`yes ${id}`, 'u2'));
   await report(to, 'g@g.us', id);
   assert.deepEqual(to(DANA_JID), ['hi']);
+});
+
+/** Each posted line a chat's agent has not read, and whether it is marked as Angelia's own. */
+const marked = (o: Orchestrator, key: string) => (o as unknown as { notes: ChatNotes }).notes.unseen(key).notes.map((n) => !!n.ownLine);
+
+test('the preview, the taken line and the report of the agent\'s own request are marked as Angelia\'s own, a long one too, and do not stop the next', async (t) => {
+  const { o, to } = setup(); t.after(() => o.shutdown());
+  o.openTasks = () => 0;
+  o.turnOrigin = () => ({ running: true, turn: 't1', started: '', backend: 'claude-code', pending: false, session_clean: true, items: [{ kind: 'member', sender: 'u2', chat: G, at: '' }, { kind: 'turn', sender: 'own lines', chat: G, at: '', own_lines: true }] });
+  const { id } = await o.requestNotice(G, { targets: [DANA], text: 'x'.repeat(2500) });
+  await o.handle(grp(`yes ${id}`, 'u2'));
+  await report(to, 'g@g.us', id);
+  await until(() => marked(o, G).length === 3, 'three kept lines');
+  assert.deepEqual(marked(o, G), [true, true, true]);
+});
+
+test('a report that carries an error\'s own text is not marked; one with a known reason is', async (t) => {
+  for (const [error, own] of [['some library text', false], ['not on WhatsApp', true]] as const) {
+    const { o, to } = setup(); t.after(() => o.shutdown());
+    turnOf(o, G, [['member', 'u2']]);
+    (o as unknown as { noticeSendTo: () => Promise<never> }).noticeSendTo = () => Promise.reject(new Error(error));
+    const { id } = await o.requestNotice(G, { targets: [DANA], text: 'hi' });
+    await o.handle(grp(`yes ${id}`, 'u2'));
+    await until(() => to('g@g.us').some((l) => l.startsWith(`📨 Notification ${id}: sent to 0`)), 'the report');
+    await until(() => marked(o, G).length === 3, 'three kept lines');
+    assert.deepEqual(marked(o, G), [true, true, own], error);
+  }
 });
 
 test('L9: the requester answers by their other id (a lid and its phone)', async (t) => {

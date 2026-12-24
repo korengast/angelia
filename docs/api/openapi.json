@@ -2125,6 +2125,11 @@
                                 "description": "The brief of a new session (this chat's last messages, quoted). It bars an owner grant, but not a job change or a notify asked for in the same turn.",
                                 "type": "boolean",
                                 "const": true
+                              },
+                              "own_lines": {
+                                "description": "Lines of Angelia's own posted into this chat (a job added by its agent, a notify preview or report, a restart, a stall), or the fixed line a retried turn starts with. They bar an owner grant, but not a job change or a notify asked for in the same turn.",
+                                "type": "boolean",
+                                "const": true
                               }
                             },
                             "required": [
