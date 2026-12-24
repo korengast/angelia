@@ -107,7 +107,7 @@ async function relayedA(s: S, text: string): Promise<{ line: string; id: string 
   return { line, id: s.ids.get(line)! };
 }
 const previews = (s: S, chat = 'a@g.us') => s.to(chat).filter((l) => l.includes('┗ סוף הטקסט') || l.includes('┗ end of the text'));
-const answered = (s: S, chat = 'a@g.us') => s.to(chat).filter((l) => l.startsWith('↪️ נשלח אל ')).length;
+const answered = (s: S, chat = 'a@g.us') => s.to(chat).filter((l) => l.startsWith('↪️ נשלח ')).length; // sent now, or after a wait
 /** The chat's agent, on the real turn origin: `act` runs in each turn with its text, and what it threw is in
  *  `errors`. By default it answers a swipe-reply with the person's words (`--answer`) and says nothing else. */
 const codeIn = (text: string) => /notify --answer ([0-9a-f]{12}) /.exec(text)?.[1] ?? 'none';
@@ -238,7 +238,7 @@ test('the requester swipe-replies: a turn with Angelia\'s line and no recipient 
   assert.ok(f.turns[0].includes(`${ANSWER_LINE}Dana (+${DANA_D}) `) && f.turns[0].includes(`angelia notify --answer ${codeIn(f.turns[0])} ${DANA} <text>`), f.turns[0]);
   assert.ok(f.turns[0].endsWith('tell her it\'s ok'));
   assert.ok(!f.turns[0].includes('SWIPED-SECRET'));
-  assert.deepEqual(s.to('a@g.us').slice(lines), [`↪️ נשלח אל ${HE_WHO}:\n┃ It is ok\n┗`]);
+  assert.deepEqual(s.to('a@g.us').slice(lines), [LINES.he.relayNow({ recipient: DANA_D, name: 'Dana' }, 'It is ok')]);
   assert.equal(previews(s).length, shown);
   assert.deepEqual(s.to(DANA_JID), ['hi', 'It is ok']);
   const out = s.sent.find((x) => x.chat === DANA_JID && x.text === 'It is ok')!;
@@ -916,7 +916,7 @@ test('in the requester\'s DM too, a swipe-reply to the relayed line may be answe
   assert.ok(f.turns[0].includes(ANSWER_LINE) && !f.turns[1].includes(ANSWER_LINE));
 });
 
-test('an answer WhatsApp did not take: the full report, not the sent line', async (t) => {
+test('an answer WhatsApp did not take: the full report follows', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   agent(s, A);
   await notifyDana(s, A, 'u2', 'hi');
@@ -925,8 +925,8 @@ test('an answer WhatsApp did not take: the full report, not the sent line', asyn
   const real = wa.send.bind(wa);
   wa.send = async (...a) => { if (a[0] === DANA_JID) throw new Error('boom'); return real(...a); };
   await swiped(s, swipe('a@g.us', 'lost', 'u2', r.id, r.line, { id: 'F1' }));
-  await until(() => s.to('a@g.us').some((l) => l.includes('נשלחה ל-0') && l.includes('boom') && l.includes('┃ lost')), 'the report');
-  assert.equal(answered(s), 0);
+  await until(() => s.to('a@g.us').some((l) => l.includes('נשלחה ל-0') && l.includes('boom')), 'the report');
+  assert.ok(s.to('a@g.us').some((l) => l.includes('┃ lost')), 'the text was shown before');
 });
 
 test('swipe-replies as WhatsApp gives them, through the real parser: the agent may answer; not for one that tags the bot', async (t) => {
@@ -974,7 +974,7 @@ test('a swipe-reply delivered again (its first turn asked for a yes), an old one
   assert.ok(!again.o.noticeRows(50).some((x) => x.answer === 'swipe'));
 });
 
-test('an answer WhatsApp gave no ack for: the report shows its text', async (t) => {
+test('an answer WhatsApp gave no ack for: its text is in the chat, and the report follows', async (t) => {
   const s = setup(); t.after(() => s.o.shutdown());
   agent(s, A);
   await notifyDana(s, A, 'u2', 'hi');
@@ -983,7 +983,7 @@ test('an answer WhatsApp gave no ack for: the report shows its text', async (t) 
   const real = wa.send.bind(wa);
   wa.send = async (...a) => { const x = await real(...a); return a[0] === DANA_JID ? { ...(x as object), status: 'sent' } : x; };
   await swiped(s, swipe('a@g.us', 'maybe there', 'u2', r.id, r.line, { id: 'NA' }));
-  await until(() => s.to('a@g.us').some((l) => l.includes('נשלחה ל-1') && l.endsWith('┃ maybe there\n┗')), 'the report with the text');
+  await until(() => s.to('a@g.us').some((l) => l.includes('נשלחה ל-1')) && s.to('a@g.us').some((l) => l.endsWith('┃ maybe there\n┗')), 'the report');
 });
 
 test('a full queue: a later message of the same person is not merged into a waiting swipe-reply', () => {
@@ -994,4 +994,59 @@ test('a full queue: a later message of the same person is not merged into a wait
   assert.equal(o.mergeWaiting(grp('a@g.us', 'for the agent', 'u2'), A, false), false);
   assert.equal(w.text, 'ok');
   s.o.shutdown();
+});
+
+test('the line with the text cannot be posted: nothing is sent, the agent is told', async (t) => {
+  const s = setup({ sendRetryMs: [] }); t.after(() => s.o.shutdown());
+  const f = agent(s, A);
+  await notifyDana(s, A, 'u2', 'hi');
+  const r = await relayedA(s, 'ok?');
+  const wa = (s.o as unknown as { senders: { whatsapp: { send: (...a: unknown[]) => Promise<unknown> } } }).senders.whatsapp;
+  const real = wa.send.bind(wa);
+  wa.send = async (...a) => { if (String(a[1]).includes('┃ unseen')) throw new Error('no chat'); return real(...a); };
+  await swiped(s, swipe('a@g.us', 'unseen', 'u2', r.id, r.line, { id: 'NC' }));
+  await sleep(30);
+  assert.match(f.errors[0].message, /could not be shown.*nothing was sent/);
+  assert.deepEqual(s.to(DANA_JID), ['hi']);
+  assert.equal(rows(s.dir).at(-1).answer, 'failed');
+});
+
+test('between the swipe-reply and the agent\'s call: too old, the window over, or another person\'s now: refused', async (t) => {
+  for (const what of ['old', 'over', 'theirs'] as const) {
+    const s = setup(); t.after(() => s.o.shutdown());
+    const f = agent(s, A, async (x) => {
+      const w = [...book(s).windows.values()][0] as unknown as { until: number; requester: string };
+      if (what === 'old') await sleep(400); else if (what === 'over') w.until = Date.now() - 1; else w.requester = 'u3';
+      return s.o.requestNotice(A, { targets: [DANA], text: 'x', answer: codeIn(x) });
+    });
+    await notifyDana(s, A, 'u2', 'hi');
+    const r = await relayedA(s, 'ok?');
+    await swiped(s, swipe('a@g.us', 'ok', 'u2', r.id, r.line, { id: 'B1', at: what === 'old' ? Date.now() - 10 * 60_000 + 300 : Date.now() }));
+    assert.notEqual(codeIn(f.turns[0]), 'none', what);
+    assert.match(f.errors[0].message, what === 'old' ? /too old/ : /window of this person is over/, what);
+    assert.deepEqual(s.to(DANA_JID), ['hi'], what);
+  }
+});
+
+test('a swipe-reply whose turn starts late (a long queue, a /resend) has no code left', async (t) => {
+  const s = setup(); t.after(() => s.o.shutdown());
+  const f = agent(s, A);
+  await notifyDana(s, A, 'u2', 'hi');
+  delete (s.o as unknown as { turnOrigin?: unknown }).turnOrigin;
+  const i = { ...swipe('a@g.us', 'ok', 'u2', 'x', 'y', { id: 'RS', at: Date.now() - 11 * 60_000 }), quoted: undefined, answers: { recipient: DANA_D, code: 'abcdefabcdef' } };
+  await (s.o as unknown as { turn(i: Inbound, k: string, n: string, o: object): Promise<void> }).turn(i, A, 'm', { resending: true });
+  assert.ok(f.turns[0].includes('needs a yes') && !f.turns[0].includes('abcdefabcdef'));
+  assert.equal(f.errors[0].status, 403);
+});
+
+test('tmux mode: a swipe-reply is never typed into the running turn; another message is', () => {
+  const s = setup();
+  const o = s.o as unknown as { running: Map<string, Inbound>; chatTurns: { add(i: Inbound): void }; brains: Map<string, unknown>; queue: { queued(): number; holding(): number }; intoTurnAllowed(i: Inbound, k: string, p: object, bare: boolean): boolean };
+  const now = grp('a@g.us', 'work', 'u2');
+  o.running.set(A, now); o.chatTurns.add(now); o.brains.set(A, { alive: true, absorb: () => {}, kill() {}, async release() {}, async stop() {} });
+  o.queue.queued = () => 1; o.queue.holding = () => 0;
+  const p = { ...s.cfg.profiles.m, tui: true };
+  assert.equal(o.intoTurnAllowed(grp('a@g.us', 'more', 'u2'), A, p, false), true);
+  assert.equal(o.intoTurnAllowed({ ...grp('a@g.us', 'ok', 'u2'), answers: { recipient: DANA_D } }, A, p, false), false);
+  o.running.clear(); s.o.shutdown();
 });

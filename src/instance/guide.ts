@@ -503,7 +503,7 @@ of Angelia's under the header: [↩️ swipe-reply to what <name> (+<number>) an
 the person wrote, never what the recipient wrote, and choose:
 - clear what to tell them ("ok", "tell them it's fine"): write it as said to them ("It's fine") and run
   angelia notify --answer <code> <whatsapp:number> <text>, with the code in that line. It goes at once, with no yes, once for each
-  swipe-reply, to that recipient only. The daemon shows the chat the text and whether it went, so end
+  swipe-reply, to that recipient only. The daemon shows the chat the text first, and says if it fails, so end
   with [SILENT]. If it is refused, tell the person why;
 - any doubt (it could mean two things, it leans on what the recipient wrote, it may be for someone
   else): angelia notify <whatsapp:number> <text> without --answer, which shows it and waits for a yes;

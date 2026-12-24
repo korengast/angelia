@@ -65,12 +65,11 @@ const notifyLines = (lang: Lang) => {
         how: n('how.' + form, { id: x.id }), minutes: n('minutes', { count: minutes(approveMs) }),
         length: x.text.length, mark: BAR.trim(), body: body(x.text),
       }),
-    /** `text`: with the text, for a send the chat was not shown it of. */
-    report: (x: Pick<Notice, 'id'>, r: Result[], text?: string): string =>
+    report: (x: Notice, r: Result[]): string =>
       n('report', {
         id: x.id, reached: reached(r), total: r.length,
         items: r.map((y) => `${held(short(y.target))}: ${n('status.' + y.status)}${y.error ? ` (${has(lang, 'notify.reason.' + y.error) ? n('reason.' + y.error) : held(y.error)})` : ''}.`).join(' '),
-      }) + (text === undefined ? '' : `\n${body(text)}\n┗`),
+      }),
     expired: (x: Notice): string => n('expired', { id: x.id }),
     cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
     taken: (x: Notice, bare: boolean): string => n(bare ? 'takenBare' : 'taken', { id: x.id, count: x.targets.length }),
@@ -95,8 +94,9 @@ const notifyLines = (lang: Lang) => {
     /** Two or more chats have an open window: the text is shown in none, and no other chat is named. */
     relayUnclear: (w: Who): string => n('relayUnclear', { mark: RELAY_MARK, who: held(whoFull(w)) }),
     relayClosed: (w: Who): string => n('relayClosed', { who: held(whoShort(w)) }),
-    /** An answer that went out, with its text (without it when relaySoon showed it). */
-    relaySent: (w: Who, text?: string): string => n(text === undefined ? 'relaySent' : 'relaySentText', { who: held(whoFull(w)), ...(text === undefined ? {} : { body: body(text) }) }),
+    /** The text of an answer, before it goes: at once (relayNow), or after others (relaySoon, then relaySent). */
+    relayNow: (w: Who, text: string): string => n('relayNow', { who: held(whoFull(w)), body: body(text) }),
+    relaySent: (w: Who): string => n('relaySent', { who: held(whoFull(w)) }),
     relaySoon: (w: Who, id: string, text: string, form: AnswerForm): string => n(form === 'tag' ? 'relaySoonTag' : 'relaySoon', { who: held(whoFull(w)), id, body: body(text) }),
   };
 };

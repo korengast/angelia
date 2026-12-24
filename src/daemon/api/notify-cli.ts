@@ -21,8 +21,8 @@ export async function notifyCall(argv: string[], socket = apiSocket()): Promise<
   if (!key || !tok) throw new Error('angelia notify is for a chat\'s agent: it runs in a turn of a person who then answers yes in that chat');
   const answer = argv[0] === '--answer' ? argv[1] ?? '' : undefined;
   const [targets, ...rest] = answer !== undefined ? argv.slice(2) : argv;
-  // After the target it would be text the recipient gets.
-  if (answer === '' || rest[0] === '--answer') throw new Error(usage);
+  // A flag in the wrong place would be text the recipient gets.
+  if (answer === '' || rest[0] === '--answer' || (answer !== undefined && rest[0]?.startsWith('--'))) throw new Error(usage);
   // One --name flag a target: a name is never split, so a comma in it cannot shift the rest.
   let names: string[] | undefined;
   while (answer === undefined && rest[0] === '--name') { if (rest[1] === undefined) throw new Error(usage); (names ??= []).push(rest.splice(0, 2)[1]); }
@@ -33,5 +33,5 @@ export async function notifyCall(argv: string[], socket = apiSocket()): Promise<
   try { text = textArg(rest); } catch (e) { throw failed('not asked', e); }
   try { await post('/notify', { key, token: tok, targets: list, ...(names ? { names } : {}), text, ...(answer ? { answer } : {}) }, socket); } catch (e) { throw failed('not asked', e); }
   // Not the id: the agent has no use for it, and with it could write the answer itself.
-  console.log(answer ? 'on its way: Angelia shows the chat the text and whether it went, so add nothing about it' : 'waiting for yes');
+  console.log(answer ? 'on its way: Angelia showed the chat the text and says if it fails, so add nothing about it' : 'waiting for yes');
 }

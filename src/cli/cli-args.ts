@@ -31,7 +31,7 @@ const L = {
   ask: '  ask <platform:chat> <text|-|@file>     ask that chat\'s agent; a read-only copy answers, here',
   handoff: '  handoff [N | platform:chat] [--where] [--session <id>]   move a terminal Claude Code session to its chat (/angelia-handoff)',
   memory: '  memory dream <profile>                 run that profile\'s memory dream now, in the daemon',
-  notify: '  notify <whatsapp:target>[,...] [--name <name>]... <text|-|@file> | --list   a WhatsApp text sent after the requester\'s yes (agents; angelia guide notify)',
+  notify: '  notify <whatsapp:target>[,...] [--name <name>]... <text|-|@file> | --answer <code> <whatsapp:number> <text> | --list   a WhatsApp text sent after the requester\'s yes (agents; angelia guide notify)',
   worktree: '  worktree add <branch> [--from <ref>] [--repo <folder>] | list | remove <branch>   a git worktree, made by the daemon (sandboxed agents)',
   call: '  call <METHOD> <path> [--data <json|-|@file>] [--key <platform:chat>] [--raw]   call a daemon/plugin API route over api.sock',
   api: '  api spec [--plugins] [--config <routing.yaml>]   the local API as an OpenAPI 3.1 document',

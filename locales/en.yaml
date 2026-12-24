@@ -67,8 +67,8 @@ notify:
   relayUnclear: "{mark} {who} answered a notification, but it is not clear which one, so the answer is not shown. Ask them to reply to the notification itself."
   relayClosed: "↪️ Not sent: the reply window of {who} is over. Send a new notification to write to them again."
   relaySent: "↪️ Sent to {who}."
-  relaySentText: |-
-    ↪️ Sent to {who}:
+  relayNow: |-
+    ↪️ Sending to {who} now; if it does not go through, a line here says so.
     {body}
     ┗
   relaySoon: |-

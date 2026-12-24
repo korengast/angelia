@@ -54,7 +54,7 @@ export type LedgerRow = {
   target?: string; status?: NoticeStatus; error?: string; targets?: string[];
   /** An `open` row of an answer for a swipe-reply to a relayed line: that reply's message id, so one
    *  message gives one send with no yes, over a retry or a restart too (askedBy). A
-   *  `swipe` row (its `id` is empty): that message reached the agent, answered for or not (firstSwipe). */
+   *  `swipe` row (its `id` is empty): that message reached the agent, answered for or not (swipe). */
   msg?: string;
   /** A `window` row: the window as opened (sha256 and length are empty). The newest row of a
    *  recipient and chat is the window. Never a send: it has no `target`. */
@@ -150,6 +150,8 @@ export class NoticeBook {
   private perProfile = new Map<string, number>();
   /** Targets of requests waiting or being sent, not yet counted: the caps count them (a send moves one into the count). */
   private held = new Map<Notice, number>();
+  /** Swipe-replies this daemon took, by chat and message id (swipe). */
+  private swiped = new Set<string>();
   /** Reply windows by `<digits> <chat>`, expired ones included (the reads skip them). */
   private windows = new Map<string, ReplyWindow>();
   /** Relayed lines of the last hour, by recipient and by chat (hourly), and when the chat was last told of the cap.
@@ -199,6 +201,7 @@ export class NoticeBook {
     const w = this.waiting.get(n.chat);
     if (w?.n === n) { clearTimeout(w.timer); this.waiting.delete(n.chat); }
     this.held.delete(n);
+    this.sending.delete(n.id);
   }
 
   /** Throws 429 when `targets` more sends, with every target sent today and every one another request
@@ -224,8 +227,13 @@ export class NoticeBook {
   }
 
   /** A request that waits for no answer (an answer for the requester's own swipe-reply): on the
-   *  ledger and held against the cap like any other, for `dispatch` at once. One that waits in the chat stays. */
-  direct(r: NewNotice & { relay: NonNullable<Notice['relay']> }): Notice { return this.make(r); }
+   *  ledger and held against the cap like any other, for `dispatch` once the chat is shown it. `no <id>` and /stop reach it from here on.
+   *  One that waits in the chat stays. */
+  direct(r: NewNotice & { relay: NonNullable<Notice['relay']> }): Notice {
+    const n = this.make(r);
+    this.sending.set(n.id, n);
+    return n;
+  }
 
   private make(r: NewNotice): Notice {
     this.checkCap(r.targets.length, r.profile);
@@ -409,11 +417,16 @@ export class NoticeBook {
   /** Was a swipe-reply with this message id already answered for here? From the ledger, so a restart does not forget it. */
   askedBy(chat: string, msg: string): boolean { return this.rows().some((r) => r.answer === 'open' && r.msg === msg && r.chat === chat); }
 
-  /** The swipe-reply `msg` goes to the agent now: true the first time, false for one delivered again (from the ledger). */
-  firstSwipe(w: ReplyWindow, msg: string): boolean {
-    if (this.rows().some((r) => r.msg === msg && r.chat === w.chat)) return false;
+  /** The swipe-reply `msg` came: `first`; `again`, when this daemon took it already; or `before`, when the
+   *  ledger has it from before a restart (it may never have reached the agent). */
+  swipe(w: ReplyWindow, msg: string): 'first' | 'again' | 'before' {
+    const k = `${w.chat} ${msg}`;
+    if (this.swiped.has(k)) return 'again';
+    if (this.swiped.size >= 1000) this.swiped.clear();
+    this.swiped.add(k);
+    if (this.rows().some((r) => r.msg === msg && r.chat === w.chat)) return 'before';
     this.write({ id: '', at: this.now(), profile: w.profile, chat: w.chat, requester: w.requester, sha256: '', length: 0, answer: 'swipe', msg });
-    return true;
+    return 'first';
   }
 
   /** Whether one more line of this recipient may be relayed this hour (`ok` counts it). `first-over`:

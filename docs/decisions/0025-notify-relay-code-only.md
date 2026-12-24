@@ -47,7 +47,8 @@ not a model.
    to that recipient, in a turn that holds that swipe-reply and nobody else's message (posted lines wait for the
    next turn), once for each message id (from the ledger), with a code
    that only that turn's text holds. An old or repeated swipe-reply, or a turn with a new session's brief, needs a yes. The send is the one of every request (`dispatch`): caps, gap,
-   `/stop`, `no <id>`, the checks at the send. The chat is shown the text. Anyone else's reply, one that tags
+   `/stop`, `no <id>`, the checks at the send. The chat is shown the text
+   before it goes; with no line there, nothing goes. Anyone else's reply, one that tags
    the bot, a `/command` and an answer that names an open request are normal messages with the quote removed.
    The recipient's words stay hidden from the agent: a stranger's text could steer it. An answer that leans on
    them is a doubt. Media from the recipient is one line; its caption is not passed on.
