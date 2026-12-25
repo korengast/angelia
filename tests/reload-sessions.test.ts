@@ -4,8 +4,10 @@ import { writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { apiDeps } from '../src/daemon/api/deps.js';
+import { ChatEpochs, epochOf } from '../src/core/session/epochs.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
 import { API_SOCKET, ApiServer, claimSocket, sessionToken } from '../src/daemon/api/server.js';
-import { DESK, GUEST, HOME, OWNER, pause, rig, SHOP, until } from './reload-rig.js';
+import { DESK, GUEST, HOME, OWNER, OWNER_TOKEN, pause, rig, SHOP, until } from './reload-rig.js';
 
 /** What a live table does to the sessions, queues and requests of the chats it touches (print mode; reload-tui.test.ts has tmux). */
 type R = ReturnType<typeof rig>;
@@ -94,6 +96,7 @@ test('an owner taken off a group cannot stop, run or answer from the next messag
   const from = r.to(SHOP).length;
   await r.say(SHOP, `yes ${id}`, GUEST);
   await r.heard(SHOP, /Only an owner/, from);
+  for (const cmd of ['/stop', '/sh id', '/new', '/reload']) { const at = r.to(SHOP).length; await r.say(SHOP, cmd, GUEST); await r.heard(SHOP, /Only an owner/, at); }
   await r.say(SHOP, `yes ${id}`);
   await r.heard(SHOP, /tool allowed/);
 });
@@ -132,26 +135,38 @@ test('a removed route: its waiting messages are dropped, its turn ends by itself
 });
 
 test('a chat that goes to another profile: the old agent\'s request is refused, its token opens nothing, and what waits runs in the new one', async (t) => {
-  const r = rig(t), go = gate(t, r.dir), owner = 'the-owner-token';
-  const api = new ApiServer(apiDeps(r.o, r.cfg, () => ({}), r.state), owner), socket = join(r.dir, API_SOCKET);
+  const r = rig(t), go = gate(t, r.dir);
+  const api = new ApiServer(apiDeps(r.o, r.cfg, () => ({}), r.state), OWNER_TOKEN), socket = join(r.dir, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);
   t.after(() => api.close());
-  const send = () => new Promise<number>((done, fail) => {
-    const q = request({ socketPath: socket, path: '/send', method: 'POST', headers: { authorization: `Bearer ${sessionToken(owner, SHOP)}` } }, (res) => { res.resume(); done(res.statusCode ?? 0); });
+  const send = (tok: string) => new Promise<number>((done, fail) => {
+    const q = request({ socketPath: socket, path: '/send', method: 'POST', headers: { authorization: `Bearer ${tok}` } }, (res) => { res.resume(); done(res.statusCode ?? 0); });
     q.on('error', fail).end(JSON.stringify({ key: SHOP, text: 'from the agent' }));
   });
+  /** The token in the environment of the chat's live agent. */
+  const token = async () => { const from = r.to(SHOP).length; await r.say(SHOP, 'ENVDUMP'); return /ANGELIA_API_TOKEN=(\S+)/.exec(await r.heard(SHOP, /ANGELIA_API_TOKEN/, from))![1]!; };
+  const old = await token();
+  assert.equal(old, sessionToken(OWNER_TOKEN, SHOP), 'a chat that never moved: the token of the versions before');
   void r.say(SHOP, 'QUIETWORK');
   await running(r, SHOP);
   void r.say(SHOP, 'for whoever serves this chat');
+  const task = r.o.injectTurn(SHOP, 'left by the old agent', true);
   await pause(50);
-  assert.equal(await send(), 200);
+  assert.equal(await send(old), 200);
   await take(r, (x) => { x.routes[1].profile = 'desk'; });
-  assert.equal(await send(), 403, 'the old agent would act as the new profile');
+  assert.equal(await send(old), 403, 'at once, while the old agent still works');
   go();
   await r.heard(SHOP, /echo: .*for whoever/s);
+  await task;
+  assert.ok(!r.to(SHOP).some((x) => /left by the old agent/.test(x)), 'the new agent does nothing the old one queued');
   assert.equal(r.brain(SHOP)!.profile.cwd, join(r.dir, 'p-desk'));
-  assert.equal(await send(), 200, 'the new session\'s token is the chat\'s again');
+  assert.equal(await send(old), 403, 'and after it is gone: a process it left, or a copy in its folder');
+  assert.equal(await send(await token()), 200);
+  assert.equal(epochOf(r.state, SHOP), 1, 'a job\'s process reads the same counter');
+  // Back to the first profile: its old copy is no key again.
+  await take(r, (x) => { x.routes[1].profile = 'shop'; });
+  assert.equal(await send(old), 403);
 });
 
 test('a new profile and route: served at once, with the messages held for it', async (t) => {
@@ -185,12 +200,13 @@ test('soft: once the background work is over the session goes by itself', async 
   await take(r, (x) => { x.profiles.shop.capabilities = ['more']; });
   await r.say(SHOP, 'BGDONE');
   await r.heard(SHOP, /done/);
-  await until(() => !b.alive, 'the old session to end');
+  await until(() => !b.alive, 'the old session to end', 9000); // the CLI may wake on that end: it gets a moment
 });
 
 test('a /resend and a request that wait in a removed chat go with it', async (t) => {
   const r = rig(t);
   r.edit((x) => { x.profiles.desk.shell = true; });
+  r.people['-100'] = [OWNER];
   await r.say(SHOP, '/reload');
   const id = await r.listed(SHOP);
   await take(r, (x) => { x.routes.splice(1, 1); });
@@ -216,4 +232,109 @@ test('what waits is held to the new table when its turn starts: another profile\
   // As text, in the envelope that names who wrote it: the CLI runs no command of a member's.
   await r.heard(SHOP, /echo: \[telegram group.*\/compact/s);
   assert.ok(!r.to(SHOP).some((x) => /task from home/.test(x)), r.to(SHOP).join('\n'));
+});
+
+test('a session with rights taken away that does not end: the owner hears after ten minutes and then each hour, with the way to end it; it is never cut', async (t) => {
+  let now = Date.now();
+  const r = rig(t, () => {}, { now: () => now }), go = gate(t, r.dir), min = 60_000;
+  void r.say(SHOP, 'QUIETWORK');
+  void r.say(DESK, 'QUIETWORK');
+  await running(r, SHOP); await running(r, DESK);
+  const b = r.brain(SHOP)!, from = r.to(HOME).length;
+  await take(r, (x) => { x.profiles.shop.permission_mode = 'plan'; x.routes.splice(2, 1); delete x.profiles.desk; });
+  const told = () => r.to(HOME).slice(from).filter((x) => /⏳/.test(x));
+  const later = async (ms: number) => { now += ms; await r.o.reapIdle(); await pause(60); };
+  await later(9 * min);
+  assert.equal(told().length, 0);
+  await later(2 * min);
+  assert.equal(told().length, 2);
+  assert.match(told().find((x) => x.includes(SHOP))!, /session of shop in telegram:-100 .* for 11 minutes .*send \/stop in that chat/);
+  assert.match(told().find((x) => x.includes(DESK))!, /Nobody is heard in that chat any more; \/restart ends it/);
+  await later(30 * min);
+  assert.equal(told().length, 2);
+  await later(31 * min);
+  assert.equal(told().length, 4);
+  assert.equal(b.alive, true);
+  go();
+  await until(() => !b.alive, 'the end of its turn');
+  await later(90 * min);
+  assert.equal(told().length, 4);
+});
+
+test('print mode: a turn the CLI runs by itself is a turn, and is not cut', async (t) => {
+  const r = rig(t);
+  await r.say(SHOP, 'one');
+  await r.heard(SHOP, /echo/);
+  const b = r.brain(SHOP)! as any, row = (x: object) => { b.noteSelfTurn(x); };
+  assert.equal(b.busyAlone(), false);
+  row({ type: 'assistant', message: { content: [{ type: 'text', text: 'the build is done' }] } });
+  assert.equal(b.busyAlone(), true);
+  assert.match(await take(r, (x) => { x.profiles.shop.permission_mode = 'plan'; }), /until the running turn ends: shop/);
+  assert.equal(b.alive, true);
+  row({ type: 'result' });
+  assert.equal(b.busyAlone(), false);
+  await r.o.reapIdle();
+  assert.equal(b.alive, false);
+});
+
+test('print mode: the CLI gets a moment after a background task ends, since it may wake on it; a typed turn is not its own', async (t) => {
+  const r = rig(t);
+  await r.say(SHOP, 'BGSTART');
+  await r.heard(SHOP, /started/);
+  const b = r.brain(SHOP)! as any;
+  assert.equal(b.busyAlone(), false);
+  await r.say(SHOP, 'BGDONE');
+  await r.heard(SHOP, /done/);
+  assert.equal(b.busyAlone(), true);
+  b.taskEndAt -= 5000;
+  assert.equal(b.busyAlone(), false);
+});
+
+test('a session that has not answered in time is named as still on the old settings, and a fault in one chat leaves no other on them', async (t) => {
+  const r = rig(t, () => {}, { reloadSettleMs: 30 });
+  await r.say(SHOP, 'one'); await r.say(DESK, 'one');
+  await r.heard(SHOP, /echo/); await r.heard(DESK, /echo/);
+  const shop = r.brain(SHOP)! as any, desk = r.brain(DESK)!, stop = shop.stop.bind(shop);
+  shop.stop = async () => { await pause(300); await stop(); };
+  const o = r.o as any, crossed = o.map.crossedNow.bind(o.map);
+  o.map.crossedNow = (k: string) => { if (k === HOME) throw new Error('made up'); return crossed(k); };
+  await r.say(HOME, 'one'); await r.heard(HOME, /echo/);
+  const said = await take(r, (x) => { for (const p of ['home', 'shop', 'desk']) x.profiles[p].permission_mode = 'plan'; });
+  assert.match(said, /until the running turn ends: home, shop/);
+  await until(() => !desk.alive && !shop.alive, 'both to end');
+});
+
+test('a chat moved by a restart gets a new token too, a damaged counter file voids every one, and a chat that stays keeps its own', async (t) => {
+  const r = rig(t), logs: string[] = [];
+  await r.o.shutdown();
+  const start = (profile: string) => { r.cfg.routes[1]!.profile = profile; const o = new Orchestrator(r.cfg, {}, { stateDir: r.state, sessionToken: () => '' }); t.after(() => o.shutdown()); return o; };
+  assert.equal(start('shop').tokenEpoch(SHOP), 0);
+  const o = start('desk');
+  assert.deepEqual([o.tokenEpoch(SHOP), o.tokenEpoch(DESK)], [1, 0]);
+  assert.equal(start('desk').tokenEpoch(SHOP), 1);
+  writeFileSync(join(r.state, 'kept', 'chat-epochs.json'), '{');
+  const after = new ChatEpochs(r.state, (l) => logs.push(l));
+  assert.ok(after.of(SHOP) > 1 && after.of(DESK) > 0);
+  assert.equal(new ChatEpochs(r.state, () => {}).of(DESK), after.of(DESK));
+});
+
+test('files in the way of a change that takes rights do not stop it: the table is live, and the profile does not start until it is compiled', async (t) => {
+  const r = rig(t, (x) => { x.capabilities.tool = { kind: 'mcp', command: 'tool' }; });
+  await r.say(SHOP, 'one');
+  await r.heard(SHOP, /echo/);
+  const b = r.brain(SHOP)!;
+  // The agent's own hand-written server under the capability's name: a conflict for every compile.
+  writeFileSync(join(r.dir, 'p-shop', '.mcp.json'), JSON.stringify({ mcpServers: { tool: { command: 'mine' } } }));
+  const said = await take(r, (x) => { x.profiles.shop.deny = ['tool']; x.profiles.shop.permission_mode = 'plan'; });
+  assert.match(said, /do not start until they are compiled on the host \(angelia compile <name> --write\): shop\./);
+  assert.equal(b.alive, false);
+  assert.equal(r.cfg.profiles.shop.permission_mode, 'plan');
+  const from = r.to(SHOP).length;
+  await r.say(SHOP, 'two');
+  await r.heard(SHOP, /agent was not started/, from);
+  // Out of the way, any reload that reaches the profile compiles it.
+  writeFileSync(join(r.dir, 'p-shop', '.mcp.json'), '{}');
+  await take(r, (x) => { x.profiles.shop.add_dirs = ['/tmp']; });
+  await r.say(SHOP, 'three');
+  await r.heard(SHOP, /echo: .*three/s, from);
 });

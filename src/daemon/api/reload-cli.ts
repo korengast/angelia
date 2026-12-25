@@ -16,7 +16,7 @@ export function reloadLine(r: ReloadAnswer): string {
   switch (r.status) {
     case 'applied': return `live now, with no restart: ${r.changes} change(s)`;
     case 'nothing': return 'nothing to take: the daemon runs on the table as it is';
-    case 'asked': return r.where === 'here' ? 'waiting for the owner\'s yes in this chat' : 'waiting for the owner\'s yes in their own chat';
+    case 'asked': return r.where === 'here' ? 'waiting for the owner\'s yes in this chat: a reply to the list, not a bare yes' : 'waiting for the owner\'s yes in their own chat';
     case 'waiting': return 'the same changes already wait for the owner\'s yes';
     case 'restart': return `not taken: these fields need a restart (/restart by the owner): ${r.fields.join(', ')}`;
   }

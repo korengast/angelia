@@ -127,23 +127,23 @@ profileNew:
   invite: "🆕 Join the new group \"{name}\": {link}"
 table:
   how:
-    dm: Reply yes to take them, or no to leave the table as it is (or yes {id}, no {id}).
-    group: Reply to this message with yes to take them or no to leave the table as it is, or write yes {id} or no {id}.
-    tag: Reply to this message with yes to take them or no to leave the table as it is, or tag me and write yes {id} or no {id}.
+    reply: To take them, reply to this message with yes, or write yes {id}. To leave the table as it is, reply no, or write no {id}. A yes on its own does nothing.
+    tag: To take them, reply to this message with yes, or tag me and write yes {id}. To leave the table as it is, reply no, or tag me and write no {id}.
   preview: |-
     🗂 Routing table request {id}. The table changed, and Angelia still runs on the one you accepted. Say yes only if every change is yours.
     {how} It expires in {minutes}. After a yes they are live, with no restart.
-    {count} changes, each line marked {mark}:
+    {count} changes, each line marked {mark}:{cut}
     {body}
     ┗ end of the list
   noYes: (needs no yes)
+  cut: " (a value is too long to show whole: read it on the host with angelia accept --check before you say yes)"
+  more: "… and {count} more"
+  named: 🗂 A list of routing table changes waits here, and a yes or no on its own is not taken for it. To answer it, reply to the list, or write yes {id} or no {id}.
+  superseded: 🗂 Routing table request {id} is over. The list below takes its place, and only that one can be answered.
+  inPrivate: 🗂 Other people read this chat, so I sent the answer to your private chat with me.
+  noPrivate: 🗂 Nothing changed. Other people read this chat, and you have no private chat with me where I could show the changes. Send /reload in a chat that only owners read.
   expired: 🗂 Routing table request {id} expired with no answer. Nothing changed.
   cancel: "🗂 Routing table request {id}: no. Nothing changed; the edit is still in the file."
-  cancelBare: '🗂 Your "no" was taken for routing table request {id}. Nothing changed; the edit is still in the file.'
-  readFirst: 🗂 That list only just arrived, or your answer has no time on it, so it was not taken. Read the list, then answer again.
-  noTime: 🗂 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to routing table request {id}, or write yes {id} or no {id}.
-  afterClose: 🗂 A request here just ended, so a bare yes or no is not taken now. Reply to routing table request {id}, or write yes {id} or no {id}.
-  spokenAfter: "🗂 More messages came after routing table request {id}, so a bare yes or no may be meant for them: it was not taken for the request. To answer it, reply to it, or write yes {id} or no {id}."
   dropped: 🗂 Routing table request {id} was dropped by a restart before an answer. Send /reload to see what waits now.
   nothing: 🗂 Nothing to take. Angelia runs on the table as it is in the file.
   restart: |-
@@ -154,6 +154,7 @@ table:
   changed: 🗂 The routing table changed since that list was made, so nothing was taken. This is how it is now.
   notOwner: 🗂 Nothing changed. The person who answered is not an owner here any more.
   failed: "🗂 Nothing changed: {why}. The daemon log has the details."
+  half: "🗂 Something is half done: {why}. The running table is still the old one. The daemon log names the files; run angelia compile for the profile on the host."
   tooLong: 🗂 Nothing changed. The list of changes is too long for a chat. Read it on the host with angelia accept --check, take it with angelia accept, then send /reload.
   waits: 🗂 Another request waits for an answer in this chat. Answer it first, then send /reload again.
   live:
@@ -165,7 +166,18 @@ table:
   gone:
     one: " 1 chat is no longer served."
     other: " {count} chats are no longer served."
+  closed: " Files are in the way of the new settings, so these profiles do not start until they are compiled on the host (angelia compile <name> --write): {names}."
   problems: " Something in it needs a look: see angelia check-config and the daemon log."
+  byAgent:
+    one: "🗂 1 change of the routing table that was accepted on the host is live now, because the agent of {profile} asked for it. The daemon log lists it."
+    other: "🗂 {count} changes of the routing table that were accepted on the host are live now, because the agent of {profile} asked for it. The daemon log lists them."
+  byTerminal:
+    one: "🗂 1 change of the routing table that was accepted on the host is live now: angelia reload was run on the host. The daemon log lists it."
+    other: "🗂 {count} changes of the routing table that were accepted on the host are live now: angelia reload was run on the host. The daemon log lists them."
+  overdue: "⏳ A session of {profile} in {chat} still works with the settings from before a table change that may have taken something from it, for {minutes} now. I do not cut a turn. {end}"
+  endStop: To end it, send /stop in that chat.
+  endPane: "Nobody is heard in that chat any more, so to end it, run this on the host: tmux -L angelia kill-session -t '={pane}'"
+  endRestart: Nobody is heard in that chat any more; /restart ends it.
   workEnded: The settings of this chat's agent changed, so the background work it had running was ended. Ask for it again if you still need it.
   stillBusy: The settings of this chat's agent changed, but its session is still busy with work of its own and holds the old ones, so your message was not given to it. Send it again later, or send /stop first.
   askRefused: "The routing table changed, and this request is not permitted any more, so it was denied. ({id})"

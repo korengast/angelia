@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { Config } from '../src/instance/config/schema.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
 import { AgyBrain } from '../src/brain/agy.js';
-import type { GateDecision, Msg } from '../src/brain/acp.js';
+import { AcpBrain, type GateDecision, type Msg } from '../src/brain/acp.js';
 import { AGY_DEFAULT_MODEL, agyArgv, agyModel } from '../src/brain/argv.js';
 import { agyGeminiDir } from '../src/brain/cache.js';
 import { agyLive } from '../src/brain/agy-instructions.js';
@@ -340,4 +340,13 @@ test('agy (review H1 of agy-carry): a temp file agy left beside its state (kille
   const b = make({ geminiDir: g, started: true, id: a.backendSessionId! });
   assert.deepEqual(await collect(b, 'two'), [{ kind: 'result', text: 'echo: two', isError: false }]);
   await b.stop();
+});
+
+test('between turns, an agent that woke by itself counts as at work until its words went out (a live table ends no such session)', () => {
+  const b = Object.assign(Object.create(AcpBrain.prototype) as object, { inTurn: false, between: { text: '', refused: [], timer: undefined } }) as unknown as { busyAlone(): boolean; inTurn: boolean; between: { timer?: unknown } };
+  assert.equal(b.busyAlone(), false);
+  b.between.timer = 1;
+  assert.equal(b.busyAlone(), true);
+  b.inTurn = true;
+  assert.equal(b.busyAlone(), false, 'a typed turn is known by itself');
 });

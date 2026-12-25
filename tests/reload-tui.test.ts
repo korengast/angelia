@@ -106,6 +106,24 @@ test('/stop ends such a pane', o, async (t) => {
   assert.equal(there(name), false);
 });
 
+test('/stop while a message waits for a pane this daemon holds: the message does not start a turn after "Stopped"', o, async (t) => {
+  const { r, name, start } = tui(t, { oldSessionWaitMs: 20_000 });
+  const b = await start();
+  const state = () => tmux('list-panes', '-t', name, '-F', '#{pane_pid}');
+  tmux('respawn-pane', '-k', '-t', name, 'env', 'FAKE_TUI_FRAME=pane-busy.txt', FAKE);
+  await pause(300);
+  assert.match(await take(r, hard), /until the running turn ends: shop/);
+  assert.ok(b.alive && state());
+  void r.say(SHOP, 'hello');
+  await pause(200);
+  await r.say(SHOP, '/stop');
+  await r.heard(SHOP, /Stopped/);
+  assert.equal(there(name), false);
+  await pause(1500);
+  assert.equal(there(name), false, 'no new pane: the waiting message went with the stop');
+  assert.ok(r.logs.some((l) => /stopped while its old session was busy/.test(l)));
+});
+
 test('background work in a pane: kept where the session only gets more, ended and told where it may have lost something', o, async (t) => {
   const { r, name, pane, transcript } = tui(t);
   transcript(true);
@@ -114,7 +132,7 @@ test('background work in a pane: kept where the session only gets more, ended an
   assert.ok(there(name));
   await r.o.reapIdle();
   assert.ok(there(name));
-  await take(r, (x) => { x.profiles.shop.capabilities = []; });
+  assert.match(await take(r, (x) => { x.profiles.shop.capabilities = []; }), /Background work was ended.*: shop\.$/);
   assert.equal(there(name), false);
   await r.heard(SHOP, /background work it had running was ended/);
 });

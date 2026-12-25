@@ -19,9 +19,11 @@ import { idsOn, platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
 import { LINES, hasRelayMark, langOf, type LineTable, type ScheduledWhy } from './lines.js';
-import { OldSessions, type OldSession } from './old-sessions.js';
-import { TableReload, type ReloadAnswer, type ReloadOption, type Touched } from './table-reload.js';
+import { OldSessions, type OldSession, type Settled } from './old-sessions.js';
+import { ChatEpochs } from './session/epochs.js';
+import { TableReload, type Answerer, type ReloadAnswer, type ReloadOption, type Touched } from './table-reload.js';
 import { chatChange, type Applied } from '../instance/live-table.js';
+import { routeTableKey } from '../instance/accepted.js';
 import { CreationBook, NewProfileError, NewProfiles, newProfileName, newProfilePurpose, type NewProfileRequest } from './new-profile.js';
 import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, waitingError, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
@@ -150,6 +152,8 @@ const NEW_GROUP_MS = 90_000;
 const RELOAD_SETTLE_MS = 15_000;
 /** How long a message waits for a session that may hold removed rights and works by itself (OldSessions). */
 const OLD_SESSION_WAIT_MS = 10 * 60_000;
+/** The origin of a turn the chat's own agent asked for (`angelia turn` with its token). */
+const OWN_AGENT = 'this chat\'s agent';
 /** How long a relayed line is kept after its reply window closed. */
 const RELAY_KEEP_MS = 7 * 24 * HOUR_MS;
 /** Telegram's stand-ins for people it hides (adapters/telegram STAND_IN_IDS): many people share each id. */
@@ -209,7 +213,7 @@ export interface OrchestratorOptions {
    *  variables its own profile's capabilities declare (core/env.ts). */
   secrets?: Record<string, string>;
   /** The API token for one chat's agent (api/server.ts), put in its environment as ANGELIA_API_TOKEN. */
-  sessionToken?: (key: string) => string;
+  sessionToken?: (key: string, epoch: number) => string;
   /** Why a profile's agent may not start (capabilities/compile.ts, launchCheck): never compiled, or a
    *  protection its last compile wrote is gone. Asked before a session starts; anything listed stops it. */
   /** Why the profile's agent may not start; `start`: it is about to (it may write, refreshFloor), else a question that writes nothing. */
@@ -281,6 +285,8 @@ export interface OrchestratorOptions {
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
 type TurnOptions = { bare?: boolean; sentItems?: Pick<OriginItem, 'kind' | 'sender' | 'own_lines'>[]; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
 
+/** A chat's id with no server part: the person's, in a direct chat. */
+const bareId = (chat: string): string => chat.replace(/@.*$/, '');
 const DROP_LOG_MS = 10 * 60_000;
 export const ALWAYS_FAILED_LINE = 'Nothing changed: the rule could not be added. The daemon log says why; you can add it under the profile\'s permissions.approve in routing.yaml by hand, then /restart confirm.';
 /** A bind that failed, in a DM: the reason is in the daemon log, never in the chat. */
@@ -616,6 +622,10 @@ export class Orchestrator {
   /** The sessions still on the table before the last live change, and /reload itself (ADR 0028). */
   private readonly oldSessions: OldSessions;
   private readonly tableReload: TableReload;
+  /** The counter in each chat's API token (session/epochs.ts); only where tokens are given. */
+  private readonly epochs?: ChatEpochs;
+  /** The chats whose background work went with their old session, since tableLive last looked. */
+  private readonly workCut = new Set<string>();
   /** A table went live since the start: only then can what was let in before it need a second look. */
   private tableMoved = false;
   /** `angelia profile new` after its yes (core/new-profile.ts). */
@@ -721,15 +731,23 @@ export class Orchestrator {
     });
     this.oldSessions = new OldSessions({
       stateDir: dir, pool: this.pool, queue: this.queue, running: this.running, env: () => this.childEnv().env, log: (l) => this.log(l),
+      now: this.now,
       ended: (key, x, tasks) => this.oldSessionEnded(key, x, tasks),
+      overdue: (key, x, min) => this.oldSessionOverdue(key, x, min),
     });
+    if (opts.sessionToken) {
+      this.epochs = new ChatEpochs(dir, (l) => this.log(l));
+      // A plugin's own chats are not known before the plugin runs: theirs stay as they are.
+      this.epochs.sync([...this.map.keys(), ...cfg.routes.map((r) => sessionKey(r))], (key) => { const k = parseSessionKey(key); return k.platform === 'whatsapp' || k.platform === 'telegram' ? matchRoute(cfg, k)?.profile ?? '' : undefined; });
+    }
     this.tableMoved = this.map.keys().some((k) => !!this.oldSessions.get(k));
     this.tableReload = new TableReload({
-      opt: opts.reload, notices: this.notices, now: this.now,
+      opt: opts.reload, stateDir: dir, notices: this.notices, now: this.now,
+      limit: (key) => (LIMITS as Record<string, number>)[parseSessionKey(key).platform] ?? 4000, own: (key, at) => this.ownPlace(key, at),
       lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
       post: (n, text) => this.postPreview(n, text),
       tell: (key, text, list) => (list ? this.outbound.post(this.chatOf(key), text, false, false, undefined, true, false, true, true).then(() => {}) : this.noticeTold(this.chatOf(key), text, true)).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
-      applied: (a) => this.tableLive(a), answerer: (key) => this.tableAnswerer(key), log: (l) => this.log(l),
+      applied: (a) => this.tableLive(a), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
       cfg: this.cfg,
@@ -1515,7 +1533,7 @@ export class Orchestrator {
           if (held.dropped && this.carried.has(i)) { this.log(`restart: a message waiting for the running turn goes to the next daemon key=${key}`); return true; }
           if (this.closingDown || this.stopping) { this.log(`shutdown: a message waiting for the running turn dropped key=${key}`); return true; }
           if (held.dropped) { this.dropped(key, 'reason=stopped-while-waiting-for-the-turn'); return true; }
-          if (this.tableMoved && !plugin && !this.stillTaken(i, key, {})) return true;
+          if (this.tableMoved && !plugin && !this.stillTaken(i, key, name, {})) return true;
           return false;
         };
         if (await gone()) { if (plugin) plugin.fate = 'dropped'; return {}; }
@@ -2079,7 +2097,9 @@ export class Orchestrator {
     // The chat's own API token is a secret like the capability ones: in tmux mode it reaches the
     // pane through the private file, never a command line.
     const envKey = own?.key ?? key;
-    const api = this.opts.sessionToken?.(envKey);
+    if (!own) this.epochs?.given(key, name);
+    const epoch = own ? 0 : this.tokenEpoch(key);
+    const api = this.opts.sessionToken?.(envKey, epoch);
     const state = this.opts.stateDir ?? join(homedir(), '.angelia');
 
     // A turn hook's system text is added after Angelia's own self prompt, never in place of it.
@@ -2130,6 +2150,7 @@ export class Orchestrator {
       projectsDir: this.opts.transcripts === true ? projectsDir() : this.opts.transcripts,
       apiSocket: join(this.opts.stateDir ?? join(homedir(), '.angelia'), API_SOCKET),
       profileName: name,
+      ...(epoch ? { tokenEpoch: epoch } : {}),
       stateOpen: stateOpenPaths(this.cfg, name, this.opts.stateDir ?? join(homedir(), '.angelia')),
       ...(effective.backend === 'claude-code' ? { mcp, mcpSettingsFile: mcp ? launchSettingsFile(state, name, mcp.settings) : undefined } : {}),
       // Only a session that may take messages into a running turn gets the PreToolUse hook (intoTurnAllowed).
@@ -2262,9 +2283,9 @@ export class Orchestrator {
       if (first !== undefined) o = { ...o, preface: first };
     }
     if (this.tableMoved && !o.follow) {
-      if (!this.stillTaken(i, key, o) || !(await this.newSettings(i, key))) return;
+      if (!this.stillTaken(i, key, name, o) || !(await this.newSettings(i, key))) return;
       // Again: that may have taken minutes, and the table may have changed once more.
-      const now = this.stillTaken(i, key, o);
+      const now = this.stillTaken(i, key, name, o);
       if (!now) return;
       ({ name, o } = now);
     }
@@ -3492,11 +3513,17 @@ export class Orchestrator {
 
   /** A message let in before a table went live, looked at again as its turn starts: the chat's profile may be
    *  another one, its sender no owner any more, or nobody the chat hears. Undefined: it is dropped. */
-  private stillTaken(i: Inbound, key: string, o: TurnOptions): { name: string; o: TurnOptions } | undefined {
+  private stillTaken(i: Inbound, key: string, name: string, o: TurnOptions): { name: string; o: TurnOptions } | undefined {
     const route = this.resolveRoute(key);
     if (!route) { this.dropped(key, 'reason=route-removed'); return undefined; }
     const as = { name: route.profile, o };
-    if (!this.tableMoved || i.surface === 'app' || i.sender === 'local') return as;
+    if (!this.tableMoved || i.surface === 'app') return as;
+    if (i.sender === 'local') {
+      // What the old profile's own agent or job put in line is not the new one's to do. The owner's own turn is.
+      if (route.profile === name || (i.origin?.kind !== 'job' && i.origin?.sender !== OWN_AGENT)) return as;
+      this.dropped(key, 'reason=route-changed from=the-old-agent');
+      return undefined;
+    }
     if (i.sender === 'profile') {
       const from = i.origin?.kind === 'profile' ? i.origin.chat : undefined;
       return from !== undefined && this.peerAllowed('turn', from, key) ? undefined : as;
@@ -3515,8 +3542,9 @@ export class Orchestrator {
     const until = Date.now() + (this.opts.oldSessionWaitMs ?? OLD_SESSION_WAIT_MS), era = this.era.get(key) ?? 0;
     for (;;) {
       await this.oldSessions.settle(key);
-      if (!this.oldSessions.hard(key)) return true;
+      // First: a /stop meanwhile ended that session, and this message was waiting behind it.
       if (this.stopping || this.closingDown || (this.era.get(key) ?? 0) !== era) { this.log(`turn dropped key=${key}: stopped while its old session was busy`); return false; }
+      if (!this.oldSessions.hard(key)) return true;
       if (Date.now() >= until) {
         this.log(`turn not started key=${key}: its session holds the old settings and is busy`);
         await this.toldOwn(i, this.lineTable(key).tableStillBusy()).catch((e: Error) => this.log(`line failed key=${key} ${e.message}`));
@@ -3531,28 +3559,68 @@ export class Orchestrator {
     const b = this.brains.get(key), open = this.asks.get(key);
     for (const [id, ask] of open ?? []) if (!(b?.alive && b.hasPendingPermission(id))) { open!.delete(id); this.joins.get(key)?.delete(id); this.askOver(key, ask); }
     if (open && !open.size) this.asks.delete(key);
+    if (tasks) this.workCut.add(key);
     if (tasks && !x.moved && this.profileName(key)) void this.notify(key, this.lineTable(key).tableWorkEnded(), undefined, { ownLine: true }).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`));
   }
 
+  /** Is this place of the table (TableChange.at) in the chat's own profile, or its own route? */
+  private ownPlace(key: string, at: string[]): boolean {
+    const route = matchRoute(this.cfg, parseSessionKey(key));
+    if (!route) return false;
+    return at[0] === 'profiles' ? at[1] === route.profile : at[0] === 'routes' && at[1] === routeTableKey(this.cfg, this.cfg.routes.indexOf(route));
+  }
+
   /** Where the changes an agent asks for are shown, and whose yes takes them: this chat when nobody but owners
-   *  of the instance reads it, else a direct chat with one. */
-  private async tableAnswerer(key: string): Promise<{ key: string; requester: string } | undefined> {
-    const bare = (chat: string) => chat.replace(/@.*$/, '');
+   *  reads it, else a direct chat with one. An owner here is one of the instance, or one the chat's own route
+   *  names (instanceOwner), as /always and /role count them. */
+  private async tableAnswerer(key: string): Promise<Answerer | undefined> {
     const k = key ? parseSessionKey(key) : undefined, route = k && matchRoute(this.cfg, k);
     if (k && route) {
-      if (!isGroupChat(k.platform, k.chat)) { if (this.instanceOwner(key, bare(k.chat))) return { key, requester: bare(k.chat) }; }
+      if (!isGroupChat(k.platform, k.chat)) { if (this.instanceOwner(key, bareId(k.chat))) return { key, requester: bareId(k.chat) }; }
       else {
         let who: string | undefined;
         try { who = this.noticeAsker(key, 'a table change'); } catch { /* no one person asks in this turn */ }
         if (who !== undefined && this.instanceOwner(key, who) && await this.questioner.ownersOnly(k.platform, k.chat, route)) return { key, requester: who };
       }
     }
-    const other: Platform = k?.platform === 'telegram' ? 'whatsapp' : 'telegram';
-    const dm = this.ownerChat(other === 'telegram' ? 'whatsapp' : 'telegram') ?? this.ownerChat(other);
-    if (!dm) return undefined;
-    const who = bare(parseSessionKey(dm).chat);
-    // ownerChat may name an owner of that one route: the changes are the whole instance's.
-    return this.instanceOwner(dm, who) ? { key: dm, requester: who } : undefined;
+    return this.ownerAnswerer(k?.platform);
+  }
+
+  /** A direct chat with an owner, on `first` if there is one there. */
+  private ownerAnswerer(first?: string): Answerer | undefined {
+    const [a, b]: Platform[] = first === 'telegram' ? ['telegram', 'whatsapp'] : ['whatsapp', 'telegram'];
+    for (const p of [a!, b!]) {
+      const key = this.ownerChat(p), who = key && bareId(parseSessionKey(key).chat);
+      if (key && who && this.instanceOwner(key, who)) return { key, requester: who };
+    }
+    return undefined;
+  }
+
+  private async tellOwner(line: (L: LineTable) => string): Promise<boolean> {
+    const to = this.ownerAnswerer();
+    if (!to) return false;
+    await this.noticeTold(this.chatOf(to.key), line(this.lineTable(to.key)), true).catch((e: Error) => this.log(`table line failed key=${mask(to.key)}: ${e.message}`));
+    return true;
+  }
+
+  /** Where an owner who typed /reload in this chat reads the changes: here, or, when others may read it, their own
+   *  direct chat. None: undefined. */
+  private async tablePlace(key: string, who: string): Promise<Answerer | undefined> {
+    const k = parseSessionKey(key), route = matchRoute(this.cfg, k);
+    if (!isGroupChat(k.platform, k.chat) || !route || await this.questioner.ownersOnly(k.platform, k.chat, route)) return { key, requester: who };
+    const same = this.samePerson(k.platform);
+    for (const r of this.cfg.routes) {
+      if (r.platform !== k.platform || r.thread !== undefined || isGroupChat(r.platform, r.chat) || !same(bareId(r.chat), who)) continue;
+      if (isOwner({ sender: who, isGroup: false }, r)) return { key: sessionKey(r), requester: who };
+    }
+    return undefined;
+  }
+
+  /** A session goes on with rights the table took away: an owner is told, again each hour (OldSessions). */
+  private oldSessionOverdue(key: string, x: OldSession, minutes: number): void {
+    this.log(`old session still works key=${key} profile=${x.profile} minutes=${minutes}`);
+    const end = this.profileName(key) ? { stop: true as const } : x.pane !== undefined ? { pane: x.pane } : {};
+    void this.tellOwner((L) => L.tableOverdue(x.profile, key, minutes, end)).then((ok) => { if (!ok) this.log('old session: no direct chat with an owner to tell'); });
   }
 
   /** The table changed under the chats (TableReload): what each one had waiting, open or running follows it. */
@@ -3561,47 +3629,63 @@ export class Orchestrator {
     const out: Touched = { running: [], kept: [], ended: [], gone: 0 };
     const at = (cfg: Config, key: string) => matchRoute(cfg, parseSessionKey(key)) ?? this.opts.plugins?.resolvePlatform(key, cfg)?.route;
     const keys = new Set([...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...this.running.keys(), ...this.resends.keys(), ...this.asks.keys(), ...this.restoredAsks.keys(), ...this.held.keys(), ...this.notices.waitingChats()]);
-    const waits: Promise<unknown>[] = [];
+    // A token may have been given for a chat with no session here: a job's, by its route.
+    for (const r of a.was.routes) keys.add(sessionKey(r));
+    out.gone = a.was.routes.filter((x) => !matchRoute(this.cfg, x)).length;
+    this.workCut.clear();
+    const waits: { key: string; name: string; state?: Settled }[] = [];
     for (const key of keys) {
-      const was = at(a.was, key), now = at(this.cfg, key), c = chatChange(a, was, now);
-      if (!c || !was) continue;
-      if (c.moved) this.chatMoved(key, !now, out);
-      // The other side of a customer profile: nothing said there goes with the chat (as at a start).
-      if (this.map.crossedNow(key)) this.forgetTalk(key);
-      const names = () => this.profileName(key) ?? was.profile;
-      const running = this.running.has(key);
-      const p = effectiveProfile(a.was.profiles[was.profile]!, was), chat = this.map.file().chats[key];
-      const row = chat?.history.find((r) => r.id === chat.active);
-      const tui = p.tui && p.backend === 'claude-code' && row;
-      // A chat with nothing that runs, and no pane a restart may have left, has nothing on the old table.
-      if (!running && !tui && !this.brains.get(key)?.alive && !this.pool.parked.has(key)) continue;
-      this.oldSessions.mark(key, { how: c.how, moved: c.moved, profile: was.profile, ...(tui ? { pane: remoteControlName(p, { id: row.id, started: row.started }), ...(this.opts.transcripts ? { transcript: join(this.opts.transcripts === true ? projectsDir() : this.opts.transcripts, projectFolder(p.cwd), `${row.id}.jsonl`) } : {}) } : {}) });
-      if (running) { out.running.push(names()); continue; }
-      const tasks = this.brains.get(key)?.openTaskCount?.() ?? 0;
-      waits.push(this.oldSessions.soon(key).then((r) => { if (r === 'busy') out.running.push(names()); else if (r === 'tasks') out.kept.push(names()); else if (r === 'done' && tasks) out.ended.push(names()); }));
+      // The table is live already: a fault in one chat must leave no other on its old rights.
+      try { this.chatOnNewTable(a, key, at(a.was, key), at(this.cfg, key), out, waits); }
+      catch (e) {
+        this.log(`table live: key=${key}: ${(e as Error).message}`);
+        this.oldSessions.mark(key, { how: 'hard', moved: false, profile: at(a.was, key)?.profile ?? '?' });
+        out.running.push(this.profileName(key) ?? '?');
+      }
     }
     this.refuseNow(a);
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.allSettled(waits), new Promise((r) => { timer = setTimeout(r, this.opts.reloadSettleMs ?? RELOAD_SETTLE_MS); })]);
+    await Promise.race([
+      Promise.allSettled(waits.map((w) => this.oldSessions.soon(w.key).then((r) => { w.state = r; }))),
+      new Promise((r) => { timer = setTimeout(r, this.opts.reloadSettleMs ?? RELOAD_SETTLE_MS); }),
+    ]);
     clearTimeout(timer);
+    // One that has not answered yet counts as busy: it is still there.
+    for (const w of waits) if (w.state === undefined || w.state === 'busy') out.running.push(w.name); else if (w.state === 'tasks') out.kept.push(w.name); else if (this.workCut.has(w.key)) out.ended.push(w.name);
     // Messages held while their chat had no route: as after an onboarding.
     this.replayHeld();
     const each = (l: string[]) => [...new Set(l)];
     return { running: each(out.running), kept: each(out.kept), ended: each(out.ended), gone: out.gone };
   }
 
-  /** The chat has no route any more (`gone`), or another profile's: what waited there for the old one is over.
+  private chatOnNewTable(a: Applied, key: string, was: Route | ResolvedRoute | undefined, now: Route | ResolvedRoute | undefined, out: Touched, waits: { key: string; name: string }[]): void {
+    const c = chatChange(a, was, now);
+    if (!c || !was) return;
+    if (c.moved) this.chatMoved(key, now?.profile);
+    // The other side of a customer profile: nothing said there goes with the chat (as at a start).
+    if (this.map.crossedNow(key)) this.forgetTalk(key);
+    const name = now?.profile ?? was.profile, running = this.running.has(key);
+    const p = effectiveProfile(a.was.profiles[was.profile]!, was), chat = this.map.file().chats[key];
+    const row = chat?.history.find((r) => r.id === chat.active);
+    const tui = p.tui && p.backend === 'claude-code' && row;
+    // A chat with nothing that runs, and no pane a restart may have left, has nothing on the old table.
+    if (!running && !tui && !this.brains.get(key)?.alive && !this.pool.parked.has(key)) return;
+    this.oldSessions.mark(key, { how: c.how, moved: c.moved, profile: was.profile, ...(tui ? { pane: remoteControlName(p, { id: row.id, started: row.started }), ...(this.opts.transcripts ? { transcript: join(this.opts.transcripts === true ? projectsDir() : this.opts.transcripts, projectFolder(p.cwd), `${row.id}.jsonl`) } : {}) } : {}) });
+    if (running) out.running.push(name); else waits.push({ key, name });
+  }
+
+  /** The chat has no route any more (`to`: none), or another profile's: what waited there for the old one is over.
    *  A message that waits for another profile's turn stays: it was written to the chat (stillTaken). */
-  private chatMoved(key: string, gone: boolean, out: Touched): void {
-    if (gone) {
-      out.gone++;
+  private chatMoved(key: string, to: string | undefined): void {
+    this.epochs?.serves(key, to ?? '', true);
+    if (to === undefined) {
       this.bursts.cut(key);
       const n = this.queue.drop(key);
       if (n) this.log(`route removed key=${key}: ${n} waiting message(s) dropped`);
     }
     this.dropResend(key, 'its route changed');
     const w = this.notices.waitingIn(key);
-    if (w) this.notices.cancel(w);
+    if (w) this.notices.cancel(w, 'superseded');
     this.held.delete(key);
     this.restoredAsks.delete(key);
   }
@@ -4009,8 +4093,8 @@ export class Orchestrator {
     return this.tableReload.request(key);
   }
 
-  /** Is the session behind this chat's token one of a profile that does not serve the chat now? Its token opens nothing (api/server.ts). */
-  sessionMoved(key: string): boolean { return this.oldSessions.moved(key); }
+  /** The counter in this chat's API token now (api/server.ts, sessionToken). */
+  tokenEpoch(key: string): number { return this.epochs?.of(key) ?? 0; }
 
   /** The one person whose turn asks for a notify, by the rules askers() in jobs-edit.ts holds a job
    *  edit to: a turn runs, every message in it is a person's in this chat, the CLI showed it typed, no
@@ -4056,6 +4140,11 @@ export class Orchestrator {
     // A bare word while a permission request also waits here is that request's to take, as before.
     if (!named && (this.waitingPermissions().some((x) => x.key === key) || i.isGroup)) return undefined;
     if (!isRequester(w)) return undefined;
+    if (!named && w.table) {
+      // Never a bare word, however long the list was there: an agent chose when it came (table-reload.ts).
+      this.log(`table request ${w.id} bare word not taken key=${mask(key)}`);
+      return { pass: this.lineTable(key).tableNamed(w.id) };
+    }
     if (!named) {
       // As a permission request's bare word (bareAnswer): not right after another request ended with no
       // answer, and only when the preview was in the chat a while before the word, by the platform's
@@ -4103,7 +4192,7 @@ export class Orchestrator {
     if (n.table) {
       const route = matchRoute(this.cfg, parseSessionKey(key));
       const owner = n.table.byAgent ? this.instanceOwner(key, n.requester) : !!route && isOwner({ sender: n.requester, isGroup: chat.isGroup }, route);
-      void this.tableReload.answered(n, allow, bare, owner).catch((e: Error) => this.log(`table request ${n.id} failed key=${mask(key)}: ${e.message}`));
+      void this.tableReload.answered(n, allow, owner).catch((e: Error) => this.log(`table request ${n.id} failed key=${mask(key)}: ${e.message}`));
       return;
     }
     if (!allow) { this.notices.cancel(n); void tell(L.cancel(n, bare)); return; }
@@ -4471,7 +4560,7 @@ export class Orchestrator {
     i.origin = fromKey ? { kind: 'profile', sender: `profile ${this.profileName(fromKey) ?? '?'}`, chat: fromKey }
       : app ? { kind: 'app', sender: 'owner (app)', chat: key }
       : job ? { kind: 'job', sender: job, chat: key }
-      : { kind: 'turn', sender: fromAgent ? 'this chat\'s agent' : label, chat: key };
+      : { kind: 'turn', sender: fromAgent ? OWN_AGENT : label, chat: key };
     const route = this.resolveRoute(key);
     if (!route) { this.dropped(key, 'reason=unrouted from=plugin-or-api'); return 'dropped'; }
     if (jobTurn?.session === 'new') { this.jobSession(key, route.profile, i, jobTurn.grants ?? [], source ?? label, jobTurn.timeoutMs ?? 600_000); return 'ran'; }

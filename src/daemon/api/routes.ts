@@ -33,7 +33,7 @@ export interface Route {
   description?: string;
   /** none: no token; owner: the owner's token only; any: the owner's, or an agent's for its own chat
    *  (and for another profile's chat when the daemon allows that, with `from`). */
-  token: 'none' | 'owner' | 'any' | 'chat';
+  token: 'none' | 'owner' | 'any' | 'chat' | 'chat-or-owner';
   stability: 'stable' | 'internal';
   query?: z.ZodObject;
   body?: z.ZodObject;
@@ -226,7 +226,7 @@ export const LedgerRowSchema = z.object({
   id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
-  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
+  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window', 'superseded']).describe('`superseded`: over with no answer, since a newer list of table changes took its place or the chat\'s route changed. `open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
   make: z.string().optional().describe('A request of `angelia profile new`: the name asked for. It has no targets.'),
   table: z.literal(true).optional().describe('A request to take a changed routing table (`/reload`, `angelia reload`). It has no targets.'),
   target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
@@ -413,10 +413,10 @@ export const ROUTES: Route[] = [
     body: NewProfileBody, response: ok, errors: [400, 404, 429, 503], answer: { ok: true },
   },
   {
-    method: 'POST', path: '/reload', summary: 'Take the changed routing table with no restart, after the owner\'s yes (`angelia reload`)', token: 'chat', stability: 'internal',
-    description: 'A chat\'s own token with its own chat as key, or the owner\'s token with no key (a terminal). Neither is a yes. Changes that grant nothing (a model, an effort, a timeout) and changes accepted already on the host go live at once. '
-      + 'For any other, the daemon posts the list in a chat that only owners of the instance read, and an owner answers yes there; the yes is for exactly the tables the list was made from. A table with a change that needs a restart is not taken at all. '
-      + '400: the table does not load, a profile\'s files cannot be compiled, or there is no direct chat with an owner. 403: a customer or isolated profile, or the owner said no to the same table in the last hour. 404: the chat is not routed. 429: too many lists in an hour, or another request waits in that chat. 503: the table is being written by another process.',
+    method: 'POST', path: '/reload', summary: 'Take the changed routing table with no restart, after the owner\'s yes (`angelia reload`)', token: 'chat-or-owner', stability: 'internal',
+    description: 'A chat\'s own token with its own chat as key, or the owner\'s token with no key (a terminal). Neither is a yes. At once go live: changes that grant nothing (a model, an effort, `mention`) of the asking agent\'s own profile or its own chat\'s route, and changes an owner accepted on the host; an owner is told of the latter. '
+      + 'For any other, the daemon posts the list in a chat that only owners read (of the instance, or of that chat by its route), and one answers it there by a reply or its id; the yes is for exactly the tables the list was made from. A table with a change that needs a restart is not taken at all. '
+      + '400: the table does not load, a profile\'s files cannot be compiled, or there is no direct chat with an owner. 403: a customer or isolated profile, or an owner said no to the same changes in the last hour. 404: the chat is not routed. 429: too many calls or lists in an hour, or another request waits in that chat, which an agent\'s never replaces. 503: the table is being written by another process.',
     body: ReloadBody, response: ReloadAnswerSchema, errors: [400, 404, 429, 503], answer: { status: 'asked', where: 'here' },
   },
   {

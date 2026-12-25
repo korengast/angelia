@@ -21,7 +21,15 @@ export interface OldSession {
   /** Its tmux pane by the old table's name, and its transcript: a pane from before a restart has no brain. */
   pane?: string;
   transcript?: string;
+  /** When the table changed (ms), and when an owner last heard that it still works. */
+  since?: number;
+  toldAt?: number;
 }
+
+/** An owner hears of a session that may hold removed rights once it has not ended for this long, then each hour. */
+export const OVERDUE_MS = 10 * 60_000, OVERDUE_AGAIN_MS = 60 * 60_000;
+
+const LOOK_AGAIN_MS = 4000;
 
 /** none: nothing to do. done: it ended; the next message opens it again. busy: a turn runs. tasks: only
  *  background work runs, and the session may keep going until it ends. */
@@ -34,6 +42,9 @@ export interface OldSessionsHost {
   running: ReadonlyMap<string, unknown>;
   /** The environment of the tmux server. */
   env(): NodeJS.ProcessEnv;
+  now(): number;
+  /** It may hold removed rights and has not ended for `minutes`: an owner should hear (never cut by itself). */
+  overdue(key: string, s: OldSession, minutes: number): void;
   /** The session ended: what it still asked in the chat is over. `tasks`: background work went with it. */
   ended(key: string, s: OldSession, tasks: number): void;
   log(line: string): void;
@@ -54,19 +65,19 @@ export class OldSessions {
     this.file = join(h.stateDir, KEPT_DIR, OLD_SESSIONS_FILE);
     // A pane outlives the daemon: one that held removed rights at the stop still does.
     const kept = readKept(this.file, 1024 * 1024, (x) => Array.isArray((x as { sessions?: unknown } | null)?.sessions), (l) => h.log(l)) as { sessions: { key?: unknown; s?: OldSession }[] } | undefined;
-    for (const x of kept?.sessions ?? []) if (typeof x?.key === 'string' && typeof x.s?.pane === 'string' && typeof x.s.profile === 'string') this.marks.set(x.key, { how: 'hard', moved: x.s.moved === true, profile: x.s.profile, pane: x.s.pane, ...(typeof x.s.transcript === 'string' ? { transcript: x.s.transcript } : {}) });
+    for (const x of kept?.sessions ?? []) if (typeof x?.key === 'string' && typeof x.s?.pane === 'string' && typeof x.s.profile === 'string') this.marks.set(x.key, { how: 'hard', moved: x.s.moved === true, profile: x.s.profile, pane: x.s.pane, ...(typeof x.s.transcript === 'string' ? { transcript: x.s.transcript } : {}), since: typeof x.s.since === 'number' ? x.s.since : h.now(), ...(typeof x.s.toldAt === 'number' ? { toldAt: x.s.toldAt } : {}) });
   }
 
   get(key: string): OldSession | undefined { return this.marks.get(key); }
   /** Does the chat's session hold rights the table may have taken away? */
   hard(key: string): boolean { return this.marks.get(key)?.how === 'hard'; }
-  /** Is the chat's session one of a profile that does not serve the chat now? */
+  /** Is the chat's session one of a profile that does not serve the chat now? What it asks is refused. */
   moved(key: string): boolean { return this.marks.get(key)?.moved === true; }
 
   mark(key: string, s: OldSession): void {
     const was = this.marks.get(key);
     // An older mark still waiting: the session is from before both changes.
-    this.marks.set(key, was ? { ...was, how: was.how === 'hard' ? 'hard' : s.how, moved: was.moved || s.moved } : s);
+    this.marks.set(key, was ? { ...was, how: was.how === 'hard' ? 'hard' : s.how, moved: was.moved || s.moved, ...(was.how === 'hard' ? {} : { since: this.h.now() }) } : { ...s, since: this.h.now() });
     this.save();
   }
 
@@ -89,6 +100,13 @@ export class OldSessions {
    *  typed in the Claude app), or with background work, is looked at again. */
   async sweep(): Promise<void> {
     await Promise.all([...this.marks.keys()].filter((k) => !this.h.running.has(k) && this.h.queue.queued(k) === 0).map((k) => this.soon(k)));
+    const now = this.h.now();
+    for (const [key, s] of this.marks) {
+      if (s.how !== 'hard' || now - s.since! < OVERDUE_MS || (s.toldAt !== undefined && now - s.toldAt < OVERDUE_AGAIN_MS)) continue;
+      s.toldAt = now;
+      this.save();
+      this.h.overdue(key, s, Math.round((now - s.since!) / 60_000));
+    }
   }
 
   /** End the chat's old session if nothing runs in it. Called from a job of the chat's queue. */
@@ -111,6 +129,11 @@ export class OldSessions {
     return true;
   }
 
+  /** Such a turn is short as a rule: not left to the minute timer alone. */
+  private lookAgain(key: string): void {
+    setTimeout(() => { if (this.marks.has(key) && !this.h.running.has(key) && this.h.queue.queued(key) === 0) void this.soon(key); }, LOOK_AGAIN_MS).unref();
+  }
+
   private async end(key: string): Promise<Settled> {
     const s = this.marks.get(key);
     if (!s) return 'none';
@@ -124,6 +147,8 @@ export class OldSessions {
       if (state === 'busy') return 'busy';
       if (state === 'idle') panes.push(name);
     }
+    // Print mode has no screen: the CLI says itself that it runs a turn nobody here typed.
+    if (brains.some((b) => b.alive && b.busyAlone?.())) { this.lookAgain(key); return 'busy'; }
     const alive = panes.length > 0 || brains.some((b) => b.alive);
     let tasks = alive ? Math.max(0, ...brains.map((b) => b.openTaskCount?.() ?? 0)) : 0;
     if (panes.length && s.transcript && existsSync(s.transcript)) {

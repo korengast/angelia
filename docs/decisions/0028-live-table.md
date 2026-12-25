@@ -28,37 +28,68 @@ memory, each for its own field. This does it for the owner's own edits.
 2. **The whole table or nothing.** With one change that needs a restart in it, nothing is taken, and the chat gets
    that change and its field. Taking the live half would leave a table that is neither the accepted nor the running one, and
    every writer that builds on the accepted table would have to know about the third.
-3. **The yes is a daemon-held one** (ADR 0024). The list waits in the notify book as a request of its own kind, as
-   a new profile does (ADR 0027): the same person rule, answers, expiry and ledger. How to answer comes first, and the
-   changes last, each line marked, since a value may be an agent's text. Characters that do not show are written out.
-   The request holds a fingerprint of the running, the accepted and the new table, whole. An edit in between, of a
-   free field too, or another yes that came first, refuses it, and the list is shown again. `/reload` is for the
-   owners `/restart` is for, and who answers must still be one.
-4. **An agent asks, and never answers.** `angelia reload` goes to `POST /reload` with the agent's own token. Changes
-   that grant nothing (accepted.ts, the free fields), or that the owner accepted on the host, go in at once. For
-   others the list is posted where only owners of the instance read: the asking chat if it is an owner's DM, or a
-   group of owners in a turn of one of them; else an owner's DM. The agent hears whether it was asked, and for a
-   restart the fields with no name and no value. At most 6 lists an hour, and none for an hour for a table the
-   owner refused. A customer or isolated profile may not ask. A terminal has no more say than an agent: its way to accept is `angelia accept`.
-   The list is not kept among the lines posted into the chat, so no agent reads it at its next turn.
-5. **All or nothing on disk.** Under the table's lock: compare, compile the touched profiles, add the new profiles'
-   folders to every other profile's deny rules, write the accepted copy, then fill the same config objects in memory. A
-   failure before that last step puts every file back byte for byte. There is no wait inside, so no message is
-   handled between two steps.
+3. **The yes is a daemon-held one, and names the list** (ADR 0024). The list waits in the notify book as a request of
+   its own kind, as a new profile does (ADR 0027), with its expiry and ledger. But a bare `yes` never answers it, whoever
+   asked and however long it was there: an agent chooses when its list arrives, so a yes to any other question
+   could land on it. Only a reply to the list, or `yes <id>`; a bare one goes to the agent, and the chat is told how. So
+   an agent's request needs none of the turn conditions a notify request has: they guard the bare word, and the
+   person who names the list has it before them.
+   - *The list is one message.* A second one would start with a value, which an agent may have written. A longer list is
+     refused, with `angelia accept --check` on the host as the way. A value over 120 characters keeps its start and
+     the count of what is left out, and the head of the list then says that it is not whole.
+   - *Nothing in it hides or poses.* Characters that do not show, the marks and signs of Angelia's own lines, runs
+     of spaces, and the odd letters of a word in two alphabets are written out as codes.
+   - *It is for three exact tables*: the SHA-256 of the running, the accepted and the new one, with the maps in one
+     order. An edit in between, of a free field too, or another yes that came first, refuses it, and the list is shown again.
+   - *One list at a time in a chat.* An agent's request never takes the place of one that waits. An owner's second
+     `/reload` does, says which one is over, and the ledger has it as `superseded`.
+   - `/reload` is for the owners `/restart` is for, and who answers must still be one. In a group that others read (or
+     whose people the platform cannot tell), the list goes to that owner's own chat; with none, it is refused.
+4. **An agent asks, and never answers.** `angelia reload` goes to `POST /reload` with the agent's own token.
+   - With no yes: the free fields (accepted.ts) of its own profile and its own chat's route, and what an owner accepted
+     on the host. Free fields of `defaults`, another profile or another route need a yes, since one of them can stop or
+     redirect every other chat. An owner is told in their own chat when it was more than its own free fields.
+   - Otherwise the list goes where only owners read: the asking chat if it is an owner's DM, or a group of owners in a
+     turn of one of them; else an owner's DM. "Owner" is `instanceOwner`: `onboard.owners`, or an owner the chat's
+     own route names, as for `/always` and `/role`. `/restart confirm` reaches as far.
+   - The agent hears what came of it, and for a restart the fields with every name left out. That edits wait at all
+     is not hidden from it. A customer or isolated profile may not ask.
+   - For each asker 20 calls and 3 lists an hour, 12 lists in all, and none for an hour for changes an owner said no to,
+     whatever free field changes beside them; kept through a restart.
+   - A terminal has no more say than an agent: its way to accept is `angelia accept`. The list is never given to a
+     chat's agent at its next turn.
+5. **All or nothing on disk.** Under the table's and the compile's lock: compare, compile the touched profiles, add the
+   new profiles' folders to every other profile's deny rules, write the accepted copy, then fill the same config objects in
+   memory. A failure before that last step puts back every file, link and folder a compile of any CLI writes, still
+   under the lock and through no link; if one cannot be, the chat hears that something is half done. There is no wait
+   inside, so no message is handled between two steps.
+   - *A removal is not held up by the profile it is for.* An agent can put a file in the way of its own compile. When
+     the change may take something from a profile and its files cannot be compiled, the table is taken all the same and the
+     profile's start guard is closed: its session ends as any does, and it does not start until a compile works. This keeps
+     "the whole table or nothing": what is not whole is that profile's files, and nothing runs on them. A change that
+     only gives, or a new profile, still takes nothing.
+   - *Another profile whose deny rules cannot be written* is named, and its own next start is refused without them.
 6. **A session is opened again only where the CLI holds the change**, at the end of its turn, with the same
    conversation. A turn is never cut. Fields the daemon reads itself (`permissions`, `shell`, `allow_from`, limits,
    ...) need no new session, but for a customer profile's `permissions`, which choose its tools at launch.
 7. **What is taken away binds at once in the daemon.** Routing, owners, `allow_from`, `/sh`, `answer_from`: at the
    next message. Permission levels: at the next request of a running turn, and a request that waits and is refused now is
    answered no. A waiting message is looked at again when its turn starts: its sender may not be heard any more. In a chat
-   that lost its route or went to another profile, every request of the old agent's running turn is refused, and
-   its API token opens nothing until that session is gone, since the token names the chat, not the profile.
+   that lost its route or went to another profile, every request of the old agent's running turn is refused, what it had
+   queued there is dropped, and its API token is void. The token named the chat only, so it would have opened the
+   chat for the new profile's name. It now has a counter for each chat (`kept/chat-epochs.json`) that rises when the
+   chat moves or its route goes, by `/reload` or by a restart. The counter 0 gives the token of the versions before, so panes that
+   outlive an update keep a working one. A damaged file voids every token rather than bring one back.
 8. **Background work goes with a session that may have lost a right**, and the chat is told. ADR 0018 keeps a pane
    with open tasks; kept here, it would hold removed rights for hours. A change that only gives (a capability or folder
    added, a deny taken off), or is no right (`model`, `effort`, `router`), keeps the session until that work ends. Which
    ones only give is an allow-list too. A tmux session at work with no turn of the chat's (the agent woke, the owner
-   types in the Claude app) is not cut: it is looked at each minute, and a message for the chat waits up to
-   10 minutes for it, then is given back. `/stop` ends it. The reply and `/status` say which sessions are still on the old settings.
+   types in the Claude app), or a print-mode CLI in a turn of its own after a background task's end, is not cut: it is
+   looked at each minute, and a message for the chat waits up to 10 minutes for it, then is given back. `/stop` ends
+   it. The reply and `/status` say which sessions are still on the old settings.
+   **The limit:** an agent decides when its turn ends, so one that never lets it end keeps the rights it was started
+   with, however long. That is the price of never cutting a turn (the owner's decision, 2026-12-25). What there is instead: after
+   10 minutes, and then each hour, an owner hears which session in which chat it is, and how to end it.
 9. **A daemon stop does not lose it.** Panes outlive the daemon, so the ones with removed rights are in
    `kept/old-sessions.json`, and the next daemon ends them.
 10. **No file watcher.** Taking a table is somebody's act.
@@ -71,6 +102,9 @@ memory, each for its own field. This does it for the owner's own edits.
   themselves; until then they hold what they were launched with. Their requests are held to the new levels, but for a question, which has none.
 - A removed profile's job timers stay until `angelia jobs remove`; each run fails, as after a restart. A removed profile's name
   stays in the others' deny rules until their next compile.
+- An agent can hold up a `/reload`, not a removal for good: by a live `<table>.lock` beside the table (the lock is every
+  writer's, `angelia` commands included, so it is not moved for this), or by an edit that needs a restart left in the
+  file. `/restart confirm` takes neither into account.
 - A pane that never comes back to its prompt (a dialog nobody answers) keeps its old settings until `/stop`.
 
 ## Not proven yet
@@ -78,3 +112,5 @@ memory, each for its own field. This does it for the owner's own edits.
 Tests run the real orchestrator, the compile, the API, a daemon with no platform and a real tmux server, with scripts in place of Claude Code
 and a fake platform. Not checked: a real Claude Code pane on a live instance, and codex, grok, pi and agy sessions
 (they end and resume by the same calls `/model` uses).
+That print-mode Claude Code starts a turn by itself on a background task's end is taken from what the code already
+assumed (turn origin), not measured here; if it does not, a session waits a few seconds more, and nothing else.

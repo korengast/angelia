@@ -25,7 +25,10 @@ test('angelia reload against a running daemon: nothing, a free field, a restart 
   for (const end = Date.now() + 30_000; !/daemon up pid=/.test(log());) { assert.ok(Date.now() < end && daemon.exitCode === null, log()); await new Promise((r) => setTimeout(r, 100)); }
   const cli = (...args: string[]) => { const r = spawnSync(process.execPath, ['--import', 'tsx', CLI, ...args], { env, encoding: 'utf8', timeout: 30_000 }); return [r.status, `${r.stdout}${r.stderr}`.trim()]; };
   assert.deepEqual(cli('reload'), [0, 'nothing to take: the daemon runs on the table as it is']);
+  // A terminal is no profile's own agent: it has a yes only by angelia accept.
   edit(() => { raw.profiles.a.model = 'opus'; });
+  assert.match(String(cli('reload')[1]), /^not taken: there is no direct chat with an owner/);
+  assert.match(String(cli('accept', '--config', table)[1]), /Accepted\. angelia reload makes the running daemon take it/);
   assert.deepEqual(cli('reload'), [0, 'live now, with no restart: 1 change(s)']);
   edit(() => { raw.defaults.session_brief = false; });
   assert.deepEqual(cli('reload'), [1, 'not taken: these fields need a restart (/restart by the owner): defaults.session_brief']);

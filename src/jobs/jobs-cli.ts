@@ -7,6 +7,7 @@ import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
 import { apiCall, jobCall, ownerToken, post, textArg } from '../daemon/api/client.js';
 import { sessionToken } from '../daemon/api/server.js';
+import { epochOf } from '../core/session/epochs.js';
 import { sessionKey } from '../core/types.js';
 import { chatLines } from '../core/lines.js';
 import {
@@ -29,8 +30,11 @@ const jobDeliver: Deliver = async (kind, key, text, asChat, source, turn) => {
     return;
   }
   if (!asChat) { await apiCall(kind, key, text, source); return; }
-  await post(`/${kind}`, { token: sessionToken(ownerToken(), key), key, text, ...(source ? { source } : {}) });
+  await post(`/${kind}`, { token: chatTokenNow(key), key, text, ...(source ? { source } : {}) });
 };
+
+/** The chat's token as the daemon takes it now. */
+const chatTokenNow = (key: string): string => sessionToken(ownerToken(), key, epochOf(STATE_DIR, key));
 
 const EDIT_USAGE = `       angelia jobs add <job> (--every <30m|2h|1d> | --schedule "<cron>" | --at "YYYY-MM-DD HH:MM") (--turn <text> | --send <text> | --run "<command>")
                         [--chat <platform:chat>] [--timeout <seconds>] [--disable] [--profile <p>]
@@ -291,7 +295,7 @@ export async function jobsCommand(argv: string[]): Promise<void> {
       if (!profile || !job) throw new Error(USAGE);
       // Printed from inside: a one-time timer's unload comes after, and may end this process.
       await runAndReport(cfg, profile, job, hash, {
-        once: onceAt, stateDir: STATE_DIR, deliver: jobDeliver, secrets: envFile(STATE_DIR), chatToken: (key) => sessionToken(ownerToken(), key),
+        once: onceAt, stateDir: STATE_DIR, deliver: jobDeliver, secrets: envFile(STATE_DIR), chatToken: chatTokenNow,
         print: (line) => console.log(line),
         unload: (label) => { console.log(`${profile}/${job}: one-time job, its timer is removed`); osTimers(STATE_DIR)?.drop(label); },
       });

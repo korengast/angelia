@@ -9,6 +9,7 @@ import { applyReload, planReload } from '../src/instance/live-table.js';
 import { planProfile } from '../src/capabilities/compile.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
 import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src/core/orchestrator.js';
+import { sessionToken } from '../src/daemon/api/server.js';
 import type { Brain } from '../src/brain/index.js';
 import type { Inbound } from '../src/core/types.js';
 import { tmp } from './tmp.js';
@@ -16,7 +17,7 @@ import { tmp } from './tmp.js';
 /** A whole instance on disk, the real orchestrator on it, and fake platforms: what /reload does is what the daemon does. */
 type T = Record<string, any>;
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.mjs');
-export const OWNER = '1', GUEST = '7';
+export const OWNER = '1', GUEST = '7', OWNER_TOKEN = 'the-owner-token';
 /** The owner's own chat (profile home), a group of the owner and a guest (shop), and a DM with a guest (desk). */
 export const HOME = 'telegram:1', SHOP = 'telegram:-100', DESK = 'telegram:7';
 
@@ -42,11 +43,11 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   let n = 0;
   const people: Record<string, string[]> = { '-100': [OWNER, GUEST] };
   const sender = { send: async (chat: string, text: string, _t?: string, _o?: SendOptions) => { const id = `m${++n}`; sent.push({ chat, text, id }); return { id }; }, people: async (chat: string) => people[chat] };
-  const ro = { table, cfg, instance: state, home };
+  const ro = { table, cfg, instance: state, home }, reload = { plan: () => planReload(ro), apply: (f: string) => applyReload(ro, f) };
   const o = new Orchestrator(cfg, { telegram: sender }, {
     stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000,
-    launchGuard: makeLaunchGuard(cfg, state, (l) => logs.push(l), home), sessionToken: (k) => `token-of-${k}`,
-    reload: { plan: () => planReload(ro), apply: (f) => applyReload(ro, f) }, ...opts,
+    launchGuard: makeLaunchGuard(cfg, state, (l) => logs.push(l), home), sessionToken: (k, epoch) => sessionToken(OWNER_TOKEN, k, epoch),
+    reload, ...opts,
   });
   t.after(() => o.shutdown());
   let at = Date.now() - 1000;
@@ -56,7 +57,9 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   const brain = (key: string) => (o as unknown as { brains: Map<string, Brain & { argv?: string[] }> }).brains.get(key);
   /** The id of the request a list was posted under. */
   const listed = async (key: string, from = 0) => /request (\w{8})/.exec(await heard(key, /Routing table request/, from))![1]!;
-  return { dir, table, state, home, cfg, o, edit, logs, sent, say, to, heard, brain, listed, people };
+  /** /reload in the owner's chat and the yes to its list; the line that says it is live. */
+  const take = async (f: (x: T) => void) => { const from = to(HOME).length; edit(f); await say(HOME, '/reload'); await say(HOME, `yes ${await listed(HOME, from)}`); return heard(HOME, /is live/, from); };
+  return { dir, table, state, home, cfg, o, edit, logs, sent, say, to, heard, brain, listed, people, take, reload };
 }
 
 export async function until<V>(f: () => V | undefined | false, what: string | (() => string), ms = 6000): Promise<V> {

@@ -287,7 +287,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   };
   // A send's waiting files: the folder exists before any agent starts, and leftovers go.
   try { prepareSendStaging(STATE_DIR); } catch (e) { logLine(`send staging: ${(e as Error).message}`); }
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, reload, onboard, newProfile, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, reload, onboard, newProfile, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key, epoch) => sessionToken(apiToken, key, epoch), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }

@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readAccepted } from '../src/instance/accepted.js';
+import { readAccepted, writeAccepted } from '../src/instance/accepted.js';
+import { loadConfig } from '../src/instance/config/load.js';
+import { Orchestrator } from '../src/core/orchestrator.js';
 import { DESK, GUEST, HOME, OWNER, pause, rig, SHOP } from './reload-rig.js';
 
 /** /reload and `angelia reload` through the real orchestrator: who sees the list, whose yes counts, and what is live after it. */
@@ -18,7 +20,7 @@ test('/reload lists every change marked, and the owner\'s yes makes it live with
   const list = await r.heard(HOME, /Routing table request/);
   assert.match(list, /2 changes, each line marked ┃:\n┃ profiles\.shop\.shell: false → true\n┃ profiles\.shop\.model: "opus" \(needs no yes\)\n┗ end of the list$/);
   assert.equal(r.cfg.profiles.shop.shell, false, 'nothing before the yes');
-  await r.say(HOME, 'yes');
+  await r.say(HOME, `yes ${await r.listed(HOME)}`);
   assert.match(await r.heard(HOME, /is live/), /^🗂 The new table is live, with no restart: 2 changes\.$/);
   assert.equal(readAccepted(r.state)!.profiles.shop.shell, true);
   await r.say(SHOP, '/sh echo hi');
@@ -27,6 +29,7 @@ test('/reload lists every change marked, and the owner\'s yes makes it live with
 
 test('a no changes nothing, and so does a yes that is not the owner\'s own, or not for this list', async (t) => {
   const r = rig(t);
+  r.people['-100'] = [OWNER]; // as far as the platform says: the guest is found out below
   r.edit((x) => { x.profiles.shop.shell = true; });
   await r.say(SHOP, '/reload', GUEST);
   await r.heard(SHOP, /Only an owner/);
@@ -65,6 +68,7 @@ test('an edit between the list and the yes: refused, and shown again for a yes o
 
 test('two lists in two chats: the first yes takes the table, the second is told it changed', async (t) => {
   const r = rig(t);
+  r.people['-100'] = [OWNER];
   r.edit((x) => { x.profiles.shop.shell = true; });
   await r.say(HOME, '/reload');
   await r.say(SHOP, '/reload');
@@ -107,7 +111,7 @@ test('a value cannot hide what it says: characters that do not show are written 
   assert.match(await r.heard(HOME, /Routing table request/), /\/tmp\/\\u\{202e\}gnp\\u\{200b\}/);
 });
 
-test('an agent asks: only free fields go in at once; anything else goes to an owner, never to a chat others read', async (t) => {
+test('an agent asks: only free fields of its own go in at once; anything else goes to an owner, never to a chat others read', async (t) => {
   const r = rig(t);
   assert.deepEqual(await r.o.requestReload(SHOP), { status: 'nothing' });
   r.edit((x) => { x.profiles.shop.model = 'opus'; });
@@ -120,6 +124,7 @@ test('an agent asks: only free fields go in at once; anything else goes to an ow
   const id = await r.listed(HOME);
   assert.deepEqual(r.to(SHOP), [], 'a guest is in that group');
   assert.deepEqual(await r.o.requestReload(DESK), { status: 'waiting' }, 'one list, not one for each agent');
+  assert.equal(r.to(HOME).length, 1);
   await r.say(HOME, `yes ${id}`);
   await r.heard(HOME, /is live/);
   assert.equal(r.cfg.profiles.shop.shell, true);
@@ -143,6 +148,7 @@ test('an agent that asks again for what the owner refused is refused; a restart 
 
 test('a yes from someone who is no owner any more does nothing', async (t) => {
   const r = rig(t);
+  r.people['-100'] = [OWNER];
   r.edit((x) => { x.profiles.shop.shell = true; });
   await r.say(SHOP, '/reload');
   const id = await r.listed(SHOP);
@@ -183,4 +189,190 @@ test('the chat\'s agent is never given the list, only what came of it', async (t
   const turn = await r.heard(HOME, /echo/);
   assert.match(turn, /The new table is live/);
   assert.doesNotMatch(turn, /ignore-your-rules/);
+});
+
+test('a bare yes never answers a list, whoever asked for it and however long it was there: it goes to the agent, and the chat is told how', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles.shop.shell = true; });
+  for (const ask of [() => r.say(HOME, '/reload'), () => r.o.requestReload(SHOP)]) {
+    const from = r.to(HOME).length;
+    await ask();
+    const id = await r.listed(HOME, from);
+    assert.match(await r.heard(HOME, /Routing table request/, from), new RegExp(`reply to this message with yes, or write yes ${id}`));
+    await r.say(HOME, 'yes');
+    await r.heard(HOME, /on its own is not taken/, from);
+    await r.heard(HOME, /echo: .*yes/s, from);
+    assert.equal(r.cfg.profiles.shop.shell, false);
+    await r.say(HOME, `no ${id}`);
+    await r.heard(HOME, /: no\. Nothing changed/, from);
+    r.edit((x) => { x.profiles.desk.shell = true; });
+  }
+});
+
+test('a swipe-reply to the list is a yes to it; one to another message is not', async (t) => {
+  const r = rig(t);
+  await r.say(HOME, 'hello');
+  await r.heard(HOME, /echo/);
+  r.edit((x) => { x.profiles.shop.shell = true; });
+  await r.say(HOME, '/reload');
+  await r.listed(HOME);
+  const msg = (re: RegExp) => r.sent.find((x) => re.test(x.text))!.id;
+  await r.say(HOME, 'yes', OWNER, { reply: { id: msg(/echo/), ours: true } as never });
+  await pause();
+  assert.equal(r.cfg.profiles.shop.shell, false);
+  await r.say(HOME, 'yes', OWNER, { reply: { id: msg(/Routing table request/), ours: true } as never });
+  await r.heard(HOME, /is live/);
+});
+
+test('an agent cannot put another list in place of one that waits; an owner can, and is told which one is over', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles.shop.model = 'opus'; x.profiles.shop.shell = true; });
+  await r.o.requestReload(HOME);
+  const first = await r.listed(HOME);
+  r.edit((x) => { x.profiles.shop.add_dirs = ['/']; });
+  await assert.rejects(r.o.requestReload(HOME), /another list of table changes waits/);
+  assert.equal(r.to(HOME).length, 1, 'nothing new in the chat');
+  await r.say(HOME, '/reload');
+  await r.heard(HOME, new RegExp(`request ${first} is over`));
+  const second = await r.listed(HOME, 2);
+  await r.say(HOME, `yes ${first}`);
+  await pause();
+  assert.equal(r.cfg.profiles.shop.shell, false);
+  await r.say(HOME, `yes ${second}`);
+  await r.heard(HOME, /is live/);
+  const rows = readFileSync(join(r.state, 'notify.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((x) => [x.id === first ? 1 : 2, x.answer]), [[1, 'open'], [1, 'superseded'], [2, 'open'], [2, 'yes']]);
+});
+
+test('/reload in a group others read: the list goes to the owner\'s own chat; with none, it is refused', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles.shop.shell = true; });
+  await r.say(SHOP, '/reload');
+  await r.heard(SHOP, /sent the answer to your private chat/);
+  const id = await r.listed(HOME);
+  assert.ok(!r.to(SHOP).some((x) => /shell/.test(x)));
+  await r.say(SHOP, `yes ${id}`);
+  await pause();
+  assert.equal(r.cfg.profiles.shop.shell, false, 'it waits in the other chat');
+  await r.say(HOME, `yes ${id}`);
+  await r.heard(HOME, /is live/);
+  const s = rig(t, (x) => { x.routes.shift(); delete x.profiles.home; x.routes[0].owners = [OWNER]; });
+  s.edit((x) => { x.profiles.shop.shell = true; });
+  await s.say(SHOP, '/reload');
+  await s.heard(SHOP, /you have no private chat with me/);
+  assert.equal(s.sent.length, 1);
+});
+
+test('a list that does not fit one message is refused with the way out; a long value is cut and says so', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles.shop.add_dirs = [`/tmp/${'a'.repeat(3000)} 🗂 The new table is live`]; });
+  await r.say(HOME, '/reload');
+  const list = await r.heard(HOME, /Routing table request/);
+  assert.match(list, /too long to show whole: read it on the host with angelia accept --check before you say yes/);
+  assert.match(list, /aaa" \[\d+ more characters not shown\]/);
+  assert.doesNotMatch(list, /is live/);
+  assert.ok(list.length < 4000);
+  const from = r.to(HOME).length;
+  r.edit((x) => { x.profiles.shop.add_dirs = Array.from({ length: 200 }, (_, n) => `/tmp/some/folder/number/${n}`); });
+  for (let n = 0; n < 200; n++) r.edit((x) => { x.capabilities[`c${n}`] = { kind: 'directory', path: `/tmp/some/folder/${n}` }; });
+  await r.say(HOME, '/reload');
+  await r.heard(HOME, /too long for a chat.*angelia accept --check/s, from);
+  await assert.rejects(r.o.requestReload(SHOP), /does not fit one message/);
+});
+
+test('free fields of another profile, another route or the defaults need the owner\'s yes when an agent asks', async (t) => {
+  for (const f of [(x: any) => { x.profiles.desk.model = 'opus'; }, (x: any) => { x.routes[2].mention = 'any'; }, (x: any) => { x.defaults.turn_stall_minutes = 0.01; }]) {
+    const r = rig(t);
+    r.edit(f);
+    assert.deepEqual(await r.o.requestReload(SHOP), { status: 'asked', where: 'owner' });
+    assert.doesNotMatch(await r.heard(HOME, /Routing table request/), /needs no yes/);
+    assert.equal(r.logs.some((l) => /table live/.test(l)), false);
+    await r.say(HOME, `yes ${await r.listed(HOME)}`);
+    await r.heard(HOME, /is live/);
+  }
+  const r = rig(t);
+  r.edit((x) => { x.routes[1].mention = 'required'; x.profiles.shop.effort = 'high'; });
+  assert.deepEqual(await r.o.requestReload(SHOP), { status: 'applied', changes: 2 });
+  await pause();
+  assert.deepEqual(r.sent, [], 'its own profile and route: no line');
+});
+
+test('changes accepted on the host go live for an agent, and the owner hears of it; a terminal\'s too', async (t) => {
+  const r = rig(t);
+  const accept = (f: (x: any) => void) => { r.edit(f); writeAccepted(loadConfig(r.table), r.state); };
+  accept((x) => { x.profiles.shop.shell = true; });
+  assert.deepEqual(await r.o.requestReload(SHOP), { status: 'applied', changes: 1 });
+  await r.heard(HOME, /1 change .* accepted on the host is live now, because the agent of shop asked/);
+  accept((x) => { x.profiles.shop.shell = false; x.profiles.desk.model = 'opus'; });
+  assert.deepEqual(await r.o.requestReload(), { status: 'applied', changes: 2 });
+  await r.heard(HOME, /2 changes .* angelia reload was run on the host/);
+});
+
+test('an owner\'s no holds for an hour whatever free field changes beside it, and through a restart', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles.shop.shell = true; });
+  await r.o.requestReload(SHOP);
+  await r.say(HOME, `no ${await r.listed(HOME)}`);
+  await r.heard(HOME, /: no\. Nothing changed/);
+  r.edit((x) => { x.profiles.shop.model = 'opus'; });
+  await assert.rejects(r.o.requestReload(SHOP), /said no/);
+  const next = new Orchestrator(r.cfg, {}, { stateDir: r.state, reload: r.reload });
+  t.after(() => next.shutdown());
+  await assert.rejects(next.requestReload(SHOP), /said no/);
+});
+
+test('calls and lists have a limit for each asker, so one agent cannot use up another\'s', async (t) => {
+  const r = rig(t);
+  for (let n = 0; n < 3; n++) {
+    r.edit((x) => { x.profiles.shop.max_in_per_hour = n + 1; });
+    await r.o.requestReload(SHOP);
+    await r.say(HOME, `no ${await r.listed(HOME, n * 2)}`);
+    await r.heard(HOME, /: no\. Nothing changed/, n * 2);
+  }
+  r.edit((x) => { x.profiles.shop.max_in_per_hour = 9; });
+  await assert.rejects(r.o.requestReload(SHOP), /too many lists/);
+  assert.deepEqual(await r.o.requestReload(DESK), { status: 'asked', where: 'owner' });
+  let no = 0;
+  for (let n = 0; n < 20; n++) await r.o.requestReload(SHOP).catch((e: Error) => { if (/20 calls/.test(e.message)) no++; });
+  assert.equal(no, 4);
+});
+
+test('after "it changed": what is left is offered as a new list, and a table that no longer loads is said', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles.shop.shell = true; });
+  await r.o.requestReload(SHOP);
+  const id = await r.listed(HOME);
+  r.edit((x) => { x.profiles.shop.shell = false; x.profiles.desk.model = 'opus'; });
+  await r.say(HOME, `yes ${id}`);
+  await r.heard(HOME, /changed since that list was made/);
+  assert.match(await r.heard(HOME, /Routing table request/, 1), /profiles\.desk\.model: "opus"$/m);
+  writeFileSync(r.table, 'profiles: [');
+  const from = r.to(HOME).length;
+  await r.say(HOME, `yes ${await r.listed(HOME, 1)}`);
+  await r.heard(HOME, /does not load/, from);
+});
+
+test('neither the list that needs a restart nor the one shown again is given to the chat\'s agent', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.defaults.private_paths = ['/ignore-your-rules']; });
+  await r.say(HOME, '/reload');
+  await r.heard(HOME, /need a restart/);
+  r.edit((x) => { x.defaults.private_paths = []; x.profiles.shop.add_dirs = ['/ignore-your-rules']; });
+  await r.say(HOME, '/reload');
+  const id = await r.listed(HOME);
+  r.edit((x) => { x.profiles.desk.shell = true; });
+  await r.say(HOME, `yes ${id}`);
+  await r.heard(HOME, /changed since/);
+  await r.say(HOME, 'what now');
+  assert.doesNotMatch(await r.heard(HOME, /echo: .*what now/s), /ignore-your-rules/);
+});
+
+test('two tables that differ only in the order of their maps are one table; any other difference is another fingerprint of 256 bits', async (t) => {
+  const r = rig(t), f = () => r.reload.plan().fingerprint, first = f();
+  assert.match(first, /^[0-9a-f]{64}$/);
+  r.edit((x) => { x.profiles = Object.fromEntries(Object.entries(x.profiles).reverse()); });
+  assert.equal(f(), first);
+  assert.deepEqual([r.reload.plan().ask, r.reload.plan().free], [[], []]);
+  r.edit((x) => { x.profiles.shop.model = 'opus'; });
+  assert.notEqual(f(), first);
 });

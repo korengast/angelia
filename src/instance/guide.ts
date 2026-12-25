@@ -209,9 +209,11 @@ on a schedule use a job (\`angelia guide jobs\`).
 An unknown chat is dropped (defaults.unmatched), or with unmatched: onboard an owner's first message
 there (in a group, one that mentions the bot) makes its profile (\`angelia guide onboard\`). The daemon does not follow the file:
 after any edit run \`angelia check-config\`, then \`angelia reload\` (or an owner sends /reload in the
-chat). The daemon takes the table with no restart: at once when no change grants anything, else after
-the owner's own yes to the list, which it posts in this chat when only owners read it, or in the owner's.
-You cannot say that yes. The table is taken whole or not at all. When the command names fields that
+chat). The daemon takes the table with no restart: at once when it changes only the model, effort,
+router or /sh timeout of your own profile or the mention, model, effort or router of this chat's route, or
+what was accepted on the host; else after the owner's own yes to the list, which it posts in this chat when only
+owners read it, or in the owner's. You cannot say that yes, and a bare yes does not count: tell the owner to
+reply to the list. While one list waits, no other is posted. The table is taken whole or not at all. When the command names fields that
 need a restart (a platform, owners, turn_origin, role, cwd, a new secret or plugin, some defaults), the
 owner sends /restart. If your own profile changed, your session ends after this turn and the next message opens it
 again with the same conversation; background work of yours may end with it. An agent must never
@@ -219,7 +221,7 @@ restart the daemon it runs under: \`angelia restart\` refuses, and /sh cannot do
 On Linux a systemd system unit may run the daemon. A restart then goes through that unit. When it, or
 \`angelia update\`, needs root, nothing changes and the message names the commands: give them to the owner.
 The daemon runs on the table the owner last accepted. After an edit, /reload lists the changes and
-the owner answers yes; or /restart lists them and the owner sends /restart confirm, or runs \`angelia accept\` on the host (\`--check\` lists them).
+the owner replies yes to the list; or /restart lists them and the owner sends /restart confirm, or runs \`angelia accept\` on the host (\`--check\` lists them).
 \`angelia compile --write\` refuses until the table is accepted. Only model, effort, router and a few timeouts
 change without that. Accepting is the owner's step: show the owner the list, and never accept a
 change you did not make.`,

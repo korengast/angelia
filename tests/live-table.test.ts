@@ -1,12 +1,13 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { Config, Profile, Route } from '../src/instance/config/schema.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { readAccepted, writeAccepted, tableDiff } from '../src/instance/accepted.js';
-import { applyReload, chatChange, classifyTable, planReload, ReloadChanged, type ReloadOpts } from '../src/instance/live-table.js';
+import { applyReload, chatChange, classifyTable, NotPutBack, planReload, ReloadChanged, type ReloadOpts } from '../src/instance/live-table.js';
 import { launchCheck, planProfile } from '../src/capabilities/compile.js';
 import { tmp } from './tmp.js';
 
@@ -28,7 +29,6 @@ const sorted = (change: (t: T) => void) => {
 /** Every key of the three schemas that is not on the live list, with why. A new key fails here until someone decides. */
 const RESTART = {
   profile: ['role', 'cwd'],
-  route: ['platform', 'chat', 'thread', 'memory'], // its name; memory is never set on a route
   defaults: ['hold_unmatched_minutes', 'max_out_per_min', 'permission_timeout_minutes', 'platform_down_alert_minutes', 'daemon_down_alert_minutes', 'session_brief', 'role', 'notify', 'private_paths'],
 };
 test('every key of a profile, a route and the defaults is on the live list or on the restart list, and an unknown one needs a restart', () => {
@@ -36,7 +36,8 @@ test('every key of a profile, a route and the defaults is on the live list or on
   // Straight at the sorter: values the schema would refuse are fine, only the place counts.
   const live = (at: string[]) => { const now = structuredClone(was) as T; let o = now; for (const k of at.slice(0, -1)) o = o[k]; o[at.at(-1)!] = 'y'; return classifyTable(was, now as Config).restart.length === 0; };
   for (const k of Object.keys(Profile.shape)) assert.equal(k === 'plugins' || live(['profiles', 'a', k]), !RESTART.profile.includes(k), `profiles.*.${k}`);
-  for (const k of Object.keys(Route.shape)) if (!RESTART.route.includes(k) && k !== 'plugins') assert.ok(live(['routes', '0', k]), `routes[].${k}`);
+  // A route's own name cannot change: another name is another route. Every other key goes in live, plugins by their code (below).
+  assert.deepEqual(Object.keys(Route.shape).filter((k) => k !== 'plugins' && !live(['routes', '0', k])), ['memory']);
   for (const k of Object.keys(Config.shape.defaults.unwrap().shape)) assert.equal(live(['defaults', k]), !RESTART.defaults.includes(k), `defaults.${k}`);
   assert.equal(live(['profiles', 'a', 'made_up']), false);
   assert.equal(live(['routes', '0', 'made_up']), false);
@@ -170,7 +171,7 @@ test('accepted on the host already: it needs no yes, and is still taken', (t) =>
   r.write((x) => { x.profiles.a.shell = true; });
   writeAccepted(loadConfig(r.table), r.state);
   const p = r.plan();
-  assert.deepEqual([p.ask, p.free], [[], ['profiles.a.shell: false → true']]);
+  assert.deepEqual([p.ask, p.free.map((c) => [c.line, c.accepted])], [[], [['profiles.a.shell: false → true', true]]]);
   r.apply(p.fingerprint);
   assert.equal(r.cfg.profiles.a.shell, true);
 });
@@ -226,4 +227,101 @@ test('a profile removed leaves its name in the others\' rules; taking it out lat
   r.write((x) => { x.profiles.b.language = 'he'; });
   assert.equal(r.apply().relaunch.get('b'), 'soft');
   assert.ok(!r.file('b')!.includes(join(r.dir, 'c')));
+});
+
+/** Everything under a folder: files by their text, links by their target, folders by name. */
+function tree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (d: string, at: string) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name), k = join(at, e.name); if (e.isSymbolicLink()) out[k] = `-> ${readlinkSync(p)}`; else if (e.isDirectory()) { out[k] = 'dir'; walk(p, k); } else out[k] = readFileSync(p, 'utf8'); } };
+  walk(dir, '');
+  return out;
+}
+/** The accepted copy cannot be written: the last step fails, after every compile. */
+const blockAccepted = (r: ReturnType<typeof instance>) => { const at = join(r.state, 'compiled', 'table', 'accepted.json.tmp'); mkdirSync(at); return () => rmSync(at, { recursive: true }); };
+
+for (const backend of ['claude-code', 'codex', 'pi', 'agy'] as const) test(`rollback, ${backend}: skill links, the CLI's own files and folders are as they were, for a changed profile and a new one`, (t) => {
+  const r = instance(t);
+  for (const s of ['one', 'two', 'moved']) { mkdirSync(join(r.dir, s)); writeFileSync(join(r.dir, s, 'SKILL.md'), s); }
+  r.write((x) => { Object.assign(x.capabilities, { one: { kind: 'skill', path: join(r.dir, 'one') }, two: { kind: 'skill', path: join(r.dir, 'two') } }); x.profiles.a.backend = backend; x.profiles.a.capabilities = ['one']; });
+  r.apply();
+  const cwd = tree(join(r.dir, 'a')), st = tree(r.state), fresh = tree(join(r.dir, 'c'));
+  assert.ok(Object.values({ ...cwd, ...st }).some((v) => v.startsWith('-> ')), 'a link to put back');
+  const unblock = blockAccepted(r);
+  // Its skill goes, another comes, and one is pointed elsewhere.
+  r.write((x) => { x.profiles.a.capabilities = ['two', 'more']; x.profiles.c = { cwd: join(r.dir, 'c'), backend, capabilities: ['one'] }; x.capabilities.one.path = join(r.dir, 'moved'); });
+  assert.throws(() => r.apply(), /EISDIR|directory/);
+  unblock();
+  assert.deepEqual(tree(join(r.dir, 'a')), cwd);
+  assert.deepEqual(tree(join(r.dir, 'c')), fresh);
+  assert.deepEqual(tree(r.state), st);
+});
+
+test('rollback goes through no link, and says what it could not put back', (t) => {
+  const r = instance(t), out = join(r.dir, 'outside');
+  mkdirSync(out);
+  r.write((x) => { x.profiles.a.capabilities = ['more']; });
+  // The agent swaps its folder for a link while the table is taken: right after its compile, before the last step.
+  const claude = join(r.dir, 'a', '.claude'), real = fs.renameSync;
+  const m = t.mock.method(fs, 'openSync', new Proxy(fs.openSync, { apply(f, me, args: any[]) {
+    if (String(args[0]).endsWith('accepted.json.tmp') && !existsSync(join(out, 'x'))) { real(claude, join(r.dir, 'a', 'aside')); symlinkSync(out, claude); writeFileSync(join(out, 'x'), ''); throw new Error('made up'); }
+    return Reflect.apply(f, me, args);
+  } }));
+  syncBuiltinESMExports();
+  t.after(() => { m.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(() => r.apply(), (e: Error) => e instanceof NotPutBack && /could not be put back/.test(e.message) && !e.message.includes(r.dir) && /a: .*is a link/.test(e.detail!));
+  assert.deepEqual(readdirSync(out), ['x'], 'nothing written behind the link');
+  assert.deepEqual(r.cfg.profiles.a.capabilities, []);
+});
+
+test('another profile whose files cannot take a new deny rule does not stop the table; it is named', (t) => {
+  const r = instance(t);
+  r.write((x) => { x.profiles.c = { cwd: join(r.dir, 'c') }; });
+  rmSync(join(r.dir, 'b', '.claude', 'angelia-compiled.json'));
+  renameSync(join(r.dir, 'b', '.claude'), join(r.dir, 'b-real'));
+  symlinkSync(join(r.dir, 'b-real'), join(r.dir, 'b', '.claude'));
+  const a = r.apply();
+  assert.ok(Object.hasOwn(r.cfg.profiles, 'c'));
+  assert.ok(a.problems.some((x) => x.startsWith('b: its deny rules could not be brought up to date')), a.problems.join('\n'));
+});
+
+test('files in the way: a change that may take something closes the profile, one that only gives takes nothing; a failure later opens it again', (t) => {
+  const setup = () => { const r = instance(t, { capabilities: { tool: { kind: 'mcp', command: 'tool' } } }); writeFileSync(join(r.dir, 'a', '.mcp.json'), JSON.stringify({ mcpServers: { tool: { command: 'mine' } } })); return r; };
+  const gives = setup();
+  gives.write((x) => { x.profiles.a.capabilities = ['tool']; });
+  assert.throws(() => gives.apply(), /files of profile a cannot be compiled/);
+  assert.deepEqual(gives.cfg.profiles.a.capabilities, []);
+  const takes = setup();
+  takes.write((x) => { x.profiles.a.deny = ['tool']; });
+  const unblock = blockAccepted(takes), before = tree(takes.state);
+  assert.throws(() => takes.apply());
+  assert.deepEqual(tree(takes.state), before);
+  assert.deepEqual(launchCheck(takes.cfg, 'a', takes.state, takes.home), []);
+  unblock();
+  assert.deepEqual(takes.apply().closed, ['a']);
+  assert.match(launchCheck(takes.cfg, 'a', takes.state, takes.home)[0]!, /could not be compiled/);
+  writeFileSync(join(takes.dir, 'a', '.mcp.json'), '{}');
+  const pl = planProfile(takes.cfg, 'a', { stateDir: takes.state, home: takes.home });
+  assert.ok(pl.changes.some((c) => /start guard/.test(c)), 'compile --check sees it');
+  pl.apply();
+  assert.deepEqual(launchCheck(takes.cfg, 'a', takes.state, takes.home), []);
+});
+
+test('the undo runs before another compile can take the lock', (t) => {
+  const r = instance(t);
+  r.write((x) => { x.profiles.a.capabilities = ['more']; });
+  blockAccepted(r);
+  const before = r.file('a'), seen: (boolean | undefined)[] = [], lock = join(r.state, 'compiled', '.compile.lock');
+  const real = fs.renameSync;
+  const m = t.mock.method(fs, 'renameSync', (a: string, b: string) => { if (String(b).endsWith(join('.claude', 'settings.json'))) seen.push(existsSync(lock)); return real(a, b); });
+  syncBuiltinESMExports();
+  t.after(() => { m.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(() => r.apply());
+  assert.equal(r.file('a'), before);
+  assert.ok(seen.length && seen.every(Boolean), 'every file of the undo was written under it');
+});
+
+test('what an agent is told names no profile, capability, plugin or chat', (t) => {
+  const r = instance(t);
+  r.write((x) => { x.capabilities.bank = { kind: 'mcp', command: 'b', env: ['BANK_KEY'] }; x.plugins = { fresh: true }; x.turn_origin = { owners: ['telegram:1'] }; });
+  assert.deepEqual(r.plan().restartFields.sort(), ['capabilities.<name>', ...['args', 'command', 'env', 'kind', 'secrets'].map((k) => `capabilities.<name>.${k}`), 'plugins.<name>', 'turn_origin', 'turn_origin.owners'].sort());
 });

@@ -21,7 +21,7 @@ or `angelia restart`, which starts it detached.
 |---|---|
 | see what is running | `angelia status`; in a chat, `/status` |
 | validate the table after an edit | `angelia check-config` |
-| apply an edited table | `/reload` in a chat you own, then `yes`: live with no restart. It says when a change needs `/restart` |
+| apply an edited table | `/reload` in a chat you own, then reply `yes` to the list: live with no restart. It says when a change needs `/restart` |
 | update the code | `angelia update` (`--check` only lists), then `/restart` |
 | see or add profiles | `angelia profiles`, `angelia profile add <platform:chat> [name]`; in a WhatsApp chat of a profile with `new_profiles.enabled`: "open a new profile for X" |
 | post into a chat from a script | `angelia send <platform:chat> [--source <label>] <text>`, `angelia send-media <platform:chat> </abs/path> [caption]`; the chat's agent reads it at its next turn as its own |
@@ -35,7 +35,7 @@ or `angelia restart`, which starts it detached.
 | the manual an agent reads | `angelia guide [topic]` |
 
 The daemon runs on the table you accepted, not on the file as it is. After an edit, `/reload` lists the
-changes and takes them on your yes: it compiles the profiles they touch, and only their chats open their
+changes and takes them on your yes (a reply to the list, or `yes <id>`; a bare yes is not taken): it compiles the profiles they touch, and only their chats open their
 session again, each after its running turn. It takes the whole table or none of it. A change of a
 platform, `turn_origin`, `owners`, a profile's `role` or `cwd`, a capability's secret, a plugin that is not loaded or
 one of the defaults the daemon copies at its start needs `/restart`, and `/reload` names it
@@ -452,11 +452,21 @@ session at work. It ends by itself after the turn, and the next message opens it
 conversation; `/status` there says so until then. In tmux mode the work may be the agent's own, or a turn
 typed in the Claude app: `old session ended` in `daemon.log` is the moment it went. `/stop` in that chat ends it now.
 
+**"A session of ... still works with the settings from before a table change."** You took something from that
+profile, and its session has not ended its turn since. Angelia never cuts a turn, so it is yours to
+decide: the line says how to end it (`/stop` in that chat, or a command on the host when no one is heard
+there). It is said again each hour.
+
+**`/reload` says that a profile does not start until it is compiled.** A file in the profile's folder is in the way
+(`angelia compile <name>` lists the conflicts). The table is live all the same. Fix it, then
+`angelia compile <name> --write`.
+
 **A chat says that its background work was ended.** A change took something away from its profile, or may
 have, and the work ran in a session with the old rights. Ask the agent for it again.
 
 **`/reload` says "Nothing changed: ...".** The table does not load (`angelia check-config`), or a profile's files
-could not be compiled (`angelia compile <name>` lists the conflicts). Every file is as it was. The
+could not be compiled (`angelia compile <name>` lists the conflicts). Every file is as it was; if one could
+not be put back, the line says "half done" instead. The
 details are in `daemon.log` after `table not taken`.
 
 **`/restart` says the routing table does not load.** Fix what `angelia check-config` names, then

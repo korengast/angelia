@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
 import { configWarnings, loadConfigText } from './config/load.js';
 import type { Config, Profile, Route } from './config/schema.js';
 import { DAEMON_LOCK_WAIT_MS, withTableLock } from './init.js';
 import { INSTANCE_DIR, workspaceDir } from './instance.js';
 import { readAccepted, routeTableKey, tableDiff, writeAccepted, type TableChange } from './accepted.js';
-import { launchCheck, mcpSettingsFile, planProfile, readRecord, RECORD, refreshFloors, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
+import { closeGuard, keepCompiled, launchCheck, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
 import { allCapabilityEnv, connectorMode, resolveProfile } from '../capabilities/resolve.js';
 import { enabledPluginIds } from '../plugin/config.js';
 
@@ -144,22 +143,25 @@ export function chatChange(a: Applied, was: LaunchRoute | undefined, now: Launch
   return how && { how, moved: false };
 }
 
-/** Refused for a reason that may be said in the chat as it is: no path, no id. */
+/** Refused for a reason that may be said in the owner's chat as it is: no path, no id. `detail`: for the log.
+ *  `plain`: the reason with no profile named, for an agent. */
 export class ReloadError extends Error {
-  constructor(message: string, readonly detail?: string) { super(message); }
+  constructor(message: string, readonly detail?: string, readonly plain = message) { super(message); }
 }
+/** A failed apply that could not put every file back: never said to have changed nothing. */
+export class NotPutBack extends ReloadError {}
 /** The table is not the one the plan was made from: it is shown again. */
 export class ReloadChanged extends ReloadError {}
 
 export interface ReloadPlan {
   /** What the owner has not accepted yet, as /restart lists it. */
   ask: string[];
-  /** What differs from the running table and needs no yes: the free fields, or accepted already on the host. */
-  free: string[];
+  /** What differs from the running table and grants nothing, or is accepted already (`accepted`: on the host, by an owner). */
+  free: { line: string; at: string[]; accepted: boolean }[];
   /** What cannot go in live, one line each, and the fields alone (no value: for whoever may not see it). */
   restart: string[];
   restartFields: string[];
-  /** Of the running table, the accepted one and the one on disk, whole: a yes is for these three and no other. */
+  /** SHA-256 of the running table, the accepted one and the one on disk, whole: a yes is for these three and no other. */
   fingerprint: string;
 }
 
@@ -180,6 +182,8 @@ export interface Applied {
   removed: string[];
   /** The profiles compiled again. */
   compiled: string[];
+  /** The profiles whose files could not be compiled although the change may take something from them: they do not start until they are. */
+  closed: string[];
   relaunch: Map<string, Relaunch>;
   /** For the daemon log: the compile's notes. */
   notes: string[];
@@ -199,20 +203,29 @@ function read(o: ReloadOpts): { plan: ReloadPlan; now: Config; live: TableChange
   if (!acc) throw new ReloadError('there is no accepted table yet; restart Angelia once');
   const ask = tableDiff(acc, now).map((c) => c.line);
   const { live, restart } = classifyTable(o.cfg, now);
-  const free = [...live, ...restart].map((c) => c.line).filter((l) => !ask.includes(l));
+  // Every field that is not as the accepted copy has it, the free ones too.
+  const open = new Set(tableDiff(acc, now, { free: true }).map((c) => c.at.join('\n')));
+  const free = [...live, ...restart].filter((c) => !ask.includes(c.line)).map((c) => ({ line: c.line, at: c.at, accepted: !open.has(c.at.join('\n')) }));
   return {
     now, live,
     plan: {
       ask, free, restart: restart.map((c) => `${c.line} (${c.why})`), restartFields: [...new Set(restart.map((c) => fieldOf(c)))],
-      fingerprint: createHash('sha256').update([acc, o.cfg, now].map((x) => JSON.stringify(x)).join('\n')).digest('hex').slice(0, 16),
+      fingerprint: createHash('sha256').update([acc, o.cfg, now].map(canonical).join('\n')).digest('hex'),
     },
   };
 }
 
-/** The field of a change without its value, a chat's id or a profile's name: `routes.<chat>.plugins`. */
+/** A table as text that is the same whatever order its maps were written in: the list shows no order either. */
+function canonical(x: unknown): string {
+  return JSON.stringify(x, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v));
+}
+
+/** The maps whose keys are names the owner chose: never told to an agent. */
+const NAMED: Record<string, string> = { profiles: '<name>', routes: '<chat>', capabilities: '<name>', plugins: '<name>' };
+/** The field of a change without its value, a chat's id or a name: `routes.<chat>.plugins`. */
 function fieldOf(c: TableChange): string {
-  const [top, , ...rest] = c.at;
-  return top === 'profiles' ? ['profiles.<name>', ...rest.slice(0, 1)].join('.') : top === 'routes' ? ['routes.<chat>', ...rest.slice(0, 1)].join('.') : c.at.slice(0, 2).join('.');
+  const [top, name, ...rest] = c.at, as = NAMED[top!];
+  return [top!, ...(name === undefined ? [] : as ? [as, ...rest.slice(0, 1)] : [name])].join('.');
 }
 
 /**
@@ -232,13 +245,28 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     const { compile, relaunch } = reached(was, now, live);
     const added = Object.keys(now.profiles).filter((n) => !Object.hasOwn(was.profiles, n)), removed = Object.keys(was.profiles).filter((n) => !Object.hasOwn(now.profiles, n));
     const opts = { self: o.self, stateDir: state, home };
-    const undo: (() => void)[] = [], compiled: string[] = [], notes: string[] = [], problems: string[] = [];
-    try {
-      withCompileLock(state, () => {
+    const undo: { name: string; back: () => string[] }[] = [], compiled: string[] = [], closed: string[] = [], notes: string[] = [], problems: string[] = [];
+    withCompileLock(state, () => {
+      try {
         const plans: ProfilePlan[] = [];
+        // A profile that may lose something loses it even when its files are in the way (its agent can put them
+        // there): the table is taken, and the profile does not start until it is compiled. Any other failure takes nothing.
+        const close = (name: string, why: string) => {
+          undo.push({ name, back: keepCompiled(now, name, state) });
+          closeGuard(state, name, now.profiles[name]!.cwd, 'the table went live and its files could not be compiled for it');
+          closed.push(name);
+          problems.push(`${name} does not start until angelia compile ${name} --write works: ${why}`);
+        };
         for (const name of compile) {
-          const pl = planProfile(now, name, opts);
-          if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '));
+          let pl: ProfilePlan;
+          try {
+            pl = planProfile(now, name, opts);
+            if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
+          } catch (e) {
+            if (relaunch.get(name) !== 'hard') throw e;
+            close(name, e instanceof ReloadError ? e.detail! : (e as Error).message);
+            continue;
+          }
           const real = pl.changes.filter((c) => !pl.stateOnly.includes(c));
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
           plans.push(pl);
@@ -247,21 +275,34 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, real.every((c) => /^- (deny|sandbox denyRead) /.test(c)) ? 'soft' : 'hard');
         }
         for (const pl of plans) {
-          undo.push(keepFiles(now, pl.profile, state, () => { if (Object.hasOwn(was.profiles, pl.profile)) planProfile(was, pl.profile, opts).apply(); }));
-          pl.apply();
+          const back = keepCompiled(now, pl.profile, state);
+          try { pl.apply(); } catch (e) {
+            const left = back();
+            if (left.length || relaunch.get(pl.profile) !== 'hard') { undo.push({ name: pl.profile, back }); throw e; }
+            close(pl.profile, (e as Error).message);
+            continue;
+          }
+          undo.push({ name: pl.profile, back });
           compiled.push(pl.profile);
           notes.push(...pl.notes.map((n) => `${pl.profile}: ${n}`));
           const no = launchCheck(now, pl.profile, state, home);
           if (no.length) problems.push(`${pl.profile} will not start: ${no.join('; ')}`);
         }
         // A new profile's folder is closed to every other one, whose rules name it (onboard.ts does the same).
-        if (added.length || compiled.length) { const floors = refreshFloors(now, compiled, state, home); undo.push(() => floors.undo()); }
+        // One whose files cannot take it is no reason to stop: its next start tries again, and is refused without it (launch-guard.ts).
+        if (added.length || compiled.length) for (const name of Object.keys(now.profiles)) {
+          if (compiled.includes(name) || closed.includes(name)) continue;
+          try { const r = refreshFloor(now, name, state, home); undo.push({ name, back: () => { r.undo(); return []; } }); }
+          catch (e) { problems.push(`${name}: its deny rules could not be brought up to date, so it may not start: ${(e as Error).message}`); }
+        }
         writeAccepted(now, state);
-      }, DAEMON_LOCK_WAIT_MS);
-    } catch (e) {
-      for (const u of undo.reverse()) try { u(); } catch (x) { (e as Error).message += ` (and a file was not put back: ${(x as Error).message})`; }
-      throw e;
-    }
+      } catch (e) {
+        // Still under the lock: no other compile writes between a failure and its undo.
+        const left = undo.reverse().flatMap((u) => { try { return u.back().map((x) => `${u.name}: ${x}`); } catch (x) { return [`${u.name}: ${(x as Error).message}`]; } });
+        if (left.length) throw new NotPutBack('the new table was not taken, but some compiled files could not be put back as they were', `${(e as Error).message}${e instanceof ReloadError && e.detail ? `: ${e.detail}` : ''}; not put back: ${left.join('; ')}`);
+        throw e;
+      }
+    }, DAEMON_LOCK_WAIT_MS);
     // From here on nothing can fail. The same objects are filled again: every part of the daemon holds them.
     refill(o.cfg.profiles, now.profiles);
     refill(o.cfg.capabilities, now.capabilities);
@@ -270,7 +311,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     if (now.onboard) o.cfg.onboard = now.onboard; else delete o.cfg.onboard;
     const ws = workspaceDir(state), before = safely(() => configWarnings(was, ws)) ?? [];
     problems.push(...(safely(() => configWarnings(o.cfg, ws)) ?? []).filter((w) => !before.includes(w)).map((w) => `config warning: ${w}`));
-    return { was, changes: live.map((c) => c.line), added, removed, compiled, relaunch, notes, problems };
+    return { was, changes: live.map((c) => c.line), added, removed, compiled, closed, relaunch, notes, problems };
   });
 }
 
@@ -280,27 +321,4 @@ const safely = <T>(f: () => T): T | undefined => { try { return f(); } catch { r
 function refill(into: Record<string, any>, from: Record<string, any>): void {
   for (const k of Object.keys(into)) if (!Object.hasOwn(from, k)) delete into[k];
   for (const [k, v] of Object.entries(from)) if (JSON.stringify(into[k]) !== JSON.stringify(v)) into[k] = v;
-}
-
-/** Remember what a compile of this profile writes; the function returned puts it back. `again`: the compile
- *  of the old table, for what is not a plain file (a skill's link); the files then get their old bytes. */
-function keepFiles(cfg: Config, name: string, state: string, again: () => void): () => void {
-  const cwd = cfg.profiles[name]!.cwd;
-  const files = [join(cwd, '.claude', 'settings.json'), join(cwd, '.mcp.json'), join(cwd, 'CLAUDE.md'), join(cwd, RECORD),
-    join(state, 'compiled', `${encodeURIComponent(name)}.json`), mcpSettingsFile(state, name)];
-  const kept = files.map((f) => { try { return { f, mode: lstatSync(f).mode & 0o777, text: readFileSync(f) }; } catch { return { f, text: undefined, mode: 0o600 }; } });
-  const linkDirs = [join(cwd, '.claude', 'skills'), join(cwd, '.agents', 'skills')];
-  const links = new Set(linkDirs.flatMap((d) => (safely(() => readdirSync(d)) ?? []).map((n) => join(d, n))));
-  return () => {
-    const made = Object.keys(readRecord(cwd)?.links ?? {});
-    try { again(); } catch { /* the bytes below are what counts */ }
-    for (const d of linkDirs) for (const n of made) { const at = join(d, n); if (!links.has(at) && safely(() => lstatSync(at).isSymbolicLink())) rmSync(at, { force: true }); }
-    for (const k of kept) {
-      if (k.text === undefined) { if (existsSync(k.f)) rmSync(k.f, { force: true }); continue; }
-      if (safely(() => readFileSync(k.f).equals(k.text!))) continue;
-      mkdirSync(dirname(k.f), { recursive: true });
-      rmSync(k.f, { force: true });
-      writeFileSync(k.f, k.text, { mode: k.mode, flag: 'wx' });
-    }
-  };
 }

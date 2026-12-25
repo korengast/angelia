@@ -26,8 +26,9 @@ export type Notice = {
   /** `angelia profile new`: a new profile with its group, not a text (new-profile.ts). It has no targets and is never dispatched. */
   make?: { name: string; purpose?: string };
   /** A changed routing table (table-reload.ts), not a text: the yes is for the tables this fingerprint was made of.
-   *  `byAgent`: an agent asked, so only an owner of the instance answers. No targets, never dispatched. */
-  table?: { fingerprint: string; byAgent: boolean };
+   *  `byAgent`: an agent asked (of the chat `from`; none: a terminal), so only an owner of the instance answers.
+   *  A bare yes never answers it. No targets, never dispatched. */
+  table?: { fingerprint: string; byAgent: boolean; from?: string };
 };
 /** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. */
 export type NoticeRequest = { targets: string[]; names?: string[]; text: string };
@@ -50,7 +51,7 @@ const winKey = (recipient: string, chat: string): string => `${recipient} ${chat
 export const HOUR_MS = 3600_000;
 export type LedgerRow = {
   id: string; at: number; profile: string; chat: string; requester: string;
-  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window';
+  sha256: string; length: number; answer: 'open' | 'yes' | 'no' | 'expired' | 'failed' | 'interrupted' | 'dropped' | 'window' | 'superseded';
   /** A send row has `target` and `status`. A `yes` row with `targets` only is the start of a dispatch;
    *  a `no`, `expired`, `failed` (the preview could not be posted) or `interrupted` (a restart cut the
    *  dispatch; the targets not reached) row has `targets` only. `open`: the request was made; one with no
@@ -196,8 +197,9 @@ export class NoticeBook {
   }
   private row(n: Notice, answer: LedgerRow['answer'], extra: Partial<LedgerRow>): void { this.write(this.rowOf(n, answer, extra)); }
 
-  /** The requester said no, or the preview could not be posted (`failed`): drop it if still waiting and write the row. */
-  cancel(n: Notice, answer: 'no' | 'failed' = 'no'): void {
+  /** The requester said no, the preview could not be posted (`failed`), or nobody answered it and it is over all the
+   *  same (`superseded`: a newer list took its place, its chat's route changed): drop it if still waiting and write the row. */
+  cancel(n: Notice, answer: 'no' | 'failed' | 'superseded' = 'no'): void {
     this.release(n);
     this.row(n, answer, { targets: n.targets.map((t) => t.key) });
   }

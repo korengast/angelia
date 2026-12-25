@@ -77,8 +77,8 @@ export interface ApiDeps {
   requestProfile?(key: string, req: NewProfileRequest): Promise<{ id: string }>;
   /** `angelia reload` (core/table-reload.ts): from a chat's agent (`key`), or from a terminal with the owner's token (none). Rejects with a NoticeError. */
   requestReload?(key?: string): Promise<Record<string, unknown> & { status: string }>;
-  /** The session behind this chat's token belongs to a profile that no longer serves the chat: the token opens nothing until that session is gone. */
-  sessionMoved?(key: string): boolean;
+  /** The counter in this chat's token now (core/session/epochs.ts); absent: 0. */
+  tokenEpoch?(key: string): number;
   /** The newest `limit` rows of the notify ledger. */
   notices?(limit: number): LedgerRow[];
   profiles?(): unknown;
@@ -105,7 +105,6 @@ export interface ApiDeps {
 }
 
 export { DESK_API_VERSION, DESK_FEATURES, TURN_FILES_MAX };
-const MOVED = 'the routing table gave this chat to another profile, so this session\'s token opens nothing any more';
 /** Keep-alive comment on an idle event stream, so a client can tell a quiet daemon from a dead one. */
 const PING_MS = 15_000;
 /** Bytes an event stream may hold for a client that is not reading before it is cut. */
@@ -174,8 +173,7 @@ export class ApiServer {
   /** GET /turn-origin: a chat's own token for its own key, as the POST routes of the agent's own chat; not the owner's. */
   private originGet(req: IncomingMessage, res: ServerResponse, url: URL): void {
     const tk = url.searchParams.get('key') ?? '';
-    if (this.closed(bearer(req) ?? '', tk)) return json(res, { error: MOVED }, 403);
-    if (!tk || !same(sessionToken(this.token, tk), bearer(req) ?? '')) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
+    if (!tk || !same(this.chatToken(tk), bearer(req) ?? '')) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
     if (!this.d.turnOrigin) return json(res, { error: 'not found' }, 404);
     if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
     return json(res, this.d.turnOrigin(tk));
@@ -185,8 +183,7 @@ export class ApiServer {
    *  (a helper must learn the chat's turn from the chat's agent, not from a terminal) nor a peer's. */
   private originPost(route: string, body: Record<string, any>, given: string, res: ServerResponse): void {
     const tk = typeof body.key === 'string' ? body.key : '';
-    if (this.closed(given, tk)) return json(res, { error: MOVED }, 403);
-    if (!tk || !same(sessionToken(this.token, tk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
+    if (!tk || !same(this.chatToken(tk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks about its turn, with its own chat as key' }, 403);
     if (!this.d.turnGrant || !this.d.turnGrantCheck) return json(res, { error: 'not found' }, 404);
     if (!this.d.routed(tk)) return json(res, { error: 'not a routed chat' }, 404);
     // The turn secret of the CLI process (ANGELIA_TURN_SECRET), passed along by the helper as the token is.
@@ -207,17 +204,15 @@ export class ApiServer {
     return Promise.all([one(this.server), one(this.originServer)]).then(() => undefined);
   }
 
-  /** Is this a chat's token whose session is one of a profile that does not serve the chat now (ApiDeps.sessionMoved)? */
-  private closed(given: string, ...keys: unknown[]): boolean {
-    return !!this.d.sessionMoved && keys.some((k) => typeof k === 'string' && k !== '' && this.d.sessionMoved!(k) && same(sessionToken(this.token, k), given));
-  }
+  /** The token that opens this chat now: the counter in it rises when the chat goes to another profile, so what the old one's agent holds opens nothing. */
+  private chatToken(key: string): string { return sessionToken(this.token, key, this.d.tokenEpoch?.(key) ?? 0); }
 
   /** 'owner', 'chat' (an agent's token, for this key), 'peer' (an agent's token for `from`, asking
    *  into another chat), or null. */
   private who(token: string, key: string, from: string): 'owner' | 'chat' | 'peer' | null {
     if (same(this.token, token)) return 'owner';
-    if (key && same(sessionToken(this.token, key), token)) return 'chat';
-    if (from && from !== key && same(sessionToken(this.token, from), token)) return 'peer';
+    if (key && same(this.chatToken(key), token)) return 'chat';
+    if (from && from !== key && same(this.chatToken(from), token)) return 'peer';
     return null;
   }
 
@@ -241,9 +236,6 @@ export class ApiServer {
     // The header when there is one (a client keeps the token out of bodies and logs); the body
     // field for the clients that predate it.
     const given = bearer(req) ?? String(body.token ?? '');
-    // The chat went to another profile while its old agent still finishes a turn: that agent holds the chat's
-    // token, and must not act as the new profile with it.
-    if (this.closed(given, body.key, body.from)) return json(res, { error: MOVED }, 403);
     if (route === '/permission') {
       // The owner's token only: an agent must never answer its own permission request.
       if (!same(this.token, given)) return json(res, { error: 'bad token: only the owner answers a permission request' }, 403);
@@ -281,7 +273,7 @@ export class ApiServer {
       // A chat's own token only, for its own key: the token proves which chat asks. Not the owner's
       // (a terminal restarts at once) nor a peer's.
       const rk = typeof body.key === 'string' ? body.key : '';
-      if (!rk || !same(sessionToken(this.token, rk), given)) return json(res, { error: 'bad token: only a chat\'s own agent defers a restart, with its own chat as key' }, 403);
+      if (!rk || !same(this.chatToken(rk), given)) return json(res, { error: 'bad token: only a chat\'s own agent defers a restart, with its own chat as key' }, 403);
       if (!this.d.restartAfterTurn) return json(res, { error: 'not found' }, 404);
       return json(res, { deferred: this.d.restartAfterTurn(rk) });
     }
@@ -299,7 +291,7 @@ export class ApiServer {
       // peer's (from) nor a person's: a job runs later with nobody there, so only its profile sets it.
       const jobKey = typeof body.key === 'string' ? body.key : '';
       const by: JobCaller | undefined = same(this.token, given) ? { kind: 'owner' }
-        : jobKey && same(sessionToken(this.token, jobKey), given) ? { kind: 'chat', key: jobKey } : undefined;
+        : jobKey && same(this.chatToken(jobKey), given) ? { kind: 'chat', key: jobKey } : undefined;
       if (!by) return json(res, { error: 'bad token: an agent changes its own profile\'s jobs with its own token and its own chat as key; the owner\'s token names the profile' }, 403);
       if (!this.d.editJob) return json(res, { error: 'this daemon cannot change jobs' }, 404);
       const parsed = JobEditBody.safeParse(body);
@@ -314,7 +306,7 @@ export class ApiServer {
     if (route === '/worktree') {
       // A chat's own token, for its own key: the profile, and so the folders, are the token's.
       const wk = typeof body.key === 'string' ? body.key : '';
-      if (!wk || !same(sessionToken(this.token, wk), given)) return json(res, { error: 'bad token: only a chat\'s own agent makes a worktree, with its own chat as key' }, 403);
+      if (!wk || !same(this.chatToken(wk), given)) return json(res, { error: 'bad token: only a chat\'s own agent makes a worktree, with its own chat as key' }, 403);
       if (!this.d.worktree) return json(res, { error: 'not found' }, 404);
       if (!this.d.routed(wk)) return json(res, { error: 'not a routed chat' }, 404);
       const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -327,7 +319,7 @@ export class ApiServer {
       // A chat's own token, for its own key: the requester is the person whose turn runs in that chat.
       // Not the owner's: no person's turn runs behind it to own the yes.
       const nk = typeof body.key === 'string' ? body.key : '';
-      if (!nk || !same(sessionToken(this.token, nk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks for a notification, with its own chat as key' }, 403);
+      if (!nk || !same(this.chatToken(nk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks for a notification, with its own chat as key' }, 403);
       if (!this.d.requestNotice) return json(res, { error: 'not found' }, 404);
       if (!this.d.routed(nk)) return json(res, { error: 'not a routed chat' }, 404);
       const parsed = NotifyBody.safeParse(body);
@@ -344,7 +336,7 @@ export class ApiServer {
     if (route === '/profile/new') {
       // As /notify: a chat's own token for its own key, since a person's turn there must own the yes.
       const pk = typeof body.key === 'string' ? body.key : '';
-      if (!pk || !same(sessionToken(this.token, pk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks for a new profile, with its own chat as key' }, 403);
+      if (!pk || !same(this.chatToken(pk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks for a new profile, with its own chat as key' }, 403);
       if (!this.d.requestProfile) return json(res, { error: 'not found' }, 404);
       if (!this.d.routed(pk)) return json(res, { error: 'not a routed chat' }, 404);
       const parsed = NewProfileBody.safeParse(body);
@@ -357,7 +349,7 @@ export class ApiServer {
       // The owner's token (a terminal), or a chat's own for its own key. Neither says yes: the owner answers in a chat.
       const rk = typeof body.key === 'string' ? body.key : '';
       const owner = same(this.token, given);
-      if (!owner && (!rk || !same(sessionToken(this.token, rk), given))) return json(res, { error: 'bad token: an agent asks with its own token and its own chat as key' }, 403);
+      if (!owner && (!rk || !same(this.chatToken(rk), given))) return json(res, { error: 'bad token: an agent asks with its own token and its own chat as key' }, 403);
       if (!this.d.requestReload) return json(res, { error: 'not found' }, 404);
       if (!owner && !this.d.routed(rk)) return json(res, { error: 'not a routed chat' }, 404);
       try { return json(res, await this.d.requestReload(owner ? undefined : rk)); }
@@ -455,7 +447,6 @@ export class ApiServer {
     const { pluginId, route } = entry;
     const body = req.method === 'GET' ? {} : await readJson(req);
     const given = bearer(req) ?? String(body.token ?? '');
-    if (this.closed(given, body.key, body.from, url.searchParams.get('key'))) return json(res, { error: MOVED }, 403);
     let who: ApiCaller | undefined;
     if (route.token === 'none') {
       who = { kind: 'none' };
@@ -467,7 +458,7 @@ export class ApiServer {
       const qKey = url.searchParams.get('key');
       if (typeof body.key === 'string' && qKey !== null && body.key !== qKey) return json(res, { error: 'key in body and query must match' }, 400);
       const rk = String(body.key ?? qKey ?? '');
-      if (rk && same(sessionToken(this.token, rk), given)) who = { kind: 'chat', key: rk };
+      if (rk && same(this.chatToken(rk), given)) who = { kind: 'chat', key: rk };
     } else if (route.token === 'any') {
       if (url.searchParams.getAll('key').length > 1) return json(res, { error: 'duplicate key query parameter' }, 400);
       if (body.key !== undefined && typeof body.key !== 'string') return json(res, { error: 'key must be a string' }, 400);
@@ -658,9 +649,10 @@ export function sourceLabel(v: unknown): string | undefined | null {
 }
 
 /** The token of one chat's agent: stable across restarts, so a tmux pane that outlives the daemon
- *  keeps a working one, and worthless for any other chat. */
-export function sessionToken(owner: string, key: string): string {
-  return createHmac('sha256', owner).update(`angelia-session:${key}`).digest('base64url');
+ *  keeps a working one, and worthless for any other chat. `epoch`: the chat's counter
+ *  (core/session/epochs.ts), a key of its own; 0 gives the token as it was before there was one. */
+export function sessionToken(owner: string, key: string, epoch = 0): string {
+  return createHmac('sha256', epoch ? createHmac('sha256', owner).update(`angelia-epoch:${epoch}`).digest() : owner).update(`angelia-session:${key}`).digest('base64url');
 }
 
 /** The token in `Authorization: Bearer`, or undefined when the header is absent. */

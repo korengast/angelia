@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken, sessionToken, type ApiDeps } from '../src/daemon/api/server.js';
 import { reloadCall, reloadLine } from '../src/daemon/api/reload-cli.js';
+import { JobEditError } from '../src/jobs/jobs-edit.js';
+import type { PluginRegistry } from '../src/plugin/registry.js';
 import { NoticeError } from '../src/core/notices.js';
 import { checkArgs } from '../src/cli/cli-args.js';
 import { tmp } from './tmp.js';
@@ -12,14 +14,19 @@ import { tmp } from './tmp.js';
 const CHAT = 'whatsapp:1@g.us', OTHER = 'telegram:2';
 async function setup(t: { after(fn: () => unknown): void }) {
   const dir = tmp(t, 'angelia-rel-api-'), token = loadOrMintToken(join(dir, 'api.token'));
-  const calls: (string | undefined)[] = [], s: { fail?: Error; answer: { status: string }; moved?: string } = { answer: { status: 'nothing' } };
+  const calls: (string | undefined)[] = [], s: { fail?: Error; answer: { status: string }; epoch: Record<string, number> } = { answer: { status: 'nothing' }, epoch: {} };
   const deps: ApiDeps = {
-    send: async () => {}, turn: async () => {}, sendMedia: async () => {}, routed: (k) => k === CHAT || k === OTHER,
-    requestReload: async (key) => { if (s.fail) throw s.fail; calls.push(key); return s.answer; }, sessionMoved: (k) => k === s.moved,
+    send: async () => {}, turn: async () => {}, sendMedia: async () => {}, reach: () => undefined, editJob: async () => { throw new JobEditError('no'); }, requestNotice: async () => ({ id: '' }), requestProfile: async () => ({ id: '' }), worktree: async () => ({}), restartAfterTurn: () => false,
+    turnOrigin: () => ({ running: false, session_clean: true }), turnGrant: () => ({ refused: 'no' }), turnGrantCheck: () => ({ valid: false, reason: 'no' }), routed: (k) => k === CHAT || k === OTHER,
+    requestReload: async (key) => { if (s.fail) throw s.fail; calls.push(key); return s.answer; }, tokenEpoch: (k) => s.epoch[k] ?? 0,
   };
-  const api = new ApiServer(deps, token), socket = join(dir, API_SOCKET);
+  const plugins = { matchApiRoute: (m: string, p: string) => (m === 'POST' && p === '/plug' ? { pluginId: 'p', route: { method: 'POST', path: '/plug', token: 'chat', handler: async () => ({}) } } : undefined), runApiRoute: async () => ({}), isActive: () => true } as unknown as PluginRegistry;
+  const api = new ApiServer(deps, token, plugins), socket = join(dir, API_SOCKET);
   await claimSocket(socket);
   await api.listen(socket);
+  const origin = join(dir, 'origin.sock');
+  await api.listenOrigin(origin, process.getgid!());
+  const get = (tok: string) => new Promise<number>((done, fail) => { request({ socketPath: origin, path: `/turn-origin?key=${encodeURIComponent(CHAT)}`, headers: { authorization: `Bearer ${tok}` } }, (res) => { res.resume(); done(res.statusCode ?? 0); }).on('error', fail).end(); });
   t.after(() => api.close());
   const call = (tok: string, body: Record<string, unknown>, path = '/reload') => new Promise<[number, { error?: string; status?: string }]>((done, fail) => {
     const req = request({ socketPath: socket, path, method: 'POST', headers: { authorization: `Bearer ${tok}` } }, (res) => {
@@ -28,7 +35,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     });
     req.on('error', fail).end(JSON.stringify(body));
   });
-  return { token, socket, calls, s, call };
+  return { token, socket, calls, s, call, get };
 }
 
 test('POST /reload: a chat\'s token asks as its own chat only, the owner\'s as nobody\'s', async (t) => {
@@ -44,13 +51,22 @@ test('POST /reload: a chat\'s token asks as its own chat only, the owner\'s as n
   assert.deepEqual(await call(mine, { key: CHAT }), [403, { error: 'no' }]);
 });
 
-test('the token of a session whose chat went to another profile opens no route, for its own chat or as a peer; another chat\'s still does', async (t) => {
-  const { token, s, call } = await setup(t), mine = sessionToken(token, CHAT);
-  s.moved = CHAT;
-  for (const path of ['/reload', '/send', '/turn', '/job', '/notify', '/worktree', '/restart-after-turn', '/turn-origin/grant']) assert.deepEqual([path, (await call(mine, { key: CHAT, text: 'x' }, path))[0]], [path, 403]);
-  assert.match((await call(mine, { key: OTHER, from: CHAT, text: 'x' }, '/send'))[1].error!, /another profile/);
-  assert.equal((await call(sessionToken(token, OTHER), { key: OTHER, text: 'x' }, '/send'))[0], 200);
-  assert.equal((await call(token, { key: CHAT, text: 'x' }, '/send'))[0], 200, 'nor is the owner held back');
+test('a chat that moved has a new token: the old one opens no route of its own, as a peer, on the turn-origin socket or on a plugin\'s', async (t) => {
+  const { token, s, call, get } = await setup(t), old = sessionToken(token, CHAT);
+  assert.equal(old, sessionToken(token, CHAT, 0), 'a chat that never moved keeps the token it had before there was a counter');
+  const routes = ['/reload', '/send', '/turn', '/job', '/notify', '/worktree', '/restart-after-turn', '/turn-origin/grant', '/turn-origin/check', '/profile/new', '/send-media', '/plug'];
+  const code = async (tok: string, path: string) => (await call(tok, { key: CHAT, text: 'x', path: '/x', targets: [], name: 'x', op: 'list', secret: 's', grant: 'g' }, path))[0];
+  for (const path of routes) assert.notEqual(await code(old, path), 403, path);
+  assert.equal(await get(old), 200);
+  s.epoch[CHAT] = 1;
+  const now = sessionToken(token, CHAT, 1);
+  assert.notEqual(now, old);
+  for (const path of routes) assert.deepEqual([path, await code(old, path), (await code(now, path)) !== 403], [path, 403, true]);
+  assert.deepEqual([await get(old), await get(now)], [403, 200]);
+  assert.equal((await call(old, { key: OTHER, from: CHAT, text: 'x' }, '/send'))[0], 403);
+  assert.equal((await call(now, { key: OTHER, from: CHAT, text: 'x' }, '/send'))[0], 200);
+  assert.equal((await call(sessionToken(token, OTHER), { key: OTHER, text: 'x' }, '/send'))[0], 200, 'another chat\'s is as it was');
+  for (const bad of [sessionToken(token, `${CHAT}`, 2), sessionToken(token, OTHER, 1)]) assert.equal(await code(bad, '/send'), 403);
 });
 
 test('the command prints what came of it, and exits 1 when a restart is needed', async (t) => {

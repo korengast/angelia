@@ -284,6 +284,9 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
   }
 
   /** Between turns: the agent's text gathers until the stream has been quiet for `quietMs`. */
+  /** It spoke or worked between turns, and is not quiet yet: its words are still being gathered. */
+  busyAlone(): boolean { return !this.inTurn && this.between.timer !== undefined; }
+
   private betweenUpdate(u: Msg): void {
     if (u.sessionUpdate === 'tool_call') this.onToolCall(u);
     if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') this.between.text += String(u.content.text ?? '');
