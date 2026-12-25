@@ -1708,7 +1708,7 @@ export class Orchestrator {
    *  group needs no mention. Once the wait is over it is taken back and handled as any other, unless the
    *  group turned out to be this one and the message was replayed. */
   private async waitMade(raw: Inbound, i: Inbound, key: string, making: Promise<void>, inQueue: boolean): Promise<void> {
-    const kept = this.cfg.onboard?.skip.includes(`${i.platform}:${i.chat}`) ? undefined : this.heldUnmatched.keep(key, i);
+    const kept = this.cfg.onboard?.skip.includes(`${i.platform}:${i.chat}`) ? undefined : this.heldUnmatched.keepWaiting(key, i);
     const again = () => {
       if (kept && !this.heldUnmatched.remove(kept)) return;
       // Its file was never downloaded; in the new group the agent is told so, as for a replayed one.

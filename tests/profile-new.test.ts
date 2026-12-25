@@ -528,6 +528,20 @@ test('messages that wait while a group is made: a file alone waits too, and with
   assert.equal(h.fresh.turns.length, 3, 'each runs once');
 });
 
+test('messages that only wait never push out one that is held for its chat', async (t) => {
+  const r = await setup(t, { hold: 30, unmatched: 'drop' });
+  r.sock.say('other@g.us', OWNER, `@${BOT} keep me`);
+  await until(() => r.logs.some((l) => /drop key=whatsapp:other@g\.us.* held/.test(l)), 'the held one');
+  r.sock.onCreate = async (g, s) => { s.groups.push(g); for (let n = 0; n < 7; n++) s.say('other@g.us', OWNER, `chatter ${n}`); await sleep(40); };
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.fresh.turns.length === 1, 'the first turn');
+  await sleep(60);
+  r.o.flushHeld();
+  const held = readFileSync(join(r.instance, 'kept', 'held-unmatched.json'), 'utf8');
+  assert.match(held, /keep me/);
+  assert.doesNotMatch(held, /chatter/);
+});
+
 test('the ledger stays bounded, and pruning keeps today\'s count, open requests and groups with no profile', () => {
   const dir = mkdtempSync(join(tmpdir(), 'angelia-pnew-book-')), file = join(dir, 'profile-new.jsonl');
   let now = Date.now() - 10 * 86_400_000;

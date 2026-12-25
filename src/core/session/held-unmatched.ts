@@ -56,8 +56,14 @@ export class HeldUnmatched {
   /** Keep one message. Returns whether it was kept. A file is never kept: a fixed note stands for it. */
   hold(key: string, i: Inbound): boolean { return !!this.keep(key, i); }
 
-  /** `hold`, giving what was kept: for a message that only waits a moment, and is taken back (remove). */
-  keep(key: string, i: Inbound): HeldEntry | undefined {
+  /** Keep a message that only waits a moment, and is taken back then (remove). Not kept where it would push
+   *  out one that is held already. */
+  keepWaiting(key: string, i: Inbound): HeldEntry | undefined {
+    if (this.entries.length >= HELD_TOTAL || this.entries.filter((e) => e.key === key).length >= HELD_PER_CHAT) return undefined;
+    return this.keep(key, i);
+  }
+
+  private keep(key: string, i: Inbound): HeldEntry | undefined {
     if (!this.enabled) return undefined;
     const hadFile = i.media.length > 0 || !!i.mediaNotFetched;
     const text = hadFile ? (i.text ? `${i.text}\n${HELD_MEDIA_NOTE}` : HELD_MEDIA_NOTE) : i.text;
