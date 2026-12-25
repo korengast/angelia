@@ -262,7 +262,7 @@ try {
       const { onboardChat } = await import('../instance/onboard.js');
       const { selfPrompt } = await import('../daemon/self.js');
       const made = onboardChat({ table, cfg, platform, chat: id, chatName: words.join(' ') || undefined, instance: STATE_DIR, self: (p) => selfPrompt({ profile: p, table, instance: STATE_DIR }) });
-      console.log(`Made profile ${made.name} in ${made.folder}, routed to ${chat}.${made.git ? ` Workspace git: ${await made.git}.` : ''}\nIts starter instructions ask it to set itself up on the first message. The daemon picks it up at the next restart (/restart in a chat you own, or angelia restart).`);
+      console.log(`Made profile ${made.name} in ${made.folder}, routed to ${chat}.${made.git ? ` Workspace git: ${await made.git}.` : ''}\nIts starter instructions ask it to set itself up on the first message. Make it live with angelia reload; a restart does it too.`);
       break;
     }
     case 'guide':

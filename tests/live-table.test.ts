@@ -216,3 +216,14 @@ test('a table that does not load, or a writer at work, is a reason and no change
   assert.throws(() => r.apply(fingerprint), /being written by another process/);
   assert.equal(r.cfg.profiles.a.shell, false);
 });
+
+test('a profile removed leaves its name in the others\' rules; taking it out later is no reason to cut their work', (t) => {
+  const r = instance(t);
+  r.write((x) => { x.profiles.c = { cwd: join(r.dir, 'c') }; });
+  r.apply();
+  r.write((x) => { delete x.profiles.c; });
+  r.apply();
+  r.write((x) => { x.profiles.b.language = 'he'; });
+  assert.equal(r.apply().relaunch.get('b'), 'soft');
+  assert.ok(!r.file('b')!.includes(join(r.dir, 'c')));
+});

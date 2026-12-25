@@ -132,5 +132,5 @@ export async function connectCommand(all: string[], w: ConnectWiring): Promise<s
   const git = made.git ? ` Workspace git: ${await made.git}.` : '';
   const r = cfg.routes.find((x) => x.platform === platform && x.chat === chat);
   const wide = r ? widening(cfg, { owners: r.owners, allow_from: r.allow_from, mention: r.mention }, platform) : '';
-  return `Connected ${platform}:${chat} to ${profile}.${git}${wide ? `\n${wide}` : ''}\nThe daemon picks it up at the next restart (/restart in a chat you own, or angelia restart).`;
+  return `Connected ${platform}:${chat} to ${profile}.${git}${wide ? `\n${wide}` : ''}\nMake it live with angelia reload; a restart does it too.`;
 }

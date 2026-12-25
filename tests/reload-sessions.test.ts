@@ -202,3 +202,18 @@ test('a /resend and a request that wait in a removed chat go with it', async (t)
   await r.say(SHOP, `yes ${id}`);
   await r.heard(SHOP, /echo/, from); // a message like any other: nothing waits under that id
 });
+
+test('what waits is held to the new table when its turn starts: another profile\'s task, and an owner\'s command from one who is none now', async (t) => {
+  const r = rig(t, (x) => { x.profiles.shop.accept_from = ['home']; x.routes[1].owners = [OWNER, GUEST]; }), go = gate(t, r.dir);
+  void r.say(SHOP, 'QUIETWORK');
+  await running(r, SHOP);
+  const task = r.o.injectTurn(SHOP, 'task from home', true, HOME);
+  void r.say(SHOP, '/compact', GUEST);
+  await pause(50);
+  await take(r, (x) => { x.profiles.shop.accept_from = []; x.routes[1].owners = [OWNER]; x.routes[1].allow_from = [GUEST]; });
+  go();
+  await task;
+  // As text, in the envelope that names who wrote it: the CLI runs no command of a member's.
+  await r.heard(SHOP, /echo: \[telegram group.*\/compact/s);
+  assert.ok(!r.to(SHOP).some((x) => /task from home/.test(x)), r.to(SHOP).join('\n'));
+});

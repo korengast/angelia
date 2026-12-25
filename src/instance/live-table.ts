@@ -243,7 +243,8 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
           plans.push(pl);
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
-          if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, 'hard');
+          // Only a deny that is gone (another profile was removed) takes nothing away.
+          if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, real.every((c) => /^- (deny|sandbox denyRead) /.test(c)) ? 'soft' : 'hard');
         }
         for (const pl of plans) {
           undo.push(keepFiles(now, pl.profile, state, () => { if (Object.hasOwn(was.profiles, pl.profile)) planProfile(was, pl.profile, opts).apply(); }));

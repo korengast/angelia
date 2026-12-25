@@ -3499,7 +3499,9 @@ export class Orchestrator {
       const from = i.origin?.kind === 'profile' ? i.origin.chat : undefined;
       return from !== undefined && this.peerAllowed('turn', from, key) ? undefined : as;
     }
-    if (!mayTalk(i, route as Route)) { this.dropped(key, `reason=sender sender=${i.sender}`); return undefined; }
+    // A plugin's own chat has no list to be on: its messages come in as turns of the plugin.
+    const core = matchRoute(this.cfg, parseSessionKey(key));
+    if (core && !mayTalk(i, core)) { this.dropped(key, `reason=sender sender=${i.sender}`); return undefined; }
     if (o.bare && !isOwner(i, route) && !this.cfg.profiles[route.profile]?.agent_commands.includes(agentCommandName(i.text))) return { ...as, o: { ...o, bare: false } };
     return as;
   }
