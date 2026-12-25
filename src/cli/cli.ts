@@ -234,6 +234,11 @@ try {
         console.log(await connectCommand(rest.slice(1), { stateDir: STATE_DIR, table, self: (p) => selfPrompt({ profile: p, table, instance: STATE_DIR }), log: (l) => logLine(l, true) }));
         break;
       }
+      if (sub === 'new') {
+        const { profileNewCall } = await import('../daemon/api/profile-new-cli.js');
+        await profileNewCall(rest.slice(1));
+        break;
+      }
       if (['--hours', '--cancel', '--allow', '--owners', '--mention'].some((f) => rest.includes(f))) throw new Error('--hours, --cancel, --allow, --owners and --mention are for angelia profile connect; a chat\'s profile takes its settings from the onboard: block');
       const { platform, chat: id, thread } = parseSessionKey(chat ?? '');
       if (sub !== 'add' || (platform !== 'whatsapp' && platform !== 'telegram')) {
@@ -248,7 +253,7 @@ try {
           break;
         }
       }
-      if (sub !== 'add' || !id || (platform !== 'whatsapp' && platform !== 'telegram')) throw new Error('usage: angelia profile add <whatsapp|telegram:chat> [name]\n       angelia profile connect <profile> whatsapp|telegram|<platform:chat> [--hours N] (angelia profile connect --help)');
+      if (sub !== 'add' || !id || (platform !== 'whatsapp' && platform !== 'telegram')) throw new Error('usage: angelia profile add <whatsapp|telegram:chat> [name]\n       angelia profile new <name> [--purpose <text>]\n       angelia profile connect <profile> whatsapp|telegram|<platform:chat> [--hours N] (angelia profile connect --help)');
       if (thread) throw new Error('profile add takes a chat, not a topic: a topic gets its own route under the chat\'s profile, by hand (angelia guide routing)');
       const table = resolve(configPath());
       const cfg = loadConfig(table);

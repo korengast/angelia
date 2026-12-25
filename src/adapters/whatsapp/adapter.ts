@@ -7,6 +7,7 @@ import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, fetchLa
 import qrcode from 'qrcode-terminal';
 import type { Inbound } from '../../core/types.js';
 import type { Sender, SendOptions, Sent } from '../../core/orchestrator.js';
+import { GroupNotMade } from '../../core/new-profile.js';
 import { bareId, isGroupJid, LidMap, normalizeJid } from './ids.js';
 import { byteLength, MAX_MENTIONS, parseMessage, SeenIds, toInbound, withMentions, type WaMessageLike } from './parse.js';
 
@@ -683,6 +684,48 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     }
     const ours = new Set(this.ourIds().map(bareId));
     return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x)))) ? { jid: chat } : { no: 'not a member' };
+  }
+
+  /** The jid to add or write to a person by, from the bare id a sender has here: the phone when it is one
+   *  or the lid map knows it. An id the map does not know is asked of WhatsApp: a number there, else a lid. */
+  async jidOf(id: string): Promise<string> {
+    if (id.includes('@')) return normalizeJid(id);
+    const phone = this.lids.phoneFor(`${id}@lid`);
+    if (phone !== id || this.lids.lidFor(id)) return `${phone}@s.whatsapp.net`;
+    if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
+    return (await this.sock.onWhatsApp(`${id}@s.whatsapp.net`))?.[0]?.exists ? `${id}@s.whatsapp.net` : `${id}@lid`;
+  }
+
+  /** A new group with this one person (Sender.createGroup). Baileys gives an unanswered create as an error
+   *  with no code of the server's; only the server's own no is surely no group. */
+  async createGroup(subject: string, person: string): Promise<string> {
+    if (!this.sock || !this.connected) throw new GroupNotMade('whatsapp: not connected', true);
+    let jid: string;
+    try { jid = await this.jidOf(person); } catch (e) { throw new GroupNotMade(`the member was not looked up: ${errorLine(e)}`); }
+    try { return normalizeJid((await this.sock.groupCreate(subject, [jid])).id); } catch (e) {
+      const data = (e as { data?: unknown }).data, code = typeof data === 'number' ? data : Number((data as { tag?: string; attrs?: { code?: string } } | undefined)?.tag === 'error' ? (data as { attrs?: { code?: string } }).attrs?.code : NaN);
+      if (code >= 400 && code < 500) throw new GroupNotMade(`WhatsApp refused the group (${code}): ${errorLine(e)}`);
+      throw e;
+    }
+  }
+
+  /** The group of this name made by this account since `since` (ms): its id, or null when WhatsApp lists
+   *  none. Throws when it cannot tell. The create's lost answer often comes with a reconnect, so it waits for one. */
+  async findGroup(subject: string, since: number): Promise<string | null> {
+    if (!await this.waitOpen(this.opts.reopenWaitMs ?? REOPEN_WAIT_MS)) throw new Error('whatsapp: not connected');
+    const ours = new Set(this.ourIds().map(bareId));
+    const mine = Object.values(await this.sock!.groupFetchAllParticipating()).filter((g) => {
+      const by = [g.owner, g.ownerPn].filter((x): x is string => !!x);
+      // WhatsApp's clock, in whole seconds, against this machine's: a minute of slack.
+      return g.subject === subject && (g.creation ?? 0) * 1000 >= since - 60_000 && (!by.length || by.some((x) => ours.has(bareId(x))));
+    });
+    if (mine.length > 1) throw new Error(`${mine.length} new groups have this name`);
+    return mine.length ? normalizeJid(mine[0].id) : null;
+  }
+
+  async inviteLink(chat: string): Promise<string | undefined> {
+    const code = await this.sock?.groupInviteCode(chat);
+    return code ? `https://chat.whatsapp.com/${code}` : undefined;
   }
 
   /** A sender is named by phone once the lid map knows it, by lid before: two ids, one person. */

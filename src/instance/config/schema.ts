@@ -207,6 +207,10 @@ export const Profile = z.object({
     max_recipients: z.number().int().min(1).max(100).default(20),
     daily_cap: z.number().int().min(1).max(1000).default(20),
   }).strict().optional(),
+  /** `angelia profile new`: an owner may ask this profile's agent for a new profile with a WhatsApp group
+   *  of its own; each is made only after that owner's yes (core/new-profile.ts). Off unless `enabled`.
+   *  Never for a customer or an isolated profile. The limit is in defaults.new_profiles. */
+  new_profiles: z.object({ enabled: z.boolean() }).strict().optional(),
   /** The text the agent writes between tool calls goes to the chat as progress lines. `false`: only the
    *  turn's answer goes (a model that narrates its work in English still answers in the chat's language). Unset: on. */
   progress_lines: z.boolean().optional(),
@@ -473,6 +477,8 @@ export const Config = z.object({
         /** Most relayed lines into one chat in an hour, from all recipients together. */
         relay_per_chat_hour: z.number().int().min(1).max(1000).default(100),
       }).strict().prefault({}),
+      /** `angelia profile new`, instance-wide. `daily_cap`: WhatsApp groups asked for in a local day. */
+      new_profiles: z.object({ daily_cap: z.number().int().min(1).max(50).default(3) }).strict().prefault({}),
       /** Extra private files or folders (absolute or ~/... literal path or trailing dir/**) denied to
        *  every profile's Read/Edit floor, Codex sandbox, Linux denyRead, and media sends. Covered by accepted.ts. */
       private_paths: z.array(

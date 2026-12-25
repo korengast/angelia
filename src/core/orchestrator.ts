@@ -19,7 +19,8 @@ import { idsOn, platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
 import { LINES, hasRelayMark, langOf, type LineTable, type ScheduledWhy } from './lines.js';
-import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, WAITING_ERROR, mask, noticeText, parseTargets, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
+import { CreationBook, NewProfileError, NewProfiles, newProfileName, newProfilePurpose, type NewProfileRequest } from './new-profile.js';
+import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, waitingError, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
 import { ChatCommands } from './chat-commands.js';
 export { HistoryError, type ChatHistory } from './chat-history.js';
@@ -111,6 +112,17 @@ export interface Sender {
    *  when it cannot reach it (not on the platform, not a member). Throws when it cannot tell now
    *  (offline, rate limited). Asked only after the requester's yes. Absent where it cannot ask. */
   noticeTarget?(chat: string): Promise<{ jid: string } | { no: string }>;
+  /** Can it reach the platform now? Absent: not known. */
+  readonly connected?: boolean;
+  /** A new group with the bot and this one person (a bare sender id); its chat id. Throws GroupNotMade
+   *  when surely none was made; any other error may have left one. Absent: the platform's bots cannot (Telegram). */
+  createGroup?(subject: string, person: string): Promise<string>;
+  /** The group of this name this account made since `since` (ms), or null when there is none. Throws when it cannot tell. */
+  findGroup?(subject: string, since: number): Promise<string | null>;
+  /** A link that lets someone join the group. */
+  inviteLink?(chat: string): Promise<string | undefined>;
+  /** The chat to write to a person in, from their bare sender id. */
+  jidOf?(id: string): Promise<string>;
   /** Are these two sender ids one person (a WhatsApp lid and its phone)? Absent: only the same id is. */
   samePerson?(a: string, b: string): boolean;
   /** The bare lid of a phone (bare digits), when the platform knows it: a DM may be routed by it. */
@@ -119,10 +131,20 @@ export interface Sender {
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
 export interface Onboarded { name: string; prompt: string; git?: Promise<string> }
+/** `angelia profile new` (instance/onboard.ts, newProfileWiring). */
+export interface NewProfileOption {
+  /** The profile name this group name gives. Throws a NewProfileError when it cannot be made now. */
+  check(name: string): string;
+  make(chat: string, name: string, owner: string): Promise<Onboarded>;
+  /** The onboarding prompt of a profile made before a restart. */
+  prompt(profile: string, chat: string, name: string): string;
+}
 export type { Switched } from '../instance/switch-backend.js';
 
 /** How long one notify send may take before it counts as failed (timed out). */
 const NOTICE_SEND_MS = 60_000;
+/** How long WhatsApp may take to answer a group's creation. Baileys gives up after a minute. */
+const NEW_GROUP_MS = 90_000;
 /** How long a relayed line is kept after its reply window closed. */
 const RELAY_KEEP_MS = 7 * 24 * HOUR_MS;
 /** Telegram's stand-ins for people it hides (adapters/telegram STAND_IN_IDS): many people share each id. */
@@ -214,6 +236,10 @@ export interface OrchestratorOptions {
     armed(platform: Platform): { profile: string; owners: string[]; mention?: 'required' | 'any'; at?: number } | undefined;
     bind(i: { platform: Platform; chat: string }, chatName?: string): Onboarded | Promise<Onboarded>;
   };
+  /** `angelia profile new`. Absent: refused. */
+  newProfile?: NewProfileOption;
+  /** Tests: NEW_GROUP_MS, shorter. */
+  newProfileMs?: number;
   /** /backend: moves a profile or route to another CLI in the table, compiled, and in the live config (switch-backend.ts). */
   switchBackend?: (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => Switched | Promise<Switched>;
   /** /always: adds one approve rule to a profile's permissions in the table, accepted, and in the live
@@ -576,6 +602,8 @@ export class Orchestrator {
   private readonly outbound: Outbound;
   /** `angelia notify` requests waiting for their requester's answer, and the ledger (core/notices.ts). */
   private readonly notices: NoticeBook;
+  /** `angelia profile new` after its yes (core/new-profile.ts). */
+  private readonly newProfiles: NewProfiles;
   /** The reply relay's posts, one after another in each chat, so a recipient's lines keep their order. */
   private readonly relayChains = new Map<string, Promise<void>>();
   private readonly chatCommands: ChatCommands;
@@ -628,6 +656,23 @@ export class Orchestrator {
       log: (l) => this.log(l),
     });
     this.dropOldRelays();
+    this.newProfiles = new NewProfiles(new CreationBook(join(dir, 'profile-new.jsonl'), this.now, (l) => this.log(l)), {
+      check: (key, name, requester) => void this.newProfileCheck(key, name, requester),
+      whatsapp: () => this.senders.whatsapp,
+      make: async (chat, name, owner) => { const made = await this.opts.newProfile!.make(chat, name, owner); this.replayHeld(); return made; },
+      prompt: (profile, chat, name) => this.opts.newProfile!.prompt(profile, chat, name),
+      routed: (chat) => this.profileName(`whatsapp:${chat}`),
+      firstTurn: (chat, profile, preface, text, started) => {
+        const key = `whatsapp:${chat}`;
+        const i: Inbound = { platform: 'whatsapp', chat, sender: 'local', senderName: 'Angelia', text, isGroup: true, mentioned: true, media: [], origin: { kind: 'turn', sender: 'angelia profile new', chat: key } };
+        void this.queue.enqueue(key, () => { started(); return this.turn(i, key, profile, { preface }); }).catch((e: Error) => this.log(`first turn failed key=${key}: ${e.message}`));
+      },
+      tell: async (key, line) => { if (this.profileName(key)) await this.noticeTold(this.chatOf(key), line, true); },
+      direct: async (jid, line) => { await this.rateFor('whatsapp').acquire(true); await this.senders.whatsapp!.send(jid, line, undefined, { confirm: true, asWritten: true }); },
+      lines: (key) => this.lineTable(key),
+      log: (l) => this.log(l),
+      timeoutMs: opts.newProfileMs ?? NEW_GROUP_MS,
+    });
     this.outbound = new Outbound({
       cfg: this.cfg,
       senders: this.senders,
@@ -807,6 +852,14 @@ export class Orchestrator {
       return;
     }
     if (!g.ok) {
+      // A group is being made for `angelia profile new`, and this may be it: its id comes only with
+      // WhatsApp's answer. The message waits for that, then goes through the gate again, behind the first turn.
+      const making = g.reason === 'unmatched' && i.platform === 'whatsapp' && i.isGroup ? this.newProfiles.making : undefined;
+      if (making) {
+        const again = () => { void this.handle(raw).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`)); };
+        if (inQueue) { void making.then(again); return; }
+        return this.queue.enqueue(key, async () => { await making; again(); });
+      }
       // An owner armed a profile for this chat's platform: the chat goes to it, whatever unmatched says.
       // The bot was just added here and the chat is being routed (joined): the message waits for that,
       // then goes through the gate again. Run, not awaited, from the queue: its own turn queues behind.
@@ -954,8 +1007,11 @@ export class Orchestrator {
     const into = inQueue ? null : this.intoTurn(i, key, route.profile, profile, bare);
     if (into) { await into; return; }
     this.chatTurns.add(i);
-    if (inQueue) { await this.turn(i, key, route.profile, { bare }); return; }
-    await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare }), { inbound: i, bare } satisfies AdoptWaiting);
+    // The first message in a group made by `angelia profile new` whose owner had to join it by a link.
+    const first = i.platform === 'whatsapp' ? this.newProfiles.takeFirst(i.chat) : undefined;
+    const o: TurnOptions = first === undefined ? { bare } : { preface: first };
+    if (inQueue) { await this.turn(i, key, route.profile, o); return; }
+    await this.queue.enqueue(key, () => this.turn(i, key, route.profile, o), { inbound: i, bare } satisfies AdoptWaiting);
   }
 
   /** A reply to a plugin's message: true when it ends here (taken, or no handler could take it and the chat was told). */
@@ -1731,6 +1787,8 @@ export class Orchestrator {
   private readonly joining = new Set<string>();
 
   async joined(platform: Platform, chat: string, by: string[], at?: number): Promise<void> {
+    // The group `angelia profile new` is making now takes no armed profile: known once it is routed.
+    if (platform === 'whatsapp' && this.newProfiles.making) await this.newProfiles.making;
     const c = this.opts.connect, ob = this.cfg.onboard, key = `${platform}:${chat}`;
     if (!c || !ob || ob.skip.includes(key) || this.cfg.routes.some((r) => r.platform === platform && r.chat === chat && r.thread === undefined)) return;
     let a: ReturnType<typeof c.armed>;
@@ -3636,7 +3694,7 @@ export class Orchestrator {
   async requestNotice(key: string, req: NoticeRequest): Promise<{ id: string }> {
     const name = this.profileName(key), p = this.profileFor(key);
     if (!name || !p?.notify?.enabled) throw new NoticeError(403, `profile ${name ?? '(none)'} does not have notify.enabled`);
-    const requester = this.noticeAsker(key);
+    const requester = this.noticeAsker(key, 'a notification');
     const targets: Target[] = parseTargets(req.targets, req.names, p.notify.groups, p.notify.max_recipients);
     return this.openNotice(key, name, requester, targets, req.text);
   }
@@ -3652,13 +3710,20 @@ export class Orchestrator {
     if (text.length > NOTICE_TEXT_MAX) throw new NoticeError(400, `the text is over ${NOTICE_TEXT_MAX} characters`, 'long', text.length - NOTICE_TEXT_MAX);
     // The preview is one message, so what the requester reads is the whole of what goes out.
     const chat = this.chatOf(key), limit = (LIMITS as Record<string, number>)[chat.platform] ?? 4000;
-    // mention: required: a `yes <id>` that does not tag the bot never gets past the gate, so the preview says so.
-    const form: AnswerForm = !chat.isGroup ? 'dm' : (this.resolveRoute(key)?.mention ?? 'required') === 'required' ? 'tag' : 'group';
+    const form = this.answerForm(key);
     const over = this.lineTable(key).preview({ id: 'x'.repeat(8), targets, text }, this.notices.approveMs, form).length - limit;
     if (over > 0) throw new NoticeError(400, `the text is too long for its preview to fit one message here: shorten it by ${over} characters`, 'long', over);
-    if (this.notices.waitingIn(key)) throw new NoticeError(429, WAITING_ERROR, 'waiting');
+    const waits = this.notices.waitingIn(key);
+    if (waits) throw new NoticeError(429, waitingError(waits), 'waiting');
     const n = this.notices.open({ chat: key, profile, requester, targets, text, ...(relay ? { relay } : {}) });
-    const line = this.lineTable(key).preview(n, this.notices.approveMs, form);
+    await this.postPreview(n, this.lineTable(key).preview(n, this.notices.approveMs, form));
+    this.log(`notify ${n.id} waiting key=${mask(key)} requester=${mask(requester)} targets=${targets.length}`);
+    return { id: n.id };
+  }
+
+  /** The preview of an open request goes to its chat, and from then on it can be answered. */
+  private async postPreview(n: Notice, line: string): Promise<void> {
+    const chat = this.chatOf(n.chat);
     let made: Sent[];
     // As written, the way the text itself goes: no phone in it turned into a lid or a tag.
     try { made = await this.outbound.post(chat, line, false, false, undefined, true, false, true, true); } catch (e) {
@@ -3671,9 +3736,48 @@ export class Orchestrator {
     const stamp = made.find((m) => m.at !== undefined)?.at;
     this.notices.shown(n, stamp !== undefined ? stamp + 999 : Date.now(), made.flatMap((m) => (m.id ? [m.id] : [])));
     // A swipe-reply's text is a person's the agent never read: that preview is no line of its own.
-    this.keepSent(key, line, undefined, 'angelia', undefined, !relay);
-    this.log(`notify ${n.id} waiting key=${mask(key)} requester=${mask(requester)} targets=${targets.length}`);
+    this.keepSent(n.chat, line, undefined, 'angelia', undefined, !n.relay);
+  }
+
+  /** How the chat's requests are answered. mention: required: a `yes <id>` that does not tag the bot never gets past the gate, so the preview says so. */
+  private answerForm(key: string): AnswerForm {
+    return !this.chatOf(key).isGroup ? 'dm' : (this.resolveRoute(key)?.mention ?? 'required') === 'required' ? 'tag' : 'group';
+  }
+
+  /** POST /profile/new: a new profile with a WhatsApp group of its own, asked for by the chat's agent. It waits
+   *  in the chat for the yes of the one owner whose turn asked, as a notify request does; then newProfiles makes it. */
+  async requestProfile(key: string, req: NewProfileRequest): Promise<{ id: string }> {
+    // The setting first: a profile without it learns nothing else.
+    this.mayCreate(key);
+    const requester = this.noticeAsker(key, 'a new profile'), name = newProfileName(req.name), purpose = newProfilePurpose(req.purpose);
+    const profile = this.newProfileCheck(key, name, requester);
+    const waits = this.notices.waitingIn(key);
+    if (waits) throw new NoticeError(429, waitingError(waits), 'waiting');
+    const n = this.notices.open({ chat: key, profile: this.profileName(key)!, requester, targets: [], text: purpose ?? '', make: { name, ...(purpose ? { purpose } : {}) } });
+    await this.postPreview(n, this.lineTable(key).newProfilePreview({ id: n.id, name, profile, purpose }, this.notices.approveMs, this.answerForm(key)));
+    this.log(`new profile ${n.id} waiting key=${mask(key)} requester=${mask(requester)} profile=${profile}`);
     return { id: n.id };
+  }
+
+  /** May this chat's profile ask for a new one at all? By its settings and its platform; throws why not. */
+  private mayCreate(key: string): void {
+    const name = this.profileName(key), p = this.profileFor(key);
+    if (!name || !p?.new_profiles?.enabled || !this.opts.newProfile) throw new NewProfileError(403, `profile ${name ?? '(none)'} does not have new_profiles.enabled`, 'off');
+    if (p.role === 'customer') throw new NewProfileError(403, `profile ${name} is a customer profile: it may not create profiles`, 'customer');
+    if (p.isolated) throw new NewProfileError(403, `profile ${name} is isolated: it may not create profiles`, 'isolated');
+    if (parseSessionKey(key).platform !== 'whatsapp') throw new NewProfileError(400, 'a Telegram bot cannot create a group. Ask in a WhatsApp chat, or make the group by hand: set up the profile, run angelia profile connect <profile> telegram, then add the bot to the group', 'telegram');
+  }
+
+  /** Everything a new profile needs, before the preview and again after the yes; the new profile's name. Throws a NewProfileError. */
+  private newProfileCheck(key: string, name: string, requester: string): string {
+    this.mayCreate(key);
+    const profile = this.opts.newProfile!.check(name);
+    if (!idsOn(this.cfg.onboard?.owners, 'whatsapp').some((o) => this.waIs(o, requester))) throw new NewProfileError(403, 'only an owner in onboard.owners may ask for a new profile', 'owner');
+    const wa = this.senders.whatsapp;
+    if (!wa?.createGroup || wa.connected === false) throw new NewProfileError(503, 'WhatsApp is not connected now', 'offline');
+    const cap = this.cfg.defaults.new_profiles.daily_cap;
+    if (this.newProfiles.book.today() >= cap) throw new NewProfileError(429, `the daily limit of ${cap} new groups is reached (defaults.new_profiles.daily_cap)`, 'cap');
+    return profile;
   }
 
   /** GET /notify: the newest `limit` ledger rows. */
@@ -3682,8 +3786,8 @@ export class Orchestrator {
   /** The one person whose turn asks for a notify, by the rules askers() in jobs-edit.ts holds a job
    *  edit to: a turn runs, every message in it is a person's in this chat, the CLI showed it typed, no
    *  background task is open. One sender only, so the yes has one owner. */
-  private noticeAsker(key: string): string {
-    const no = (why: string) => new NoticeError(403, `${why}; a notification is asked for only in a turn of this chat whose every message is from one person in it`);
+  private noticeAsker(key: string, what: string): string {
+    const no = (why: string) => new NoticeError(403, `${why}; ${what} is asked for only in a turn of this chat whose every message is from one person in it`);
     const items = personTurn(this.turnOrigin(key), key, () => this.openTasks(key));
     if (typeof items === 'string') throw no(items);
     const k = parseSessionKey(key), same = this.samePerson(k.platform);
@@ -3730,20 +3834,20 @@ export class Orchestrator {
       const minMs = this.opts.bareAnswerMinMs ?? BARE_ANSWER_MIN_MS;
       if (w.spokenAfter) {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=lines-after-the-preview`);
-        return { pass: this.lineTable(key).spokenAfter(w.id) };
+        return { pass: this.lineTable(key).spokenAfter(w.id, w) };
       }
       if (this.justClosed(key)) {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=a-request-just-ended`);
-        return { line: this.lineTable(key).afterClose(w.id) };
+        return { line: this.lineTable(key).afterClose(w.id, w) };
       }
       if (i.at === undefined) {
         // Answering again the same way would not help: say what does.
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=message-has-no-time`);
-        return { line: this.lineTable(key).noTime(w.id) };
+        return { line: this.lineTable(key).noTime(w.id, w) };
       }
       if (Math.min(i.at, Date.now()) - w.shownAt < minMs) {
         this.log(`notify ${w.id} bare word not taken key=${mask(key)} reason=preview-just-posted`);
-        return { line: this.lineTable(key).readFirst() };
+        return { line: this.lineTable(key).readFirst(w) };
       }
     }
     const n = this.notices.answer(key, { sender: w.requester, isGroup: i.isGroup, replyTo, id: id?.id.toLowerCase(), bare: !named, same });
@@ -3768,6 +3872,12 @@ export class Orchestrator {
     const L = this.lineTable(key);
     const tell = (line: string, own = !n.relay) => this.noticeTold(chat, line, own).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
     if (!allow) { this.notices.cancel(n); void tell(L.cancel(n, bare)); return; }
+    if (n.make) {
+      this.notices.accepted(n);
+      void tell(L.newProfileTaken(n.id, bare));
+      void this.newProfiles.start({ id: n.id, at: this.now(), chat: key, profile: n.profile, requester: n.requester, ...n.make, step: 'yes' });
+      return;
+    }
     // The yes, the gap and the sends before it take time: the table and the window as they are at the send.
     const still = (t: Target) => {
       if (!this.noticeOn(key, n.profile)) throw new Unreachable('notify is off for this chat');
@@ -4834,6 +4944,7 @@ export class Orchestrator {
   async restoreTurns(whenUp: (key: string, go: () => void) => void = (_k, go) => go(), lost: string[] = []): Promise<string[]> {
     const kept = new Set<string>();
     this.reportCutNotices(whenUp);
+    if (this.opts.newProfile) this.newProfiles.resume(whenUp);
     const taken = takeAdoptTurns(this.opts.stateDir ?? join(homedir(), '.angelia'));
     // Pending from the take: the file is gone now, and a stop before each is adopted writes it back (cutTurns).
     for (const t of taken) this.pendingAdopt.set(t.key, t);

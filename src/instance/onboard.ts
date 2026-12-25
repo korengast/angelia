@@ -1,6 +1,8 @@
 import { cleanName } from '../core/types.js';
+import { NewProfileError } from '../core/new-profile.js';
+import type { NewProfileOption } from '../core/orchestrator.js';
 import { idsOn } from '../core/members.js';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDocument, YAMLSeq } from 'yaml';
@@ -65,6 +67,10 @@ export interface OnboardOpts {
   platform: Platform;
   chat: string;
   chatName?: string;
+  /** The owner who asked for it with `angelia profile new`, as they write (a lid the table may name by
+   *  phone): an owner of the new chat too. The group is that owner's and the bot's alone, so it needs no
+   *  mention unless the onboard: block says so. */
+  owner?: string;
   instance?: string;
   self?: (profile: string) => string;
   now?: Date;
@@ -81,11 +87,44 @@ export function onboardChat(o: OnboardOpts): Onboarded {
   return withTableLock(o.table, 'onboarding', () => onboardLocked(o));
 }
 
+/** Where the onboard: block puts new profile folders. */
+const rootOf = (cfg: Config, instance: string): string => cfg.onboard?.folder ? resolve(expandHome(cfg.onboard.folder)) : profilesDir(instance);
+
+/** The onboarding prompt of a new profile's first turn. */
+function firstPrompt(cfg: Config, name: string, folder: string, chat: string, chatName?: string): string {
+  const ob = cfg.onboard;
+  const prompt = onboardingPrompt(ob?.prompt ? resolve(expandHome(ob.prompt)) : DEFAULT_PROMPT, {
+    profile: name, folder, instructions: INSTRUCTIONS, chat, chat_name: chatName ? cleanName(chatName, 80) : 'no name',
+  });
+  return rolesOn(cfg) ? `${prompt}\n\n${ROLE_PROMPT}` : prompt;
+}
+
+/** What the orchestrator's `newProfile` option is (`angelia profile new`): one object for the daemon and its tests. */
+export function newProfileWiring(o: { table: string; cfg: Config; instance: string; self?: (profile: string) => string; after?: (profile: string) => Promise<void> }): NewProfileOption {
+  return {
+    check(name) {
+      if (!o.cfg.onboard) throw new NewProfileError(400, 'a new profile takes its settings from the onboard: block in the routing table, and there is none (angelia guide onboard)', 'onboard');
+      let disk: Config, pending: string | undefined;
+      try { disk = loadConfig(o.table); pending = pendingRefusal(disk, o.instance); } catch (e) { throw new NewProfileError(400, `the routing table does not load: ${(e as Error).message.split('\n')[0]}`, 'table'); }
+      if (pending) throw new NewProfileError(400, `the routing table is not the accepted one: ${pending}`, 'table');
+      const profile = profileName(name, '', () => false);
+      if (Object.hasOwn(o.cfg.profiles, profile) || Object.hasOwn(disk.profiles, profile) || existsSync(join(rootOf(o.cfg, o.instance), profile))) throw new NewProfileError(400, `the name is taken: a profile or a folder ${profile} exists`, 'taken');
+      return profile;
+    },
+    async make(chat, name, owner) {
+      const made = onboardChat({ table: o.table, cfg: o.cfg, platform: 'whatsapp', chat, chatName: name, owner, instance: o.instance, self: o.self });
+      await o.after?.(made.name);
+      return made;
+    },
+    prompt: (profile, chat, name) => firstPrompt(o.cfg, profile, o.cfg.profiles[profile].cwd, `whatsapp:${chat}`, name),
+  };
+}
+
 function onboardLocked(o: OnboardOpts): Onboarded {
   const ob = o.cfg.onboard;
   if (!ob) throw new Error('no onboard: block in the routing table');
   const instance = o.instance ?? INSTANCE_DIR;
-  const root = ob.folder ? resolve(expandHome(ob.folder)) : profilesDir(instance);
+  const root = rootOf(o.cfg, instance);
   // In the workspace, a new profile is versioned from its first minute: the repo is made if missing.
   const ws = ob.folder ? undefined : workspaceDir(instance);
   // Local git only, once per instance; the timeout keeps a stuck hook or lock from holding the daemon.
@@ -104,8 +143,10 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   const plain = { aliasDuplicateObjects: false };
   doc.setIn(['profiles', name], doc.createNode({ ...ob.profile, ...(roles ? { role: 'owner' } : {}), cwd: folder }, plain));
   const route: Record<string, unknown> = { platform: o.platform, chat: o.chat, profile: name };
-  if (ob.mention) route.mention = ob.mention;
-  const owners = idsOn(ob.owners, o.platform);
+  const mention = ob.mention ?? (o.owner ? 'any' : undefined);
+  if (mention) route.mention = mention;
+  const listed = idsOn(ob.owners, o.platform);
+  const owners = o.owner && !listed.includes(o.owner) ? [...listed, o.owner] : listed;
   route.owners = owners;
   if (!roles) route.allow_from = ob.allow_from ?? owners;
   const routes = doc.get('routes', true);
@@ -114,9 +155,15 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   node.commentBefore = ` Onboarded ${(o.now ?? new Date()).toISOString().slice(0, 10)}${o.chatName ? ` from "${o.chatName.replace(/\s+/g, ' ')}"` : ''}.`;
   routes.add(node);
 
+  // profileName found no such folder, so it is this call's own: a failure below takes it away, and the
+  // name is free for the next try.
   mkdirSync(folder, { recursive: true });
-  const file = join(folder, INSTRUCTIONS);
-  if (!existsSync(file)) writeFileSync(file, starterFile(name));
+  try { return onboardFolder(o, { instance, ws, name, folder, doc }); } catch (e) { rmSync(folder, { recursive: true, force: true }); throw e; }
+}
+
+/** The files and the table of onboardLocked, once the new folder is there. */
+function onboardFolder(o: OnboardOpts, { instance, ws, name, folder, doc }: { instance: string; ws?: string; name: string; folder: string; doc: ReturnType<typeof parseDocument> }): Onboarded {
+  writeFileSync(join(folder, INSTRUCTIONS), starterFile(name));
 
   // The table is only replaced by a version that loads; a failure puts the old one back.
   const backup = backupConfig(o.table, o.now);
@@ -152,10 +199,8 @@ function onboardLocked(o: OnboardOpts): Onboarded {
 
   o.cfg.profiles[name] = p;
   o.cfg.routes.push(fresh.routes.find((r) => r.profile === name && r.chat === o.chat)!);
-  const prompt = onboardingPrompt(ob.prompt ? resolve(expandHome(ob.prompt)) : DEFAULT_PROMPT, {
-    profile: name, folder, instructions: INSTRUCTIONS, chat: `${o.platform}:${o.chat}`, chat_name: o.chatName ? cleanName(o.chatName, 80) : 'no name',
-  });
-  return { name, folder, prompt: roles ? `${prompt}\n\n${ROLE_PROMPT}` : prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
+  const prompt = firstPrompt(o.cfg, name, folder, `${o.platform}:${o.chat}`, o.chatName);
+  return { name, folder, prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
 }
 
 /** One commit with the new folder only, pushed when the workspace has a remote (the owner chose one;

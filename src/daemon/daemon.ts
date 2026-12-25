@@ -30,7 +30,7 @@ import { launchChatRestart, takeRestartNote } from './restart.js';
 import { CUT_LINE, takeCutTurns } from '../core/cut-turns.js';
 import { DEFERRED_GO_LINE, DeferredRestart } from './deferred-restart.js';
 import { SCAN_MS } from '../core/screen-asks.js';
-import { onboardChat } from '../instance/onboard.js';
+import { newProfileWiring, onboardChat } from '../instance/onboard.js';
 import { connectWiring } from '../instance/connect.js';
 import { apiDeps } from './api/deps.js';
 import { switchBackend as switchProfileBackend } from '../instance/switch-backend.js';
@@ -246,6 +246,8 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     if (note) logLine(`onboard profile=${made.name} ${note}`);
     return made;
   };
+  // `angelia profile new`: a new profile with its WhatsApp group, after an owner's yes (core/new-profile.ts).
+  const newProfile = newProfileWiring({ table, cfg, instance: STATE_DIR, self, after: async (profile) => { const note = await grokTrust(profile); if (note) logLine(`onboard profile=${profile} ${note}`); } });
   // A profile armed with `angelia profile connect` takes an owner's first message in a new chat (connect.ts).
   const connect = connectWiring({ table, cfg, instance: STATE_DIR, self, log: logLine });
   const switchBackend = async (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => {
@@ -268,7 +270,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   };
   // A send's waiting files: the folder exists before any agent starts, and leftovers go.
   try { prepareSendStaging(STATE_DIR); } catch (e) { logLine(`send staging: ${(e as Error).message}`); }
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, newProfile, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }

@@ -6,6 +6,7 @@
  */
 import type { Config } from '../instance/config/schema.js';
 import { BAR, phoneOf, type AnswerForm, type ReplyWindow, type Interrupted, type LedgerRow, type Notice, type Result, type Target } from './notices.js';
+import type { Creation, NewProfileWhy } from './new-profile.js';
 import { matchRoute } from './router/match.js';
 import { parseSessionKey } from './types.js';
 import { t, has, type Lang, type Vars } from './locale.js';
@@ -57,6 +58,8 @@ const notifyLines = (lang: Lang) => {
   const he = lang === 'he';
   const held = (s: string): string => he ? ltr(s) : s;
   const n = scope(lang, 'notify');
+  // A request for a new profile waits and is answered as a notification is; its lines have words of their own.
+  const of = (x: { make?: unknown } | undefined) => x?.make ? scope(lang, 'profileNew') : n;
   return {
     /** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
     preview: (x: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
@@ -72,17 +75,17 @@ const notifyLines = (lang: Lang) => {
       }),
     /** Is this result's reason one of Angelia's own words, not an error's text? */
     knownReason: (e: string): boolean => has(lang, 'notify.reason.' + e),
-    expired: (x: Notice): string => n('expired', { id: x.id }),
-    cancel: (x: Notice, bare = false): string => n(bare ? 'cancelBare' : 'cancel', { id: x.id }),
+    expired: (x: Notice): string => of(x)('expired', { id: x.id }),
+    cancel: (x: Notice, bare = false): string => of(x)(bare ? 'cancelBare' : 'cancel', { id: x.id }),
     taken: (x: Notice, bare: boolean): string => n(bare ? 'takenBare' : 'taken', { id: x.id, count: x.targets.length }),
     stopped: (x: Notice): string => n('stopped', { id: x.id }),
     /** /stop's note of the sends it stopped. */
     stopAll: (ids: string[]): string => n('stopAll', { count: ids.length, ids: ids.join(', ') }),
-    readFirst: (): string => n('readFirst'),
-    noTime: (id: string): string => n('noTime', { id }),
-    afterClose: (id: string): string => n('afterClose', { id }),
-    spokenAfter: (id: string): string => n('spokenAfter', { id }),
-    dropped: (r: Pick<LedgerRow, 'id'>): string => n('dropped', { id: r.id }),
+    readFirst: (x?: Pick<Notice, 'make'>): string => of(x)('readFirst'),
+    noTime: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('noTime', { id }),
+    afterClose: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('afterClose', { id }),
+    spokenAfter: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('spokenAfter', { id }),
+    dropped: (r: Pick<LedgerRow, 'id' | 'make'>): string => of(r)('dropped', { id: r.id }),
     dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: held(firstLine(why)) }),
     interrupted: (x: Interrupted): string => n('interrupted', { id: x.id, done: x.done, total: x.total, rest: x.total - x.done }),
 
@@ -103,6 +106,31 @@ const notifyLines = (lang: Lang) => {
     relayMediaRefused: (): string => n('relayMediaRefused'),
     relayEmpty: (): string => n('relayEmpty'),
     relayTooLong: (w: Who, over: number): string => n('relayTooLong', { who: held(whoShort(w)), over }),
+  };
+};
+
+/** The lines of `angelia profile new` (new-profile.ts) that notify has no word for. */
+const newProfileLines = (lang: Lang) => {
+  const p = scope(lang, 'profileNew');
+  type C = Pick<Creation, 'id' | 'name'>;
+  const vars = (c: C) => ({ id: c.id, name: inIsolate(lang, c.name) });
+  return {
+    /** How to answer comes before the purpose, whose every line is marked, so it cannot pass for any of the rest. */
+    newProfilePreview: (x: C & { profile: string; purpose?: string }, approveMs: number, form: AnswerForm): string =>
+      p('preview', { ...vars(x), profile: inIsolate(lang, x.profile), how: p('how.' + form, { id: x.id }), minutes: t(lang, 'notify.minutes', { count: minutes(approveMs) }) })
+      + (x.purpose ? '\n' + p('purpose', { mark: BAR.trim(), body: body(x.purpose) }) : ''),
+    newProfileTaken: (id: string, bare: boolean): string => p(bare ? 'takenBare' : 'taken', { id }),
+    newProfileRefused: (c: C, why: NewProfileWhy): string => p('refused', { id: c.id, why: p('reason.' + why) }),
+    /** WhatsApp did not answer, and lists no such group. */
+    newProfileNoGroup: (c: C): string => p('noGroup', vars(c)),
+    /** WhatsApp did not answer, and cannot be asked: the group may exist. */
+    newProfileUnknown: (c: C): string => p('unknown', vars(c)),
+    /** The group exists, its profile does not. */
+    newProfileHalf: (c: C): string => p('half', vars(c)),
+    newProfileMade: (c: C, profile: string): string => p('made', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileInvited: (c: C, profile: string): string => p('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileNoLink: (c: C, profile: string): string => p('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileInvite: (c: C, link: string): string => p('invite', { ...vars(c), link }),
   };
 };
 
@@ -227,8 +255,8 @@ const permLines = (lang: Lang) => {
   };
 };
 
-export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
-const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
+export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof newProfileLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
+const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
 export const LINES: Record<Lang, LineTable> = { en: table('en'), he: table('he') };
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>

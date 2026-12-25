@@ -13,7 +13,8 @@ import type { AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core
 import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
-import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, NotifyBody, routeFor, TurnJobBody, TURN_FILES_MAX } from './routes.js';
+import { DESK_API_VERSION, DESK_FEATURES, JobEditBody, NewProfileBody, NotifyBody, routeFor, TurnJobBody, TURN_FILES_MAX } from './routes.js';
+import type { NewProfileRequest } from '../../core/new-profile.js';
 import { NoticeError, type LedgerRow, type NoticeRequest } from '../../core/notices.js';
 import { JobEditError, type JobCaller, type JobEditRequest, type JobEditResult } from '../../jobs/jobs-edit.js';
 import { openApiDocument } from './openapi.js';
@@ -72,6 +73,8 @@ export interface ApiDeps {
   worktree?(key: string, req: { op: string; repo?: string; branch?: string; from?: string; name?: string }): Promise<unknown>;
   /** `angelia notify` from a chat's agent (core/notices.ts): held until its requester's yes. Rejects with a NoticeError. */
   requestNotice?(key: string, req: NoticeRequest): Promise<{ id: string }>;
+  /** `angelia profile new` from a chat's agent (core/new-profile.ts): held until its requester's yes. Rejects with a NoticeError. */
+  requestProfile?(key: string, req: NewProfileRequest): Promise<{ id: string }>;
   /** The newest `limit` rows of the notify ledger. */
   notices?(limit: number): LedgerRow[];
   profiles?(): unknown;
@@ -321,6 +324,18 @@ export class ApiServer {
       if (names && names.length !== targets.length) return json(res, { error: 'names: one name for each target, or none' }, 400);
       // Only { ok: true } to the chat's token: the id is the requester's to read in the preview, never the agent's.
       try { await this.d.requestNotice(nk, { targets, ...(names ? { names } : {}), text }); return json(res, { ok: true }); }
+      catch (e) { if (e instanceof NoticeError) return json(res, { error: e.message }, e.status); throw e; }
+    }
+    if (route === '/profile/new') {
+      // As /notify: a chat's own token for its own key, since a person's turn there must own the yes.
+      const pk = typeof body.key === 'string' ? body.key : '';
+      if (!pk || !same(sessionToken(this.token, pk), given)) return json(res, { error: 'bad token: only a chat\'s own agent asks for a new profile, with its own chat as key' }, 403);
+      if (!this.d.requestProfile) return json(res, { error: 'not found' }, 404);
+      if (!this.d.routed(pk)) return json(res, { error: 'not a routed chat' }, 404);
+      const parsed = NewProfileBody.safeParse(body);
+      if (!parsed.success) { const issue = parsed.error.issues[0]; return json(res, { error: `${issue.path.join('.')}: ${issue.message}` }, 400); }
+      const { name, purpose } = parsed.data;
+      try { await this.d.requestProfile(pk, { name, ...(purpose !== undefined ? { purpose } : {}) }); return json(res, { ok: true }); }
       catch (e) { if (e instanceof NoticeError) return json(res, { error: e.message }, e.status); throw e; }
     }
     const key = String(body.key ?? '');

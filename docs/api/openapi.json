@@ -2692,6 +2692,10 @@
                             ],
                             "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify."
                           },
+                          "make": {
+                            "description": "A request of `angelia profile new`: the name asked for. It has no targets.",
+                            "type": "string"
+                          },
                           "target": {
                             "type": "string"
                           },
@@ -2769,6 +2773,93 @@
             "$ref": "#/components/responses/Error"
           },
           "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/profile/new": {
+      "post": {
+        "summary": "Ask for a new profile with a WhatsApp group of its own, after the owner's yes (`angelia profile new`)",
+        "description": "Only a chat's own token, with its own chat as key; the owner's token is refused, since no person's turn runs to own the yes. The profile needs `new_profiles.enabled`, and the one person whose turn asks must be in `onboard.owners`. The daemon posts a preview in the chat; after that person's yes it creates the group, the profile and its route, live with no restart, and says in the chat what came of it. The new profile's settings come from the `onboard:` block. 400: a bad body, name or purpose, a taken name, a Telegram chat, no `onboard:` block, or a routing table that does not load or is not accepted. 403: the setting is off, a customer or isolated profile, a requester who is no owner, or a running turn that is not one person's in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the daily limit is reached. 503: WhatsApp is not connected, or the ledger cannot be written.\n\nToken: Only a chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`; the owner's token is refused.",
+        "operationId": "postProfileNew",
+        "tags": [
+          "internal"
+        ],
+        "x-stability": "internal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "The group's name, and the profile's (in lower case, with hyphens): 1 to 60 letters, digits, spaces and - _ & '."
+                  },
+                  "purpose": {
+                    "description": "What the profile is for, shown in the preview and given to the new agent: at most 1000 characters.",
+                    "type": "string"
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                },
+                "example": {
+                  "ok": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
             "$ref": "#/components/responses/Error"
           }
         }

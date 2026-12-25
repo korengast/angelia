@@ -248,6 +248,11 @@ export function configNotes(cfg: Config): string[] {
     if (p.language && p.language !== lang) out.push(`profiles.${n}: language: ${p.language}: notify, jobs, permission (and the "only an owner" refusal), /stop /new /resume, stall and scheduled-turn lines in its chats are in ${p.language}; every other line stays English`);
     if (p.notify?.enabled) out.push(`profiles.${n}: notify: its agent may ask to send WhatsApp messages to up to ${p.notify.max_recipients} other numbers${p.notify.groups ? ' and to groups' : ''} at once; each goes out only after the requester's yes (at most ${p.notify.daily_cap} a day for it, ${cfg.defaults.notify.daily_cap} for the instance, ${cfg.defaults.notify.gap_seconds} s apart); ${cfg.defaults.notify.reply_hours > 0 ? `a number's replies are relayed into the chat that asked for ${cfg.defaults.notify.reply_hours} h after each send, as text Angelia never gives the agent (defaults.notify.reply_hours: 0 turns this off)` : 'replies of a number are not relayed (defaults.notify.reply_hours above 0 turns that on)'}`);
   }
+  for (const [n, p] of Object.entries(cfg.profiles)) {
+    if (!p.new_profiles?.enabled) continue;
+    if (p.role === 'customer' || p.isolated) out.push(`profiles.${n}: new_profiles has no effect: ${p.role === 'customer' ? 'a customer' : 'an isolated'} profile may not create profiles`);
+    else out.push(`profiles.${n}: new_profiles: an owner may ask its agent for a new profile with its own WhatsApp group (angelia profile new); each is made only after that owner's yes (at most ${cfg.defaults.new_profiles.daily_cap} groups a day for the instance)${cfg.onboard ? '' : '. It needs an onboard: block, and the table has none'}`);
+  }
   return out;
 }
 

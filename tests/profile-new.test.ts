@@ -48,7 +48,11 @@ class FakeSocket {
   async groupInviteCode() { if (this.failInvite) throw this.failInvite; return 'INVITECODE'; }
   async sendMessage(chat: string, c: { text: string }) {
     if (this.failSend?.(chat)) throw new Error('send failed');
-    this.posts.push({ chat, text: c.text }); return { key: { id: `m${this.posts.length}` }, message: {} };
+    this.posts.push({ chat, text: c.text });
+    const key = { id: `m${this.posts.length}`, remoteJid: chat, fromMe: true };
+    // The server's ack: a send that asks for one waits for it.
+    setImmediate(() => this.ev.emit('messages.update', [{ key, update: { status: 2 } }]));
+    return { key, message: {} };
   }
   async sendPresenceUpdate() {}
   async end() {}
