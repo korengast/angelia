@@ -44,3 +44,8 @@ defaults: { unmatched: drop, max_out_per_min: 10, max_in_per_hour: 50, idle_exit
 #   profile: { permission_mode: acceptEdits }        # what every new profile starts with
 #   mention: any
 #   connect_mention: required                        # a chat a set-up profile is connected to (angelia profile connect): answer only when mentioned (default) or any
+# To let an owner ask an agent for a new profile with its own WhatsApp group ("open a new profile for X"),
+# add this to that agent's profile. It needs the onboard: block above. Each one waits for the owner's yes:
+#   new_profiles: { enabled: true }
+# and, under defaults:, the groups a day for the whole instance (3 when absent):
+#   new_profiles: { daily_cap: 3 }
