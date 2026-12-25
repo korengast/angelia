@@ -321,8 +321,8 @@ test('no answer from WhatsApp: the group is looked for, never asked for twice', 
   assert.equal(lost.cfg.profiles['trip-2027'], undefined);
 });
 
-test('the profile cannot be made: the group is named, nothing is left behind, and asking again uses that group', async (t) => {
-  const r = await setup(t);
+test('the profile cannot be made: the group is named, nothing is left behind, and asking again uses that group, whatever the limit', async (t) => {
+  const r = await setup(t, { cap: 1 });
   const id = await ask(r);
   // The table stops loading between the last check and the write.
   const good = readFileSync(r.table, 'utf8');
@@ -442,5 +442,5 @@ test('Hebrew: the preview and the reasons are in Hebrew', async (t) => {
   r.cfg.profiles.keeper.new_profiles = undefined;
   await r.o.handle(say(`כן ${id}`));
   await until(() => r.dm().length === 3, 'the refusal');
-  assert.doesNotMatch(r.dm()[2].replace(/new_profiles\.enabled/, ''), /[A-Za-z]{4,}/);
+  assert.doesNotMatch(r.dm()[2].replace(id, ''), /[A-Za-z]{4,}/);
 });

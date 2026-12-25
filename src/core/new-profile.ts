@@ -84,6 +84,8 @@ export class CreationBook {
 export interface NewProfilesHost {
   /** Throws a NewProfileError when the chat may not (or no more) have this made. */
   check(key: string, name: string, requester: string): void;
+  /** Throws a NewProfileError when the day's limit of groups is reached. */
+  room(): void;
   whatsapp(): Sender | undefined;
   /** The profile and route for the group, live when it returns. */
   make(chat: string, name: string, owner: string): Promise<Onboarded>;
@@ -93,6 +95,8 @@ export interface NewProfilesHost {
   routed(chat: string): string | undefined;
   /** The first turn of the group, queued; `started` when it runs. */
   firstTurn(chat: string, profile: string, preface: string, text: string, started: () => void): void;
+  /** Messages kept from before the chat had a route (hold_unmatched_minutes) go in, behind the first turn. */
+  replay(): void;
   tell(key: string, line: string): Promise<void>;
   /** A line straight to a WhatsApp chat, within the outgoing limit. */
   direct(jid: string, line: string): Promise<void>;
@@ -132,7 +136,7 @@ export class NewProfiles {
     try {
       c.group = await this.leftover(c);
       if (!c.group) {
-        try { this.book.write(c, 'create', true); } catch (e) { return await this.over(c, e); }
+        try { this.h.room(); this.book.write(c, 'create', true); } catch (e) { return await this.over(c, e); }
         const since = Date.now();
         try { c.group = await this.create(c); } catch (e) {
           if (e instanceof GroupNotMade) return await this.over(c, e);
@@ -163,6 +167,9 @@ export class NewProfiles {
     await this.say(c, id === null ? L.newProfileNoGroup(c) : L.newProfileUnknown(c));
     return false;
   }
+
+  /** Is there a group left for this name? Asking for it again makes none, so the day's limit does not stop it. */
+  hasLeftover(name: string, requester: string): boolean { return this.book.leftovers(name, requester).some((g) => !this.h.routed(g)); }
 
   /** A group a failed creation of the same name left with no profile: used again, if the bot is still in it. */
   private async leftover(c: Creation): Promise<string | undefined> {
@@ -199,7 +206,8 @@ export class NewProfiles {
     // Only the bot is in it: WhatsApp did not add the owner (their privacy settings). A question asked now
     // would never reach them, since someone who joins does not see earlier messages.
     if (people && !people.length) {
-      this.waiting.set(chat, { c, preface: `${prompt}\n\n${purposeNote(c)}` });
+      this.waiting.set(chat, { c, preface: `${prompt}\n\n${purposeNote(c)}`.trim() });
+      this.h.replay();
       if (!tell) return;
       let sent = false;
       try {
@@ -209,6 +217,7 @@ export class NewProfiles {
       return this.say(c, sent ? L.newProfileInvited(c, profile) : L.newProfileNoLink(c, profile));
     }
     this.h.firstTurn(chat, profile, prompt, firstText(c), () => this.book.write(c, 'done'));
+    this.h.replay();
     if (tell) await this.say(c, L.newProfileMade(c, profile));
   }
 
@@ -251,6 +260,8 @@ export class NewProfiles {
   }
   private async fault(c: Creation, e: Error): Promise<void> {
     this.h.log(`new profile ${c.id} failed after "${c.step}": ${e.message}`);
+    // Live already: only its first turn or the report is missing, and the next start picks that up.
+    if (c.step === 'made' || c.step === 'done') return;
     this.book.write(c, 'end');
     await this.say(c, c.group ? this.h.lines(c.chat).newProfileHalf(c) : this.h.lines(c.chat).newProfileUnknown(c));
   }

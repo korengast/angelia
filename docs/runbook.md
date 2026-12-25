@@ -23,7 +23,7 @@ or `angelia restart`, which starts it detached.
 | validate the table after an edit | `angelia check-config` |
 | apply an edited table | `/restart` in a chat you own, or `angelia restart` from a terminal |
 | update the code | `angelia update` (`--check` only lists), then `/restart` |
-| see or add profiles | `angelia profiles`, `angelia profile add <platform:chat> [name]` |
+| see or add profiles | `angelia profiles`, `angelia profile add <platform:chat> [name]`; in a WhatsApp chat of a profile with `new_profiles.enabled`: "open a new profile for X" |
 | post into a chat from a script | `angelia send <platform:chat> [--source <label>] <text>`, `angelia send-media <platform:chat> </abs/path> [caption]`; the chat's agent reads it at its next turn as its own |
 | run a prompt in a chat's session | `angelia turn <platform:chat> <text>` |
 | scheduled work | `angelia-jobs.yaml` in the profile folder, then `angelia jobs install`; or `angelia jobs add\|edit\|rm <job>` (a chat's agent too, once its profile has `jobs.agent_edit: true`; `angelia guide jobs`) |

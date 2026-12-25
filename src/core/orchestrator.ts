@@ -659,7 +659,9 @@ export class Orchestrator {
     this.newProfiles = new NewProfiles(new CreationBook(join(dir, 'profile-new.jsonl'), this.now, (l) => this.log(l)), {
       check: (key, name, requester) => void this.newProfileCheck(key, name, requester),
       whatsapp: () => this.senders.whatsapp,
-      make: async (chat, name, owner) => { const made = await this.opts.newProfile!.make(chat, name, owner); this.replayHeld(); return made; },
+      room: () => this.newProfileRoom(),
+      make: (chat, name, owner) => this.opts.newProfile!.make(chat, name, owner),
+      replay: () => this.replayHeld(),
       prompt: (profile, chat, name) => this.opts.newProfile!.prompt(profile, chat, name),
       routed: (chat) => this.profileName(`whatsapp:${chat}`),
       firstTurn: (chat, profile, preface, text, started) => {
@@ -3775,9 +3777,12 @@ export class Orchestrator {
     if (!idsOn(this.cfg.onboard?.owners, 'whatsapp').some((o) => this.waIs(o, requester))) throw new NewProfileError(403, 'only an owner in onboard.owners may ask for a new profile', 'owner');
     const wa = this.senders.whatsapp;
     if (!wa?.createGroup || wa.connected === false) throw new NewProfileError(503, 'WhatsApp is not connected now', 'offline');
+    if (!this.newProfiles.hasLeftover(name, requester)) this.newProfileRoom();
+    return profile;
+  }
+  private newProfileRoom(): void {
     const cap = this.cfg.defaults.new_profiles.daily_cap;
     if (this.newProfiles.book.today() >= cap) throw new NewProfileError(429, `the daily limit of ${cap} new groups is reached (defaults.new_profiles.daily_cap)`, 'cap');
-    return profile;
   }
 
   /** GET /notify: the newest `limit` ledger rows. */
