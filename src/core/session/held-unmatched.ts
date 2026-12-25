@@ -54,25 +54,38 @@ export class HeldUnmatched {
   get size(): number { return this.entries.length; }
 
   /** Keep one message. Returns whether it was kept. A file is never kept: a fixed note stands for it. */
-  hold(key: string, i: Inbound): boolean {
-    if (!this.enabled) return false;
+  hold(key: string, i: Inbound): boolean { return !!this.keep(key, i); }
+
+  /** `hold`, giving what was kept: for a message that only waits a moment, and is taken back (remove). */
+  keep(key: string, i: Inbound): HeldEntry | undefined {
+    if (!this.enabled) return undefined;
     const hadFile = i.media.length > 0 || !!i.mediaNotFetched;
     const text = hadFile ? (i.text ? `${i.text}\n${HELD_MEDIA_NOTE}` : HELD_MEDIA_NOTE) : i.text;
-    if (!text) return false;
+    if (!text) return undefined;
     const quoted = cutQuote(i.quoted);
     if (Buffer.byteLength(text) + Buffer.byteLength(quoted ?? '') > HELD_MAX_MESSAGE_BYTES) {
       this.log(`not held key=${key} reason=over-${HELD_MAX_MESSAGE_BYTES}-bytes`);
-      return false;
+      return undefined;
     }
     this.expire();
     const kept = pick({ ...i, text, ...(quoted !== undefined ? { quoted } : {}) });
-    this.entries.push({ key: sessionKey(kept), receivedAt: this.now(), i: kept });
+    const entry: HeldEntry = { key: sessionKey(kept), receivedAt: this.now(), i: kept };
+    this.entries.push(entry);
     const inChat = this.entries.filter((e) => e.key === key);
     if (inChat.length > HELD_PER_CHAT) {
       const gone = new Set(inChat.slice(0, inChat.length - HELD_PER_CHAT));
       this.entries = this.entries.filter((e) => !gone.has(e));
     }
     if (this.entries.length > HELD_TOTAL) this.entries = this.entries.slice(this.entries.length - HELD_TOTAL);
+    this.save();
+    return entry;
+  }
+
+  /** Take one back. False: it is not here any more (replayed once its chat had a route, or over a limit). */
+  remove(entry: HeldEntry): boolean {
+    const at = this.entries.indexOf(entry);
+    if (at < 0) return false;
+    this.entries.splice(at, 1);
     this.save();
     return true;
   }

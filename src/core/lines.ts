@@ -123,6 +123,8 @@ const newProfileLines = (lang: Lang) => {
     newProfileRefused: (c: C, why: NewProfileWhy): string => q('refused', { id: c.id, why: q('reason.' + why) }),
     /** WhatsApp did not answer, and lists no such group. */
     newProfileNoGroup: (c: C): string => q('noGroup', vars(c)),
+    /** The create was answered after we gave up on it. */
+    newProfileLate: (c: C): string => q('late', vars(c)),
     /** WhatsApp did not answer, and cannot be asked: the group may exist. */
     newProfileUnknown: (c: C): string => q('unknown', vars(c)),
     /** The group exists, its profile does not. */

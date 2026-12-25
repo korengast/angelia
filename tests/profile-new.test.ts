@@ -5,6 +5,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WhatsAppAdapter } from '../src/adapters/whatsapp/adapter.js';
+import { matchRoute } from '../src/core/router/match.js';
+import { CreationBook, LEDGER_ROWS, type Creation } from '../src/core/new-profile.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { newProfileWiring } from '../src/instance/onboard.js';
 import { arm, connectWiring } from '../src/instance/connect.js';
@@ -21,7 +23,7 @@ import { asker } from './asker.js';
  */
 const OWNER = '15550000001', OWNER2 = '15550000002', GUEST = '15550000003', BOT = '15550000009';
 const D = `whatsapp:${OWNER}@s.whatsapp.net`, G = 'whatsapp:ask@g.us', NEW = 'new1@g.us', NEWKEY = `whatsapp:${NEW}`;
-type Group = { id: string; subject: string; creation: number; owner?: string; participants: { id: string }[] };
+type Group = { id: string; subject: string; creation: number; owner?: string; participants: { id: string; admin?: string | null }[] };
 const serverError = (code: number, text: string) => Object.assign(new Error(text), { data: code, output: { statusCode: 500 } });
 const timedOut = () => Object.assign(new Error('Invalid group metadata response: missing <group> node'), { output: { statusCode: 500 }, data: undefined });
 
@@ -58,8 +60,9 @@ class FakeSocket {
   async end() {}
   open() { this.ev.emit('connection.update', { connection: 'open' }); }
   close() { this.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { message: 'x', output: { statusCode: 428 } } } }); }
-  say(chat: string, sender: string, text: string) {
-    this.ev.emit('messages.upsert', { type: 'notify', messages: [{ key: { remoteJid: chat, id: `in${Math.random()}`, participant: `${sender}@s.whatsapp.net`, fromMe: false }, message: { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) }] });
+  /** A message from `sender`: a phone, or a full jid. */
+  say(chat: string, sender: string, text: string, message: object = { extendedTextMessage: { text, ...(text.includes(`@${BOT}`) ? { contextInfo: { mentionedJid: [`${BOT}@s.whatsapp.net`] } } : {}) } }) {
+    this.ev.emit('messages.upsert', { type: 'notify', messages: [{ key: { remoteJid: chat, id: `in${Math.random()}`, participant: sender.includes('@') ? sender : `${sender}@s.whatsapp.net`, fromMe: false }, message, messageTimestamp: Math.floor(Date.now() / 1000) }] });
   }
 }
 
@@ -72,7 +75,7 @@ async function refused(p: Promise<unknown>, status: number, re: RegExp): Promise
   await assert.rejects(p, (e: unknown) => { assert.ok(e instanceof NoticeError, String(e)); assert.equal(e.status, status, e.message); assert.match(e.message, re); return true; });
 }
 
-interface Setup { dir?: string; groups?: Group[]; settings?: string; onboard?: boolean; owners?: string; cap?: number; unmatched?: string; whatsapp?: boolean; opts?: OrchestratorOptions; connected?: boolean; language?: string; lids?: Record<string, string>; before?: (o: Orchestrator) => void }
+interface Setup { dir?: string; groups?: Group[]; settings?: string; onboard?: boolean; owners?: string; cap?: number; unmatched?: string; whatsapp?: boolean; opts?: OrchestratorOptions; connected?: boolean; language?: string; lids?: Record<string, string>; before?: (o: Orchestrator) => void; after?: () => Promise<void>; hold?: number }
 
 async function setup(t: { after(fn: () => unknown): void }, s: Setup = {}) {
   const dir = s.dir ?? mkdtempSync(join(tmpdir(), 'angelia-pnew-')), table = join(dir, 'routing.yaml'), instance = join(dir, 'instance');
@@ -89,7 +92,7 @@ routes:
   - {platform: telegram, chat: 5, profile: keeper}
 telegram: {}
 whatsapp: {auth_dir: ${join(dir, 'auth')}}
-defaults: {unmatched: ${s.unmatched ?? 'onboard'}, max_out_per_min: 1000${s.cap ? `, new_profiles: {daily_cap: ${s.cap}}` : ''}}
+defaults: {unmatched: ${s.unmatched ?? 'onboard'}, max_out_per_min: 1000${s.hold ? `, hold_unmatched_minutes: ${s.hold}` : ''}${s.cap ? `, new_profiles: {daily_cap: ${s.cap}}` : ''}}
 ${s.onboard === false ? '' : `onboard:
   owners: ${s.owners ?? `["${OWNER}", "${OWNER2}"]`}
   folder: ${join(dir, 'agents')}
@@ -102,12 +105,12 @@ ${s.onboard === false ? '' : `onboard:
   const senders: Record<string, WhatsAppAdapter> = {};
   const w = { table, cfg, instance, log: (l: string) => logs.push(l) };
   const o = new Orchestrator(cfg, senders, {
-    stateDir: instance, bareAnswerMinMs: 0, log: (l) => logs.push(l), newProfile: newProfileWiring(w), connect: connectWiring(w),
+    stateDir: instance, bareAnswerMinMs: 0, log: (l) => logs.push(l), newProfile: newProfileWiring({ ...w, after: s.after }), connect: connectWiring(w),
     onboard: () => { throw new Error('onboarded as an unknown chat'); }, newProfileMs: 300, ...s.opts,
   });
   const inbound: Promise<void>[] = [];
   const wa = new WhatsAppAdapter({
-    authDir: join(dir, 'auth'), pairing: 'qr', inboxFor: () => undefined, log: (l) => logs.push(l), say: () => {}, fetchVersion: async () => undefined, reopenWaitMs: 100,
+    authDir: join(dir, 'auth'), pairing: 'qr', inboxFor: () => undefined, unrouted: (i) => matchRoute(cfg, i) === undefined, log: (l) => logs.push(l), say: () => {}, fetchVersion: async () => undefined, reopenWaitMs: 100,
     onInbound: (i) => { const p = o.handle(i); inbound.push(p); return p; }, onJoined: (c, by, at) => o.joined('whatsapp', c, by, at),
     makeSocket: ((c: unknown) => { sock = new FakeSocket(c, s.groups); return sock; }) as never,
   });
@@ -130,8 +133,8 @@ function turnOf(o: Orchestrator, key: string, items: [OriginKind, string][]) {
     : { running: false, session_clean: true });
   o.openTasks = () => 0;
 }
-const say = (text: string): Inbound => ({ platform: 'whatsapp', chat: `${OWNER}@s.whatsapp.net`, sender: OWNER, text, isGroup: false, mentioned: false, media: [], at: Date.now() });
-const inGroup = (text: string, sender: string): Inbound => ({ platform: 'whatsapp', chat: 'ask@g.us', sender, text: `@bot ${text}`, isGroup: true, mentioned: true, botMentions: ['@bot'], media: [], at: Date.now() });
+const say = (text: string): Inbound => ({ platform: 'whatsapp', chat: `${OWNER}@s.whatsapp.net`, sender: OWNER, senderJid: `${OWNER}@s.whatsapp.net`, text, isGroup: false, mentioned: false, media: [], at: Date.now() });
+const inGroup = (text: string, sender: string): Inbound => ({ platform: 'whatsapp', chat: 'ask@g.us', sender, senderJid: `${sender}@s.whatsapp.net`, text: `@bot ${text}`, isGroup: true, mentioned: true, botMentions: ['@bot'], media: [], at: Date.now() });
 /** The owner asks in the DM; the id of the request. */
 async function ask(r: Rig, name = 'Trip 2027', purpose?: string): Promise<string> {
   turnOf(r.o, D, [['owner', OWNER]]);
@@ -245,13 +248,18 @@ test('among several owners, the one who asked answers and is the only member', a
 
 test('an owner known by lid: added by phone when it is known, by lid when not, and an owner of the new route as they write', async (t) => {
   const known = await setup(t, { lids: { [OWNER]: '777' } });
-  assert.equal(await known.wa.jidOf('777'), `${OWNER}@s.whatsapp.net`);
-  assert.equal(await known.wa.jidOf(OWNER), `${OWNER}@s.whatsapp.net`);
+  turnOf(known.o, G, [['owner', OWNER]]);
+  const { id: id0 } = await known.o.requestProfile(G, { name: 'Known' });
+  known.sock.say('ask@g.us', '777@lid', `@${BOT} yes ${id0}`);
+  await until(() => known.sock.creates.length === 1, 'the group');
+  assert.deepEqual(known.sock.creates[0].participants, [`${OWNER}@s.whatsapp.net`]);
   // The table names the owner by a lid no file maps: the sender is that lid.
   const r = await setup(t, { owners: '["888"]' });
   turnOf(r.o, G, [['member', '888']]);
   const { id } = await r.o.requestProfile(G, { name: 'Lid' });
-  await r.o.handle(inGroup(`yes ${id}`, '888'));
+  // The same digits are someone else's phone number: never guessed, the message says which it is.
+  r.sock.registered.add('888');
+  r.sock.say('ask@g.us', '888@lid', `@${BOT} yes ${id}`);
   await until(() => r.fresh.turns.length === 1, 'the first turn');
   assert.deepEqual(r.sock.creates[0].participants, ['888@lid']);
   // The table names the lid, the sender comes by phone: the phone is an owner of the new route too.
@@ -260,6 +268,17 @@ test('an owner known by lid: added by phone when it is known, by lid when not, a
   await p.o.handle(say(`yes ${id2}`));
   await until(() => p.fresh.turns.length === 1, 'the first turn');
   assert.deepEqual(p.cfg.routes.find((x) => x.chat === NEW)!.owners, ['777', OWNER]);
+});
+
+test('a yes that does not say which account it came from adds nobody: refused before WhatsApp is asked, and not counted', async (t) => {
+  const r = await setup(t, { cap: 1 });
+  const { senderJid: _, ...bare } = say(`yes ${await ask(r)}`);
+  await r.o.handle(bare);
+  await until(() => r.dm().some((l) => /nothing was created: WhatsApp did not say which account/.test(l)), 'the refusal');
+  assert.deepEqual(r.sock.creates, []);
+  assert.deepEqual(r.steps(), ['yes', 'end']);
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.sock.creates.length === 1, 'the group, within a limit of one');
 });
 
 test('everything is checked again after the yes', async (t) => {
@@ -310,28 +329,69 @@ test('no answer from WhatsApp: the group is looked for, never asked for twice', 
   none.sock.onCreate = () => { throw timedOut(); };
   await none.o.handle(say(`yes ${await ask(none)}`));
   await until(() => none.dm().some((l) => /WhatsApp did not answer, and I see no such group/.test(l)), 'the line');
+  assert.ok(!none.dm().some((l) => /nothing was created/i.test(l)), 'it is not known');
+  assert.match(none.dm().at(-1)!, /If the group "Trip 2027" appears, ask for the same name again/);
+  assert.equal(none.sock.creates.length, 1);
+  // It appears later: asked again, it is taken, and WhatsApp is not asked for a second one.
+  none.sock.groups.push({ id: NEW, subject: 'Trip 2027', creation: Math.floor(Date.now() / 1000), owner: '999@lid', participants: [{ id: '999@lid' }, { id: `${OWNER}@s.whatsapp.net` }] });
+  await none.o.handle(say(`yes ${await ask(none)}`));
+  await until(() => none.fresh.turns.length === 1, 'the first turn');
   assert.equal(none.sock.creates.length, 1);
   // It cannot be told: said so, with what to do.
   const lost = await setup(t);
   lost.sock.onCreate = () => new Promise(() => {});
   lost.sock.failList = new Error('Connection Closed');
   await lost.o.handle(say(`yes ${await ask(lost)}`));
-  await until(() => lost.dm().some((l) => /I cannot tell if the group "Trip 2027" exists.*delete it/.test(l)), 'the line');
+  await until(() => lost.dm().some((l) => /I cannot tell if the group "Trip 2027" exists.*ask for the same name again/.test(l)), 'the line');
   assert.equal(lost.sock.creates.length, 1);
   assert.equal(lost.cfg.profiles['trip-2027'], undefined);
+  // While that stays unknown, asking again makes no second one either.
+  await lost.o.handle(say(`yes ${await ask(lost)}`));
+  await until(() => lost.dm().filter((l) => /I cannot tell if the group/.test(l)).length === 2, 'the second line');
+  assert.equal(lost.sock.creates.length, 1);
 });
 
-test('the profile cannot be made: the group is named, nothing is left behind, and asking again uses that group, whatever the limit', async (t) => {
+test('a create that answers after it was given up on is said, and that group is used, not a second one', async (t) => {
+  const r = await setup(t, { cap: 1 });
+  let answer!: () => void;
+  r.sock.onCreate = (g, s) => new Promise<void>((done) => { answer = () => { s.groups.push(g); done(); }; });
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.dm().some((l) => /I see no such group/.test(l)), 'the first line');
+  answer();
+  await until(() => r.dm().some((l) => /The WhatsApp group "Trip 2027" exists after all, with no profile/.test(l)), 'the late line');
+  assert.equal(r.cfg.profiles['trip-2027'], undefined);
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.fresh.turns.length === 1, 'the first turn');
+  assert.equal(r.sock.creates.length, 1);
+  assert.equal(r.cfg.routes.find((x) => x.chat === NEW)?.profile, 'trip-2027');
+});
+
+test('a group found after no answer is ours only when WhatsApp names us its creator, or shows us as creator with nobody but the owner', async (t) => {
+  const r = await setup(t), since = Date.now(), creation = Math.floor(since / 1000);
+  const find = (g: Partial<Group>) => { r.sock.groups = [{ id: NEW, subject: 'Trip', creation, participants: [], ...g }]; return r.wa.findGroup('Trip', since); };
+  const us = { id: '999@lid', admin: 'superadmin' }, owner = { id: `${OWNER}@s.whatsapp.net` };
+  assert.equal(await find({ owner: '999@lid' }), NEW);
+  assert.equal(await find({ participants: [us, owner] }), NEW);
+  assert.equal(await find({ owner: '555@lid', participants: [us, owner] }), null, 'someone else made it');
+  assert.equal(await find({ owner: '999@lid', creation: creation - 3600 }), null, 'an older one');
+  for (const participants of [[], [owner], [{ id: '999@lid', admin: null }, owner], [us, owner, { id: '777@lid' }]]) await assert.rejects(find({ participants }), /not known who made/);
+});
+
+test('the profile cannot be made: the group is named, its folder and route are gone, and asking again uses that group, whatever the limit', async (t) => {
   const r = await setup(t, { cap: 1 });
   const id = await ask(r);
-  // The table stops loading between the last check and the write.
-  const good = readFileSync(r.table, 'utf8');
-  r.sock.onCreate = (g, s) => { s.groups.push(g); writeFileSync(r.table, good.replace('profile: plain, owners', 'profile: plain, allow_from: ["*"], owners')); };
+  // The new folder and the written table are there when the step fails: the loader refuses the table.
+  const good = readFileSync(r.table, 'utf8'), profile = r.cfg.onboard!.profile, folder = join(r.dir, 'agents', 'trip-2027');
+  writeFileSync(join(r.dir, '.env'), '');
+  r.sock.onCreate = (g, s) => { s.groups.push(g); r.cfg.onboard!.profile = { permission_mode: 'bypassPermissions', add_dirs: [r.dir] }; };
   await r.o.handle(say(`yes ${id}`));
   await until(() => r.dm().some((l) => /The WhatsApp group "Trip 2027" exists, but its profile could not be made/.test(l)), 'the line');
   assert.equal(r.cfg.profiles['trip-2027'], undefined);
   assert.equal(r.cfg.routes.some((x) => x.chat === NEW), false);
-  writeFileSync(r.table, good);
+  assert.ok(r.logs.some((l) => /group made, profile failed: .*\.env/.test(l)), 'the failure came from the written table');
+  assert.equal(existsSync(folder), false, 'the new folder is gone');
+  assert.equal(readFileSync(r.table, 'utf8'), good);
+  r.cfg.onboard!.profile = profile;
   await r.o.handle(say(`yes ${await ask(r)}`));
   await until(() => r.fresh.turns.length === 1, 'the first turn');
   assert.equal(r.sock.creates.length, 1, 'no second group');
@@ -381,6 +441,114 @@ test('the group\'s own events while it is being made start no onboarding and tak
   assert.ok(connectWiring({ table: r.table, cfg: r.cfg, instance: r.instance }).armed('whatsapp'), 'the arm waits for its own chat');
 });
 
+test('a message that comes once the route is live runs behind the first turn', async (t) => {
+  // Both waits after the table is written: the step after it, and WhatsApp's list of the group's people.
+  const r = await setup(t, { after: () => sleep(60) });
+  const real = r.sock.groupMetadata.bind(r.sock);
+  r.sock.groupMetadata = async (jid: string) => { await sleep(100); return real(jid); };
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.cfg.routes.some((x) => x.chat === NEW), 'the route');
+  r.sock.say(NEW, OWNER, 'this is for my garden');
+  await until(() => r.fresh.turns.length === 2, 'two turns');
+  assert.match(r.fresh.turns[0], /Your job now/);
+  assert.doesNotMatch(r.fresh.turns[0], /garden|Nobody has written/);
+  assert.match(r.fresh.turns[1], /garden/);
+  assert.doesNotMatch(r.fresh.turns[1], /Your job now/);
+});
+
+test('a step that fails after the table is committed: the profile is live, so the first turn runs and the report says so', async (t) => {
+  const r = await setup(t, { after: async () => { throw new Error('late step'); } });
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.dm().some((l) => /is open, and its new profile trip-2027 is live/.test(l)), 'the report');
+  assert.match(r.fresh.turns[0], /Your job now/);
+  assert.ok(existsSync(join(r.dir, 'agents', 'trip-2027', 'CLAUDE.md')));
+});
+
+test('a restart while the owner has not joined: their first message still gets the onboarding prompt, whatever WhatsApp says by then', async (t) => {
+  for (const answer of ['slow', 'never asked: offline']) {
+    const r = await setup(t);
+    r.sock.onCreate = (g, s) => { g.participants.pop(); s.groups.push(g); };
+    await r.o.handle(say(`yes ${await ask(r, 'Trip 2027', 'Plan it')}`));
+    await until(() => r.dm().some((l) => /did not let me add you/.test(l)), 'the line');
+    const back = await setup(t, { dir: r.dir, groups: r.sock.groups, connected: answer === 'slow' });
+    if (answer === 'slow') { const real = back.sock.groupMetadata.bind(back.sock); back.sock.groupMetadata = async (jid: string) => { await sleep(80); return real(jid); }; }
+    await back.o.restoreTurns();
+    back.sock.say(NEW, OWNER, 'I am in');
+    await until(() => back.fresh.turns.length === 1, 'the first turn');
+    await sleep(120);
+    assert.equal(back.fresh.turns.length, 1);
+    assert.match(back.fresh.turns[0], /Your job now[\s\S]*Plan it[\s\S]*I am in/);
+    assert.equal(back.steps().at(-1), 'done');
+    assert.equal(back.dm().length, 0, 'no second invitation');
+  }
+});
+
+test('other unknown groups wait only until the first turn is queued, not for a slow report line', async (t) => {
+  const r = await setup(t, { unmatched: 'drop' });
+  let go!: () => void;
+  const gate = new Promise<void>((done) => { go = done; }), send = r.sock.sendMessage.bind(r.sock);
+  let reporting = false;
+  r.sock.sendMessage = async (chat: string, c: { text: string }) => { if (/is open/.test(c.text)) { reporting = true; await gate; } return send(chat, c); };
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => reporting, 'the report');
+  r.sock.say('other@g.us', OWNER, 'hello');
+  await until(() => r.logs.some((l) => /drop key=whatsapp:other@g\.us/.test(l)), 'the other group\'s message to be handled');
+  go();
+  await until(() => r.dm().some((l) => /is open/.test(l)), 'the report');
+});
+
+test('messages that wait while a group is made: a file alone waits too, and with hold_unmatched_minutes all are kept at once', async (t) => {
+  const image = { imageMessage: { mimetype: 'image/jpeg', fileLength: 5 } };
+  const r = await setup(t);
+  r.sock.onCreate = async (g, s) => { s.groups.push(g); s.say(g.id, OWNER, '', image); await sleep(40); };
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.fresh.turns.length === 2, 'the first turn and the file');
+  assert.match(r.fresh.turns[0], /Your job now/);
+  assert.match(r.fresh.turns[1], /a file was sent before this chat was connected/);
+
+  const h = await setup(t, { hold: 30, unmatched: 'drop' });
+  const file = join(h.instance, 'kept', 'held-unmatched.json');
+  let during = '';
+  h.sock.onCreate = async (g, s) => {
+    s.groups.push(g);
+    s.say(g.id, OWNER, 'no tag'); s.say(g.id, OWNER, '', image); s.say('other@g.us', OWNER, 'elsewhere, no tag');
+    await sleep(40);
+    h.o.flushHeld();
+    during = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  };
+  await h.o.handle(say(`yes ${await ask(h)}`));
+  await until(() => h.fresh.turns.length === 3, 'the first turn and both messages');
+  for (const x of ['no tag', 'a file was sent', 'elsewhere']) assert.ok(during.includes(x), `on disk while it waits: ${x}`);
+  assert.match(h.fresh.turns[0], /Your job now/);
+  assert.match(h.fresh.turns[1], /no tag/);
+  assert.match(h.fresh.turns[2], /a file was sent/);
+  await until(() => h.logs.some((l) => /drop key=whatsapp:other@g\.us/.test(l)), 'the other group\'s message to be handled');
+  assert.ok(!existsSync(file) || !readFileSync(file, 'utf8').includes('elsewhere'), 'an unaddressed message of another group is not kept once the wait is over');
+  await sleep(60);
+  assert.equal(h.fresh.turns.length, 3, 'each runs once');
+});
+
+test('the ledger stays bounded, and pruning keeps today\'s count, open requests and groups with no profile', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'angelia-pnew-book-')), file = join(dir, 'profile-new.jsonl');
+  let now = Date.now() - 10 * 86_400_000;
+  const book = () => new CreationBook(file, () => now, () => {});
+  const c = (id: string, more: Partial<Creation> = {}): Creation => ({ id, at: 0, chat: D, profile: 'keeper', requester: OWNER, name: `N ${id}`, step: 'yes', ...more });
+  const b = book();
+  b.write(c('open'), 'yes');
+  b.write(c('half', { group: 'half@g.us' }), 'end');
+  b.write(c('lost', { asked: 5, unsure: true }), 'end');
+  now = Date.now();
+  for (let i = 0; i < 7; i++) { const x = c(`t${i}`); b.write(x, 'yes'); b.write(x, 'create'); b.write(x, 'end'); }
+  for (let i = 0; i < LEDGER_ROWS; i++) { const x = c(`r${i}`); b.write(x, 'yes'); b.write(x, 'end'); }
+  for (const x of [b, book()]) {
+    assert.equal(x.today(), 7);
+    assert.deepEqual(x.unfinished().map((u) => u.id), ['open']);
+    assert.deepEqual(x.leftovers('N half', OWNER), ['half@g.us']);
+    assert.equal(x.unsureSince('N lost', OWNER), 5);
+  }
+  assert.ok(readFileSync(file, 'utf8').trim().split('\n').length <= LEDGER_ROWS);
+});
+
 test('a restart between the steps finishes or reports, and never makes a second group', async (t) => {
   /** A ledger as a daemon that died after `steps` left it, then the next start. */
   const cut = async (steps: string[], groups: Group[]) => {
@@ -391,7 +559,7 @@ test('a restart between the steps finishes or reports, and never makes a second 
     await r.o.restoreTurns();
     return r;
   };
-  const group = (): Group => ({ id: NEW, subject: 'Trip 2027', creation: Math.floor(Date.now() / 1000), participants: [{ id: '999@lid' }, { id: `${OWNER}@s.whatsapp.net` }] });
+  const group = (): Group => ({ id: NEW, subject: 'Trip 2027', creation: Math.floor(Date.now() / 1000), owner: '999@lid', participants: [{ id: '999@lid' }, { id: `${OWNER}@s.whatsapp.net` }] });
 
   const yes = await cut(['yes'], []);
   await until(() => yes.dm().some((l) => /ab12cd34: nothing was created: Angelia restarted/.test(l)), 'the line');

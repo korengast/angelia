@@ -114,10 +114,12 @@ profileNew:
     table: the routing table does not load, or has changes the owner has not accepted
     ledger: Angelia cannot write its list of new groups
     restarted: Angelia restarted before it began. Ask again if it is still wanted
+    member: WhatsApp did not say which account your yes came from, so I do not know whom to add. Ask again in a WhatsApp chat and answer yes there
     refused: WhatsApp refused to create the group. The daemon log says why
     failed: something failed. The daemon log says why
-  noGroup: "🆕 New profile request {id}: WhatsApp did not answer, and I see no such group, so nothing was created. Ask again if it is still wanted."
-  unknown: '🆕 New profile request {id}: WhatsApp did not answer, so I cannot tell if the group "{name}" exists. No profile was made. If you see that group in WhatsApp, delete it, then ask again.'
+  noGroup: '🆕 New profile request {id}: WhatsApp did not answer, and I see no such group now. It may still appear, so I cannot say that it was not created. No profile was made. If the group "{name}" appears, ask for the same name again: I will use that group and make no second one.'
+  late: '🆕 New profile request {id}: WhatsApp answered late. The WhatsApp group "{name}" exists after all, with no profile. Ask for the same name again: I will use that group.'
+  unknown: '🆕 New profile request {id}: WhatsApp did not answer, so I cannot tell if the group "{name}" exists. No profile was made. When WhatsApp works again, ask for the same name again: if the group exists, I will use it.'
   half: '🆕 The WhatsApp group "{name}" exists, but its profile could not be made. The daemon log says why. Once that is fixed, ask for the same name again: I will use the same group.'
   made: '🆕 The group "{name}" is open, and its new profile {profile} is live. Go on in the new group: it asks there what it needs to know.'
   invited: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you. I sent you an invite link in a direct message: join, then write in the group what it is for.'

@@ -267,8 +267,8 @@ the person is not in this block's owners; the turn is not one person's (a job, a
 the chat is on Telegram, where a bot cannot create a group (use profile connect, below); WhatsApp is not
 connected; the name is taken; the table has changes not accepted; or the day's limit is reached
 (defaults.new_profiles.daily_cap, 3 for the whole instance). When WhatsApp may not add the owner, they get
-an invite link in a direct message. If a line says a group exists with no profile, ask again with the same
-name once the cause is fixed: the same group is used.
+an invite link in a direct message. If a line says a group exists with no profile, or may
+exist, ask again with the same name (once the cause is fixed): that group is used, not a second one.
 
 Set up first, then connect a group (opt-in; with nothing armed, new chats go as above):
 1. Have the profile ready: its entry under profiles: in routing.yaml, and its folder with the

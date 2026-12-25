@@ -25,12 +25,18 @@ agent, say yes once, and then answer in the new group what the profile is for.
 6. **No blind retry.** Baileys (7.0.0-rc14, the bundled build) answers a timed-out query with an empty
    result, so `groupCreate` then throws a metadata error with no server code. Only a 4xx code from the
    server is taken as "no group". After anything else the daemon lists the account's groups and takes the
-   one with this name, made by this account since the request.
+   one with this name, made since the request, when WhatsApp names this account as its creator. Where the
+   creator is left out, this account must be the group's creator in its list of people, with at most one
+   other person. With none found, the chat is told that it is not known, and the ledger keeps that: the next
+   request for the name looks again before it asks for a group. A late answer is told, and its group is kept
+   for that request. It is not taken without a new yes: the owner was told that there is no profile.
 7. **The people in the group are read back.** `groupCreate` returns the people asked for and drops
    WhatsApp's per-person error, so its answer does not say whether the owner was added. A group with only
    the bot in it means no: the owner gets an invite link in a direct message.
 8. **Unknown groups wait while one is being made.** The new group's id comes with the create's answer, but
-   its events can come first. A message or a join of a WhatsApp group with no route waits for the end.
+   its events can come first. A message or a join of a WhatsApp group with no route waits until the group is
+   routed and its first turn has its place in the queue. That place is taken before the route goes live, so
+   no message can run before the first turn; who is in the group is read inside it.
 9. **The first message is the agent's.** Its first turn runs with the onboarding prompt and the purpose. A
    fixed line and then the agent's own would be two messages, and a fixed question cannot use the purpose. When
    the owner is not in the group yet, the turn waits for the first message there: a person who joins
@@ -41,7 +47,11 @@ agent, say yes once, and then answer in the new group what the profile is for.
 
 - A failed onboarding now removes the folder it had just made, for every way a profile is made, so the
   name is free for the next try.
-- For up to about two minutes, messages in other unknown WhatsApp groups can be late.
+- For up to about three and a half minutes for each creation (a look for an earlier group 45 s, the create
+  90 s, a look after no answer 45 s, and the profile's files, with grok's trust step 30 s), messages in other unknown WhatsApp groups can be late. With
+  `hold_unmatched_minutes` on they are on disk meanwhile, also those that do not address the bot.
+- The person to add comes from the yes itself (`Inbound.senderJid`), as a full WhatsApp id. A bare id can be
+  a phone or a lid, and a wrong guess would add a stranger; with no full id nothing is created.
 - Telegram is refused: a bot cannot create a group there. `angelia profile connect` is the way.
 
 ## Not proven yet

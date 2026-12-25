@@ -33,7 +33,7 @@ import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-err
 import { connectorDownLine, connectorLabel, connectorStartLine, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
 import { type SentNote, ChatNotes, relaySource, sentPreface, type DeliveryStatus } from './session/notes.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
-import { HeldUnmatched } from './session/held-unmatched.js';
+import { HELD_MEDIA_NOTE, HeldUnmatched } from './session/held-unmatched.js';
 import { DecisionLog, logLine, OfferedFile } from './session/decisions.js';
 import { AsksFile, type StoredAsk } from './session/asks-file.js';
 import { briefText, RecentLog } from './session/recent.js';
@@ -114,15 +114,13 @@ export interface Sender {
   noticeTarget?(chat: string): Promise<{ jid: string } | { no: string }>;
   /** Can it reach the platform now? Absent: not known. */
   readonly connected?: boolean;
-  /** A new group with the bot and this one person (a bare sender id); its chat id. Throws GroupNotMade
+  /** A new group with the bot and this one person (a full id, Inbound.senderJid); its chat id. Throws GroupNotMade
    *  when surely none was made; any other error may have left one. Absent: the platform's bots cannot (Telegram). */
-  createGroup?(subject: string, person: string): Promise<string>;
+  createGroup?(subject: string, jid: string): Promise<string>;
   /** The group of this name this account made since `since` (ms), or null when there is none. Throws when it cannot tell. */
   findGroup?(subject: string, since: number): Promise<string | null>;
   /** A link that lets someone join the group. */
   inviteLink?(chat: string): Promise<string | undefined>;
-  /** The chat to write to a person in, from their bare sender id. */
-  jidOf?(id: string): Promise<string>;
   /** Are these two sender ids one person (a WhatsApp lid and its phone)? Absent: only the same id is. */
   samePerson?(a: string, b: string): boolean;
   /** The bare lid of a phone (bare digits), when the platform knows it: a DM may be routed by it. */
@@ -659,15 +657,15 @@ export class Orchestrator {
     this.newProfiles = new NewProfiles(new CreationBook(join(dir, 'profile-new.jsonl'), this.now, (l) => this.log(l)), {
       check: (key, name, requester) => void this.newProfileCheck(key, name, requester),
       whatsapp: () => this.senders.whatsapp,
-      room: () => this.newProfileRoom(),
+      room: () => { this.newProfileUp(); this.newProfileRoom(); },
       make: (chat, name, owner) => this.opts.newProfile!.make(chat, name, owner),
       replay: () => this.replayHeld(),
       prompt: (profile, chat, name) => this.opts.newProfile!.prompt(profile, chat, name),
       routed: (chat) => this.profileName(`whatsapp:${chat}`),
-      firstTurn: (chat, profile, preface, text, started) => {
+      queue: (chat, job) => this.queue.enqueue(`whatsapp:${chat}`, job).then(() => {}, (e: Error) => this.log(`first turn failed key=whatsapp:${chat}: ${e.message}`)),
+      firstTurn: (chat, profile, preface, text) => {
         const key = `whatsapp:${chat}`;
-        const i: Inbound = { platform: 'whatsapp', chat, sender: 'local', senderName: 'Angelia', text, isGroup: true, mentioned: true, media: [], origin: { kind: 'turn', sender: 'angelia profile new', chat: key } };
-        void this.queue.enqueue(key, () => { started(); return this.turn(i, key, profile, { preface }); }).catch((e: Error) => this.log(`first turn failed key=${key}: ${e.message}`));
+        return this.turn({ platform: 'whatsapp', chat, sender: 'local', senderName: 'Angelia', text, isGroup: true, mentioned: true, media: [], origin: { kind: 'turn', sender: 'angelia profile new', chat: key } }, key, profile, { preface });
       },
       tell: async (key, line) => { if (this.profileName(key)) await this.noticeTold(this.chatOf(key), line, true); },
       direct: async (jid, line) => { await this.rateFor('whatsapp').acquire(true); await this.senders.whatsapp!.send(jid, line, undefined, { confirm: true, asWritten: true }); },
@@ -847,6 +845,10 @@ export class Orchestrator {
     // code, never a route, a session, an agent or a command. First: before an armed connect or onboard.
     // An instance owner's DM (by phone or by lid) is never relayed: it keeps connect and onboard.
     if (!matched && i.platform === 'whatsapp' && !i.isGroup && !this.isOwner(i) && this.relayIn(i, key)) return;
+    // A group is being made for `angelia profile new`, and this may be it: its id comes only with
+    // WhatsApp's answer. The message waits for that, then goes through the gate again, behind the first turn.
+    const making = !g.ok && g.reason === 'unmatched' && i.platform === 'whatsapp' && i.isGroup ? this.newProfiles.making : undefined;
+    if (making) return this.waitMade(raw, i, key, making, inQueue);
     // Only a file, not downloaded because no route knows the chat (adapters): nothing for a turn; the
     // hold for unknown chats keeps a note of it.
     if (!i.text && !i.media.length) {
@@ -854,14 +856,6 @@ export class Orchestrator {
       return;
     }
     if (!g.ok) {
-      // A group is being made for `angelia profile new`, and this may be it: its id comes only with
-      // WhatsApp's answer. The message waits for that, then goes through the gate again, behind the first turn.
-      const making = g.reason === 'unmatched' && i.platform === 'whatsapp' && i.isGroup ? this.newProfiles.making : undefined;
-      if (making) {
-        const again = () => { void this.handle(raw).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`)); };
-        if (inQueue) { void making.then(again); return; }
-        return this.queue.enqueue(key, async () => { await making; again(); });
-      }
       // An owner armed a profile for this chat's platform: the chat goes to it, whatever unmatched says.
       // The bot was just added here and the chat is being routed (joined): the message waits for that,
       // then goes through the gate again. Run, not awaited, from the queue: its own turn queues behind.
@@ -1009,11 +1003,8 @@ export class Orchestrator {
     const into = inQueue ? null : this.intoTurn(i, key, route.profile, profile, bare);
     if (into) { await into; return; }
     this.chatTurns.add(i);
-    // The first message in a group made by `angelia profile new` whose owner had to join it by a link.
-    const first = i.platform === 'whatsapp' ? this.newProfiles.takeFirst(i.chat) : undefined;
-    const o: TurnOptions = first === undefined ? { bare } : { preface: first };
-    if (inQueue) { await this.turn(i, key, route.profile, o); return; }
-    await this.queue.enqueue(key, () => this.turn(i, key, route.profile, o), { inbound: i, bare } satisfies AdoptWaiting);
+    if (inQueue) { await this.turn(i, key, route.profile, { bare }); return; }
+    await this.queue.enqueue(key, () => this.turn(i, key, route.profile, { bare }), { inbound: i, bare } satisfies AdoptWaiting);
   }
 
   /** A reply to a plugin's message: true when it ends here (taken, or no handler could take it and the chat was told). */
@@ -1712,6 +1703,23 @@ export class Orchestrator {
     if (reason === 'unmatched' && this.cfg.defaults.unmatched === 'reply') await this.notifyUnmatched(i);
   }
 
+  /** A message of an unknown group while `angelia profile new` makes one. With hold_unmatched_minutes on it is
+   *  kept on disk at once, so a stop meanwhile does not lose it, whether or not it addresses the bot: the new
+   *  group needs no mention. Once the wait is over it is taken back and handled as any other, unless the
+   *  group turned out to be this one and the message was replayed. */
+  private async waitMade(raw: Inbound, i: Inbound, key: string, making: Promise<void>, inQueue: boolean): Promise<void> {
+    const kept = this.cfg.onboard?.skip.includes(`${i.platform}:${i.chat}`) ? undefined : this.heldUnmatched.keep(key, i);
+    const again = () => {
+      if (kept && !this.heldUnmatched.remove(kept)) return;
+      // Its file was never downloaded; in the new group the agent is told so, as for a replayed one.
+      const { mediaNotFetched, ...rest } = raw;
+      const now: Inbound = mediaNotFetched && matchRoute(this.cfg, raw) ? { ...rest, text: [raw.text, HELD_MEDIA_NOTE].filter(Boolean).join('\n') } : raw;
+      void this.handle(now).catch((e: Error) => this.log(`handle error key=${key}: ${e.message}`));
+    };
+    if (inQueue) { void making.then(again); return; }
+    await this.queue.enqueue(key, async () => { await making; again(); });
+  }
+
   /** defaults.hold_unmatched_minutes: keep a message no route knows (a DM, or a group message that
    *  addresses the bot) until a route for its chat exists. ' held' for the drop line when kept; the
    *  text never goes to the log. */
@@ -2211,6 +2219,12 @@ export class Orchestrator {
    *  answered by its answer (queued again as turns of their own when it failed); those it did not take
    *  Claude Code runs as the next turn, which is read as a turn of the chat's (followAbsorbed). */
   private async turn(i: Inbound, key: string, name: string, o: TurnOptions = {}): Promise<void> {
+    // The first message in a group made by `angelia profile new` whose owner had to join it by a link. Read
+    // here, when the turn runs: whether the owner was in is known only once the queue before it is done.
+    if (i.platform === 'whatsapp' && !o.bare && !o.follow && o.preface === undefined && !['', 'local', 'profile'].includes(i.sender)) {
+      const first = this.newProfiles.takeFirst(i.chat);
+      if (first !== undefined) o = { ...o, preface: first };
+    }
     let failed = await this.turnOnce(i, key, name, o);
     // Bounded: each round is a turn that took new messages.
     for (let round = 0; round < 50; round++) {
@@ -3775,10 +3789,13 @@ export class Orchestrator {
     this.mayCreate(key);
     const profile = this.opts.newProfile!.check(name);
     if (!idsOn(this.cfg.onboard?.owners, 'whatsapp').some((o) => this.waIs(o, requester))) throw new NewProfileError(403, 'only an owner in onboard.owners may ask for a new profile', 'owner');
-    const wa = this.senders.whatsapp;
-    if (!wa?.createGroup || wa.connected === false) throw new NewProfileError(503, 'WhatsApp is not connected now', 'offline');
+    this.newProfileUp();
     if (!this.newProfiles.hasLeftover(name, requester)) this.newProfileRoom();
     return profile;
+  }
+  private newProfileUp(): void {
+    const wa = this.senders.whatsapp;
+    if (!wa?.createGroup || wa.connected === false) throw new NewProfileError(503, 'WhatsApp is not connected now', 'offline');
   }
   private newProfileRoom(): void {
     const cap = this.cfg.defaults.new_profiles.daily_cap;
@@ -3867,12 +3884,12 @@ export class Orchestrator {
       this.log(`notify ${r.stop.id} stopped key=${mask(key)} sender=${mask(i.sender)}`);
       return this.noticeTold(this.chatOf(key), this.lineTable(key).stopped(r.stop), true).catch((e: Error) => this.log(`notify ${r.stop.id} line failed key=${mask(key)}: ${e.message}`));
     }
-    this.noticeAnswered(key, r.n, r.allow, r.bare);
+    this.noticeAnswered(key, r.n, r.allow, r.bare, i.senderJid);
   }
 
   /** The requester answered: no cancels; yes says what it was taken for, sends to each target in turn,
    *  then the report. Not awaited: the sends keep the gap between them, minutes for a long list. */
-  private noticeAnswered(key: string, n: Notice, allow: boolean, bare: boolean): void {
+  private noticeAnswered(key: string, n: Notice, allow: boolean, bare: boolean, jid?: string): void {
     const chat = this.chatOf(key);
     const L = this.lineTable(key);
     const tell = (line: string, own = !n.relay) => this.noticeTold(chat, line, own).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
@@ -3880,7 +3897,7 @@ export class Orchestrator {
     if (n.make) {
       this.notices.accepted(n);
       void tell(L.newProfileTaken(n.id, bare));
-      void this.newProfiles.start({ id: n.id, at: this.now(), chat: key, profile: n.profile, requester: n.requester, ...n.make, step: 'yes' });
+      void this.newProfiles.start({ id: n.id, at: this.now(), chat: key, profile: n.profile, requester: n.requester, ...n.make, ...(jid ? { jid } : {}), step: 'yes' });
       return;
     }
     // The yes, the gap and the sends before it take time: the table and the window as they are at the send.
