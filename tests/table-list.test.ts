@@ -19,6 +19,15 @@ test('a word of two alphabets has the odd letters written out; one of a single a
   assert.equal(visible('\u0440\u0430y'), '\\u{440}\\u{430}y');
 });
 
+test('every bar that reads as the frame is written out, and a word in another alphabet that reads as a name of the table', () => {
+  for (const c of '┇╏❘｜∣│║▏ǀ'.replace('▏', '')) assert.match(visible(`a ${c} b`), /^a \\u\{/, c);
+  const names = ['home', 'cope-shop', 'חנות'];
+  assert.equal(visible('\u0441\u043e\u0440\u0435: new', names), '\\u{441}\\u{43e}\\u{440}\\u{435}: new');
+  assert.equal(visible('\u03bf\u03bd: 1', ['ov']), '\\u{3bf}\\u{3bd}: 1');
+  for (const ok of ['cope', 'дом', 'сор', 'חנות', 'ולס', 'COPE']) assert.equal(visible(ok, names), ok);
+  assert.equal(visible('\u0441\u043e\u0440\u0435'), '\u0441\u043e\u0440\u0435', 'with no such name it is a word like any other');
+});
+
 test('a long value keeps its start and says how much is left out; the rest of the line stays; a short one is whole', () => {
   const long = 'z'.repeat(500), one = shown(`profiles.a.add_dirs: + "/tmp/${long}", - "/var"`);
   assert.equal(one.cut, true);

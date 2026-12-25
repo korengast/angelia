@@ -9,6 +9,7 @@ import { readAccepted, routeTableKey, tableDiff, writeAccepted, type TableChange
 import { closeGuard, keepCompiled, launchCheck, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
 import { allCapabilityEnv, connectorMode, resolveProfile } from '../capabilities/resolve.js';
 import { enabledPluginIds } from '../plugin/config.js';
+import { matchRoute } from '../core/router/match.js';
 
 /**
  * A changed routing table taken by the running daemon (ADR 0028): /reload in a chat, `angelia reload`.
@@ -97,12 +98,37 @@ function onlyGives(field: string, a: unknown, b: unknown): boolean {
   return field === 'connectors' && b === 'all';
 }
 
+/** Daemon fields and route fields whose change only gives when the list only grew. */
+const LISTS = new Set(['answer_from', 'accept_from', 'agent_commands', 'owners', 'allow_from']);
+/** May this change take anything from anyone? False only where it provably does not: a new profile, route or
+ *  capability, a grown list, a switch turned on, the model. */
+function mayTake(c: TableChange, was: Config, now: Config): boolean {
+  const [top, name, field] = c.at;
+  const gives = (a: unknown, b: unknown) => NO_RIGHTS.has(field!) || onlyGives(field!, a, b) || (field === 'shell' && b === true) || (LISTS.has(field!) && strings(a).every((x) => strings(b).includes(x)));
+  if (top === 'profiles') {
+    if (!Object.hasOwn(was.profiles, name!)) return false;
+    if (field === undefined || !Object.hasOwn(now.profiles, name!)) return true;
+    return !gives(was.profiles[name!]![field as keyof Profile], now.profiles[name!]![field as keyof Profile]);
+  }
+  if (top === 'routes') {
+    const at = (cfg: Config) => cfg.routes.find((_, i) => routeTableKey(cfg, i) === name), a = at(was), b = at(now);
+    // A new route for one thread takes that thread from the chat's own route.
+    if (!a) return !!b && !!matchRoute(was, b);
+    return !b || field === undefined || !gives(a[field as keyof Route], b[field as keyof Route]);
+  }
+  if (top === 'capabilities') return Object.hasOwn(was.capabilities, name!);
+  if (top === 'defaults') return !(NO_RIGHTS.has(name!) || (['capabilities', 'deny', 'connectors'].includes(name!) && onlyGives(name!, was.defaults[name as 'deny'], now.defaults[name as 'deny'])));
+  return true;
+}
+
 /** The profiles whose compiled files or sessions the changes reach. */
-function reached(was: Config, now: Config, changes: TableChange[]): { compile: Set<string>; relaunch: Map<string, Relaunch> } {
-  const compile = new Set<string>(), relaunch = new Map<string, Relaunch>();
+function reached(was: Config, now: Config, changes: TableChange[]): { compile: Set<string>; relaunch: Map<string, Relaunch>; launch: Set<string> } {
+  // launch: what the CLI is started with changed, on the profile or on a route of it.
+  const compile = new Set<string>(), launch = new Set<string>(), relaunch = new Map<string, Relaunch>();
   const mark = (name: string, how?: Relaunch) => {
     if (!Object.hasOwn(now.profiles, name)) return;
     compile.add(name);
+    if (how) launch.add(name);
     if (how && Object.hasOwn(was.profiles, name)) relaunch.set(name, worse(relaunch.get(name), how));
   };
   const routeOf = (cfg: Config, key: string) => cfg.routes.find((_, i) => routeTableKey(cfg, i) === key);
@@ -116,7 +142,7 @@ function reached(was: Config, now: Config, changes: TableChange[]): { compile: S
       mark(name!, !launch ? undefined : NO_RIGHTS.has(field) || onlyGives(field, was.profiles[name!]?.[field as keyof Profile], now.profiles[name!]?.[field as keyof Profile]) ? 'soft' : 'hard');
     } else if (top === 'routes') {
       // Which CLIs a profile is compiled for comes from its routes too. Its sessions are looked at chat by chat (chatChange).
-      for (const r of [routeOf(was, name!), routeOf(now, name!)]) if (r) mark(r.profile);
+      for (const r of [routeOf(was, name!), routeOf(now, name!)]) if (r) { mark(r.profile); if (field !== undefined && LAUNCH_ROUTE.has(field) && field !== 'profile') launch.add(r.profile); }
     } else if (top === 'capabilities') {
       const has = (cfg: Config, p: string) => { if (!Object.hasOwn(cfg.profiles, p)) return false; const r = resolveProfile(cfg, p); return r.allowed.has(name!) || r.denied.has(name!) || cfg.profiles[p]!.except.includes(name!); };
       for (const p of Object.keys(now.profiles)) if (has(was, p) || has(now, p)) mark(p, Object.hasOwn(was.capabilities, name!) ? 'hard' : 'soft');
@@ -125,7 +151,7 @@ function reached(was: Config, now: Config, changes: TableChange[]): { compile: S
       for (const p of Object.keys(now.profiles)) if (gets(was, p) !== gets(now, p)) mark(p, onlyGives(k, was.defaults[k], now.defaults[k]) ? 'soft' : 'hard');
     }
   }
-  return { compile, relaunch };
+  return { compile, relaunch, launch };
 }
 
 /** What a chat's route says to the CLI process, beside its profile. */
@@ -158,6 +184,8 @@ export interface ReloadPlan {
   ask: string[];
   /** What differs from the running table and grants nothing, or is accepted already (`accepted`: on the host, by an owner). */
   free: { line: string; at: string[]; accepted: boolean }[];
+  /** The names an owner knows from the table: a word that only looks like one is shown as such (table-list.ts). */
+  names: string[];
   /** What cannot go in live, one line each, and the fields alone (no value: for whoever may not see it). */
   restart: string[];
   restartFields: string[];
@@ -182,7 +210,7 @@ export interface Applied {
   removed: string[];
   /** The profiles compiled again. */
   compiled: string[];
-  /** The profiles whose files could not be compiled although the change may take something from them: they do not start until they are. */
+  /** The profiles whose files had to change and could not be compiled, in a table that may take something: they do not start until they are. */
   closed: string[];
   relaunch: Map<string, Relaunch>;
   /** For the daemon log: the compile's notes. */
@@ -209,7 +237,7 @@ function read(o: ReloadOpts): { plan: ReloadPlan; now: Config; live: TableChange
   return {
     now, live,
     plan: {
-      ask, free, restart: restart.map((c) => `${c.line} (${c.why})`), restartFields: [...new Set(restart.map((c) => fieldOf(c)))],
+      ask, free, names: [...new Set([acc, o.cfg, now].flatMap((x) => [...Object.keys(x.profiles), ...Object.keys(x.capabilities), ...Object.keys(x.plugins)]))], restart: restart.map((c) => `${c.line} (${c.why})`), restartFields: [...new Set(restart.map((c) => fieldOf(c)))],
       fingerprint: createHash('sha256').update([acc, o.cfg, now].map(canonical).join('\n')).digest('hex'),
     },
   };
@@ -242,29 +270,36 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     if (plan.fingerprint !== fingerprint) throw new ReloadChanged('the routing table changed since it was shown');
     if (plan.restart.length) throw new ReloadError('some of the changes need a restart');
     const was: Config = { ...o.cfg, profiles: { ...o.cfg.profiles }, routes: [...o.cfg.routes], capabilities: { ...o.cfg.capabilities }, defaults: { ...o.cfg.defaults } };
-    const { compile, relaunch } = reached(was, now, live);
+    const { compile, relaunch, launch } = reached(was, now, live);
     const added = Object.keys(now.profiles).filter((n) => !Object.hasOwn(was.profiles, n)), removed = Object.keys(was.profiles).filter((n) => !Object.hasOwn(now.profiles, n));
     const opts = { self: o.self, stateDir: state, home };
     const undo: { name: string; back: () => string[] }[] = [], compiled: string[] = [], closed: string[] = [], notes: string[] = [], problems: string[] = [];
     withCompileLock(state, () => {
       try {
         const plans: ProfilePlan[] = [];
-        // A profile that may lose something loses it even when its files are in the way (its agent can put them
-        // there): the table is taken, and the profile does not start until it is compiled. Any other failure takes nothing.
+        // An agent can put a file in the way of its own compile. In a table that may take anything from anyone that
+        // stops nothing: a profile whose files had to change does not start until they are compiled. In one that
+        // provably only gives, nothing is taken, and the owner clears the way first.
+        const takes = live.some((c) => mayTake(c, was, now));
         const close = (name: string, why: string) => {
           undo.push({ name, back: keepCompiled(now, name, state) });
           closeGuard(state, name, now.profiles[name]!.cwd, 'the table went live and its files could not be compiled for it');
           closed.push(name);
+          // What runs has the files as they were, whichever way they are behind.
+          if (Object.hasOwn(was.profiles, name)) relaunch.set(name, 'hard');
           problems.push(`${name} does not start until angelia compile ${name} --write works: ${why}`);
         };
         for (const name of compile) {
-          let pl: ProfilePlan;
+          let pl: ProfilePlan | undefined;
           try {
             pl = planProfile(now, name, opts);
             if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
-            if (relaunch.get(name) !== 'hard') throw e;
-            close(name, e instanceof ReloadError ? e.detail! : (e as Error).message);
+            if (!takes) throw e;
+            const why = e instanceof ReloadError ? e.detail! : (e as Error).message;
+            // Nothing the CLI holds changed, and the files are what the last compile wrote: they still fit.
+            const fits = Object.hasOwn(was.profiles, name) && !launch.has(name) && !pl?.changes.some((c) => !pl!.stateOnly.includes(c)) && !launchCheck(now, name, state, home).length;
+            if (fits) problems.push(`${name}: its files cannot be compiled, and did not have to change: ${why}`); else close(name, why);
             continue;
           }
           const real = pl.changes.filter((c) => !pl.stateOnly.includes(c));
@@ -278,7 +313,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           const back = keepCompiled(now, pl.profile, state);
           try { pl.apply(); } catch (e) {
             const left = back();
-            if (left.length || relaunch.get(pl.profile) !== 'hard') { undo.push({ name: pl.profile, back }); throw e; }
+            if (left.length || !takes) { undo.push({ name: pl.profile, back }); throw e; }
             close(pl.profile, (e as Error).message);
             continue;
           }

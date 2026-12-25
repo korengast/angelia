@@ -416,8 +416,8 @@ export const ROUTES: Route[] = [
     method: 'POST', path: '/reload', summary: 'Take the changed routing table with no restart, after the owner\'s yes (`angelia reload`)', token: 'chat-or-owner', stability: 'internal',
     description: 'A chat\'s own token with its own chat as key, or the owner\'s token with no key (a terminal). Neither is a yes. At once go live: changes that grant nothing (a model, an effort, `mention`) of the asking agent\'s own profile or its own chat\'s route, and changes an owner accepted on the host; an owner is told of the latter. '
       + 'For any other, the daemon posts the list in a chat that only owners read (of the instance, or of that chat by its route), and one answers it there by a reply or its id; the yes is for exactly the tables the list was made from. A table with a change that needs a restart is not taken at all. '
-      + '400: the table does not load, a profile\'s files cannot be compiled, or there is no direct chat with an owner. 403: a customer or isolated profile, or an owner said no to the same changes in the last hour. 404: the chat is not routed. 429: too many calls or lists in an hour, or another request waits in that chat, which an agent\'s never replaces. 503: the table is being written by another process.',
-    body: ReloadBody, response: ReloadAnswerSchema, errors: [400, 404, 429, 503], answer: { status: 'asked', where: 'here' },
+      + '400: the table does not load, a profile\'s files cannot be compiled, or there is no direct chat with an owner. 403: a customer or isolated profile, or an owner said no to a list of this asker in the last hour. 404: the chat is not routed. 429: too many calls or lists in an hour, or another request waits in that chat, which an agent\'s never replaces. 503: the table is being written by another process.',
+    body: ReloadBody, response: ReloadAnswerSchema, errors: [400, 403, 404, 429, 503], answer: { status: 'asked', where: 'here' },
   },
   {
     method: 'GET', path: '/notify', summary: 'The notify ledger, newest last (`angelia notify --list`)', token: 'owner', stability: 'internal',

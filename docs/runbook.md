@@ -458,8 +458,9 @@ decide: the line says how to end it (`/stop` in that chat, or a command on the h
 there). It is said again each hour.
 
 **`/reload` says that a profile does not start until it is compiled.** A file in the profile's folder is in the way
-(`angelia compile <name>` lists the conflicts). The table is live all the same. Fix it, then
-`angelia compile <name> --write`.
+(`angelia compile <name>` lists the conflicts). The table is live all the same, since something in it may take a
+right away. Fix it, then `angelia compile <name> --write`. A profile whose files did not have to change goes on, and
+only `daemon.log` names it (`did not have to change`). A table that only gives is not taken in this case (below).
 
 **A chat says that its background work was ended.** A change took something away from its profile, or may
 have, and the work ran in a session with the old rights. Ask the agent for it again.

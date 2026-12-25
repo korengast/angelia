@@ -178,6 +178,10 @@ table:
   endStop: To end it, send /stop in that chat.
   endPane: "Nobody is heard in that chat any more, so to end it, run this on the host: tmux -L angelia kill-session -t '={pane}'"
   endRestart: Nobody is heard in that chat any more; /restart ends it.
+  took: |-
+    {live} None of them needed your yes:
+    {body}
+    ┗ end of the list
   workEnded: The settings of this chat's agent changed, so the background work it had running was ended. Ask for it again if you still need it.
   stillBusy: The settings of this chat's agent changed, but its session is still busy with work of its own and holds the old ones, so your message was not given to it. Send it again later, or send /stop first.
   askRefused: "The routing table changed, and this request is not permitted any more, so it was denied. ({id})"

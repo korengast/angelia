@@ -214,6 +214,8 @@ export class ClaudeBrain extends EventEmitter implements Brain {
 
   /** The rows of a turn with no message of ours before it are the CLI's own turn, until its result. */
   private noteSelfTurn(l: Line): void {
+    // A subagent's rows are its own work in the background, not a turn of the session.
+    if (typeof l.parent_tool_use_id === 'string') return;
     if (l.type === 'result') { this.typed = false; this.selfAt = undefined; }
     else if (!this.typed && (l.type === 'assistant' || l.type === 'user' || l.type === 'control_request' || (l.type === 'system' && l.subtype === 'init'))) this.selfAt = Date.now();
   }

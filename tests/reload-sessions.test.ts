@@ -1,10 +1,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { apiDeps } from '../src/daemon/api/deps.js';
-import { ChatEpochs, epochOf } from '../src/core/session/epochs.js';
+import { ChatEpochs, epochsNow } from '../src/core/session/epochs.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { API_SOCKET, ApiServer, claimSocket, sessionToken } from '../src/daemon/api/server.js';
 import { DESK, GUEST, HOME, OWNER, OWNER_TOKEN, pause, rig, SHOP, until } from './reload-rig.js';
@@ -154,6 +154,7 @@ test('a chat that goes to another profile: the old agent\'s request is refused, 
   const task = r.o.injectTurn(SHOP, 'left by the old agent', true);
   await pause(50);
   assert.equal(await send(old), 200);
+  const atStart = epochsNow(r.state);
   await take(r, (x) => { x.routes[1].profile = 'desk'; });
   assert.equal(await send(old), 403, 'at once, while the old agent still works');
   go();
@@ -163,7 +164,8 @@ test('a chat that goes to another profile: the old agent\'s request is refused, 
   assert.equal(r.brain(SHOP)!.profile.cwd, join(r.dir, 'p-desk'));
   assert.equal(await send(old), 403, 'and after it is gone: a process it left, or a copy in its folder');
   assert.equal(await send(await token()), 200);
-  assert.equal(epochOf(r.state, SHOP), 1, 'a job\'s process reads the same counter');
+  assert.equal(epochsNow(r.state)(SHOP), 1, 'a job\'s process reads the same counter');
+  assert.equal(await send(sessionToken(OWNER_TOKEN, SHOP, atStart(SHOP))), 403, 'a job that ran across the move posts nothing');
   // Back to the first profile: its old copy is no key again.
   await take(r, (x) => { x.routes[1].profile = 'shop'; });
   assert.equal(await send(old), 403);
@@ -267,7 +269,9 @@ test('print mode: a turn the CLI runs by itself is a turn, and is not cut', asyn
   await r.heard(SHOP, /echo/);
   const b = r.brain(SHOP)! as any, row = (x: object) => { b.noteSelfTurn(x); };
   assert.equal(b.busyAlone(), false);
-  row({ type: 'assistant', message: { content: [{ type: 'text', text: 'the build is done' }] } });
+  row({ type: 'assistant', parent_tool_use_id: 'toolu_1', message: { content: [{ type: 'text', text: 'a subagent at work' }] } });
+  assert.equal(b.busyAlone(), false, 'background work is no turn');
+  row({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'the build is done' }] } });
   assert.equal(b.busyAlone(), true);
   assert.match(await take(r, (x) => { x.profiles.shop.permission_mode = 'plan'; }), /until the running turn ends: shop/);
   assert.equal(b.alive, true);
@@ -337,4 +341,97 @@ test('files in the way of a change that takes rights do not stop it: the table i
   await take(r, (x) => { x.profiles.shop.add_dirs = ['/tmp']; });
   await r.say(SHOP, 'three');
   await r.heard(SHOP, /echo: .*three/s, from);
+});
+
+/** The agent's own hand-written server under a capability's name: a conflict for every compile of the profile. */
+const inTheWay = (r: R, p: string) => writeFileSync(join(r.dir, p, '.mcp.json'), JSON.stringify({ mcpServers: { tool: { command: 'mine' } } }));
+const tool = (x: any) => { x.capabilities.tool = { kind: 'mcp', command: 'tool' }; x.profiles.shop.shell = true; x.profiles.shop.capabilities = []; };
+
+test('files in the way do not hold up /sh, an owner, a chat that moves or a grant beside them; a profile whose files still fit goes on', async (t) => {
+  const { symlinkSync } = await import('node:fs');
+  const r = rig(t, (x) => { tool(x); x.routes[1].owners = [OWNER, GUEST]; });
+  // A link where the instruction file was: compile writes through none.
+  writeFileSync(join(r.dir, 'p-shop', 'real.md'), 'mine');
+  symlinkSync('real.md', join(r.dir, 'p-shop', 'CLAUDE.md'));
+  await r.say(SHOP, 'one');
+  await r.heard(SHOP, /echo/);
+  const b = r.brain(SHOP)!;
+  assert.doesNotMatch(await r.take((x) => { x.profiles.shop.shell = false; }), /do not start/);
+  await r.say(SHOP, '/sh id');
+  await r.heard(SHOP, /Shell is off/);
+  assert.doesNotMatch(await r.take((x) => { x.routes[1].owners = [OWNER]; }), /do not start/);
+  const from = r.to(SHOP).length;
+  await r.say(SHOP, '/stop', GUEST);
+  await r.heard(SHOP, /Only an owner/, from);
+  assert.ok(r.brain(SHOP) === b && b.alive, 'nothing the CLI holds changed');
+  // Beside a removal, a grant whose files cannot be written holds up nothing either: that profile is closed.
+  assert.match(await r.take((x) => { x.profiles.shop.capabilities = ['more']; x.profiles.desk.permissions = 'refuse'; }), /do not start.*: shop\./);
+  await r.take((x) => { x.routes[1].profile = 'desk'; });
+  assert.equal(r.o.tokenEpoch(SHOP), 1);
+  await r.say(SHOP, 'two');
+  await r.heard(SHOP, /echo: .*two/s);
+  assert.equal(r.brain(SHOP)!.profile.cwd, join(r.dir, 'p-desk'));
+  await r.take((x) => { x.routes.splice(1, 1); });
+  assert.equal(r.cfg.routes.length, 2);
+});
+
+test('files in the way of a table that only gives take nothing, whatever lists it grows', async (t) => {
+  const r = rig(t, tool);
+  inTheWay(r, 'p-shop');
+  r.edit((x) => { x.profiles.shop.capabilities = ['tool']; x.routes[1].allow_from = [GUEST, '8']; x.profiles.desk.shell = true; });
+  await r.say(HOME, '/reload');
+  await r.say(HOME, `yes ${await r.listed(HOME)}`);
+  await r.heard(HOME, /Nothing changed: the files of profile shop/);
+  assert.deepEqual([r.cfg.routes[1]!.allow_from, r.cfg.profiles.desk!.shell], [[GUEST], false]);
+});
+
+test('a counter file that is gone, or an older copy of it, brings no token back; a version before it keeps every one', async (t) => {
+  const { rmSync } = await import('node:fs');
+  const r = rig(t), file = join(r.state, 'kept', 'chat-epochs.json');
+  const old = readFileSync(file, 'utf8');
+  await r.take((x) => { x.routes[1].profile = 'desk'; });
+  assert.equal(new ChatEpochs(r.state, () => {}).of(SHOP), 1);
+  writeFileSync(file, old);
+  const back = new ChatEpochs(r.state, () => {});
+  assert.ok(back.of(SHOP) > 1 && back.of(DESK) > 0);
+  rmSync(file);
+  const gone = new ChatEpochs(r.state, () => {});
+  assert.ok(gone.of(SHOP) > 1 && gone.of(SHOP) !== back.of(SHOP));
+  assert.equal(new ChatEpochs(r.state, () => {}).of(SHOP), gone.of(SHOP), 'once');
+  rmSync(file); rmSync(join(r.state, 'compiled', 'table', 'chat-epochs.mark'));
+  assert.equal(new ChatEpochs(r.state, () => {}).of(SHOP), 0, 'no file and no mark: an update');
+});
+
+test('a chat with a new route and no session yet is known, so a move by a restart changes its token', async (t) => {
+  const r = rig(t);
+  await r.take((x) => { x.routes.push({ platform: 'telegram', chat: '9', profile: 'shop' }); });
+  await r.o.shutdown();
+  r.cfg.routes[3]!.profile = 'desk';
+  const o = new Orchestrator(r.cfg, {}, { stateDir: r.state, sessionToken: () => '' });
+  t.after(() => o.shutdown());
+  assert.equal(o.tokenEpoch('telegram:9'), 1);
+});
+
+test('what was posted in a chat for the old profile is not given to the new one\'s agent, after /reload or a restart', async (t) => {
+  const r = rig(t);
+  await r.o.notify(SHOP, 'numbers for shop only', undefined, { source: 'script' });
+  await r.take((x) => { x.routes[1].profile = 'desk'; });
+  await r.say(SHOP, 'hello');
+  assert.doesNotMatch(await r.heard(SHOP, /echo: .*hello/s), /numbers for shop only/);
+  await r.o.notify(SHOP, 'numbers for desk only', undefined, { source: 'script' });
+  await r.o.shutdown();
+  assert.match(readKeptNotes(r), /numbers for desk only/);
+  r.cfg.routes[1]!.profile = 'shop';
+  const o = new Orchestrator(r.cfg, {}, { stateDir: r.state, sessionToken: () => '' });
+  t.after(() => o.shutdown());
+  assert.doesNotMatch(readKeptNotes(r), /numbers for/);
+});
+const readKeptNotes = (r: R) => readFileSync(join(r.state, 'posted-lines.json'), 'utf8');
+
+test('a line to the owner about another profile\'s chat is not given to the agent of the chat it goes to', async (t) => {
+  const r = rig(t);
+  await (r.o as any).tellOwner(() => 'about telegram:-100 of shop');
+  await r.heard(HOME, /about telegram/);
+  await r.say(HOME, 'hello');
+  assert.doesNotMatch(await r.heard(HOME, /echo: .*hello/s), /about telegram/);
 });

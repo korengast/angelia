@@ -165,6 +165,8 @@ const tableLines = (lang: Lang) => {
     tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; closed: string[]; problems: boolean }): string =>
       tb('live', { count: r.count }) + (r.running.length ? tb('running', { names: list(r.running) }) : '') + (r.kept.length ? tb('kept', { names: list(r.kept) }) : '')
       + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.closed.length ? tb('closed', { names: list(r.closed) }) : '') + (r.problems ? tb('problems') : ''),
+    /** `live`, and what went in with no list shown before. */
+    tableTook: (live: string, changes: string[], more = 0): string => tb('took', { live, body: body([...changes, ...(more ? [tb('more', { count: more })] : [])].join('\n')) }),
     /** To an owner: changes accepted on the host went live because an agent (of `profile`), or a terminal, asked. */
     tableByAgent: (count: number, profile: string | undefined): string => tb(profile === undefined ? 'byTerminal' : 'byAgent', { count, profile: inIsolate(lang, profile ?? '') }),
     /** To an owner: a session goes on with rights the table took away. `end`: how to end it. */

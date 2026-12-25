@@ -170,6 +170,15 @@ export class ChatNotes {
     return (this.read()[key] ?? []).filter((n) => relay || !isRelay(n)).map((n) => (relay !== 'text' && isRelay(n) ? { ...pub(n), text: `[relayed line, ${n.text.length} characters]` } : pub(n)));
   }
 
+  /** The chat went to another profile: what was posted there for the old one is not the new agent's to read. A
+   *  relayed line stays: no agent gets one, and a reply to it must still be known (relayLine). */
+  dropPosted(key: string): void {
+    const all = this.read(), list = all[key], left = list?.filter(isRelay);
+    if (!list || left!.length === list.length) return;
+    if (left!.length) all[key] = left!; else delete all[key];
+    this.save();
+  }
+
   /** Relayed lines `keep` says no to go, in every chat. Written only when one went. */
   dropRelays(keep: (key: string, recipient: string, at: number) => boolean): number {
     const all = this.read();

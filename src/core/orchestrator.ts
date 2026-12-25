@@ -737,8 +737,7 @@ export class Orchestrator {
     });
     if (opts.sessionToken) {
       this.epochs = new ChatEpochs(dir, (l) => this.log(l));
-      // A plugin's own chats are not known before the plugin runs: theirs stay as they are.
-      this.epochs.sync([...this.map.keys(), ...cfg.routes.map((r) => sessionKey(r))], (key) => { const k = parseSessionKey(key); return k.platform === 'whatsapp' || k.platform === 'telegram' ? matchRoute(cfg, k)?.profile ?? '' : undefined; });
+      this.syncEpochs();
     }
     this.tableMoved = this.map.keys().some((k) => !!this.oldSessions.get(k));
     this.tableReload = new TableReload({
@@ -3563,6 +3562,14 @@ export class Orchestrator {
     if (tasks && !x.moved && this.profileName(key)) void this.notify(key, this.lineTable(key).tableWorkEnded(), undefined, { ownLine: true }).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`));
   }
 
+  /** Every routed chat has a row with its profile (session/epochs.ts), so a chat only a job writes to, or one just
+   *  onboarded, is known when it moves; one that moved by a restart or a command gets its new token here. */
+  private syncEpochs(): void {
+    // A plugin's own chats are not known before the plugin runs: theirs stay as they are.
+    const now = (key: string) => { const k = parseSessionKey(key); return k.platform === 'whatsapp' || k.platform === 'telegram' ? matchRoute(this.cfg, k)?.profile ?? '' : undefined; };
+    for (const key of this.epochs?.sync([...this.map.keys(), ...this.cfg.routes.map((r) => sessionKey(r))], now) ?? []) this.notes.dropPosted(key);
+  }
+
   /** Is this place of the table (TableChange.at) in the chat's own profile, or its own route? */
   private ownPlace(key: string, at: string[]): boolean {
     const route = matchRoute(this.cfg, parseSessionKey(key));
@@ -3599,7 +3606,8 @@ export class Orchestrator {
   private async tellOwner(line: (L: LineTable) => string): Promise<boolean> {
     const to = this.ownerAnswerer();
     if (!to) return false;
-    await this.noticeTold(this.chatOf(to.key), line(this.lineTable(to.key)), true).catch((e: Error) => this.log(`table line failed key=${mask(to.key)}: ${e.message}`));
+    // Not kept for that chat's agent: it names another profile and its chat.
+    await this.outbound.post(this.chatOf(to.key), line(this.lineTable(to.key)), false, false, undefined, true, false, true, true).catch((e: Error) => this.log(`table line failed key=${mask(to.key)}: ${e.message}`));
     return true;
   }
 
@@ -3607,7 +3615,9 @@ export class Orchestrator {
    *  direct chat. None: undefined. */
   private async tablePlace(key: string, who: string): Promise<Answerer | undefined> {
     const k = parseSessionKey(key), route = matchRoute(this.cfg, k);
-    if (!isGroupChat(k.platform, k.chat) || !route || await this.questioner.ownersOnly(k.platform, k.chat, route)) return { key, requester: who };
+    // A plugin's own chat: nobody there can answer a list (the yes is held to the table's owners).
+    if (!route) return undefined;
+    if (!isGroupChat(k.platform, k.chat) || await this.questioner.ownersOnly(k.platform, k.chat, route)) return { key, requester: who };
     const same = this.samePerson(k.platform);
     for (const r of this.cfg.routes) {
       if (r.platform !== k.platform || r.thread !== undefined || isGroupChat(r.platform, r.chat) || !same(bareId(r.chat), who)) continue;
@@ -3643,6 +3653,7 @@ export class Orchestrator {
         out.running.push(this.profileName(key) ?? '?');
       }
     }
+    this.syncEpochs();
     this.refuseNow(a);
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
@@ -3678,6 +3689,7 @@ export class Orchestrator {
    *  A message that waits for another profile's turn stays: it was written to the chat (stillTaken). */
   private chatMoved(key: string, to: string | undefined): void {
     this.epochs?.serves(key, to ?? '', true);
+    this.notes.dropPosted(key);
     if (to === undefined) {
       this.bursts.cut(key);
       const n = this.queue.drop(key);
@@ -5034,7 +5046,7 @@ export class Orchestrator {
   idlePanes(now = Date.now()): IdlePane[] { return this.pool.idlePanes(now); }
   mayEndPane(p: IdlePane, now = Date.now()): boolean { return this.pool.mayEndPane(p, now); }
   paneEnded(p: IdlePane): void { this.pool.paneEnded(p); }
-  async reapIdle(now = Date.now()): Promise<void> { await this.oldSessions.sweep(); await this.pool.reapIdle(now); }
+  async reapIdle(now = Date.now()): Promise<void> { this.syncEpochs(); await this.oldSessions.sweep(); await this.pool.reapIdle(now); }
 
   /** `running`: a turn is being answered now, so a client that connects mid-turn can show it. */
   status(): { key: string; alive: boolean; queued: number; running: boolean }[] {

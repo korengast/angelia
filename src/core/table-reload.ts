@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Applied, ReloadPlan } from '../instance/live-table.js';
 import { NotPutBack, ReloadChanged, ReloadError } from '../instance/live-table.js';
@@ -57,13 +56,13 @@ export interface TableReloadHost {
 }
 
 const HOUR_MS = 3600_000;
-/** In an hour: calls of one asker (each reads and compares three tables), lists of one asker, lists in all. */
-const CALLS_PER_HOUR = 20, LISTS_PER_HOUR = 3, LISTS_IN_ALL = 12;
+/** In an hour, for each asker: calls (each reads and compares three tables) and lists. No limit over all, or one
+ *  agent could use it up for the others. */
+const CALLS_PER_HOUR = 20, LISTS_PER_HOUR = 3;
 const ASKS_FILE = 'table-asks.json';
-interface Asks { calls: { at: number; by: string }[]; lists: { at: number; by: string }[]; refused: { at: number; id: string }[] }
-const isAsks = (x: unknown): x is Asks => (['calls', 'lists', 'refused'] as const).every((k) => { const v = (x as Partial<Asks> | null)?.[k]; return Array.isArray(v) && v.every((e) => typeof (e as { at?: unknown } | null)?.at === 'number'); });
-/** What an owner said no to: the changes that need a yes, whatever free field changes beside them. */
-const idOf = (lines: string[]): string => createHash('sha256').update([...lines].sort().join('\n')).digest('hex');
+interface Asks { calls: { at: number; by: string }[]; lists: { at: number; by: string }[]; refused: { at: number; by: string }[] }
+const isAsks = (x: unknown): x is Asks => (['calls', 'lists', 'refused'] as const).every((k) => { const v = (x as Partial<Asks> | null)?.[k]; return Array.isArray(v) && v.every((e) => typeof (e as { at?: unknown } | null)?.at === 'number' && typeof (e as { by?: unknown }).by === 'string'); });
+const TERMINAL = 'terminal';
 
 /**
  * /reload and `angelia reload` (ADR 0028): the changed routing table is shown to an owner, and taken by the
@@ -105,10 +104,10 @@ export class TableReload {
       if (waits && !waits.table && list.yes.length && !p.restart.length) return await this.h.tell(key, L.tableWaits());
       // An owner's own second /reload: the list as it is now takes the place of the one before, and says so.
       if (waits?.table) { this.h.notices.cancel(waits, 'superseded'); await this.h.tell(key, L.tableSuperseded(waits.id)); }
-      if (p.restart.length) return await this.h.tell(key, fitting(p.restart.map((l) => shown(l).text), this.h.limit(key), (l, more) => L.tableRestart(l, more)), true);
+      if (p.restart.length) return await this.h.tell(key, fitting(p.restart.map((l) => shown(l, p.names).text), this.h.limit(key), (l, more) => L.tableRestart(l, more)), true);
       if (!p.ask.length && !p.free.length) return await this.h.tell(key, L.tableNothing());
       if (list.yes.length) await this.show(to, p, list, byAgent, from);
-      else await this.take(to, p.fingerprint, byAgent, from);
+      else await this.take(to, p.fingerprint, byAgent, from, list.other.map((l) => shown(l, p.names).text));
     } catch (e) { await this.h.tell(key, e instanceof TooLong ? L.tableTooLong() : this.failed(key, e)); }
   }
 
@@ -123,7 +122,7 @@ export class TableReload {
    *  Neither is a yes. Throws a NoticeError, safe to show. */
   async request(key: string | undefined): Promise<ReloadAnswer> {
     if (!this.h.opt) throw new NoticeError(503, 'this daemon cannot take a table by itself');
-    const by = key ?? 'terminal', mine = (l: { by: string }[]) => l.filter((x) => x.by === by).length;
+    const by = key ?? TERMINAL, mine = (l: { by: string }[]) => l.filter((x) => x.by === by).length;
     this.note({});
     // Counted before anything is read: each call reads and compares three tables, and every chat waits for it.
     if (mine(this.asks.calls) >= CALLS_PER_HOUR) throw new NoticeError(429, `${CALLS_PER_HOUR} calls in the last hour; try again later`);
@@ -140,15 +139,15 @@ export class TableReload {
       await this.report(a, p, key);
       return { status: 'applied', changes: a.changes.length };
     }
-    const id = idOf(list.yes);
-    if (this.asks.refused.some((x) => x.id === id)) throw new NoticeError(403, 'an owner said no to these changes less than an hour ago; an owner can send /reload');
+    // Whatever the list says now: one more line in it would step around a no to the lines alone.
+    if (mine(this.asks.refused)) throw new NoticeError(403, 'an owner said no to a list you asked for less than an hour ago; an owner can send /reload');
     const to = await this.h.answerer(key ?? '');
     if (!to) throw new NoticeError(400, 'there is no direct chat with an owner to show the changes in; an owner sends /reload, or runs angelia accept on the host and then angelia reload');
     // Never in place of a request that waits: its owner may be reading it now.
     const waits = this.h.notices.waitingIn(to.key);
     if (waits?.table?.fingerprint === p.fingerprint) return { status: 'waiting' };
     if (waits) throw new NoticeError(429, waits.table ? 'another list of table changes waits for an answer in the chat this one would be shown in; ask again after it' : 'another request waits for an answer in the chat the changes would be shown in', 'waiting');
-    if (mine(this.asks.lists) >= LISTS_PER_HOUR || this.asks.lists.length >= LISTS_IN_ALL) throw new NoticeError(429, 'too many lists of table changes were posted in the last hour; try again later');
+    if (mine(this.asks.lists) >= LISTS_PER_HOUR) throw new NoticeError(429, 'too many lists of table changes were posted in the last hour; try again later');
     this.note({ lists: [{ at: this.h.now(), by }] });
     try { await this.show(to, p, list, true, key); }
     catch (e) { if (e instanceof TooLong) throw new NoticeError(400, 'the list of changes does not fit one message; the owner reads it on the host with angelia accept --check, takes it with angelia accept, and then angelia reload makes it live'); throw e; }
@@ -164,25 +163,21 @@ export class TableReload {
 
   /** The list, in one message: a second one would not start with Angelia's own words. */
   private async show(to: Answerer, p: ReloadPlan, list: { yes: string[]; other: string[] }, byAgent: boolean, from?: string): Promise<void> {
-    const key = to.key, yes = list.yes.map(shown), other = list.other.map(shown), cut = [...yes, ...other].some((x) => x.cut);
+    const key = to.key, yes = list.yes.map((l) => shown(l, p.names)), other = list.other.map((l) => shown(l, p.names)), cut = [...yes, ...other].some((x) => x.cut);
     const text = (id: string) => this.h.lines(key).tablePreview(id, yes.map((x) => x.text), other.map((x) => x.text), this.h.notices.approveMs, this.h.form(key), cut);
     if (text('x'.repeat(8)).length > this.h.limit(key)) throw new TooLong();
     const n = this.h.notices.open({ chat: key, profile: this.h.profileName(key) ?? '', requester: to.requester, targets: [], text: '', table: { fingerprint: p.fingerprint, byAgent, ...(from !== undefined ? { from } : {}) } });
-    if (this.shownIds.size > 50) this.shownIds.delete(this.shownIds.keys().next().value!); // requests nobody answered
-    this.shownIds.set(n.id, idOf(list.yes));
     await this.h.post(n, text(n.id));
     this.h.log(`table request ${n.id} waiting key=${mask(key)} requester=${mask(to.requester)} changes=${list.yes.length}`);
   }
-  /** Per open request, what a no to it refuses (idOf). */
-  private readonly shownIds = new Map<string, string>();
 
   /** The requester's own answer, by a reply to the list or its id. `owner`: are they still one? */
   async answered(n: Notice, allow: boolean, owner: boolean): Promise<void> {
-    const key = n.chat, L = this.h.lines(key), id = this.shownIds.get(n.id);
-    this.shownIds.delete(n.id);
+    const key = n.chat, L = this.h.lines(key);
     if (!allow) {
       this.h.notices.cancel(n);
-      if (id !== undefined) this.note({ refused: [{ at: this.h.now(), id }] });
+      // The one who asked is refused for the hour. An owner's own list has no asker, and their /reload always works.
+      if (n.table!.byAgent) this.note({ refused: [{ at: this.h.now(), by: n.table!.from ?? TERMINAL }] });
       return this.h.tell(key, L.cancel(n));
     }
     this.h.notices.accepted(n);
@@ -190,7 +185,8 @@ export class TableReload {
     await this.take({ key, requester: n.requester }, n.table!.fingerprint, n.table!.byAgent, n.table!.from);
   }
 
-  private async take(to: Answerer, fingerprint: string, byAgent: boolean, from?: string): Promise<void> {
+  /** `unseen`: what goes in with no yes, and no list shown before: the reply names each. */
+  private async take(to: Answerer, fingerprint: string, byAgent: boolean, from?: string, unseen: string[] = []): Promise<void> {
     const key = to.key;
     let a: Applied;
     try { a = this.h.opt!.apply(fingerprint); }
@@ -201,12 +197,15 @@ export class TableReload {
       // Shown again, for a yes of its own.
       return this.offer(to, byAgent, from);
     }
-    const t = await this.live(a, to.requester);
-    if (this.h.profileName(key)) await this.h.tell(key, this.h.lines(key).tableLive({ count: a.changes.length, ...t, closed: a.closed, problems: a.problems.length > a.closed.length }));
+    const t = await this.live(a, mask(to.requester)), L = this.h.lines(key);
+    if (!this.h.profileName(key)) return;
+    const live = L.tableLive({ count: a.changes.length, ...t, closed: a.closed, problems: a.problems.length > a.closed.length });
+    if (unseen.length) await this.h.tell(key, fitting(unseen, this.h.limit(key), (l, more) => L.tableTook(live, l, more)), true);
+    else await this.h.tell(key, live);
   }
 
   private async live(a: Applied, by: string): Promise<Touched> {
-    this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}: ${a.changes.map(visible).join('; ') || 'the accepted copy only'}`);
+    this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}: ${a.changes.map((c) => visible(c)).join('; ') || 'the accepted copy only'}`);
     for (const x of [...a.notes, ...a.problems]) this.h.log(`table live: ${x}`);
     const t = await this.h.applied(a);
     void this.h.opt?.after?.(a).then((lines) => { for (const l of lines) this.h.log(`table live: ${l}`); }, (e: Error) => this.h.log(`table live: ${e.message}`));

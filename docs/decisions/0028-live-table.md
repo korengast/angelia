@@ -38,7 +38,8 @@ memory, each for its own field. This does it for the owner's own edits.
      refused, with `angelia accept --check` on the host as the way. A value over 120 characters keeps its start and
      the count of what is left out, and the head of the list then says that it is not whole.
    - *Nothing in it hides or poses.* Characters that do not show, the marks and signs of Angelia's own lines, runs
-     of spaces, and the odd letters of a word in two alphabets are written out as codes.
+     of spaces, the odd letters of a word in two alphabets, and a word of another alphabet that reads as a name in the table
+     are written out as codes. Any other name stays as it is, in any script.
    - *It is for three exact tables*: the SHA-256 of the running, the accepted and the new one, with the maps in one
      order. An edit in between, of a free field too, or another yes that came first, refuses it, and the list is shown again.
    - *One list at a time in a chat.* An agent's request never takes the place of one that waits. An owner's second
@@ -54,8 +55,9 @@ memory, each for its own field. This does it for the owner's own edits.
      own route names, as for `/always` and `/role`. `/restart confirm` reaches as far.
    - The agent hears what came of it, and for a restart the fields with every name left out. That edits wait at all
      is not hidden from it. A customer or isolated profile may not ask.
-   - For each asker 20 calls and 3 lists an hour, 12 lists in all, and none for an hour for changes an owner said no to,
-     whatever free field changes beside them; kept through a restart.
+   - For each asker 20 calls and 3 lists an hour, and none for an hour after an owner's no to a list it asked for,
+     whatever a new list would say; kept through a restart. There is no limit over all askers, which one of them could use up.
+     An owner's own `/reload` is never refused by these.
    - A terminal has no more say than an agent: its way to accept is `angelia accept`. The list is never given to a
      chat's agent at its next turn.
 5. **All or nothing on disk.** Under the table's and the compile's lock: compare, compile the touched profiles, add the
@@ -63,11 +65,15 @@ memory, each for its own field. This does it for the owner's own edits.
    memory. A failure before that last step puts back every file, link and folder a compile of any CLI writes, still
    under the lock and through no link; if one cannot be, the chat hears that something is half done. There is no wait
    inside, so no message is handled between two steps.
-   - *A removal is not held up by the profile it is for.* An agent can put a file in the way of its own compile. When
-     the change may take something from a profile and its files cannot be compiled, the table is taken all the same and the
-     profile's start guard is closed: its session ends as any does, and it does not start until a compile works. This keeps
-     "the whole table or nothing": what is not whole is that profile's files, and nothing runs on them. A change that
-     only gives, or a new profile, still takes nothing.
+   - *Files in the way hold up nothing but a pure gift.* An agent can put a file in the way of its own compile. When
+     anything in the table may take something from anyone, the whole table is taken all the same. "May take" is every change but a
+     new profile, route or capability, a list that only grew (`capabilities`, `add_dirs`, `owners`, `allow_from`,
+     `answer_from`, `accept_from`, `agent_commands`), a `deny` or `except` that only shrank, `shell`, `chrome`,
+     `unsafe_ok` or `shared_write` turned on, `connectors: all`, and the model, effort and router. So `/sh`, the permission levels, an owner, a chat
+     that moves or a route that goes are never held up. A profile whose files could not be compiled is then closed: its session ends as any does,
+     and its start guard refuses a new one until a compile works. That is so when a launch field of it changed, or its files are not what
+     the table asks for. When neither is so, it goes on, and the log names the files. This keeps "the whole table or nothing": what lags is one
+     profile's files, and nothing runs on them. A table that only gives is refused, with nothing taken.
    - *Another profile whose deny rules cannot be written* is named, and its own next start is refused without them.
 6. **A session is opened again only where the CLI holds the change**, at the end of its turn, with the same
    conversation. A turn is never cut. Fields the daemon reads itself (`permissions`, `shell`, `allow_from`, limits,
@@ -79,7 +85,11 @@ memory, each for its own field. This does it for the owner's own edits.
    queued there is dropped, and its API token is void. The token named the chat only, so it would have opened the
    chat for the new profile's name. It now has a counter for each chat (`kept/chat-epochs.json`) that rises when the
    chat moves or its route goes, by `/reload` or by a restart. The counter 0 gives the token of the versions before, so panes that
-   outlive an update keep a working one. A damaged file voids every token rather than bring one back.
+   outlive an update keep a working one. A damaged file, a missing one, or an older
+   copy of it voids every token rather than bring one back: a mark beside the accepted table says that it was there and how
+   far it was. With neither file nor mark (a version before this) every token stays. A job reads the counters once, as it starts, so one at work
+   while its chat moves posts nothing there; one that starts later is refused by the table. Lines posted in the chat for the
+   old profile are dropped, so the new agent does not read them.
 8. **Background work goes with a session that may have lost a right**, and the chat is told. ADR 0018 keeps a pane
    with open tasks; kept here, it would hold removed rights for hours. A change that only gives (a capability or folder
    added, a deny taken off), or is no right (`model`, `effort`, `router`), keeps the session until that work ends. Which
@@ -102,6 +112,8 @@ memory, each for its own field. This does it for the owner's own edits.
   themselves; until then they hold what they were launched with. Their requests are held to the new levels, but for a question, which has none.
 - A removed profile's job timers stay until `angelia jobs remove`; each run fails, as after a restart. A removed profile's name
   stays in the others' deny rules until their next compile.
+- An owner's `/reload` takes changes that grant nothing without asking, as `/restart` does, and the reply names each. Such a field can still
+  hurt (`turn_stall_minutes: 0.01` stops every quiet turn). The schema gets no new minimums: they would refuse tables that load today.
 - An agent can hold up a `/reload`, not a removal for good: by a live `<table>.lock` beside the table (the lock is every
   writer's, `angelia` commands included, so it is not moved for this), or by an edit that needs a restart left in the
   file. `/restart confirm` takes neither into account.

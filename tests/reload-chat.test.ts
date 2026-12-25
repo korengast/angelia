@@ -135,7 +135,7 @@ test('an agent that asks again for what the owner refused is refused; a restart 
   r.edit((x) => { x.profiles.shop.shell = true; });
   assert.deepEqual(await r.o.requestReload(HOME), { status: 'asked', where: 'here' });
   await r.say(HOME, `no ${await r.listed(HOME)}`);
-  await assert.rejects(r.o.requestReload(SHOP), /said no/);
+  await assert.rejects(r.o.requestReload(HOME), /said no/);
   r.edit((x) => { x.profiles.shop.role = 'owner'; });
   const no = await r.o.requestReload(SHOP);
   assert.ok(no.status === 'restart' && no.fields.includes('profiles.<name>.role'));
@@ -308,33 +308,68 @@ test('changes accepted on the host go live for an agent, and the owner hears of 
   await r.heard(HOME, /2 changes .* angelia reload was run on the host/);
 });
 
-test('an owner\'s no holds for an hour whatever free field changes beside it, and through a restart', async (t) => {
+test('after a no the asker is refused for an hour, whatever the list says then and through a restart; another asker is not, nor is the owner', async (t) => {
   const r = rig(t);
   r.edit((x) => { x.profiles.shop.shell = true; });
   await r.o.requestReload(SHOP);
   await r.say(HOME, `no ${await r.listed(HOME)}`);
   await r.heard(HOME, /: no\. Nothing changed/);
-  r.edit((x) => { x.profiles.shop.model = 'opus'; });
+  r.edit((x) => { x.profiles.shop.max_in_per_hour = 7; });
   await assert.rejects(r.o.requestReload(SHOP), /said no/);
   const next = new Orchestrator(r.cfg, {}, { stateDir: r.state, reload: r.reload });
   t.after(() => next.shutdown());
   await assert.rejects(next.requestReload(SHOP), /said no/);
+  assert.deepEqual(await r.o.requestReload(DESK), { status: 'asked', where: 'owner' });
+  await r.say(HOME, '/reload');
+  await r.say(HOME, `no ${await r.listed(HOME, 4)}`);
+  await r.heard(HOME, /: no\. Nothing changed/, 4);
+  assert.deepEqual(await r.o.requestReload(DESK), { status: 'asked', where: 'owner' }, 'a no to the owner\'s own list refuses nobody');
 });
 
-test('calls and lists have a limit for each asker, so one agent cannot use up another\'s', async (t) => {
-  const r = rig(t);
-  for (let n = 0; n < 3; n++) {
-    r.edit((x) => { x.profiles.shop.max_in_per_hour = n + 1; });
-    await r.o.requestReload(SHOP);
-    await r.say(HOME, `no ${await r.listed(HOME, n * 2)}`);
-    await r.heard(HOME, /: no\. Nothing changed/, n * 2);
+test('calls and lists have a limit for each asker and none over all, so one agent cannot use up another\'s', async (t) => {
+  let now = Date.now();
+  const r = rig(t, (x) => { for (let n = 0; n < 6; n++) x.routes.push({ platform: 'telegram', chat: `-20${n}`, profile: 'desk', owners: [OWNER] }); }, { now: () => now });
+  const ask = async (key: string) => { r.edit((x) => { x.profiles.shop.max_in_per_hour = ++n; }); const a = await r.o.requestReload(key); now += 11 * 60_000; await r.say(HOME, '/reload'); return a; };
+  let n = 0;
+  // Four askers, three lists each, within the hour of the clock below.
+  for (const key of [SHOP, DESK, 'telegram:-200', 'telegram:-201', 'telegram:-202']) for (let k = 0; k < 3; k++) {
+    r.edit((x) => { x.profiles.shop.max_in_per_hour = ++n; });
+    assert.equal((await r.o.requestReload(key)).status, 'asked');
+    (r.o as any).notices.cancel((r.o as any).notices.waitingIn(HOME), 'superseded');
   }
-  r.edit((x) => { x.profiles.shop.max_in_per_hour = 9; });
+  r.edit((x) => { x.profiles.shop.max_in_per_hour = ++n; });
   await assert.rejects(r.o.requestReload(SHOP), /too many lists/);
-  assert.deepEqual(await r.o.requestReload(DESK), { status: 'asked', where: 'owner' });
   let no = 0;
-  for (let n = 0; n < 20; n++) await r.o.requestReload(SHOP).catch((e: Error) => { if (/20 calls/.test(e.message)) no++; });
+  for (let k = 0; k < 20; k++) await r.o.requestReload(SHOP).catch((e: Error) => { if (/20 calls/.test(e.message)) no++; });
   assert.equal(no, 4);
+  now += 61 * 60_000;
+  assert.equal((await ask(SHOP)).status, 'asked');
+});
+
+test('an owner\'s /reload that needs no yes names every change it took, and that list is not given to the agent', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.routes[1].mention = 'required'; x.profiles.desk.model = 'opus'; x.defaults.turn_stall_minutes = 0.01; });
+  await r.say(HOME, '/reload');
+  const said = await r.heard(HOME, /is live/);
+  assert.match(said, /3 changes\. None of them needed your yes:\n/);
+  for (const l of ['routes.telegram:-100.mention: "any" → "required"', 'profiles.desk.model: "opus"', 'defaults.turn_stall_minutes: 60 → 0.01']) assert.ok(said.includes(`┃ ${l}\n`), l);
+  await r.say(HOME, 'hello');
+  assert.doesNotMatch(await r.heard(HOME, /echo: .*hello/s), /turn_stall/);
+});
+
+test('a chat no route of the table has (a plugin\'s own) is refused up front: nobody there could answer', async (t) => {
+  const r = rig(t);
+  assert.equal(await (r.o as any).tablePlace('matrix:1', OWNER), undefined);
+});
+
+test('a name that only looks like one in the table is written out in the list; a Hebrew one is not', async (t) => {
+  const r = rig(t);
+  r.edit((x) => { x.profiles['\u0455h\u043e\u0440'] = { cwd: join(r.dir, 'p-new') }; x.profiles['חנות'] = { cwd: join(r.dir, 'home') }; });
+  await r.say(HOME, '/reload');
+  const list = await r.heard(HOME, /Routing table request/);
+  assert.match(list, /profiles\.\\u\{455\}h\\u\{43e\}\\u\{440\}: new/);
+  assert.match(list, /profiles\.חנות: new/);
+  assert.ok(!r.logs.some((l) => /by=1\b/.test(l)));
 });
 
 test('after "it changed": what is left is offered as a new list, and a table that no longer loads is said', async (t) => {

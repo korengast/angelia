@@ -6,8 +6,8 @@
 
 /** Controls, bidi marks, fillers and other characters that do not show or turn the text beside them. */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
-/** What Angelia's own lines start with or are framed by (locales/): a value never shows one. */
-const OURS = /[┃┗┏━│└║╚🗂📨🆕🔐⏳↩↪]/gu;
+/** What Angelia's own lines start with or are framed by (locales/), and every other bar that reads as that frame. */
+const OURS = /[\u2500-\u257f\u2758-\u275a\u01c0\u2016\u2223\u2225\u23d0\u239c\u239f\u23a2\u23a5\u23aa\u23b8\u23b9\uff5c\uffe8🗂📨🆕🔐⏳↩↪]/gu;
 /** A gap of any width: one plain space stays, a run says how long it is, so it cannot push words onto a line of their own. */
 const GAP = /[\p{Zs}⠀]+/gu;
 const code = (c: string): string => `\\u{${c.codePointAt(0)!.toString(16)}}`;
@@ -27,7 +27,23 @@ function oneAlphabet(word: string): string {
   return chars.map((c) => { const s = scriptOf(c); return s !== undefined && s !== keep ? code(c) : c; }).join('');
 }
 
-export const visible = (line: string): string => line
+/** The Latin letter each of these is read as. Only used to compare a word with the names in the table. */
+const READ_AS: Record<string, string> = Object.fromEntries((
+  'аa еe оo рp сc уy хx іi јj ѕs һh ԁd ԛq ԝw кk мm тt вb нh гr пn ӏl ьb ѵv ԍg өo үy '
+  + 'αa βb οo νv ρp τt υu κk ιi ηn ωw γy χx εe ϲc ϳj '
+  + 'օo սu հh ոn ցg զq Խx סo וl ןl חn'
+).split(' ').map((x) => { const [a, b] = Array.from(x); return [a!, b!]; }));
+const readAs = (word: string): string => Array.from(word.toLowerCase()).map((c) => READ_AS[c] ?? c).join('');
+const WORDS = /[\p{L}\p{M}\p{N}_]+/gu;
+/** A word all in another alphabet (`соре`) that would be read as a word of a name in the table is written out. Any other stays readable. */
+function posing(line: string, names: readonly string[]): string {
+  // oxlint-disable-next-line no-control-regex -- ASCII is the point
+  const known = new Set(names.flatMap((n) => n.match(WORDS) ?? []).filter((w) => /^[\x00-\x7f]+$/.test(w)).map((w) => w.toLowerCase()));
+  return line.replace(WORDS, (w) => (known.has(w.toLowerCase()) || !known.has(readAs(w)) ? w : Array.from(w).map((c) => (READ_AS[c.toLowerCase()] ? code(c) : c)).join('')));
+}
+
+/** `names`: the names in the table (ReloadPlan.names). */
+export const visible = (line: string, names: readonly string[] = []): string => posing(line, names)
   .replace(HIDDEN, code).replace(OURS, code)
   .replace(GAP, (g) => (g === ' ' ? g : g.length === 1 ? code(g) : `[${g.length} spaces]`))
   .replace(/[\p{L}\p{M}\p{N}_]+/gu, oneAlphabet);
@@ -38,7 +54,7 @@ const cutAt = (s: string, n: number): string => { const x = s.slice(0, n).replac
 
 /** One line for the list. A long value keeps its start and says how much is left out; `cut` then says that the
  *  owner has not seen all of it. */
-export function shown(line: string): { text: string; cut: boolean } {
+export function shown(line: string, names: readonly string[] = []): { text: string; cut: boolean } {
   let cut = false;
   let s = line.replace(/"(?:[^"\\]|\\.)*"/g, (q) => {
     if (q.length <= VALUE_MAX) return q;
@@ -47,7 +63,7 @@ export function shown(line: string): { text: string; cut: boolean } {
     return `${start}" [${q.length - 1 - start.length} more characters not shown]`;
   });
   if (s.length > LINE_MAX) { cut = true; const start = cutAt(s, LINE_MAX - 60); s = `${start} [${s.length - start.length} more characters not shown]`; }
-  return { text: visible(s), cut };
+  return { text: visible(s, names), cut };
 }
 
 /** The first lines whose list, as `text` makes it, fits `limit`; `more`: how many do not. */
