@@ -240,7 +240,7 @@ test('a session with rights taken away that does not end: the owner hears after 
   void r.say(SHOP, 'QUIETWORK');
   void r.say(DESK, 'QUIETWORK');
   await running(r, SHOP); await running(r, DESK);
-  const b = r.brain(SHOP)!, from = r.to(HOME).length;
+  const b = r.brain(SHOP)!, gone = r.brain(DESK)!, from = r.to(HOME).length;
   await take(r, (x) => { x.profiles.shop.permission_mode = 'plan'; x.routes.splice(2, 1); delete x.profiles.desk; });
   const told = () => r.to(HOME).slice(from).filter((x) => /⏳/.test(x));
   const later = async (ms: number) => { now += ms; await r.o.reapIdle(); await pause(60); };
@@ -256,7 +256,7 @@ test('a session with rights taken away that does not end: the owner hears after 
   assert.equal(told().length, 4);
   assert.equal(b.alive, true);
   go();
-  await until(() => !b.alive, 'the end of its turn');
+  await until(() => !b.alive && !gone.alive, 'the end of both turns');
   await later(90 * min);
   assert.equal(told().length, 4);
 });

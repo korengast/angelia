@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { loadConfig } from './config/load.js';
 import { configPath, INSTANCE_DIR } from './instance.js';
-import { changesHash, readAccepted, tableChanges, writeAccepted } from './accepted.js';
+import { changesHash, readAccepted, tableChanges, tableDiff, writeAccepted } from './accepted.js';
 import { pinPlugins, pluginCodeState } from '../plugin/pins.js';
 
 /**
@@ -33,5 +33,6 @@ export async function acceptCommand(argv: string[]): Promise<void> {
   // The owner accepts the plugin code as installed now, too (plugin/pins.ts).
   const pins = Object.keys(pinPlugins(cfg, INSTANCE_DIR, code.hashes));
   if (pins.length) console.log(`plugin code accepted: ${pins.join(', ')}`);
-  console.log(lines.length || !acc ? 'Accepted. angelia reload makes the running daemon take it; its next start (/restart) does too.' : 'Nothing new to accept.');
+  // Fields that grant nothing are not in the list, but an agent's reload takes another profile's only once accepted.
+  console.log(lines.length || !acc || tableDiff(acc, cfg, { free: true }).length ? 'Accepted. angelia reload makes the running daemon take it; its next start (/restart) does too.' : 'Nothing new to accept.');
 }
