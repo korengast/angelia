@@ -3,7 +3,7 @@ import { rowBackend } from './types.js';
 import { LINES, type LineTable } from './lines.js';
 
 export type Command =
-  | { name: 'new' } | { name: 'stop' } | { name: 'status' } | { name: 'help' } | { name: 'restart'; value?: string }
+  | { name: 'new' } | { name: 'stop' } | { name: 'status' } | { name: 'help' } | { name: 'restart'; value?: string } | { name: 'reload' }
   | { name: 'resume'; selector?: string }
   | { name: 'model'; value?: string } | { name: 'effort'; value?: string } | { name: 'router'; value?: string } | { name: 'backend'; value?: string }
   | { name: 'resend'; value?: string } | { name: 'log'; value?: string } | { name: 'always'; value?: string } | { name: 'role'; value?: string }
@@ -20,7 +20,7 @@ export function parseCommand(text: string): Command | null {
   if (sh) return { name: 'sh', script: sh[1].trim() };
   const rt = /^\/router(?:@\w+)?(?:\s+([\s\S]+?))?\s*$/i.exec(trimmed);
   if (rt) return { name: 'router', value: rt[1] };
-  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart|resend|log|always|role)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(trimmed);
+  const m = /^\/(new|stop|status|help|resume|model|effort|thinking|reasoning|backend|restart|reload|resend|log|always|role)(?:@\w+)?(?:\s+(\S+))?\s*$/i.exec(trimmed);
   if (!m) return null;
   const word = m[1].toLowerCase();
   // /thinking and /reasoning are aliases of /effort: same parse, same handler, same answers.
@@ -48,6 +48,7 @@ export const COMMANDS: { command: string; args?: string; description: string }[]
   { command: 'log', args: '[N]', description: 'the last permission decisions in this chat: approved, refused, asked, answered (owner only)' },
   { command: 'always', args: '[code]', description: 'in your private chat: the approve rules you said yes to often enough, and add one (owner only)' },
   { command: 'role', args: '[customer]', description: 'this profile\'s role; customer opens this chat to everyone in it, with the agent locked down (owner only)' },
+  { command: 'reload', description: 'take the changed routing table with no restart: lists the changes, and your yes makes them live (owner only)' },
   { command: 'restart', args: '[confirm]', description: 'check the routing table, then restart Angelia; confirm accepts new rights it lists (owner only)' },
   { command: 'help', description: 'this list' },
 ];

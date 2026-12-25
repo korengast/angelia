@@ -358,6 +358,11 @@ export class Questions {
     return this.members.ownersOnlyNow(platform, chat, platformOwners(this.h.cfg, platform, route));
   }
 
+  /** The same, asked of the platform when it is not known. */
+  ownersOnly(platform: Platform, chat: string, route?: Route): Promise<boolean> {
+    return this.members.ownersOnly(platform, chat, platformOwners(this.h.cfg, platform, route));
+  }
+
   /** Ask the platform who is in a group now, in the background. */
   warm(platform: Platform, chat: string): void {
     this.members.warm(platform, chat);

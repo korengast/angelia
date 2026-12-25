@@ -59,6 +59,8 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     skill: (profile, name) => view(cfg, profile, stateDir, (sd) => readSkill(cfg, profile, name, hiddenFor(cfg, profile, sd), homedir(), rulesFor(cfg, profile, sd))),
     requestNotice: (key, req) => orch.requestNotice(key, req),
     requestProfile: (key, req) => orch.requestProfile(key, req),
+    requestReload: (key) => orch.requestReload(key),
+    sessionMoved: (key) => orch.sessionMoved(key),
     notices: (limit) => orch.noticeRows(limit),
     worktree: (key, req) => {
       const p = orch.profileFor(key);

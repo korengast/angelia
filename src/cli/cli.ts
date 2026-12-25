@@ -316,6 +316,11 @@ try {
       await acceptCommand(rest);
       break;
     }
+    case 'reload': {
+      const { reloadCall } = await import('../daemon/api/reload-cli.js');
+      await reloadCall(rest);
+      break;
+    }
     case 'compile': {
       const { compileCommand } = await import('../capabilities/cli.js');
       await compileCommand(rest);

@@ -10,7 +10,7 @@ import { Bursts, BURST_MAX_FILES, burstable } from './burst.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
 export { agentCommandName, agentText, envelope, isAgentCommand, mediaLine, QUOTE_LABEL, QUOTE_MAX, quoteLookalikes } from './envelope.js';
 import { matchRoute } from './router/match.js';
-import { gate, isOwner, OWNER_COMMANDS } from './router/gate.js';
+import { gate, isOwner, mayTalk, OWNER_COMMANDS } from './router/gate.js';
 import { SessionMap, withOverrides } from './session/map.js';
 import { ChatHistories, type ChatHistory } from './chat-history.js';
 import { Questions } from './questions.js';
@@ -19,6 +19,9 @@ import { idsOn, platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
 import { LINES, hasRelayMark, langOf, type LineTable, type ScheduledWhy } from './lines.js';
+import { OldSessions, type OldSession } from './old-sessions.js';
+import { TableReload, type ReloadAnswer, type ReloadOption, type Touched } from './table-reload.js';
+import { chatChange, type Applied } from '../instance/live-table.js';
 import { CreationBook, NewProfileError, NewProfiles, newProfileName, newProfilePurpose, type NewProfileRequest } from './new-profile.js';
 import { HOUR_MS, NOTICE_TEXT_MAX, NoticeBook, NoticeError, Unreachable, mask, noticeText, parseTargets, waitingError, type AnswerForm, type LedgerRow, type Notice, type NoticeRequest, type ReplyWindow, type Target } from './notices.js';
 import { LIMITS } from './deliver/chunk.js';
@@ -28,7 +31,7 @@ export { AGY_LACKS, AGY_TOKEN_NOTE, BACKEND_FAILED_LINE, backendBin, routeBacken
 import { KeyedQueue } from './session/queue.js';
 import { createBrain, locateBin, profileBin, type Brain, type BackendName } from '../brain/index.js';
 import type { BrainOptions } from '../brain/brain.js';
-import { findTranscripts, LOST_SESSION_LINE, projectsDir } from '../brain/transcripts.js';
+import { findTranscripts, LOST_SESSION_LINE, projectFolder, projectsDir } from '../brain/transcripts.js';
 import { isApiErrorReason, loginLost, retryableApiError } from '../brain/api-error.js';
 import { connectorDownLine, connectorLabel, connectorStartLine, connectorRefusedLine, refusedKind, MCP_COOLDOWN_MS, MCP_NOTICE_MS, MCP_RETRY_PREFACE, TimedMarks } from '../brain/mcp-dead.js';
 import { type SentNote, ChatNotes, relaySource, sentPreface, type DeliveryStatus } from './session/notes.js';
@@ -143,6 +146,10 @@ export type { Switched } from '../instance/switch-backend.js';
 const NOTICE_SEND_MS = 60_000;
 /** How long WhatsApp may take to answer a group's creation. Baileys gives up after a minute. */
 const NEW_GROUP_MS = 90_000;
+/** How long the line about a live table waits for the idle sessions to end, so it can say which could not. */
+const RELOAD_SETTLE_MS = 15_000;
+/** How long a message waits for a session that may hold removed rights and works by itself (OldSessions). */
+const OLD_SESSION_WAIT_MS = 10 * 60_000;
 /** How long a relayed line is kept after its reply window closed. */
 const RELAY_KEEP_MS = 7 * 24 * HOUR_MS;
 /** Telegram's stand-ins for people it hides (adapters/telegram STAND_IN_IDS): many people share each id. */
@@ -223,6 +230,12 @@ export interface OrchestratorOptions {
      *  fingerprint given (instance/accepted.ts); returns its error, if any. */
     wider?(): { lines: string[]; fingerprint: string }; accept?(fingerprint: string): string | undefined;
   };
+  /** /reload and `angelia reload`: the changed table taken with no restart (instance/live-table.ts). Absent: refused. */
+  reload?: ReloadOption;
+  /** Tests: how long the line about a live table waits for the idle sessions to end (RELOAD_SETTLE_MS), and how
+   *  long a message waits for a session of the old table that is busy by itself (OLD_SESSION_WAIT_MS). */
+  reloadSettleMs?: number;
+  oldSessionWaitMs?: number;
   /** defaults.unmatched: onboard. Makes the profile and route for a new chat, adds them to the live
    *  config, and returns the new profile's name and the prompt for its first turn (onboard.ts). */
   onboard?: (i: Inbound, chatName?: string) => Onboarded | Promise<Onboarded>;
@@ -600,6 +613,11 @@ export class Orchestrator {
   private readonly outbound: Outbound;
   /** `angelia notify` requests waiting for their requester's answer, and the ledger (core/notices.ts). */
   private readonly notices: NoticeBook;
+  /** The sessions still on the table before the last live change, and /reload itself (ADR 0028). */
+  private readonly oldSessions: OldSessions;
+  private readonly tableReload: TableReload;
+  /** A table went live since the start: only then can what was let in before it need a second look. */
+  private tableMoved = false;
   /** `angelia profile new` after its yes (core/new-profile.ts). */
   private readonly newProfiles: NewProfiles;
   /** The reply relay's posts, one after another in each chat, so a recipient's lines keep their order. */
@@ -700,6 +718,18 @@ export class Orchestrator {
       profileFor: (key) => this.profileFor(key),
       binFor: (profile) => this.binFor(profile),
       log: (line) => this.log(line),
+    });
+    this.oldSessions = new OldSessions({
+      stateDir: dir, pool: this.pool, queue: this.queue, running: this.running, env: () => this.childEnv().env, log: (l) => this.log(l),
+      ended: (key, x, tasks) => this.oldSessionEnded(key, x, tasks),
+    });
+    this.tableMoved = this.map.keys().some((k) => !!this.oldSessions.get(k));
+    this.tableReload = new TableReload({
+      opt: opts.reload, notices: this.notices, now: this.now,
+      lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
+      post: (n, text) => this.postPreview(n, text),
+      tell: (key, text) => this.noticeTold(this.chatOf(key), text, true).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
+      applied: (a) => this.tableLive(a), answerer: (key) => this.tableAnswerer(key), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
       cfg: this.cfg,
@@ -1096,6 +1126,7 @@ export class Orchestrator {
         this.opts.restart.launch(key);
         return;
       }
+      case 'reload': return this.tableReload.command(key, i.sender);
       case 'status': return this.reply(i, this.statusOf(key, profileName, owner));
       case 'new': { const L = this.lineTable(key); const n = this.queue.drop(key); const r = this.dropResend(key, 'new session'); return this.reply(i, await this.newSession(key) + L.waitingDropped(n) + (r ? L.resendDropped() : '')); }
       case 'stop': { const L = this.lineTable(key); const n = this.queue.drop(key); const r = this.dropResend(key, 'stopped'); const sends = this.notices.stop(key); return this.reply(i, await this.stop(key) || n || r || sends.length ? L.stopDone() + (sends.length ? ` ${L.stopAll(sends.map((x) => x.id))}` : '') + L.waitingDropped(n) + (r ? L.resendDropped() : '') : L.nothingRunning()); }
@@ -1163,7 +1194,7 @@ export class Orchestrator {
     const pluginStatus = p
       ? (this.opts.plugins?.chatStatusLines(this.cfg, { key, profileName, profile: p, route: this.resolveRoute(key), owner }) ?? [])
       : [];
-    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + idle + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
+    return statusText(this.map, key, profileName, b?.alive ?? false, this.queue.queued(key), terminal) + (off ? `\nMid-turn messages: ${off}.` : '') + (usage ? `\n${usageLine(usage)}` : '') + resend + idle + (owner && this.oldSessions.get(key) ? `\n${this.lineTable(key).tableOldSettings()}` : '') + (pluginStatus.length ? `\n${pluginStatus.join('\n')}` : '');
   }
 
   private async newSession(key: string): Promise<string> {
@@ -1436,6 +1467,8 @@ export class Orchestrator {
   private async stop(key: string): Promise<boolean> {
     // An idle reset in progress (its old CLI stopping, a plugin hook): the turn waiting on it is dropped.
     if (!this.brains.get(key)?.alive && this.resetting.has(key)) { this.era.set(key, (this.era.get(key) ?? 0) + 1); return true; }
+    // A pane of the old table that no brain holds, busy by itself: a message may wait for it (newSettings).
+    if (!this.brains.get(key)?.alive && this.oldSessions.hard(key) && await this.oldSessions.kill(key)) { this.era.set(key, (this.era.get(key) ?? 0) + 1); return true; }
     if (!this.brains.get(key)?.alive) return false;
     await this.dropBrain(key);
     return true;
@@ -1445,6 +1478,8 @@ export class Orchestrator {
    *  for the model (no command), to a plain chat turn of the same chat, with nothing waiting before it. */
   private intoTurnAllowed(i: Inbound, key: string, profile: Profile, bare: boolean, plugin = false): boolean {
     if (!profile.tui || profile.midturn === false || bare || i.surface === 'app') return false;
+    // The running turn may hold rights the table took away: a new message is for the session after it.
+    if (this.oldSessions.hard(key)) return false;
     const r = this.running.get(key);
     // Only a turn of the chat's own: one typed in the desk app, a job's, a watch's, `angelia turn`'s or
     // another profile's is not this chat's conversation (and may answer [SILENT] to all of it). A
@@ -1480,6 +1515,7 @@ export class Orchestrator {
           if (held.dropped && this.carried.has(i)) { this.log(`restart: a message waiting for the running turn goes to the next daemon key=${key}`); return true; }
           if (this.closingDown || this.stopping) { this.log(`shutdown: a message waiting for the running turn dropped key=${key}`); return true; }
           if (held.dropped) { this.dropped(key, 'reason=stopped-while-waiting-for-the-turn'); return true; }
+          if (this.tableMoved && !plugin && !this.stillTaken(i, key, {})) return true;
           return false;
         };
         if (await gone()) { if (plugin) plugin.fate = 'dropped'; return {}; }
@@ -2145,7 +2181,7 @@ export class Orchestrator {
    */
   private async selfPermission(key: string, b: Brain, e: SelfPermission): Promise<void> {
     const profile = this.profileFor(key);
-    if (!profile) { b.answerPermission(e.id, false); this.log(`permission between turns denied key=${key} tool=${e.tool} reason=not-routed`); return; }
+    if (!profile || this.oldSessions.moved(key)) { b.answerPermission(e.id, false); this.log(`permission between turns denied key=${key} tool=${e.tool} reason=not-routed`); return; }
     const name = this.profileName(key) ?? '';
     const d = decide(permissionPolicy(profile), e.request, { cwd: profile.cwd });
     const turn = e.work === 'chat' ? 'a turn the agent started by itself' : e.work === 'peer' ? 'a turn tied to a peer\'s work' : 'a turn nothing ties to the chat\'s work';
@@ -2180,7 +2216,7 @@ export class Orchestrator {
       else this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead (between turns)`);
     }
     if (e.work === 'chat' || d.level === 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
-    const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `self ${e.turn}` };
+    const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `self ${e.turn}`, request: e.request };
     if (await this.joinDuplicate(key, e, meta, chat)) return;
     let open = this.asks.get(key);
     if (!open) this.asks.set(key, open = new Map());
@@ -2225,6 +2261,17 @@ export class Orchestrator {
       const first = this.newProfiles.takeFirst(i.chat);
       if (first !== undefined) o = { ...o, preface: first };
     }
+    if (this.tableMoved && !o.follow) {
+      const now = this.stillTaken(i, key, o);
+      if (!now || !(await this.newSettings(i, key))) return;
+      ({ name, o } = now);
+    }
+    try { await this.turnRounds(i, key, name, o); }
+    // The turn is over: a session of the table before the last live change goes now.
+    finally { if (!this.stopping && !this.closingDown) await this.oldSessions.settle(key); }
+  }
+
+  private async turnRounds(i: Inbound, key: string, name: string, o: TurnOptions): Promise<void> {
     let failed = await this.turnOnce(i, key, name, o);
     // Bounded: each round is a turn that took new messages.
     for (let round = 0; round < 50; round++) {
@@ -2407,6 +2454,8 @@ export class Orchestrator {
   private async runTurn(i: Inbound, key: string, name: string, o: TurnOptions = {}): Promise<string | undefined> {
     const { bare = false, preface, retried = false, follow } = o;
     const app = i.surface === 'app';
+    // A try again of a turn whose chat a live table gave to another profile, or took off: not in that one's session.
+    if (this.tableMoved && !follow && this.profileName(key) !== name) { this.log(`turn dropped key=${key} reason=route-changed profile=${name}`); return 'stopped'; }
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const sender = this.senders[i.platform];
     const era = this.era.get(key) ?? 0;
@@ -2649,7 +2698,7 @@ export class Orchestrator {
         else if (e.kind === 'permission') {
           // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
           // A chat's session never holds a job's grants (ADR 0021): only jobSession's own does.
-          const d = this.gateDecision(profile, e.request);
+          const p = this.levelsNow(key, name, profile), d = this.gateDecision(p, e.request);
           const by = d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
           let capped = false;
           if (d.level === 'refuse') {
@@ -2681,7 +2730,7 @@ export class Orchestrator {
             // loop of approved requests is worth a look from the owner.
             if (++autoApproved > AUTO_APPROVE_MAX) {
               if (autoApproved === AUTO_APPROVE_MAX + 1) this.log(`permission auto-approved ${AUTO_APPROVE_MAX} times key=${key}: the rest of the turn is asked`);
-            } else if ((capped = this.overDailyCap(name, profile, key, e))) {
+            } else if ((capped = this.overDailyCap(name, p, key, e))) {
               // Asked below, with a line saying why.
             } else if (b.answerPermission(e.id, true)) {
               this.log(`permission auto-approved key=${key} tool=${e.tool} ${by}`);
@@ -2692,7 +2741,7 @@ export class Orchestrator {
               this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead`);
             }
           } else if (d.rule) this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
-          const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `chat ${this.turnIds.get(key) ?? ''}` };
+          const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `chat ${this.turnIds.get(key) ?? ''}`, request: e.request };
           // The same request as one open in this turn: answered with that one, no line of its own.
           if (await this.joinDuplicate(key, e, meta, app ? undefined : i)) continue;
           let open = this.asks.get(key);
@@ -2783,7 +2832,8 @@ export class Orchestrator {
     // A server Claude Code names as failed that never worked in this session failed at the start: a
     // relaunch is what failed already, so the owner is told once in 24 hours and nothing is retried.
     for (const s of startFailed) await notice('start ', s, connectorStartLine(s, name), 'failed at the start of the session');
-    if (dead.length && b.relaunchForMcp) {
+    // Not one the next message opens again anyway, on the new table (OldSessions).
+    if (dead.length && b.relaunchForMcp && !this.oldSessions.get(key)) {
       if (!o.mcpRelaunched) {
         // A server seen dead only in the delta (no failed call) gets one relaunch, then none until it is
         // listed again or works: the delta names it on every turn, used or not (review fix M2).
@@ -3428,6 +3478,147 @@ export class Orchestrator {
     return true;
   }
 
+  // ---- a table taken with no restart (ADR 0028) ----
+
+  /** The levels that hold for this request now, not those the turn began with. A chat a live table took from
+   *  the profile, or off: nobody there may say yes for it, so everything is refused. */
+  private levelsNow(key: string, name: string, was: Profile): Profile {
+    if (!this.tableMoved) return was;
+    if (this.profileName(key) !== name) return { ...was, permission_prompts: undefined, permissions: 'refuse' };
+    return this.profileFor(key) ?? was;
+  }
+
+  /** A message let in before a table went live, looked at again as its turn starts: the chat's profile may be
+   *  another one, its sender no owner any more, or nobody the chat hears. Undefined: it is dropped. */
+  private stillTaken(i: Inbound, key: string, o: TurnOptions): { name: string; o: TurnOptions } | undefined {
+    const route = this.resolveRoute(key);
+    if (!route) { this.dropped(key, 'reason=route-removed'); return undefined; }
+    const as = { name: route.profile, o };
+    if (!this.tableMoved || i.surface === 'app' || i.sender === 'local') return as;
+    if (i.sender === 'profile') {
+      const from = i.origin?.kind === 'profile' ? i.origin.chat : undefined;
+      return from !== undefined && this.peerAllowed('turn', from, key) ? undefined : as;
+    }
+    if (!mayTalk(i, route as Route)) { this.dropped(key, `reason=sender sender=${i.sender}`); return undefined; }
+    if (o.bare && !isOwner(i, route) && !this.cfg.profiles[route.profile]?.agent_commands.includes(agentCommandName(i.text))) return { ...as, o: { ...o, bare: false } };
+    return as;
+  }
+
+  /** Before a turn: the chat's old session ends first when it may hold rights the table took away. It can be
+   *  busy with no turn of the chat's (the agent woke, or the owner types in the Claude app): the message waits
+   *  for that, and goes back to the chat when it takes too long. False: no turn. */
+  private async newSettings(i: Inbound, key: string): Promise<boolean> {
+    const until = Date.now() + (this.opts.oldSessionWaitMs ?? OLD_SESSION_WAIT_MS), era = this.era.get(key) ?? 0;
+    for (;;) {
+      await this.oldSessions.settle(key);
+      if (!this.oldSessions.hard(key)) return true;
+      if (this.stopping || this.closingDown || (this.era.get(key) ?? 0) !== era) { this.log(`turn dropped key=${key}: stopped while its old session was busy`); return false; }
+      if (Date.now() >= until) {
+        this.log(`turn not started key=${key}: its session holds the old settings and is busy`);
+        await this.toldOwn(i, this.lineTable(key).tableStillBusy()).catch((e: Error) => this.log(`line failed key=${key} ${e.message}`));
+        return false;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
+  /** A session of the old table is gone: its open requests with it, and the chat hears of background work that was cut. */
+  private oldSessionEnded(key: string, x: OldSession, tasks: number): void {
+    const b = this.brains.get(key), open = this.asks.get(key);
+    for (const [id, ask] of open ?? []) if (!(b?.alive && b.hasPendingPermission(id))) { open!.delete(id); this.joins.get(key)?.delete(id); this.askOver(key, ask); }
+    if (open && !open.size) this.asks.delete(key);
+    if (tasks && !x.moved && this.profileName(key)) void this.notify(key, this.lineTable(key).tableWorkEnded(), undefined, { ownLine: true }).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`));
+  }
+
+  /** Where the changes an agent asks for are shown, and whose yes takes them: this chat when nobody but owners
+   *  of the instance reads it, else a direct chat with one. */
+  private async tableAnswerer(key: string): Promise<{ key: string; requester: string } | undefined> {
+    const bare = (chat: string) => chat.replace(/@.*$/, '');
+    const k = key ? parseSessionKey(key) : undefined, route = k && matchRoute(this.cfg, k);
+    if (k && route) {
+      if (!isGroupChat(k.platform, k.chat)) { if (this.instanceOwner(key, bare(k.chat))) return { key, requester: bare(k.chat) }; }
+      else {
+        let who: string | undefined;
+        try { who = this.noticeAsker(key, 'a table change'); } catch { /* no one person asks in this turn */ }
+        if (who !== undefined && this.instanceOwner(key, who) && await this.questioner.ownersOnly(k.platform, k.chat, route)) return { key, requester: who };
+      }
+    }
+    const other: Platform = k?.platform === 'telegram' ? 'whatsapp' : 'telegram';
+    const dm = this.ownerChat(other === 'telegram' ? 'whatsapp' : 'telegram') ?? this.ownerChat(other);
+    if (!dm) return undefined;
+    const who = bare(parseSessionKey(dm).chat);
+    // ownerChat may name an owner of that one route: the changes are the whole instance's.
+    return this.instanceOwner(dm, who) ? { key: dm, requester: who } : undefined;
+  }
+
+  /** The table changed under the chats (TableReload): what each one had waiting, open or running follows it. */
+  private async tableLive(a: Applied): Promise<Touched> {
+    this.tableMoved = true;
+    const out: Touched = { running: [], kept: [], ended: [], gone: 0 };
+    const at = (cfg: Config, key: string) => matchRoute(cfg, parseSessionKey(key)) ?? this.opts.plugins?.resolvePlatform(key, cfg)?.route;
+    const keys = new Set([...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...this.running.keys(), ...this.resends.keys(), ...this.asks.keys()]);
+    const waits: Promise<unknown>[] = [];
+    for (const key of keys) {
+      const was = at(a.was, key), now = at(this.cfg, key), c = chatChange(a, was, now);
+      if (!c || !was) continue;
+      if (c.moved) this.chatMoved(key, !now, out);
+      // The other side of a customer profile: nothing said there goes with the chat (as at a start).
+      if (this.map.crossedNow(key)) this.forgetTalk(key);
+      const names = () => this.profileName(key) ?? was.profile;
+      const running = this.running.has(key);
+      const p = effectiveProfile(a.was.profiles[was.profile]!, was), chat = this.map.file().chats[key];
+      const row = chat?.history.find((r) => r.id === chat.active);
+      const tui = p.tui && p.backend === 'claude-code' && row;
+      // A chat with nothing that runs, and no pane a restart may have left, has nothing on the old table.
+      if (!running && !tui && !this.brains.get(key)?.alive && !this.pool.parked.has(key)) continue;
+      this.oldSessions.mark(key, { how: c.how, moved: c.moved, profile: was.profile, ...(tui ? { pane: remoteControlName(p, { id: row.id, started: row.started }), ...(this.opts.transcripts ? { transcript: join(this.opts.transcripts === true ? projectsDir() : this.opts.transcripts, projectFolder(p.cwd), `${row.id}.jsonl`) } : {}) } : {}) });
+      if (running) { out.running.push(names()); continue; }
+      const tasks = this.brains.get(key)?.openTaskCount?.() ?? 0;
+      waits.push(this.oldSessions.soon(key).then((r) => { if (r === 'busy') out.running.push(names()); else if (r === 'tasks') out.kept.push(names()); else if (r === 'done' && tasks) out.ended.push(names()); }));
+    }
+    this.refuseNow(a);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled(waits), new Promise((r) => { timer = setTimeout(r, this.opts.reloadSettleMs ?? RELOAD_SETTLE_MS); })]);
+    clearTimeout(timer);
+    // Messages held while their chat had no route: as after an onboarding.
+    this.replayHeld();
+    const each = (l: string[]) => [...new Set(l)];
+    return { running: each(out.running), kept: each(out.kept), ended: each(out.ended), gone: out.gone };
+  }
+
+  /** The chat has no route any more (`gone`), or another profile's: what waited there for the old one is over.
+   *  A message that waits for another profile's turn stays: it was written to the chat (stillTaken). */
+  private chatMoved(key: string, gone: boolean, out: Touched): void {
+    if (gone) {
+      out.gone++;
+      this.bursts.cut(key);
+      const n = this.queue.drop(key);
+      if (n) this.log(`route removed key=${key}: ${n} waiting message(s) dropped`);
+    }
+    this.dropResend(key, 'its route changed');
+    const w = this.notices.waitingIn(key);
+    if (w) this.notices.cancel(w);
+    this.held.delete(key);
+    this.restoredAsks.delete(key);
+  }
+
+  /** The requests that wait for an answer now, held to the new levels: one they refuse is refused at once. */
+  private refuseNow(a: Applied): void {
+    for (const [key, open] of this.asks) {
+      const b = this.brains.get(key), old = matchRoute(a.was, parseSessionKey(key));
+      for (const ask of open.values()) {
+        const meta = this.askMeta.get(ask), was = meta && a.was.profiles[meta.name];
+        if (!meta || !was || !b?.hasPendingPermission(ask.id)) continue;
+        const d = this.gateDecision(this.levelsNow(key, meta.name, old ? effectiveProfile(was, old) : was), meta.request);
+        if (d.level !== 'refuse' || !b.answerPermission(ask.id, false, { message: AUTO_DENY_MESSAGE })) continue;
+        this.log(`permission denied key=${key} id=${shortId(ask.id)}: the table that went live refuses it`);
+        this.answered(key, ask.id, false, 'timeout', 'the routing table changed');
+        if (this.profileName(key) && this.running.get(key)?.surface !== 'app') void this.notify(key, this.lineTable(key).tableAskRefused(shortId(ask.id)), undefined, { ownLine: true }).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`));
+      }
+    }
+    this.saveAsks();
+  }
+
   /** The requests joined to one that ended get its answer: the owner's (chat, app) or the clock's no.
    *  One answered in the pane or the app's own dialog answered only itself: the others are asked. */
   /** Returns how many joined requests the answer reached. Each gets its own line in the decision log. */
@@ -3805,6 +3996,16 @@ export class Orchestrator {
   /** GET /notify: the newest `limit` ledger rows. */
   noticeRows(limit: number): LedgerRow[] { return this.notices.list(limit); }
 
+  /** POST /reload: `angelia reload` (table-reload.ts). `key`: the asking agent's chat; none for a terminal. */
+  requestReload(key?: string): Promise<ReloadAnswer> {
+    const name = key === undefined ? undefined : this.profileName(key), p = name === undefined ? undefined : this.cfg.profiles[name];
+    if (p?.role === 'customer' || p?.isolated) return Promise.reject(new NoticeError(403, `profile ${name} is ${p.role === 'customer' ? 'a customer profile' : 'isolated'}: it may not ask for a table change`));
+    return this.tableReload.request(key);
+  }
+
+  /** Is the session behind this chat's token one of a profile that does not serve the chat now? Its token opens nothing (api/server.ts). */
+  sessionMoved(key: string): boolean { return this.oldSessions.moved(key); }
+
   /** The one person whose turn asks for a notify, by the rules askers() in jobs-edit.ts holds a job
    *  edit to: a turn runs, every message in it is a person's in this chat, the CLI showed it typed, no
    *  background task is open. One sender only, so the yes has one owner. */
@@ -3893,6 +4094,12 @@ export class Orchestrator {
     const chat = this.chatOf(key);
     const L = this.lineTable(key);
     const tell = (line: string, own = !n.relay) => this.noticeTold(chat, line, own).catch((e: Error) => this.log(`notify ${n.id} line failed key=${mask(key)}: ${e.message}`));
+    if (n.table) {
+      const route = matchRoute(this.cfg, parseSessionKey(key));
+      const owner = n.table.byAgent ? this.instanceOwner(key, n.requester) : !!route && isOwner({ sender: n.requester, isGroup: chat.isGroup }, route);
+      void this.tableReload.answered(n, allow, bare, owner).catch((e: Error) => this.log(`table request ${n.id} failed key=${mask(key)}: ${e.message}`));
+      return;
+    }
     if (!allow) { this.notices.cancel(n); void tell(L.cancel(n, bare)); return; }
     if (n.make) {
       this.notices.accepted(n);
@@ -4215,7 +4422,7 @@ export class Orchestrator {
         for await (const e of b.turn(agentText(i, false))) {
           if (e.kind === 'result') { result = e; continue; }
           if (e.kind !== 'permission') continue;
-          const d = this.gateDecision(p, e.request, grants, true), allow = d.level === 'approve';
+          const d = this.gateDecision(this.levelsNow(key, name, p), e.request, grants, true), allow = d.level === 'approve';
           b.answerPermission(e.id, allow, allow ? undefined : { message: AUTO_DENY_MESSAGE });
           this.log(`job session permission ${allow ? 'approved' : 'refused'} key=${key} ${source} tool=${e.tool} by=${d.rule ?? `default ${d.level}`}`);
           if (d.rule === NOT_GRANTED && !told.has(e.tool)) { told.add(e.tool); await say(this.lineTable(key).scheduledRefused(source, e.tool)); }
@@ -4681,7 +4888,9 @@ export class Orchestrator {
   }
 
   private replyFromAgent(i: Inbound, text: string, profile: Profile, held = false, plain = false): Promise<void> {
-    return this.outbound.replyFromAgent(i, text, profile, held, plain);
+    // A live table may have taken the file lines away while the turn ran.
+    const p = this.tableMoved && profile.media_tags && !this.profileFor(sessionKey(i))?.media_tags ? { ...profile, media_tags: false } : profile;
+    return this.outbound.replyFromAgent(i, text, p, held, plain);
   }
 
   private async notifyUnmatched(i: Inbound): Promise<void> {
@@ -4730,7 +4939,7 @@ export class Orchestrator {
   idlePanes(now = Date.now()): IdlePane[] { return this.pool.idlePanes(now); }
   mayEndPane(p: IdlePane, now = Date.now()): boolean { return this.pool.mayEndPane(p, now); }
   paneEnded(p: IdlePane): void { this.pool.paneEnded(p); }
-  reapIdle(now = Date.now()): Promise<void> { return this.pool.reapIdle(now); }
+  async reapIdle(now = Date.now()): Promise<void> { await this.oldSessions.sweep(); await this.pool.reapIdle(now); }
 
   /** `running`: a turn is being answered now, so a client that connects mid-turn can show it. */
   status(): { key: string; alive: boolean; queued: number; running: boolean }[] {
@@ -5129,7 +5338,7 @@ export function freshRetry(reason: string | undefined): boolean {
 const JOIN_MAX = 3;
 /** What the decision log and the joins need of an asked request: its profile, whether the default level
  *  asked it (no rule), the approve rule it falls under, its identity, and the turn that asked it. */
-interface AskMeta { name: string; plain: boolean; kind?: string; sig: string; turn: string }
+interface AskMeta { name: string; plain: boolean; kind?: string; sig: string; turn: string; request?: ToolRequest }
 interface Joined { id: string; tool: string; preview: string; meta: AskMeta }
 function byText(by: 'chat' | 'app' | 'timeout' | 'terminal'): string {
   return by === 'chat' ? 'the owner in the chat' : by === 'app' ? 'the owner in the desk app' : by === 'terminal' ? 'the Claude app or the pane' : 'the clock';

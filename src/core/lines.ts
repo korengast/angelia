@@ -29,6 +29,9 @@ const scope = (lang: Lang, group: string) => (key: string, vars: Vars = {}): str
  *  isolate (U+2066 or U+2068 … U+2069, written in he.yaml) stays in order whatever the value holds. English lines keep the value. */
 const inIsolate = (lang: Lang, s: string): string => lang === 'he' ? s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\s\p{Cc}]+/gu, ' ').trim() : s;
 
+/** Characters that do not show, or change how the text beside them reads (controls, bidi marks, fillers). */
+export const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+
 /** Each `+<digits>` held left to right (LRI … PDI), so a number reads in order inside Hebrew. */
 export const ltr = (s: string): string => s.replace(/\+\d+/g, '\u2066$&\u2069');
 
@@ -58,8 +61,8 @@ const notifyLines = (lang: Lang) => {
   const he = lang === 'he';
   const held = (s: string): string => he ? ltr(s) : s;
   const n = scope(lang, 'notify');
-  // A request for a new profile waits and is answered as a notification is; its lines have words of their own.
-  const of = (x: { make?: unknown } | undefined) => x?.make ? scope(lang, 'profileNew') : n;
+  // A request for a new profile, or a changed routing table, waits and is answered as a notification is; its lines have words of their own.
+  const of = (x: { make?: unknown; table?: unknown } | undefined) => x?.make ? scope(lang, 'profileNew') : x?.table ? scope(lang, 'table') : n;
   return {
     /** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
     preview: (x: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
@@ -81,11 +84,11 @@ const notifyLines = (lang: Lang) => {
     stopped: (x: Notice): string => n('stopped', { id: x.id }),
     /** /stop's note of the sends it stopped. */
     stopAll: (ids: string[]): string => n('stopAll', { count: ids.length, ids: ids.join(', ') }),
-    readFirst: (x?: Pick<Notice, 'make'>): string => of(x)('readFirst'),
-    noTime: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('noTime', { id }),
-    afterClose: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('afterClose', { id }),
-    spokenAfter: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('spokenAfter', { id }),
-    dropped: (r: Pick<LedgerRow, 'id' | 'make'>): string => of(r)('dropped', { id: r.id }),
+    readFirst: (x?: Pick<Notice, 'make' | 'table'>): string => of(x)('readFirst'),
+    noTime: (id: string, x?: Pick<Notice, 'make' | 'table'>): string => of(x)('noTime', { id }),
+    afterClose: (id: string, x?: Pick<Notice, 'make' | 'table'>): string => of(x)('afterClose', { id }),
+    spokenAfter: (id: string, x?: Pick<Notice, 'make' | 'table'>): string => of(x)('spokenAfter', { id }),
+    dropped: (r: Pick<LedgerRow, 'id' | 'make' | 'table'>): string => of(r)('dropped', { id: r.id }),
     dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: held(firstLine(why)) }),
     interrupted: (x: Interrupted): string => n('interrupted', { id: x.id, done: x.done, total: x.total, rest: x.total - x.done }),
 
@@ -133,6 +136,32 @@ const newProfileLines = (lang: Lang) => {
     newProfileInvited: (c: C, profile: string): string => q('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileNoLink: (c: C, profile: string): string => q('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileInvite: (c: C, link: string): string => q('invite', { ...vars(c), link }),
+  };
+};
+
+/** The lines of a routing table taken with no restart (table-reload.ts). */
+const tableLines = (lang: Lang) => {
+  const tb = scope(lang, 'table');
+  const list = (names: string[]) => names.map((x) => inIsolate(lang, x)).join(', ');
+  return {
+    /** How to answer comes before the changes, whose every line is marked: a value in the table is anyone's text. */
+    tablePreview: (id: string, changes: string[], free: string[], approveMs: number, form: AnswerForm): string =>
+      tb('preview', { id, count: changes.length + free.length, how: tb('how.' + form, { id }), minutes: t(lang, 'notify.minutes', { count: minutes(approveMs) }), mark: BAR.trim(), body: body([...changes, ...free.map((l) => `${l} ${tb('noYes')}`)].join('\n')) }),
+    tableNothing: (): string => tb('nothing'),
+    tableRestart: (changes: string[]): string => tb('restart', { body: body(changes.join('\n')) }),
+    tableChanged: (): string => tb('changed'),
+    tableNotOwner: (): string => tb('notOwner'),
+    tableFailed: (why: string): string => tb('failed', { why: inIsolate(lang, why) }),
+    tableTooLong: (): string => tb('tooLong'),
+    tableWaits: (): string => tb('waits'),
+    /** `running`, `kept`, `ended`: profile names. `gone`: chats no route takes any more. */
+    tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; notes: boolean }): string =>
+      tb('live', { count: r.count }) + (r.running.length ? tb('running', { names: list(r.running) }) : '') + (r.kept.length ? tb('kept', { names: list(r.kept) }) : '')
+      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.notes ? tb('notes') : ''),
+    tableWorkEnded: (): string => tb('workEnded'),
+    tableStillBusy: (): string => tb('stillBusy'),
+    tableAskRefused: (id: string): string => tb('askRefused', { id }),
+    tableOldSettings: (): string => tb('oldSettings'),
   };
 };
 
@@ -257,8 +286,8 @@ const permLines = (lang: Lang) => {
   };
 };
 
-export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof newProfileLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
-const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
+export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof newProfileLines> & ReturnType<typeof tableLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
+const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...tableLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
 export const LINES: Record<Lang, LineTable> = { en: table('en'), he: table('he') };
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>

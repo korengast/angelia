@@ -125,6 +125,51 @@ profileNew:
   invited: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you. I sent you an invite link in a direct message: join, then write in the group what it is for.'
   noLink: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you, and I could not send you an invite link. Add yourself from the phone of this bot''s number, then write in the group what it is for.'
   invite: "🆕 Join the new group \"{name}\": {link}"
+table:
+  how:
+    dm: Reply yes to take them, or no to leave the table as it is (or yes {id}, no {id}).
+    group: Reply to this message with yes to take them or no to leave the table as it is, or write yes {id} or no {id}.
+    tag: Reply to this message with yes to take them or no to leave the table as it is, or tag me and write yes {id} or no {id}.
+  preview: |-
+    🗂 Routing table request {id}. The table changed, and Angelia still runs on the one you accepted. Say yes only if every change is yours.
+    {how} It expires in {minutes}. After a yes they are live, with no restart.
+    {count} changes, each line marked {mark}:
+    {body}
+    ┗ end of the list
+  noYes: (needs no yes)
+  expired: 🗂 Routing table request {id} expired with no answer. Nothing changed.
+  cancel: "🗂 Routing table request {id}: no. Nothing changed; the edit is still in the file."
+  cancelBare: '🗂 Your "no" was taken for routing table request {id}. Nothing changed; the edit is still in the file.'
+  readFirst: 🗂 That list only just arrived, or your answer has no time on it, so it was not taken. Read the list, then answer again.
+  noTime: 🗂 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to routing table request {id}, or write yes {id} or no {id}.
+  afterClose: 🗂 A request here just ended, so a bare yes or no is not taken now. Reply to routing table request {id}, or write yes {id} or no {id}.
+  spokenAfter: "🗂 More messages came after routing table request {id}, so a bare yes or no may be meant for them: it was not taken for the request. To answer it, reply to it, or write yes {id} or no {id}."
+  dropped: 🗂 Routing table request {id} was dropped by a restart before an answer. Send /reload to see what waits now.
+  nothing: 🗂 Nothing to take. Angelia runs on the table as it is in the file.
+  restart: |-
+    🗂 Nothing changed. These changes need a restart, and Angelia takes the table whole or not at all:
+    {body}
+    ┗ end of the list
+    Send /restart for all of the table, or take these out of the file and send /reload again.
+  changed: 🗂 The routing table changed since that list was made, so nothing was taken. This is how it is now.
+  notOwner: 🗂 Nothing changed. The person who answered is not an owner here any more.
+  failed: "🗂 Nothing changed: {why}. The daemon log has the details."
+  tooLong: 🗂 Nothing changed. The list of changes is too long for a chat. Read it on the host with angelia accept --check, take it with angelia accept, then send /reload.
+  waits: 🗂 Another request waits for an answer in this chat. Answer it first, then send /reload again.
+  live:
+    one: "🗂 The new table is live, with no restart: 1 change."
+    other: "🗂 The new table is live, with no restart: {count} changes."
+  running: " Still on the old settings until the running turn ends: {names}."
+  kept: " Background work is running, so the session keeps the old settings until it ends; nothing was taken away there: {names}."
+  ended: " Background work was ended, because it ran with the old settings: {names}."
+  gone:
+    one: " 1 chat is no longer served."
+    other: " {count} chats are no longer served."
+  notes: " The daemon log has notes on it."
+  workEnded: The settings of this chat's agent changed, so the background work it had running was ended. Ask for it again if you still need it.
+  stillBusy: The settings of this chat's agent changed, but its session is still busy with work of its own and holds the old ones, so your message was not given to it. Send it again later, or send /stop first.
+  askRefused: "The routing table changed, and this request is not permitted any more, so it was denied. ({id})"
+  oldSettings: This session still has the settings from before the last table change. It gets the new ones when its work ends.
 jobs:
   kind:
     turn: turn

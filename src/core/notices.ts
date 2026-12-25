@@ -25,6 +25,9 @@ export type Notice = {
   relay?: { msg?: string };
   /** `angelia profile new`: a new profile with its group, not a text (new-profile.ts). It has no targets and is never dispatched. */
   make?: { name: string; purpose?: string };
+  /** A changed routing table (table-reload.ts), not a text: the yes is for the tables this fingerprint was made of.
+   *  `byAgent`: an agent asked, so only an owner of the instance answers. No targets, never dispatched. */
+  table?: { fingerprint: string; byAgent: boolean };
 };
 /** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. */
 export type NoticeRequest = { targets: string[]; names?: string[]; text: string };
@@ -35,7 +38,7 @@ export type NoticeStatus = (typeof NOTICE_STATUSES)[number];
 /** The longest notify text. */
 export const NOTICE_TEXT_MAX = 4000;
 export const WAITING_ERROR = 'a notification is already waiting for an answer in this chat';
-export const waitingError = (n: Notice): string => n.make ? 'a new profile request is already waiting for an answer in this chat' : WAITING_ERROR;
+export const waitingError = (n: Notice): string => n.make ? 'a new profile request is already waiting for an answer in this chat' : n.table ? 'a routing table change is already waiting for an answer in this chat' : WAITING_ERROR;
 export type Result = { target: Target; status: NoticeStatus; error?: string };
 /** A recipient's replies go to `chat` until `until`. `id`, `requester`: the notice that opened or renewed
  *  it last, and who asked for it: only that person's swipe-reply to a relayed line asks for an answer.
@@ -58,6 +61,8 @@ export type LedgerRow = {
   msg?: string;
   /** A request for a new profile (Notice.make): its name. What became of it is in profile-new.jsonl. */
   make?: string;
+  /** A request to take a changed routing table (Notice.table). What changed is in the daemon log. */
+  table?: true;
   /** A `window` row: the window as opened (sha256 and length are empty). The newest row of a
    *  recipient and chat is the window. Never a send: it has no `target`. */
   recipient?: string; until?: number; name?: string; msgIds?: string[];
@@ -178,7 +183,7 @@ export class NoticeBook {
   get approveMs(): number { return this.o.approveMs; }
 
   private rowOf(n: Notice, answer: LedgerRow['answer'], extra: Partial<LedgerRow>): LedgerRow {
-    return { id: n.id, at: this.now(), profile: n.profile, chat: n.chat, requester: n.requester, sha256: createHash('sha256').update(n.text).digest('hex'), length: n.text.length, answer, ...(n.make ? { make: n.make.name } : {}), ...extra };
+    return { id: n.id, at: this.now(), profile: n.profile, chat: n.chat, requester: n.requester, sha256: createHash('sha256').update(n.text).digest('hex'), length: n.text.length, answer, ...(n.make ? { make: n.make.name } : {}), ...(n.table ? { table: true as const } : {}), ...extra };
   }
 
   /** A ledger write that fails is logged, never thrown: the expired line and the rest of a dispatch
@@ -197,7 +202,7 @@ export class NoticeBook {
     this.row(n, answer, { targets: n.targets.map((t) => t.key) });
   }
 
-  /** The yes to a request that sends nothing (Notice.make): its row. */
+  /** The yes to a request that sends nothing (Notice.make, Notice.table): its row. */
   accepted(n: Notice): void {
     this.release(n);
     this.row(n, 'yes', {});

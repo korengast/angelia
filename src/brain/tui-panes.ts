@@ -132,3 +132,14 @@ export async function reapPanes(panes: IdlePane[], env: NodeJS.ProcessEnv, o: {
   }
   return gone;
 }
+
+/** A pane by its name: is it there, and does its session wait at the prompt? A screen with a turn, a
+ *  dialog or anything else on it is busy. */
+export async function paneState(name: string, env: NodeJS.ProcessEnv): Promise<'gone' | 'idle' | 'busy'> {
+  const pane = await tmux(['capture-pane', '-p', '-t', exact(name), '-S', '-30'], { env });
+  return pane.code !== 0 ? 'gone' : paneIdle(pane.out) ? 'idle' : 'busy';
+}
+
+export async function endPane(name: string, env: NodeJS.ProcessEnv): Promise<void> {
+  await tmux(['kill-session', '-t', exact(name)], { env });
+}

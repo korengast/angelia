@@ -23,7 +23,7 @@ import { DeadMcpTracker } from './mcp-dead.js';
 import { HOOK, PERMISSION_HOOK, PRETOOL_HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, tuiLaunchProblem } from './tui-launch.js';
 
 export { transcriptPath } from './transcripts.js';
-export { buildIn, paneActivity, paneBuild, paneEndReason, reapPanes, sweepPanes, type IdlePane } from './tui-panes.js';
+export { buildIn, endPane, paneActivity, paneBuild, paneEndReason, paneState, reapPanes, sweepPanes, type IdlePane } from './tui-panes.js';
 export { claudeSettingsFiles, HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, otherStopHooks, PERMISSION_HOOK, PRETOOL_HOOK, scrubTmuxServer, tmuxVersion, tmuxWarnings, tuiHookWarnings, tuiLaunchProblem } from './tui-launch.js';
 /** own-work.json: at most this many bytes are read (500 ids of 100 characters fit). */
 const WORK_FILE_MAX = 128 * 1024;

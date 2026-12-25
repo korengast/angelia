@@ -23,6 +23,7 @@ const L = {
   profile: '  profile add <platform:chat> [name]     a new profile and route, as onboarding makes them\n  profile new <name> [--purpose <text>]   a new profile with its own WhatsApp group, after the owner\'s yes (agents; angelia guide onboard)\n  profile connect <profile> <platform|platform:chat> [--hours N]   a set-up profile takes a new chat, with no onboarding',
   compile: '  compile [profile...] [--write|--check] [--config <routing.yaml>]   capabilities into the profile folder',
   accept: '  accept [--check] [--config <routing.yaml>]   take the routing table as the accepted one (or list its changes)',
+  reload: '  reload                                 take the changed table with no restart, after the owner\'s yes in a chat',
   jobs: '  jobs [install|remove|run] [profile] [job] [--config <routing.yaml>]   scheduled jobs (angelia guide jobs)\n  jobs add|edit|rm <job> [--every|--schedule|--at] [--turn|--send|--run] [--chat] [--tool] [--session] [--profile]   change one job (an agent: only when its profile allows it)',
   workspace: '  workspace sync [--quiet]               commit and push what the profiles changed (run it from a job)\n  workspace commit -m <message> [path...] [--no-push]   one change, after the gates (angelia guide commit)',
   send: '  send <platform:chat> [--source <label>] <text>   post into a routed chat; its agent reads it at its next turn',
@@ -62,6 +63,7 @@ export const COMMANDS: Record<string, Spec> = {
   // --hash: what a timer passes, so a changed job refuses to run from an old timer; --once, a one-time
   // job's date, so its timer knows it is one whatever the file says by then.
   accept: { line: L.accept, flags: { '--check': false, '--expect': true, '--config': true } },
+  reload: { line: L.reload },
   jobs: { line: L.jobs, usage: [
     'usage: angelia jobs [profile...]            list jobs and whether their timers match',
     '       angelia jobs install [profile...]    write and load the timers',
