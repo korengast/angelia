@@ -114,7 +114,7 @@ try {
       // Read only: a table nobody accepted yet is the daemon's to record at its next start.
       try {
         const { pending } = effectiveTable(cfg, STATE_DIR);
-        if (pending.length) warnings.push(`${pending.length} change(s) to the table not accepted yet: the daemon runs on the accepted table until /restart confirm or angelia accept (angelia accept --check lists them)`);
+        if (pending.length) warnings.push(`${pending.length} change(s) to the table not accepted yet: the daemon runs on the accepted table until /reload, /restart confirm or angelia accept (angelia accept --check lists them)`);
       } catch (e) { warnings.push(`the accepted table cannot be read: ${(e as Error).message}`); }
       const { registry: checkPlugins } = await loadCliPlugins('check', rest[0], true);
       if (checkPlugins) warnings.push(...(await checkPlugins.configWarnings(cfg, STATE_DIR)));

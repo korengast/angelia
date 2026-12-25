@@ -2262,8 +2262,10 @@ export class Orchestrator {
       if (first !== undefined) o = { ...o, preface: first };
     }
     if (this.tableMoved && !o.follow) {
+      if (!this.stillTaken(i, key, o) || !(await this.newSettings(i, key))) return;
+      // Again: that may have taken minutes, and the table may have changed once more.
       const now = this.stillTaken(i, key, o);
-      if (!now || !(await this.newSettings(i, key))) return;
+      if (!now) return;
       ({ name, o } = now);
     }
     try { await this.turnRounds(i, key, name, o); }

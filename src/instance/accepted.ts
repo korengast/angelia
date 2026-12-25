@@ -173,7 +173,7 @@ export function effectiveTable(live: Config, stateDir: string): { cfg: Config; p
  *  must be the accepted table, or it would take changes nobody saw. Returns why not, if not. */
 export function pendingRefusal(live: Config, stateDir: string): string | undefined {
   const { pending } = effectiveTable(live, stateDir);
-  return pending.length ? `the routing table has ${pending.length} change(s) the owner has not accepted. See them with /restart in a chat or angelia accept --check; take them with /restart confirm or angelia accept` : undefined;
+  return pending.length ? `the routing table has ${pending.length} change(s) the owner has not accepted. See them with /reload or /restart in a chat, or angelia accept --check; take them with your yes there (/restart confirm), or angelia accept` : undefined;
 }
 
 /** After the daemon wrote the table itself: the changes beyond `own` (the paths it meant to change, as
