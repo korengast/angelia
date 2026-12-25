@@ -728,7 +728,7 @@ export class Orchestrator {
       opt: opts.reload, notices: this.notices, now: this.now,
       lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
       post: (n, text) => this.postPreview(n, text),
-      tell: (key, text) => this.noticeTold(this.chatOf(key), text, true).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
+      tell: (key, text, list) => (list ? this.outbound.post(this.chatOf(key), text, false, false, undefined, true, false, true, true).then(() => {}) : this.noticeTold(this.chatOf(key), text, true)).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
       applied: (a) => this.tableLive(a), answerer: (key) => this.tableAnswerer(key), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
@@ -3556,7 +3556,7 @@ export class Orchestrator {
     this.tableMoved = true;
     const out: Touched = { running: [], kept: [], ended: [], gone: 0 };
     const at = (cfg: Config, key: string) => matchRoute(cfg, parseSessionKey(key)) ?? this.opts.plugins?.resolvePlatform(key, cfg)?.route;
-    const keys = new Set([...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...this.running.keys(), ...this.resends.keys(), ...this.asks.keys()]);
+    const keys = new Set([...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...this.running.keys(), ...this.resends.keys(), ...this.asks.keys(), ...this.restoredAsks.keys(), ...this.held.keys(), ...this.notices.waitingChats()]);
     const waits: Promise<unknown>[] = [];
     for (const key of keys) {
       const was = at(a.was, key), now = at(this.cfg, key), c = chatChange(a, was, now);
@@ -3942,6 +3942,8 @@ export class Orchestrator {
     // time is in whole seconds, so the preview counts as there from the end of its second.
     const stamp = made.find((m) => m.at !== undefined)?.at;
     this.notices.shown(n, stamp !== undefined ? stamp + 999 : Date.now(), made.flatMap((m) => (m.id ? [m.id] : [])));
+    // The table's values are anyone's text, and no business of the chat's agent.
+    if (n.table) return;
     // A swipe-reply's text is a person's the agent never read: that preview is no line of its own.
     this.keepSent(n.chat, line, undefined, 'angelia', undefined, !n.relay);
   }

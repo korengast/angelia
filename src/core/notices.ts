@@ -257,6 +257,8 @@ export class NoticeBook {
   }
 
   waitingIn(chat: string): Notice | undefined { return this.waiting.get(chat)?.n; }
+  /** The chats with a request that waits. */
+  waitingChats(): string[] { return [...this.waiting.keys()]; }
   sendingIn(chat: string, id?: string): Notice | undefined {
     for (const n of this.sending.values()) if (n.chat === chat && (id === undefined || n.id === id)) return n;
     return undefined;

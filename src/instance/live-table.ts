@@ -181,8 +181,10 @@ export interface Applied {
   /** The profiles compiled again. */
   compiled: string[];
   relaunch: Map<string, Relaunch>;
-  /** For the daemon log: the compile's notes, and what check-config says now and did not before. */
+  /** For the daemon log: the compile's notes. */
   notes: string[];
+  /** What the owner should look at: a profile that will not start, and what check-config says now and did not before. */
+  problems: string[];
 }
 
 /** What /reload would do now. Writes nothing. */
@@ -230,7 +232,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     const { compile, relaunch } = reached(was, now, live);
     const added = Object.keys(now.profiles).filter((n) => !Object.hasOwn(was.profiles, n)), removed = Object.keys(was.profiles).filter((n) => !Object.hasOwn(now.profiles, n));
     const opts = { self: o.self, stateDir: state, home };
-    const undo: (() => void)[] = [], compiled: string[] = [], notes: string[] = [];
+    const undo: (() => void)[] = [], compiled: string[] = [], notes: string[] = [], problems: string[] = [];
     try {
       withCompileLock(state, () => {
         const plans: ProfilePlan[] = [];
@@ -249,7 +251,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           compiled.push(pl.profile);
           notes.push(...pl.notes.map((n) => `${pl.profile}: ${n}`));
           const no = launchCheck(now, pl.profile, state, home);
-          if (no.length) notes.push(`${pl.profile} will not start: ${no.join('; ')}`);
+          if (no.length) problems.push(`${pl.profile} will not start: ${no.join('; ')}`);
         }
         // A new profile's folder is closed to every other one, whose rules name it (onboard.ts does the same).
         if (added.length || compiled.length) { const floors = refreshFloors(now, compiled, state, home); undo.push(() => floors.undo()); }
@@ -266,8 +268,8 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     o.cfg.routes.splice(0, o.cfg.routes.length, ...now.routes);
     if (now.onboard) o.cfg.onboard = now.onboard; else delete o.cfg.onboard;
     const ws = workspaceDir(state), before = safely(() => configWarnings(was, ws)) ?? [];
-    notes.push(...(safely(() => configWarnings(o.cfg, ws)) ?? []).filter((w) => !before.includes(w)).map((w) => `config warning: ${w}`));
-    return { was, changes: live.map((c) => c.line), added, removed, compiled, relaunch, notes };
+    problems.push(...(safely(() => configWarnings(o.cfg, ws)) ?? []).filter((w) => !before.includes(w)).map((w) => `config warning: ${w}`));
+    return { was, changes: live.map((c) => c.line), added, removed, compiled, relaunch, notes, problems };
   });
 }
 

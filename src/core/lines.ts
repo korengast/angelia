@@ -155,9 +155,9 @@ const tableLines = (lang: Lang) => {
     tableTooLong: (): string => tb('tooLong'),
     tableWaits: (): string => tb('waits'),
     /** `running`, `kept`, `ended`: profile names. `gone`: chats no route takes any more. */
-    tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; notes: boolean }): string =>
+    tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; problems: boolean }): string =>
       tb('live', { count: r.count }) + (r.running.length ? tb('running', { names: list(r.running) }) : '') + (r.kept.length ? tb('kept', { names: list(r.kept) }) : '')
-      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.notes ? tb('notes') : ''),
+      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.problems ? tb('problems') : ''),
     tableWorkEnded: (): string => tb('workEnded'),
     tableStillBusy: (): string => tb('stillBusy'),
     tableAskRefused: (id: string): string => tb('askRefused', { id }),

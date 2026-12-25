@@ -165,7 +165,7 @@ table:
   gone:
     one: " 1 chat is no longer served."
     other: " {count} chats are no longer served."
-  notes: " The daemon log has notes on it."
+  problems: " Something in it needs a look: see angelia check-config and the daemon log."
   workEnded: The settings of this chat's agent changed, so the background work it had running was ended. Ask for it again if you still need it.
   stillBusy: The settings of this chat's agent changed, but its session is still busy with work of its own and holds the old ones, so your message was not given to it. Send it again later, or send /stop first.
   askRefused: "The routing table changed, and this request is not permitted any more, so it was denied. ({id})"

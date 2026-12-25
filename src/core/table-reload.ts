@@ -31,7 +31,8 @@ export interface TableReloadHost {
   profileName(key: string): string | undefined;
   /** Post an open request, answerable from then on (Orchestrator.postPreview). */
   post(n: Notice, text: string): Promise<void>;
-  tell(key: string, text: string): Promise<void>;
+  /** `list`: it quotes the table, whose values are anyone's text: the chat's agent is never given it. */
+  tell(key: string, text: string, list?: boolean): Promise<void>;
   /** The table went live: queues, requests and sessions follow it. */
   applied(a: Applied): Promise<Touched>;
   /** Who may say yes to an agent's request, and where: this chat when only owners of the instance read it, else an owner's own. */
@@ -67,7 +68,7 @@ export class TableReload {
     // A second /reload: the list as it is now takes the place of the one before.
     if (waits?.table) this.h.notices.cancel(waits);
     else if (waits && p.ask.length && !p.restart.length) return this.h.tell(key, L.tableWaits());
-    if (p.restart.length) return this.h.tell(key, L.tableRestart(p.restart.map(visible)));
+    if (p.restart.length) return this.h.tell(key, L.tableRestart(p.restart.map(visible)), true);
     if (!p.ask.length && !p.free.length) return this.h.tell(key, L.tableNothing());
     if (!p.ask.length) { await this.take(key, p.fingerprint, requester); return; }
     try { await this.show(key, requester, p, false); }
@@ -136,17 +137,17 @@ export class TableReload {
       // Shown again, for a yes of its own.
       if (!n?.table?.byAgent) return this.command(key, by);
       const p = this.h.opt!.plan();
-      if (p.restart.length) return this.h.tell(key, this.h.lines(key).tableRestart(p.restart.map(visible)));
+      if (p.restart.length) return this.h.tell(key, this.h.lines(key).tableRestart(p.restart.map(visible)), true);
       if (!p.ask.length) return this.h.tell(key, this.h.lines(key).tableNothing());
       return this.show(key, by, p, true);
     }
     const t = await this.live(a, by);
-    if (this.h.profileName(key)) await this.h.tell(key, this.h.lines(key).tableLive({ count: a.changes.length, ...t, notes: a.notes.length > 0 }));
+    if (this.h.profileName(key)) await this.h.tell(key, this.h.lines(key).tableLive({ count: a.changes.length, ...t, problems: a.problems.length > 0 }));
   }
 
   private async live(a: Applied, by: string): Promise<Touched> {
     this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}: ${a.changes.map(visible).join('; ') || 'the accepted copy only'}`);
-    for (const x of a.notes) this.h.log(`table live: ${x}`);
+    for (const x of [...a.notes, ...a.problems]) this.h.log(`table live: ${x}`);
     const t = await this.h.applied(a);
     void this.h.opt?.after?.(a).then((lines) => { for (const l of lines) this.h.log(`table live: ${l}`); }, (e: Error) => this.h.log(`table live: ${e.message}`));
     return t;
