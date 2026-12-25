@@ -364,12 +364,20 @@ test('a chat no route of the table has (a plugin\'s own) is refused up front: no
 
 test('a name that only looks like one in the table is written out in the list; a Hebrew one is not', async (t) => {
   const r = rig(t);
-  r.edit((x) => { x.profiles['\u0455h\u043e\u0440'] = { cwd: join(r.dir, 'p-new') }; x.profiles['חנות'] = { cwd: join(r.dir, 'home') }; });
+  r.edit((x) => { x.profiles['\u0455\u04bb\u043e\u0440'] = { cwd: join(r.dir, 'p-new') }; x.profiles['חנות'] = { cwd: join(r.dir, 'home') }; });
   await r.say(HOME, '/reload');
   const list = await r.heard(HOME, /Routing table request/);
-  assert.match(list, /profiles\.\\u\{455\}h\\u\{43e\}\\u\{440\}: new/);
+  assert.match(list, /profiles\.\\u\{455\}\\u\{4bb\}\\u\{43e\}\\u\{440\}: new/);
   assert.match(list, /profiles\.חנות: new/);
-  assert.ok(!r.logs.some((l) => /by=1\b/.test(l)));
+});
+
+test('the log has only the start of the id of who took a table', async (t) => {
+  const me = '1234567890', r = rig(t, (x) => { x.routes.push({ platform: 'telegram', chat: me, profile: 'home' }); });
+  r.edit((x) => { x.profiles.shop.model = 'opus'; });
+  await r.say(`telegram:${me}`, '/reload');
+  await r.heard(`telegram:${me}`, /is live/);
+  const line = r.logs.find((l) => l.startsWith('table live by='))!;
+  assert.match(line, /^table live by=1234…/);
 });
 
 test('after "it changed": what is left is offered as a new list, and a table that no longer loads is said', async (t) => {

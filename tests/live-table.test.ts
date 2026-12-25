@@ -306,6 +306,20 @@ test('files in the way: a change that may take something closes the profile, one
   assert.deepEqual(launchCheck(takes.cfg, 'a', takes.state, takes.home), []);
 });
 
+test('files in the way: a launch setting that is in no file still closes the profile; a daemon setting does not', (t) => {
+  for (const [f, closed] of [[(x: T) => { x.profiles.a.permission_mode = 'plan'; }, ['a']], [(x: T) => { x.profiles.a.shell = false; }, []]] as const) {
+    const r = instance(t, {});
+    r.write((x) => { x.profiles.a.shell = true; });
+    r.apply();
+    writeFileSync(join(r.dir, 'a', 'real.md'), 'mine');
+    symlinkSync('real.md', join(r.dir, 'a', 'CLAUDE.md'));
+    r.write(f);
+    const a = r.apply();
+    assert.deepEqual([a.closed, launchCheck(r.cfg, 'a', r.state, r.home).length], [closed, closed.length]);
+    assert.equal(a.problems.some((x) => /did not have to change/.test(x)), !closed.length);
+  }
+});
+
 test('the undo runs before another compile can take the lock', (t) => {
   const r = instance(t);
   r.write((x) => { x.profiles.a.capabilities = ['more']; });
