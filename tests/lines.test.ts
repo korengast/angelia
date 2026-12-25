@@ -33,8 +33,20 @@ const all = (l: typeof LINES.en): Record<string, string> => ({
   relayFailed: l.relayFailed(who, 'boom'), relayClosed: l.relayClosed(who), relayOverCap: l.relayOverCap(who), relayWaiting: l.relayWaiting(), relayRouted: l.relayRouted(who),
   relayMediaRefused: l.relayMediaRefused(), relayEmpty: l.relayEmpty(), relayTooLong: l.relayTooLong(who, 5),
   dropped: l.dropped({ id: n.id }), dispatchFailed: l.dispatchFailed(n, 'boom +15551234567\nmore'), interrupted: l.interrupted(x),
-  ...jobs(l), ...chat(l),
+  ...jobs(l), ...chat(l), ...created(l),
 });
+// The lines of `angelia profile new` once each: its own, and those a notify line has other words for.
+const WHYS = ['off', 'customer', 'isolated', 'telegram', 'onboard', 'owner', 'offline', 'cap', 'name', 'long', 'taken', 'table', 'ledger', 'restarted', 'member', 'refused', 'failed'] as const;
+const created = (l: typeof LINES.en): Record<string, string> => {
+  const c = { id: n.id, name: 'Trip' }, m = { ...n, targets: [], make: { name: 'Trip' } };
+  return {
+    npDm: l.newProfilePreview({ ...c, profile: 'trip', purpose: 'a\nb' }, 600_000, 'dm'), npGroup: l.newProfilePreview({ ...c, profile: 'trip' }, 600_000, 'group'), npTag: l.newProfilePreview({ ...c, profile: 'trip' }, 60_000, 'tag'),
+    npTaken: l.newProfileTaken(n.id, false), npTakenBare: l.newProfileTaken(n.id, true), npExpired: l.expired(m), npCancel: l.cancel(m), npCancelBare: l.cancel(m, true), npDropped: l.dropped({ id: n.id, make: 'Trip' }),
+    npReadFirst: l.readFirst(m), npNoTime: l.noTime(n.id, m), npAfterClose: l.afterClose(n.id, m), npSpokenAfter: l.spokenAfter(n.id, m),
+    npNoGroup: l.newProfileNoGroup(c), npUnknown: l.newProfileUnknown(c), npHalf: l.newProfileHalf(c), npLate: l.newProfileLate(c), npMade: l.newProfileMade(c, 'trip'), npInvited: l.newProfileInvited(c, 'trip'), npNoLink: l.newProfileNoLink(c, 'trip'), npInvite: l.newProfileInvite(c, 'https://chat.whatsapp.com/x'),
+    ...Object.fromEntries(WHYS.map((w) => [`npRefused_${w}`, l.newProfileRefused(c, w)])),
+  };
+};
 // The chat-user lines once each (both values of every flag), with the same arguments in both languages.
 const chat = (l: typeof LINES.en): Record<string, string> => ({
   stopDone: l.stopDone(), stopDoneApp: l.stopDoneApp(), nothingRunning: l.nothingRunning(),

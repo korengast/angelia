@@ -73,6 +73,58 @@ notify:
   relayMediaRefused: "↪️ Not sent: an answer to a recipient is text only."
   relayEmpty: "↪️ Not sent: the answer has no text."
   relayTooLong: "↪️ Not sent to {who}: the text is too long. Shorten it by {over} characters."
+profileNew:
+  how:
+    dm: Reply yes to create it, or no to cancel (or yes {id}, no {id}).
+    group: Reply to this message with yes to create it or no to cancel, or write yes {id} or no {id}.
+    tag: Reply to this message with yes to create it or no to cancel, or tag me and write yes {id} or no {id}.
+  preview: |-
+    🆕 New profile request {id}.
+    Profile: {profile}
+    New WhatsApp group: {name}
+    Members: only this bot and you, who asked.
+    {how} It expires in {minutes}.
+  purpose: |-
+    What it is for, each line marked {mark}:
+    {body}
+    ┗ end of the text
+  expired: 🆕 New profile request {id} expired with no answer. Nothing was created.
+  cancel: 🆕 New profile request {id} cancelled. Nothing was created.
+  cancelBare: '🆕 Your "no" was taken for new profile request {id}: cancelled. Nothing was created.'
+  taken: "🆕 New profile request {id}: yes. Creating it now."
+  takenBare: 🆕 Your "yes" was taken for new profile request {id}. Creating it now.
+  readFirst: 🆕 That request only just arrived, or your answer has no time on it, so it was not taken. Read the request, then answer again.
+  noTime: 🆕 Your answer has no time on it, so it was not taken as a bare yes or no. Reply to new profile request {id}, or write yes {id} or no {id}.
+  afterClose: 🆕 A request here just ended, so a bare yes or no is not taken now. Reply to new profile request {id}, or write yes {id} or no {id}.
+  spokenAfter: "🆕 More messages came after new profile request {id}, so a bare yes or no may be meant for them: it was not taken for the request. To answer it, reply to it, or write yes {id} or no {id}."
+  dropped: 🆕 New profile request {id} was dropped by a restart before an answer. Nothing was created; ask again if it is still wanted.
+  refused: "🆕 New profile request {id}: nothing was created: {why}."
+  reason:
+    "off": this profile may not create profiles any more
+    customer: a customer profile may not create profiles
+    isolated: an isolated profile may not create profiles
+    telegram: a Telegram bot cannot create a group
+    onboard: the routing table has no settings for new profiles
+    owner: the person who asked is not an owner of this Angelia
+    offline: WhatsApp is not connected
+    cap: the daily limit of new groups is reached
+    name: the name cannot be used
+    long: the description is too long
+    taken: a profile or a folder with this name exists already
+    table: the routing table does not load, or has changes the owner has not accepted
+    ledger: Angelia cannot write its list of new groups
+    restarted: Angelia restarted before it began. Ask again if it is still wanted
+    member: WhatsApp did not say which account your yes came from, so I do not know whom to add. Ask again in a WhatsApp chat and answer yes there
+    refused: WhatsApp refused to create the group. The daemon log says why
+    failed: something failed. The daemon log says why
+  noGroup: '🆕 New profile request {id}: WhatsApp did not answer, and I see no such group now. It may still appear, so I cannot say that it was not created. No profile was made. If the group "{name}" appears, ask for the same name again: I will use that group and make no second one.'
+  late: '🆕 New profile request {id}: WhatsApp answered late. The WhatsApp group "{name}" exists after all, with no profile. Ask for the same name again: I will use that group.'
+  unknown: '🆕 New profile request {id}: WhatsApp did not answer, so I cannot tell if the group "{name}" exists. No profile was made. When WhatsApp works again, ask for the same name again: if the group exists, I will use it.'
+  half: '🆕 The WhatsApp group "{name}" exists, but its profile could not be made. The daemon log says why. Once that is fixed, ask for the same name again: I will use the same group.'
+  made: '🆕 The group "{name}" is open, and its new profile {profile} is live. Go on in the new group: it asks there what it needs to know.'
+  invited: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you. I sent you an invite link in a direct message: join, then write in the group what it is for.'
+  noLink: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you, and I could not send you an invite link. Add yourself from the phone of this bot''s number, then write in the group what it is for.'
+  invite: "🆕 Join the new group \"{name}\": {link}"
 jobs:
   kind:
     turn: turn

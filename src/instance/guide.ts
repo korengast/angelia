@@ -251,6 +251,25 @@ Angelia package; copy it and point onboard.prompt at the copy to change it.
 yet; the daemon picks it up at the next restart. Adding the bot to a group is not enough to get an
 agent: only an owner's message is.
 
+A new profile with a WhatsApp group of its own, asked for in a chat (new_profiles: { enabled: true } on
+the profile that may ask; off by default). When an owner asks you for a new profile, run
+  angelia profile new <name> [--purpose <text | - | @file>]
+in that same turn. <name> is the group's name, and the profile's in lower case with hyphens; --purpose is
+what it is for, in the owner's words, when they said it. The daemon posts a preview (profile, group,
+members, purpose) and waits for the yes of the owner whose turn asked, by the rules of a notify request
+(\`angelia guide notify\`): do not answer it, and do not ask for a second yes. After the yes the daemon
+makes the group with only the bot and that owner, the profile, its folder and its route, live with no
+restart, and says in this chat what came of it. The new agent then asks in the new group what the
+profile is for. You make no folder, route or group yourself, and nothing you pass sets what the new
+profile may do: that comes from this block. In that group no mention is needed, unless mention: says so.
+It is refused, with the reason printed, when: the setting is off; the profile is a customer or isolated;
+the person is not in this block's owners; the turn is not one person's (a job, another profile, a script);
+the chat is on Telegram, where a bot cannot create a group (use profile connect, below); WhatsApp is not
+connected; the name is taken; the table has changes not accepted; or the day's limit is reached
+(defaults.new_profiles.daily_cap, 3 for the whole instance). When WhatsApp may not add the owner, they get
+an invite link in a direct message. If a line says a group exists with no profile, or may
+exist, ask again with the same name (once the cause is fixed): that group is used, not a second one.
+
 Set up first, then connect a group (opt-in; with nothing armed, new chats go as above):
 1. Have the profile ready: its entry under profiles: in routing.yaml, and its folder with the
    CLAUDE.md it should start from. It may have no route yet, or other chats already.

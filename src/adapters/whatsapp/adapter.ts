@@ -7,6 +7,7 @@ import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, fetchLa
 import qrcode from 'qrcode-terminal';
 import type { Inbound } from '../../core/types.js';
 import type { Sender, SendOptions, Sent } from '../../core/orchestrator.js';
+import { GroupNotMade } from '../../core/new-profile.js';
 import { bareId, isGroupJid, LidMap, normalizeJid } from './ids.js';
 import { byteLength, MAX_MENTIONS, parseMessage, SeenIds, toInbound, withMentions, type WaMessageLike } from './parse.js';
 
@@ -469,6 +470,8 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     const senderId = this.lids.phoneFor(p.sender);
     // One builder for the Inbound (toInbound), so a field parseMessage adds cannot be dropped here again.
     const { media: _none, ...head }: Inbound = toInbound(p, senderId, []);
+    // The lid map knew it: `senderId` is then the phone.
+    head.senderJid = senderId === bareId(p.sender) ? p.sender : `${senderId}@s.whatsapp.net`;
     const inbox = this.opts.inboxFor(head);
     const note = (why: string) => { head.text = `${head.text}${head.text ? '\n' : ''}[${why}]`; head.mediaFailed = true; };
     let fetchIt = false;
@@ -683,6 +686,41 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     }
     const ours = new Set(this.ourIds().map(bareId));
     return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x)))) ? { jid: chat } : { no: 'not a member' };
+  }
+
+  /** A new group with this one person (Sender.createGroup). Baileys gives an unanswered create as an error
+   *  with no code of the server's; only the server's own no is surely no group. */
+  async createGroup(subject: string, jid: string): Promise<string> {
+    if (!this.sock || !this.connected) throw new GroupNotMade('whatsapp: not connected', true);
+    try { return normalizeJid((await this.sock.groupCreate(subject, [jid])).id); } catch (e) {
+      const data = (e as { data?: unknown }).data, code = typeof data === 'number' ? data : Number((data as { tag?: string; attrs?: { code?: string } } | undefined)?.tag === 'error' ? (data as { attrs?: { code?: string } }).attrs?.code : NaN);
+      if (code >= 400 && code < 500) throw new GroupNotMade(`WhatsApp refused the group (${code}): ${errorLine(e)}`);
+      throw e;
+    }
+  }
+
+  /** The group of this name made by this account since `since` (ms): its id, or null when WhatsApp lists
+   *  none. Throws when it cannot tell. The create's lost answer often comes with a reconnect, so it waits for one.
+   *  Name and time are no proof: WhatsApp must name us as its creator. Where it leaves the creator out, we
+   *  must be the creator in its list of people (superadmin), with at most one other person, the owner. */
+  async findGroup(subject: string, since: number): Promise<string | null> {
+    if (!await this.waitOpen(this.opts.reopenWaitMs ?? REOPEN_WAIT_MS)) throw new Error('whatsapp: not connected');
+    const ours = new Set(this.ourIds().map(bareId));
+    const isUs = (...ids: (string | null | undefined)[]) => ids.some((x) => !!x && ours.has(bareId(x)));
+    // WhatsApp's clock, in whole seconds, against this machine's: a minute of slack.
+    const named = Object.values(await this.sock!.groupFetchAllParticipating()).filter((g) => g.subject === subject && (g.creation ?? 0) * 1000 >= since - 60_000);
+    const mine = named.filter((g) => {
+      if (g.owner || g.ownerPn) return isUs(g.owner, g.ownerPn);
+      if (g.participants.length > 2 || !g.participants.some((p) => p.admin === 'superadmin' && isUs(p.id, p.lid, p.phoneNumber))) throw new Error('a new group has this name, and it is not known who made it');
+      return true;
+    });
+    if (mine.length > 1) throw new Error(`${mine.length} new groups have this name`);
+    return mine.length ? normalizeJid(mine[0].id) : null;
+  }
+
+  async inviteLink(chat: string): Promise<string | undefined> {
+    const code = await this.sock?.groupInviteCode(chat);
+    return code ? `https://chat.whatsapp.com/${code}` : undefined;
   }
 
   /** A sender is named by phone once the lid map knows it, by lid before: two ids, one person. */

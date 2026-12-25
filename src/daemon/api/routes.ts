@@ -7,6 +7,7 @@ import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
 import type { JobEditRequest, JobEditResult } from '../../jobs/jobs-edit.js';
 import { ORIGIN_KINDS, type Grant, type OriginItem, type TurnOrigin } from '../../core/turn-origin.js';
+import { NEW_NAME_MAX, PURPOSE_MAX } from '../../core/new-profile.js';
 import { NOTICE_STATUSES, NOTICE_TEXT_MAX, type LedgerRow } from '../../core/notices.js';
 
 /**
@@ -206,11 +207,19 @@ export const NotifyBody = z.object({
   text: z.string().describe(`1 to ${NOTICE_TEXT_MAX} characters, sent as written once bidi, zero-width and control characters are taken out; the preview must fit one message of the chat.`),
   token: legacyToken,
 });
+/** POST /profile/new. */
+export const NewProfileBody = z.object({
+  key,
+  name: z.string().describe(`The group's name, and the profile's (in lower case, with hyphens): 1 to ${NEW_NAME_MAX} letters, digits, spaces and - _ & '.`),
+  purpose: z.string().optional().describe(`What the profile is for, shown in the preview and given to the new agent: at most ${PURPOSE_MAX} characters.`),
+  token: legacyToken,
+});
 export const LedgerRowSchema = z.object({
   id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
   answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
+  make: z.string().optional().describe('A request of `angelia profile new`: the name asked for. It has no targets.'),
   target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
   error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.'),
   msg: z.string().optional().describe('An `open` row of a request that a person\'s reply to a relayed line made: that reply\'s platform message id.'),
@@ -386,6 +395,13 @@ export const ROUTES: Route[] = [
       + '400: a bad body, target, name or text, a routed chat as target, a preview too long for one message, or a group when `notify.groups` is off. 403: notify is off, or the running turn is not one person\'s in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the request would pass the instance\'s or the profile\'s daily cap. 503: the ledger cannot be written.',
     body: NotifyBody, response: ok, // Not the id: the chat's agent has no use for it, and with it could write the answer itself.
     errors: [400, 404, 429, 503], answer: { ok: true },
+  },
+  {
+    method: 'POST', path: '/profile/new', summary: 'Ask for a new profile with a WhatsApp group of its own, after the owner\'s yes (`angelia profile new`)', token: 'chat', stability: 'internal',
+    description: 'Only a chat\'s own token, with its own chat as key; the owner\'s token is refused, since no person\'s turn runs to own the yes. The profile needs `new_profiles.enabled`, and the one person whose turn asks must be in `onboard.owners`. '
+      + 'The daemon posts a preview in the chat; after that person\'s yes it creates the group, the profile and its route, live with no restart, and says in the chat what came of it. The new profile\'s settings come from the `onboard:` block. '
+      + '400: a bad body, name or purpose, a taken name, a Telegram chat, no `onboard:` block, or a routing table that does not load or is not accepted. 403: the setting is off, a customer or isolated profile, a requester who is no owner, or a running turn that is not one person\'s in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the daily limit is reached. 503: WhatsApp is not connected, or the ledger cannot be written.',
+    body: NewProfileBody, response: ok, errors: [400, 404, 429, 503], answer: { ok: true },
   },
   {
     method: 'GET', path: '/notify', summary: 'The notify ledger, newest last (`angelia notify --list`)', token: 'owner', stability: 'internal',

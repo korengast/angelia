@@ -26,6 +26,9 @@ export interface Inbound {
   /** The platform's id of this message, when it gives one (WhatsApp): a second delivery of it has the same. */
   id?: string;
   sender: string;
+  /** WhatsApp: the sender's full id as the message gives it (a phone's when the lid map knows it), since
+   *  `sender` does not say whether it is a phone or a lid. */
+  senderJid?: string;
   senderName?: string;
   text: string;
   isGroup: boolean;

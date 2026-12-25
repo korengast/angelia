@@ -23,6 +23,8 @@ export type Notice = {
   /** Asked for by a swipe-reply to a recipient's relayed line (Orchestrator.relayAsk), not by the agent:
    *  sent only while the reply window is still open. `msg`: that reply's message id. */
   relay?: { msg?: string };
+  /** `angelia profile new`: a new profile with its group, not a text (new-profile.ts). It has no targets and is never dispatched. */
+  make?: { name: string; purpose?: string };
 };
 /** What `angelia notify` asks for: the targets as given, a name for each (in order), and the text. */
 export type NoticeRequest = { targets: string[]; names?: string[]; text: string };
@@ -33,6 +35,7 @@ export type NoticeStatus = (typeof NOTICE_STATUSES)[number];
 /** The longest notify text. */
 export const NOTICE_TEXT_MAX = 4000;
 export const WAITING_ERROR = 'a notification is already waiting for an answer in this chat';
+export const waitingError = (n: Notice): string => n.make ? 'a new profile request is already waiting for an answer in this chat' : WAITING_ERROR;
 export type Result = { target: Target; status: NoticeStatus; error?: string };
 /** A recipient's replies go to `chat` until `until`. `id`, `requester`: the notice that opened or renewed
  *  it last, and who asked for it: only that person's swipe-reply to a relayed line asks for an answer.
@@ -53,6 +56,8 @@ export type LedgerRow = {
   /** An `open` row of a request a swipe-reply to a relayed line made: that reply's message id, so the same
    *  message delivered again makes no second request (askedBy). */
   msg?: string;
+  /** A request for a new profile (Notice.make): its name. What became of it is in profile-new.jsonl. */
+  make?: string;
   /** A `window` row: the window as opened (sha256 and length are empty). The newest row of a
    *  recipient and chat is the window. Never a send: it has no `target`. */
   recipient?: string; until?: number; name?: string; msgIds?: string[];
@@ -173,7 +178,7 @@ export class NoticeBook {
   get approveMs(): number { return this.o.approveMs; }
 
   private rowOf(n: Notice, answer: LedgerRow['answer'], extra: Partial<LedgerRow>): LedgerRow {
-    return { id: n.id, at: this.now(), profile: n.profile, chat: n.chat, requester: n.requester, sha256: createHash('sha256').update(n.text).digest('hex'), length: n.text.length, answer, ...extra };
+    return { id: n.id, at: this.now(), profile: n.profile, chat: n.chat, requester: n.requester, sha256: createHash('sha256').update(n.text).digest('hex'), length: n.text.length, answer, ...(n.make ? { make: n.make.name } : {}), ...extra };
   }
 
   /** A ledger write that fails is logged, never thrown: the expired line and the rest of a dispatch
@@ -190,6 +195,12 @@ export class NoticeBook {
   cancel(n: Notice, answer: 'no' | 'failed' = 'no'): void {
     this.release(n);
     this.row(n, answer, { targets: n.targets.map((t) => t.key) });
+  }
+
+  /** The yes to a request that sends nothing (Notice.make): its row. */
+  accepted(n: Notice): void {
+    this.release(n);
+    this.row(n, 'yes', {});
   }
 
   /** Nothing was asked: drop it and its hold, no row. */
@@ -213,7 +224,8 @@ export class NoticeBook {
   private heldBy(p: string): number { return [...this.held].reduce((a, [n, k]) => a + (n.profile === p ? k : 0), 0); }
 
   open(r: Omit<Notice, 'id' | 'at' | 'lineIds' | 'followIds' | 'shownAt' | 'stopped'>): Notice {
-    if (this.waiting.has(r.chat)) throw new NoticeError(429, WAITING_ERROR, 'waiting');
+    const other = this.waitingIn(r.chat);
+    if (other) throw new NoticeError(429, waitingError(other), 'waiting');
     this.checkCap(r.targets.length, r.profile);
     let id: string;
     do id = randomBytes(4).toString('hex'); while (!/\d/.test(id)); // the permission-reply pattern needs a digit

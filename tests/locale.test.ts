@@ -83,13 +83,14 @@ test('a bad language file: the fault names its path, the key and the repair; en.
 test('every literal key used in lines.ts exists in en', () => {
   const src = readFileSync(new URL('src/core/lines.ts', root), 'utf8');
   const keys = leaves(parse(readFileSync(new URL('locales/en.yaml', root), 'utf8')), (k, why) => assert.fail(`${k}: ${why}`));
-  // `t(<lang>, 'key'` is a full key; `n('key'`, `j('key'`, `c('key'` and `p('key'` are wrappers that add their prefix.
+  // `t(<lang>, 'key'` is a full key; `n('key'`, `j('key'`, `c('key'`, `p('key'` and `q('key'` are wrappers that add their prefix.
   const calls: [string, string][] = [
     ...[...src.matchAll(/\bt\([^,]+,\s*'([\w.]+)'/g)].map((m): [string, string] => ['', m[1]!]),
     ...[...src.matchAll(/\bn\('([\w.]+)'/g)].map((m): [string, string] => ['notify.', m[1]!]),
     ...[...src.matchAll(/\bj\('([\w.]+)'/g)].map((m): [string, string] => ['jobs.', m[1]!]),
     ...[...src.matchAll(/\bc\('([\w.]+)'/g)].map((m): [string, string] => ['chat.', m[1]!]),
     ...[...src.matchAll(/\bp\('([\w.]+)'/g)].map((m): [string, string] => ['perm.', m[1]!]),
+    ...[...src.matchAll(/\bq\('([\w.]+)'/g)].map((m): [string, string] => ['profileNew.', m[1]!]),
   ];
   // Any other `t(<lang>, 'key'` call in src/ is a full key too.
   const walk = (d: URL): URL[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(new URL(`${e.name}/`, d)) : e.name.endsWith('.ts') ? [new URL(e.name, d)] : []);
