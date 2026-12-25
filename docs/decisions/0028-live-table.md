@@ -75,6 +75,6 @@ memory, each for its own field. This does it for the owner's own edits.
 
 ## Not proven yet
 
-Tests run the real orchestrator, the compile, the API and a real tmux server, with scripts in place of Claude Code
+Tests run the real orchestrator, the compile, the API, a daemon with no platform and a real tmux server, with scripts in place of Claude Code
 and a fake platform. Not checked: a real Claude Code pane on a live instance, and codex, grok, pi and agy sessions
 (they end and resume by the same calls `/model` uses).

@@ -3522,7 +3522,7 @@ export class Orchestrator {
         await this.toldOwn(i, this.lineTable(key).tableStillBusy()).catch((e: Error) => this.log(`line failed key=${key} ${e.message}`));
         return false;
       }
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(50, until - Date.now()))));
     }
   }
 

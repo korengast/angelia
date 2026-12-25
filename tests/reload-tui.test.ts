@@ -24,7 +24,7 @@ const there = (name: string) => { try { tmux('has-session', '-t', `=${name}`); r
 /** shop in tmux mode, with a started session; `transcripts`: where its conversation is looked for. */
 function tui(t: TestContext, opts: object = {}) {
   const projects = mkdtempSync(join(tmpdir(), 'angelia-reltui-p-'));
-  const r = rig(t, (x) => { x.profiles.shop.tui = true; }, { bins: { 'claude-code': FAKE }, transcripts: projects, oldSessionWaitMs: 1500, ...opts });
+  const r = rig(t, (x) => { x.profiles.shop.tui = true; }, { bins: { 'claude-code': FAKE }, transcripts: projects, oldSessionWaitMs: 400, ...opts });
   t.after(() => { try { tmux('kill-server'); } catch { /* none */ } });
   const row = r.o.map.startNew(SHOP, 'x', 'claude-code');
   r.o.map.recordTurn(SHOP, row.id, 'x', 'claude-code');
