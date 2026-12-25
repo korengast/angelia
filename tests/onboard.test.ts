@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,6 +147,74 @@ test('a table that would not load is put back as it was', async () => {
   assert.throws(() => onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'n@g.us', chatName: 'X', instance }), /\.env/);
   assert.equal(readFileSync(t.path, 'utf8'), before);
   assert.ok(!('x' in cfg.profiles));
+});
+
+test('a failure before the table is committed leaves no folder and no profile; the owner\'s prompt gone is such a failure', async () => {
+  const { writeAccepted } = await import('../src/instance/accepted.js');
+  const { newProfileWiring } = await import('../src/instance/onboard.js');
+  const setup = () => {
+    const t = table(), cfg = loadConfig(t.path), instance = join(t.dir, 'instance');
+    writeAccepted(cfg, instance);
+    const go = () => onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'n@g.us', chatName: 'X', instance });
+    return { ...t, cfg, instance, go, folder: join(t.dir, 'agents', 'x'), before: readFileSync(t.path, 'utf8') };
+  };
+  const clean = (s: ReturnType<typeof setup>) => {
+    assert.equal(existsSync(s.folder), false, 'the new folder is gone');
+    assert.equal(readFileSync(s.path, 'utf8'), s.before);
+    assert.ok(!('x' in s.cfg.profiles) && !s.cfg.routes.some((r) => r.chat === 'n@g.us'));
+    assert.equal(newProfileWiring({ table: s.path, cfg: s.cfg, instance: s.instance }).check('X'), 'x', 'the name is free again');
+  };
+  const gone = setup();
+  gone.cfg.onboard!.prompt = join(gone.dir, 'removed.md');
+  assert.throws(gone.go, /ENOENT/);
+  clean(gone);
+  // After the mkdir: the written table is refused by the loader.
+  const refused = setup(), profile = refused.cfg.onboard!.profile;
+  writeFileSync(join(refused.dir, '.env'), '');
+  refused.cfg.onboard!.profile = { permission_mode: 'bypassPermissions', add_dirs: [refused.dir] };
+  assert.throws(refused.go, /\.env/);
+  refused.cfg.onboard!.profile = profile;
+  clean(refused);
+});
+
+test('after the table is committed nothing takes the folder away: with the prompt removed later, the profile loads and gets the shipped prompt', async () => {
+  const { writeAccepted } = await import('../src/instance/accepted.js');
+  const { newProfileWiring } = await import('../src/instance/onboard.js');
+  const t = table(), cfg = loadConfig(t.path), instance = join(t.dir, 'instance'), prompt = join(t.dir, 'mine.md');
+  writeAccepted(cfg, instance);
+  writeFileSync(prompt, 'my own prompt for {profile}');
+  cfg.onboard!.prompt = prompt;
+  const w = newProfileWiring({ table: t.path, cfg, instance, after: async () => { rmSync(prompt); throw new Error('a step after the commit'); } });
+  await assert.rejects(w.make('n@g.us', 'X', '1'), /after the commit/);
+  assert.ok(existsSync(join(t.dir, 'agents', 'x', 'CLAUDE.md')));
+  assert.equal(loadConfig(t.path).routes.find((r) => r.chat === 'n@g.us')?.profile, 'x');
+  assert.match(w.prompt('x', 'n@g.us', 'X'), /Your job now/, 'a restart goes on without the file');
+});
+
+test('a table that cannot be put back keeps the new folder it names, so it still loads', async () => {
+  const { writeAccepted } = await import('../src/instance/accepted.js');
+  const t = table(), cfg = loadConfig(t.path), instance = join(t.dir, 'instance');
+  writeAccepted(cfg, instance);
+  // A step after the write fails (only grok's asks for the self block), and the table can no longer be written.
+  cfg.onboard!.profile = { backend: 'grok' };
+  const self = () => { chmodSync(t.path, 0o444); throw new Error('compile broke'); };
+  assert.throws(() => onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'n@g.us', chatName: 'X', instance, self }), /compile broke; and the table was not put back/);
+  assert.ok(existsSync(join(t.dir, 'agents', 'x', 'CLAUDE.md')));
+  assert.ok(loadConfig(t.path).profiles.x);
+  assert.ok(!('x' in cfg.profiles), 'not live');
+});
+
+test('a folder someone else makes meanwhile is refused, and stays', async () => {
+  const { writeAccepted } = await import('../src/instance/accepted.js');
+  const t = table(), cfg = loadConfig(t.path), instance = join(t.dir, 'instance'), folder = join(t.dir, 'agents', 'x');
+  writeAccepted(cfg, instance);
+  // The table's clock is read after the name was chosen and before the folder is made.
+  const now = new Date();
+  now.toISOString = () => { mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, 'theirs'), ''); return '2026-01-01T00:00:00.000Z'; };
+  const before = readFileSync(t.path, 'utf8');
+  assert.throws(() => onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'n@g.us', chatName: 'X', instance, now }), /EEXIST/);
+  assert.ok(existsSync(join(folder, 'theirs')));
+  assert.equal(readFileSync(t.path, 'utf8'), before);
 });
 
 test('the onboard block is checked when the table loads', () => {

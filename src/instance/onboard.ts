@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDocument, YAMLSeq } from 'yaml';
 import { loadConfig, expandHome } from './config/load.js';
-import type { Config } from './config/schema.js';
+import type { Config, Profile, Route } from './config/schema.js';
 import { rolesOn } from './config/roles.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -116,7 +116,11 @@ export function newProfileWiring(o: { table: string; cfg: Config; instance: stri
       await o.after?.(made.name);
       return made;
     },
-    prompt: (profile, chat, name) => firstPrompt(o.cfg, profile, o.cfg.profiles[profile].cwd, `whatsapp:${chat}`, name),
+    prompt(profile, chat, name) {
+      const of = (cfg: Config) => firstPrompt(cfg, profile, o.cfg.profiles[profile].cwd, `whatsapp:${chat}`, name);
+      // The profile is live: an onboard.prompt that cannot be read any more must not stop its first turn.
+      try { return of(o.cfg); } catch { return of({ ...o.cfg, onboard: o.cfg.onboard && { ...o.cfg.onboard, prompt: undefined } }); }
+    },
   };
 }
 
@@ -155,30 +159,42 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   node.commentBefore = ` Onboarded ${(o.now ?? new Date()).toISOString().slice(0, 10)}${o.chatName ? ` from "${o.chatName.replace(/\s+/g, ' ')}"` : ''}.`;
   routes.add(node);
 
-  // profileName found no such folder, so it is this call's own: a failure below takes it away, and the
-  // name is free for the next try.
-  mkdirSync(folder, { recursive: true });
-  try { return onboardFolder(o, { instance, ws, name, folder, doc }); } catch (e) { rmSync(folder, { recursive: true, force: true }); throw e; }
+  // Everything that can fail and changes nothing goes first: once the table is committed, nothing may throw.
+  const prompt = firstPrompt(o.cfg, name, folder, `${o.platform}:${o.chat}`, o.chatName);
+  mkdirSync(root, { recursive: true });
+  // Not recursive: a folder someone else made since profileName looked is refused, never taken or removed.
+  mkdirSync(folder);
+  let done: { profile: Profile; route: Route };
+  try { done = commitTable(o, { instance, name, folder, doc }); } catch (e) {
+    // The table was put back, so the name is free for the next try. If it could not be, it still names the
+    // folder, and a table whose folder is gone does not load.
+    if (!(e instanceof NotPutBack)) rmSync(folder, { recursive: true, force: true });
+    throw e;
+  }
+  o.cfg.profiles[name] = done.profile;
+  o.cfg.routes.push(done.route);
+  return { name, folder, prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
 }
 
-/** The files and the table of onboardLocked, once the new folder is there. */
-function onboardFolder(o: OnboardOpts, { instance, ws, name, folder, doc }: { instance: string; ws?: string; name: string; folder: string; doc: ReturnType<typeof parseDocument> }): Onboarded {
-  writeFileSync(join(folder, INSTRUCTIONS), starterFile(name));
+/** A failed onboarding whose table could not be put back: the new profile is still in it. */
+class NotPutBack extends Error {}
 
+/** The starter file, the table with the new profile and route, its rules, and the accepted record. Throws
+ *  with the old table back in place, or a NotPutBack. */
+function commitTable(o: OnboardOpts, { instance, name, folder, doc }: { instance: string; name: string; folder: string; doc: ReturnType<typeof parseDocument> }): { profile: Profile; route: Route } {
+  writeFileSync(join(folder, INSTRUCTIONS), starterFile(name));
   // The table is only replaced by a version that loads; a failure puts the old one back.
   const backup = backupConfig(o.table, o.now);
-  // These options write an untouched table back byte for byte (checked on a real one), so the owner's
-  // own layout survives: only the new profile and route are new text.
-  writeFileSync(o.table, doc.toString({ lineWidth: 0, flowCollectionPadding: false }));
-  let fresh: Config;
-  try { fresh = loadConfig(o.table); } catch (e) { copyFileSync(backup, o.table); throw e; }
-
-  // Only the new profile and route may differ from the accepted table: anything else came in between.
-  const extra = beyond(instance, fresh, [tablePath('profiles', name), tablePath('routes', `${o.platform}:${o.chat}`)]);
-  if (extra.length) { copyFileSync(backup, o.table); throw new Error(`not onboarding: the routing table changed while it was written (${extra.join('; ')})`); }
-  const p = fresh.profiles[name];
   let others: { undo(): void } | undefined;
   try {
+    // These options write an untouched table back byte for byte (checked on a real one), so the owner's
+    // own layout survives: only the new profile and route are new text.
+    writeFileSync(o.table, doc.toString({ lineWidth: 0, flowCollectionPadding: false }));
+    const fresh = loadConfig(o.table);
+    // Only the new profile and route may differ from the accepted table: anything else came in between.
+    const extra = beyond(instance, fresh, [tablePath('profiles', name), tablePath('routes', `${o.platform}:${o.chat}`)]);
+    if (extra.length) throw new Error(`not onboarding: the routing table changed while it was written (${extra.join('; ')})`);
+    const profile = fresh.profiles[name], route = fresh.routes.find((r) => r.profile === name && r.chat === o.chat)!;
     // An agent must not start before its deny rules are written, so a failure here undoes the route
     // too. Every profile is compiled, capabilities or not: the floor keeps its file tools off
     // Angelia's own secrets, and for grok the same step writes the self block.
@@ -189,18 +205,15 @@ function onboardFolder(o: OnboardOpts, { instance, ws, name, folder, doc }: { in
     // profile refuses to start): those deny rules are added before the route goes live (review M2).
     // A short wait for the compile lock, as for the plan above: the wait blocks every chat (review fix C2).
     others = refreshFloors(fresh, [name], instance, undefined, { waitMs: DAEMON_LOCK_WAIT_MS });
+    // The last step that can fail: from here on the profile is there.
     writeAccepted(fresh, instance);
+    return { profile, route };
   } catch (e) {
     // What a later step left behind goes back too: the other profiles' rules for a profile not made.
     try { others?.undo(); } catch { /* the first error is the one to say */ }
-    copyFileSync(backup, o.table);
+    try { copyFileSync(backup, o.table); } catch (back) { throw new NotPutBack(`${(e as Error).message}; and the table was not put back from ${backup}: ${(back as Error).message}`); }
     throw e;
   }
-
-  o.cfg.profiles[name] = p;
-  o.cfg.routes.push(fresh.routes.find((r) => r.profile === name && r.chat === o.chat)!);
-  const prompt = firstPrompt(o.cfg, name, folder, `${o.platform}:${o.chat}`, o.chatName);
-  return { name, folder, prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
 }
 
 /** One commit with the new folder only, pushed when the workspace has a remote (the owner chose one;
