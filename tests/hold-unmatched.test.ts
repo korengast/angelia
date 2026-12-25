@@ -319,6 +319,7 @@ test('a chat in onboard.skip is not held', async (t) => {
 
 test('check-config notes the setting when on', () => {
   assert.ok(configNotes(instance({ hold: 30 }).cfg).some((l) => l.startsWith('defaults.hold_unmatched_minutes: 30')));
+  assert.ok(configNotes(instance({ hold: 30 }).cfg).some((l) => /hold_unmatched_minutes.*while angelia profile new makes a group, every message of an unknown WhatsApp group/.test(l)));
   assert.ok(!configNotes(instance().cfg).some((l) => l.includes('hold_unmatched')));
 });
 

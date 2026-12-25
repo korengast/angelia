@@ -1704,8 +1704,8 @@ export class Orchestrator {
   }
 
   /** A message of an unknown group while `angelia profile new` makes one. With hold_unmatched_minutes on it is
-   *  kept on disk at once, so a stop meanwhile does not lose it, whether or not it addresses the bot: the new
-   *  group needs no mention. Once the wait is over it is taken back and handled as any other, unless the
+   *  kept on disk at once, so a stop meanwhile does not lose a request (one that does not address the bot is
+   *  dropped at the next start, as it would not have been held). Once the wait is over it is taken back and handled as any other, unless the
    *  group turned out to be this one and the message was replayed. */
   private async waitMade(raw: Inbound, i: Inbound, key: string, making: Promise<void>, inQueue: boolean): Promise<void> {
     const kept = this.cfg.onboard?.skip.includes(`${i.platform}:${i.chat}`) ? undefined : this.heldUnmatched.keepWaiting(key, i);

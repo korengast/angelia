@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { WhatsAppAdapter } from '../src/adapters/whatsapp/adapter.js';
 import { matchRoute } from '../src/core/router/match.js';
 import { CreationBook, LEDGER_ROWS, type Creation } from '../src/core/new-profile.js';
+import { HELD_TOTAL, HeldUnmatched } from '../src/core/session/held-unmatched.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { newProfileWiring } from '../src/instance/onboard.js';
 import { arm, connectWiring } from '../src/instance/connect.js';
@@ -540,6 +541,53 @@ test('messages that only wait never push out one that is held for its chat', asy
   const held = readFileSync(join(r.instance, 'kept', 'held-unmatched.json'), 'utf8');
   assert.match(held, /keep me/);
   assert.doesNotMatch(held, /chatter/);
+});
+
+test('a waiting message the hold let go of (its time, its size limit) is still handled, once', async (t) => {
+  for (const by of ['time', 'limit']) {
+    let ahead = 0;
+    const r = await setup(t, { hold: 1, unmatched: 'drop', opts: { now: () => Date.now() + ahead } });
+    const store = (r.o as unknown as { heldUnmatched: HeldUnmatched }).heldUnmatched;
+    r.sock.onCreate = async (g, s) => {
+      s.groups.push(g);
+      s.say(g.id, OWNER, 'for the garden'); s.say('other@g.us', OWNER, `@${BOT} elsewhere`);
+      await sleep(40);
+      assert.equal(store.size, 2, 'both wait in the hold');
+      // A create of 90 s, or 200 other unknown chats.
+      if (by === 'time') { ahead = 90_000; r.o.expireHeld(); }
+      else for (let n = 0; n < HELD_TOTAL; n++) store.hold(`whatsapp:${n}@s.whatsapp.net`, { platform: 'whatsapp', chat: `${n}@s.whatsapp.net`, sender: `${n}`, text: 'x', isGroup: false, mentioned: false, media: [] });
+    };
+    await r.o.handle(say(`yes ${await ask(r)}`));
+    await until(() => r.fresh.turns.length === 2, `the owner's message after the first turn (${by})`);
+    assert.match(r.fresh.turns[1], /for the garden/);
+    const drops = () => r.logs.filter((l) => /drop key=whatsapp:other@g\.us.* held/.test(l)).length;
+    await until(() => drops() === 1, `the other group's message, held as usual (${by})`);
+    await sleep(60);
+    assert.equal(r.fresh.turns.length, 2, 'once');
+    assert.equal(drops(), 1, 'once');
+  }
+});
+
+test('a start after a stop during the wait drops what only waited (a group message that does not address the bot), and keeps the rest', async (t) => {
+  const r = await setup(t, { hold: 30, unmatched: 'drop' });
+  const image = { imageMessage: { mimetype: 'image/jpeg', fileLength: 5 } }, file = join(r.instance, 'kept', 'held-unmatched.json');
+  let stopped = '';
+  r.sock.onCreate = async (g, s) => {
+    s.groups.push(g);
+    s.say('other@g.us', OWNER, 'only chatter'); s.say('other@g.us', OWNER, '', image); s.say('other@g.us', OWNER, `@${BOT} a request`);
+    r.sock.say(`${GUEST}@s.whatsapp.net`, GUEST, 'a DM');
+    await sleep(40);
+    r.o.flushHeld();
+    stopped = readFileSync(file, 'utf8');
+  };
+  await r.o.handle(say(`yes ${await ask(r)}`));
+  await until(() => r.fresh.turns.length === 1, 'the first turn');
+  assert.match(stopped, /only chatter/);
+  writeFileSync(file, stopped);
+  const back = new HeldUnmatched(r.instance, 30, () => {});
+  const now = readFileSync(file, 'utf8');
+  assert.doesNotMatch(now, /only chatter|a file was sent|waiting/, 'gone from the disk too');
+  assert.deepEqual(back.take(() => true).map((e) => e.i.text).sort(), [`@${BOT} a request`, 'a DM'].sort());
 });
 
 test('the ledger stays bounded, and pruning keeps today\'s count, open requests and groups with no profile', () => {

@@ -23,7 +23,12 @@ const PLATFORMS: readonly string[] = ['whatsapp', 'telegram'];
 
 /** One message kept: the fields of the Inbound the agent needs (never media paths, reply ids or
  *  tags), and when it came. */
-export interface HeldEntry { key: string; receivedAt: number; i: Inbound }
+export interface HeldEntry {
+  key: string; receivedAt: number; i: Inbound;
+  /** It only waits for `angelia profile new` to make its group (keepWaiting). Read back after a stop, one
+   *  that does not address the bot is dropped: it would not have been held. */
+  waiting?: true;
+}
 
 /**
  * `defaults.hold_unmatched_minutes`: a message dropped because no route knows its chat (a DM, or a
@@ -33,6 +38,7 @@ export interface HeldEntry { key: string; receivedAt: number; i: Inbound }
 export class HeldUnmatched {
   private entries: HeldEntry[] = [];
   private readonly path: string;
+  private readonly replayed = new WeakSet<HeldEntry>();
   private timer: NodeJS.Timeout | undefined;
   /** flush() ran (a stop): every later change is written at once, no timer left to fire. */
   private closed = false;
@@ -60,10 +66,10 @@ export class HeldUnmatched {
    *  out one that is held already. */
   keepWaiting(key: string, i: Inbound): HeldEntry | undefined {
     if (this.entries.length >= HELD_TOTAL || this.entries.filter((e) => e.key === key).length >= HELD_PER_CHAT) return undefined;
-    return this.keep(key, i);
+    return this.keep(key, i, true);
   }
 
-  private keep(key: string, i: Inbound): HeldEntry | undefined {
+  private keep(key: string, i: Inbound, waiting = false): HeldEntry | undefined {
     if (!this.enabled) return undefined;
     const hadFile = i.media.length > 0 || !!i.mediaNotFetched;
     const text = hadFile ? (i.text ? `${i.text}\n${HELD_MEDIA_NOTE}` : HELD_MEDIA_NOTE) : i.text;
@@ -75,7 +81,7 @@ export class HeldUnmatched {
     }
     this.expire();
     const kept = pick({ ...i, text, ...(quoted !== undefined ? { quoted } : {}) });
-    const entry: HeldEntry = { key: sessionKey(kept), receivedAt: this.now(), i: kept };
+    const entry: HeldEntry = { key: sessionKey(kept), receivedAt: this.now(), i: kept, ...(waiting ? { waiting } : {}) };
     this.entries.push(entry);
     const inChat = this.entries.filter((e) => e.key === key);
     if (inChat.length > HELD_PER_CHAT) {
@@ -87,13 +93,11 @@ export class HeldUnmatched {
     return entry;
   }
 
-  /** Take one back. False: it is not here any more (replayed once its chat had a route, or over a limit). */
+  /** Take one back. False only when it was replayed (take): one that went by its time or a limit is the caller's to handle. */
   remove(entry: HeldEntry): boolean {
     const at = this.entries.indexOf(entry);
-    if (at < 0) return false;
-    this.entries.splice(at, 1);
-    this.save();
-    return true;
+    if (at >= 0) { this.entries.splice(at, 1); this.save(); }
+    return !this.replayed.has(entry);
   }
 
   /** Take out, in order, every message whose chat `routed` says now has a route. */
@@ -103,6 +107,7 @@ export class HeldUnmatched {
     const out = this.entries.filter((e) => routed(e.i));
     if (!out.length) { if (expired) this.save(); return []; }
     const taken = new Set(out);
+    for (const e of out) this.replayed.add(e);
     this.entries = this.entries.filter((e) => !taken.has(e));
     // On disk before any of them runs: a stop right after never replays them a second time.
     this.cancelTimer();
@@ -173,7 +178,7 @@ function pick(i: Inbound): Inbound {
 /** An entry read back, checked field by field and built again from those fields alone; its key is
  *  computed again. Anything off, or a receive time in the future, is dropped. */
 function rebuild(x: unknown, now: number): HeldEntry | undefined {
-  const e = x as { receivedAt?: unknown; i?: Record<string, unknown> } | null;
+  const e = x as { receivedAt?: unknown; waiting?: unknown; i?: Record<string, unknown> } | null;
   const i = e?.i;
   if (!e || !i || typeof i !== 'object') return undefined;
   if (typeof e.receivedAt !== 'number' || !Number.isFinite(e.receivedAt) || e.receivedAt > now) return undefined;
@@ -181,6 +186,7 @@ function rebuild(x: unknown, now: number): HeldEntry | undefined {
   const opt = (v: unknown) => v === undefined || str(v);
   if (!str(i.platform) || !PLATFORMS.includes(i.platform as string) || !str(i.chat) || !str(i.sender) || !str(i.text)) return undefined;
   if (typeof i.isGroup !== 'boolean' || typeof i.mentioned !== 'boolean') return undefined;
+  if (e.waiting && i.isGroup && !i.mentioned) return undefined;
   if (!opt(i.thread) || !opt(i.senderName) || !opt(i.quoted)) return undefined;
   if (i.at !== undefined && (typeof i.at !== 'number' || !Number.isFinite(i.at))) return undefined;
   if (Buffer.byteLength(i.text as string) + Buffer.byteLength((i.quoted as string | undefined) ?? '') > HELD_MAX_MESSAGE_BYTES + 64) return undefined;

@@ -49,7 +49,9 @@ agent, say yes once, and then answer in the new group what the profile is for.
   name is free for the next try.
 - For up to about three and a half minutes for each creation (a look for an earlier group 45 s, the create
   90 s, a look after no answer 45 s, and the profile's files, with grok's trust step 30 s), messages in other unknown WhatsApp groups can be late. With
-  `hold_unmatched_minutes` on they are on disk meanwhile, also those that do not address the bot.
+  `hold_unmatched_minutes` on they are on disk meanwhile, also those that do not address the bot. These are
+  marked in the file; after a stop, the next start deletes them and keeps the ones that address the bot. So an
+  owner's unaddressed message in a new group is lost if Angelia stops before the group has its route.
 - The person to add comes from the yes itself (`Inbound.senderJid`), as a full WhatsApp id. A bare id can be
   a phone or a lid, and a wrong guess would add a stranger; with no full id nothing is created.
 - Telegram is refused: a bot cannot create a group there. `angelia profile connect` is the way.

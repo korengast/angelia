@@ -241,7 +241,7 @@ export function configNotes(cfg: Config): string[] {
     if (memoryOn(m)) out.push(`profiles.${n}: memory: notes ${m.session_notes ? 'on' : 'off'}, dream ${m.dream ? m.dream_at : 'off'}, model ${m.model || "the profile's"}`);
   }
   const hold = cfg.defaults.hold_unmatched_minutes;
-  if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears`);
+  if (hold > 0) out.push(`defaults.hold_unmatched_minutes: ${hold}: the text of messages from chats no route knows (DMs, group messages that mention the bot) is kept for up to ${hold} minutes in the state folder (kept/held-unmatched.json, mode 600), and handed in when a route for the chat appears; while angelia profile new makes a group, every message of an unknown WhatsApp group is kept there until that is done`);
   const lang = cfg.defaults.language ?? 'en';
   if (lang !== 'en') out.push(`defaults.language: ${lang}: notify, jobs, permission (and the "only an owner" refusal), /stop /new /resume, stall and scheduled-turn lines in a chat whose profile sets no language are in ${lang}; every other line stays English`);
   for (const [n, p] of Object.entries(cfg.profiles)) {
