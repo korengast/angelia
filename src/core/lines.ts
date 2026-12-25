@@ -111,26 +111,26 @@ const notifyLines = (lang: Lang) => {
 
 /** The lines of `angelia profile new` (new-profile.ts) that notify has no word for. */
 const newProfileLines = (lang: Lang) => {
-  const p = scope(lang, 'profileNew');
+  const q = scope(lang, 'profileNew');
   type C = Pick<Creation, 'id' | 'name'>;
   const vars = (c: C) => ({ id: c.id, name: inIsolate(lang, c.name) });
   return {
     /** How to answer comes before the purpose, whose every line is marked, so it cannot pass for any of the rest. */
     newProfilePreview: (x: C & { profile: string; purpose?: string }, approveMs: number, form: AnswerForm): string =>
-      p('preview', { ...vars(x), profile: inIsolate(lang, x.profile), how: p('how.' + form, { id: x.id }), minutes: t(lang, 'notify.minutes', { count: minutes(approveMs) }) })
-      + (x.purpose ? '\n' + p('purpose', { mark: BAR.trim(), body: body(x.purpose) }) : ''),
-    newProfileTaken: (id: string, bare: boolean): string => p(bare ? 'takenBare' : 'taken', { id }),
-    newProfileRefused: (c: C, why: NewProfileWhy): string => p('refused', { id: c.id, why: p('reason.' + why) }),
+      q('preview', { ...vars(x), profile: inIsolate(lang, x.profile), how: q('how.' + form, { id: x.id }), minutes: t(lang, 'notify.minutes', { count: minutes(approveMs) }) })
+      + (x.purpose ? '\n' + q('purpose', { mark: BAR.trim(), body: body(x.purpose) }) : ''),
+    newProfileTaken: (id: string, bare: boolean): string => q(bare ? 'takenBare' : 'taken', { id }),
+    newProfileRefused: (c: C, why: NewProfileWhy): string => q('refused', { id: c.id, why: q('reason.' + why) }),
     /** WhatsApp did not answer, and lists no such group. */
-    newProfileNoGroup: (c: C): string => p('noGroup', vars(c)),
+    newProfileNoGroup: (c: C): string => q('noGroup', vars(c)),
     /** WhatsApp did not answer, and cannot be asked: the group may exist. */
-    newProfileUnknown: (c: C): string => p('unknown', vars(c)),
+    newProfileUnknown: (c: C): string => q('unknown', vars(c)),
     /** The group exists, its profile does not. */
-    newProfileHalf: (c: C): string => p('half', vars(c)),
-    newProfileMade: (c: C, profile: string): string => p('made', { ...vars(c), profile: inIsolate(lang, profile) }),
-    newProfileInvited: (c: C, profile: string): string => p('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
-    newProfileNoLink: (c: C, profile: string): string => p('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
-    newProfileInvite: (c: C, link: string): string => p('invite', { ...vars(c), link }),
+    newProfileHalf: (c: C): string => q('half', vars(c)),
+    newProfileMade: (c: C, profile: string): string => q('made', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileInvited: (c: C, profile: string): string => q('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileNoLink: (c: C, profile: string): string => q('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileInvite: (c: C, link: string): string => q('invite', { ...vars(c), link }),
   };
 };
 
