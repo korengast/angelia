@@ -58,8 +58,10 @@ const notifyLines = (lang: Lang) => {
   const he = lang === 'he';
   const held = (s: string): string => he ? ltr(s) : s;
   const n = scope(lang, 'notify');
-  // A request for a new profile waits and is answered as a notification is; its lines have words of their own.
-  const of = (x: { make?: unknown } | undefined) => x?.make ? scope(lang, 'profileNew') : n;
+  // A request for a new profile, or a changed routing table, waits and is answered as a notification is; its lines have words of their own.
+  const of = (x: { make?: unknown; table?: unknown } | undefined) => x?.make ? scope(lang, 'profileNew') : x?.table ? scope(lang, 'table') : n;
+  // About a bare word: a table request takes none, so it has no such line (Orchestrator.noticeAnswer).
+  const word = (x: { make?: unknown } | undefined) => x?.make ? scope(lang, 'profileNew') : n;
   return {
     /** Who, how long and how to answer (`form`) come first; the text last, each line marked, so it cannot pass for any of them. */
     preview: (x: Pick<Notice, 'id' | 'targets' | 'text'>, approveMs: number, form: AnswerForm): string =>
@@ -81,11 +83,11 @@ const notifyLines = (lang: Lang) => {
     stopped: (x: Notice): string => n('stopped', { id: x.id }),
     /** /stop's note of the sends it stopped. */
     stopAll: (ids: string[]): string => n('stopAll', { count: ids.length, ids: ids.join(', ') }),
-    readFirst: (x?: Pick<Notice, 'make'>): string => of(x)('readFirst'),
-    noTime: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('noTime', { id }),
-    afterClose: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('afterClose', { id }),
-    spokenAfter: (id: string, x?: Pick<Notice, 'make'>): string => of(x)('spokenAfter', { id }),
-    dropped: (r: Pick<LedgerRow, 'id' | 'make'>): string => of(r)('dropped', { id: r.id }),
+    readFirst: (x?: Pick<Notice, 'make'>): string => word(x)('readFirst'),
+    noTime: (id: string, x?: Pick<Notice, 'make'>): string => word(x)('noTime', { id }),
+    afterClose: (id: string, x?: Pick<Notice, 'make'>): string => word(x)('afterClose', { id }),
+    spokenAfter: (id: string, x?: Pick<Notice, 'make'>): string => word(x)('spokenAfter', { id }),
+    dropped: (r: Pick<LedgerRow, 'id' | 'make' | 'table'>): string => of(r)('dropped', { id: r.id }),
     dispatchFailed: (x: Notice, why: string): string => n('dispatchFailed', { id: x.id, why: held(firstLine(why)) }),
     interrupted: (x: Interrupted): string => n('interrupted', { id: x.id, done: x.done, total: x.total, rest: x.total - x.done }),
 
@@ -133,6 +135,47 @@ const newProfileLines = (lang: Lang) => {
     newProfileInvited: (c: C, profile: string): string => q('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileNoLink: (c: C, profile: string): string => q('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileInvite: (c: C, link: string): string => q('invite', { ...vars(c), link }),
+  };
+};
+
+/** The lines of a routing table taken with no restart (table-reload.ts). */
+const tableLines = (lang: Lang) => {
+  const tb = scope(lang, 'table');
+  const list = (names: string[]) => names.map((x) => inIsolate(lang, x)).join(', ');
+  return {
+    /** How to answer comes before the changes, whose every line is marked: a value in the table is anyone's text.
+     *  `cut`: a value is shown in part. */
+    tablePreview: (id: string, changes: string[], free: string[], approveMs: number, form: AnswerForm, cut = false): string =>
+      tb('preview', { id, count: changes.length + free.length, how: tb('how.' + (form === 'tag' ? 'tag' : 'reply'), { id }), minutes: t(lang, 'notify.minutes', { count: minutes(approveMs) }), mark: BAR.trim(), cut: cut ? tb('cut') : '', body: body([...changes, ...free.map((l) => `${l} ${tb('noYes')}`)].join('\n')) }),
+    /** A bare yes or no while a list waits: passed to the agent, never taken for the list. */
+    tableNamed: (id: string): string => tb('named', { id }),
+    tableNothing: (): string => tb('nothing'),
+    tableRestart: (changes: string[], more = 0): string => tb('restart', { body: body([...changes, ...(more ? [tb('more', { count: more })] : [])].join('\n')) }),
+    tableChanged: (): string => tb('changed'),
+    tableSuperseded: (id: string): string => tb('superseded', { id }),
+    /** In a group others read too: the list went to the owner's own chat, or there is none. */
+    tableInPrivate: (): string => tb('inPrivate'),
+    tableNoPrivate: (): string => tb('noPrivate'),
+    tableNotOwner: (): string => tb('notOwner'),
+    tableFailed: (why: string): string => tb('failed', { why: inIsolate(lang, why) }),
+    tableHalf: (why: string): string => tb('half', { why: inIsolate(lang, why) }),
+    tableTooLong: (): string => tb('tooLong'),
+    tableWaits: (): string => tb('waits'),
+    /** `running`, `kept`, `ended`, `closed`: profile names. `gone`: chats no route takes any more. */
+    tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; closed: string[]; problems: boolean }): string =>
+      tb('live', { count: r.count }) + (r.running.length ? tb('running', { names: list(r.running) }) : '') + (r.kept.length ? tb('kept', { names: list(r.kept) }) : '')
+      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.closed.length ? tb('closed', { names: list(r.closed) }) : '') + (r.problems ? tb('problems') : ''),
+    /** `live`, and what went in with no list shown before. */
+    tableTook: (live: string, changes: string[], more = 0): string => tb('took', { live, body: body([...changes, ...(more ? [tb('more', { count: more })] : [])].join('\n')) }),
+    /** To an owner: changes accepted on the host went live because an agent (of `profile`), or a terminal, asked. */
+    tableByAgent: (count: number, profile: string | undefined): string => tb(profile === undefined ? 'byTerminal' : 'byAgent', { count, profile: inIsolate(lang, profile ?? '') }),
+    /** To an owner: a session goes on with rights the table took away. `end`: how to end it. */
+    tableOverdue: (profile: string, chat: string, min: number, end: { stop: true } | { pane?: string }): string =>
+      tb('overdue', { profile: inIsolate(lang, profile), chat: inIsolate(lang, chat), minutes: t(lang, 'notify.minutes', { count: min }), end: 'stop' in end ? tb('endStop') : end.pane !== undefined ? tb('endPane', { pane: end.pane }) : tb('endRestart') }),
+    tableWorkEnded: (): string => tb('workEnded'),
+    tableStillBusy: (): string => tb('stillBusy'),
+    tableAskRefused: (id: string): string => tb('askRefused', { id }),
+    tableOldSettings: (): string => tb('oldSettings'),
   };
 };
 
@@ -257,8 +300,8 @@ const permLines = (lang: Lang) => {
   };
 };
 
-export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof newProfileLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
-const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
+export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof newProfileLines> & ReturnType<typeof tableLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
+const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...tableLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
 export const LINES: Record<Lang, LineTable> = { en: table('en'), he: table('he') };
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>

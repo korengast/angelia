@@ -233,6 +233,15 @@ export class TelegramAdapter implements Sender {
     return set;
   }
 
+  /** The routed chats changed while polling: a menu for each new one, none for one that is gone. */
+  async menusChanged(added: string[], gone: string[]): Promise<void> {
+    if (added.length) await this.setMenu(added);
+    for (const chat of new Set(gone)) {
+      try { await this.bot.api.deleteMyCommands({ scope: { type: 'chat', chat_id: Number(chat) } }); }
+      catch (e) { this.log(`telegram: the menu of chat=${chat} was not taken off: ${(e as Error).message}`); }
+    }
+  }
+
   /**
    * Returns before any download: grammY hands updates over one at a time, so a slow file here would
    * hold every Telegram chat, `/stop` and `yes <id>` included. The download and the hand-over run on

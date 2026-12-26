@@ -19,6 +19,9 @@ export { BrainExited, exitReason, type BrainOptions } from './brain.js';
 /** How long after the spawn the connectors Claude Code named as blocked are counted (checkBlocked). */
 export const BLOCKED_CHECK_MS = 30_000;
 
+/** How long after a background task's end the CLI may still be about to start a turn on it. */
+const WAKE_MS = 3000;
+
 type Line = Record<string, any>;
 
 /** One long-lived `claude -p --input-format stream-json` child for one session key. */
@@ -32,6 +35,11 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   /** Tool calls the model made that have no result yet, by tool_use id: the stall clock does not count
    *  the time one is open as quiet (openToolCount). */
   private openTools = new Set<string>();
+  /** A turn typed here has no result yet; when the CLI last began to work with none (busyAlone), and when a
+   *  background task last ended (it may start a turn of its own on that). */
+  private typed = false;
+  private selfAt?: number;
+  private taskEndAt = 0;
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;
@@ -137,6 +145,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       line: (obj: Line) => {
         this.lastOutputAt = Date.now();
         this.noteTasks(obj);
+        this.noteSelfTurn(obj);
         this.noteUsage(obj);
         if (this.opts.onStreamRow?.(obj)?.retract) this.retracted.add(obj);
         this.lines.emit('line', obj);
@@ -177,7 +186,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
         // its own). One not known as foreground, or that a row showed going to the background, counts.
         const fg = this.foreground.delete(task) && !this.tasks.has(l.tool_use_id);
         this.tasks.delete(l.tool_use_id);
-        if (!fg) this.emit('task-ended', l.tool_use_id);
+        if (!fg) { this.taskEndAt = Date.now(); this.emit('task-ended', l.tool_use_id); }
       }
     } else if (l.type === 'assistant' || l.type === 'user') {
       const { starts, ends } = backgroundOfRows([{ ...l, toolUseResult: l.toolUseResult ?? l.tool_use_result }], this.calls);
@@ -201,6 +210,18 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       if (l.type === 'assistant' && b?.type === 'tool_use' && typeof b.id === 'string') this.openTools.add(b.id);
       else if (l.type === 'user' && b?.type === 'tool_result' && typeof b.tool_use_id === 'string') this.openTools.delete(b.tool_use_id);
     }
+  }
+
+  /** The rows of a turn with no message of ours before it are the CLI's own turn, until its result. */
+  private noteSelfTurn(l: Line): void {
+    // A subagent's rows are its own work in the background, not a turn of the session.
+    if (typeof l.parent_tool_use_id === 'string') return;
+    if (l.type === 'result') { this.typed = false; this.selfAt = undefined; }
+    else if (!this.typed && (l.type === 'assistant' || l.type === 'user' || l.type === 'control_request' || (l.type === 'system' && l.subtype === 'init'))) this.selfAt = Date.now();
+  }
+
+  busyAlone(): boolean {
+    return this.alive && !this.typed && (this.selfAt !== undefined || Date.now() - this.taskEndAt < WAKE_MS);
   }
 
   openToolCount(): number { return this.openTools.size; }
@@ -246,6 +267,8 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     const onExit = () => push({ type: '__exit' });
     this.lines.on('line', push);
     this.lines.on('exit', onExit);
+    this.typed = true;
+    this.selfAt = undefined;
     this.send({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
     let pendingText: string | null = null;
     // The text of an API error row (api-error.ts): a result that only repeats it is no answer.

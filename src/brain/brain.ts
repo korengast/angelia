@@ -86,6 +86,8 @@ export interface BrainOptions {
   apiSocket?: string;
   /** The profile's name in the table, for text the agent is told (Codex's sandbox note). */
   profileName?: string;
+  /** The counter in the chat's API token (core/session/epochs.ts), when it is not 0: a pane started with an older token is started again. */
+  tokenEpoch?: number;
   /** Claude Code: the MCP launch from the profile's guard in the state folder (guardMcpLaunch), which
    *  the agent cannot change. Unset: read from the record in its folder (tests, the canary, a compile
    *  from before connectors). */
@@ -216,6 +218,9 @@ export interface Brain extends EventEmitter {
   /** The background tasks (shell commands, subagents, teammates) still running in the session. A
    *  session with one is not reaped: reaping would end it (print mode) or stop reading for its end. */
   openTaskCount?(): number;
+  /** Print mode: does the CLI run a turn nobody here typed (it woke on the end of background work), or is it about
+   *  to? A tmux session shows that on its screen. */
+  busyAlone?(): boolean;
   /** True for a CLI that keeps no background work between turns (no background shells, subagents or
    *  self-wakes): a job edit reads 0 open tasks for it (ADR 0021). The turn-origin grant stays strict. */
   readonly noBackgroundWork?: boolean;

@@ -92,6 +92,7 @@ angelia profiles                     # every profile and the chats routed to it
 angelia profile add <platform:chat>  # a new profile and route for a chat, by hand
 angelia compile <profile> --write    # write a profile's tools and deny rules into its CLI settings
 angelia accept [--check]             # take your edits to routing.yaml (or list them first)
+angelia reload                       # make accepted edits live with no restart
 angelia pair                         # link WhatsApp by QR
 angelia jobs install                 # turn each profile's angelia-jobs.yaml into timers
 angelia jobs add <job> --every 8h --turn <text> --profile <p>   # one job, checked and installed (a profile's agent too, with jobs.agent_edit: true)
@@ -154,6 +155,7 @@ Answered by Angelia itself, without spending a token. Registered in Telegram's c
 | `/always [code]` | In your private chat: the approve rules you have earned (30 yeses to one MCP tool, web domain or web search, with almost no no). `/always <code>` adds one to the profile's `permissions` |
 | `/role` | Alone: this profile's role. `/role customer`: open this chat to everyone in it, with the agent locked down and in a new session |
 | `/resend` | After a usage limit that named its reset time: send the message again once, a minute after the reset. `/resend off` cancels |
+| `/reload` | List your edits of the routing table, and make them live on your yes, with no restart |
 | `/restart` | Check the routing table, then restart Angelia; it says "back up" when it is |
 | `/help` | The list |
 

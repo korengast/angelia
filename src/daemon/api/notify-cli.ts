@@ -13,7 +13,7 @@ export async function notifyCall(argv: string[], socket = apiSocket()): Promise<
     if (r.status >= 400) throw new Error(String(body?.error ?? `http ${r.status}`));
     const rows = body?.rows ?? [];
     console.log(rows.length ? rows.map((x) => [new Date(x.at).toISOString(), x.id, x.profile, x.chat, x.answer,
-      x.target ? `${x.target} ${x.status}${x.error ? ` (${x.error})` : ''}` : (x.targets ?? []).join(','), `requester=${x.requester}`, `length=${x.length}`, ...(x.make ? [`new-profile=${JSON.stringify(x.make)}`] : [])].join(' ')).join('\n') : 'none');
+      x.target ? `${x.target} ${x.status}${x.error ? ` (${x.error})` : ''}` : (x.targets ?? []).join(','), `requester=${x.requester}`, `length=${x.length}`, ...(x.make ? [`new-profile=${JSON.stringify(x.make)}`] : []), ...(x.table ? ['routing-table'] : [])].join(' ')).join('\n') : 'none');
     return;
   }
   const key = process.env.ANGELIA_SESSION_KEY, tok = process.env.ANGELIA_API_TOKEN;

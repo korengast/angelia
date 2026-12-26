@@ -7,6 +7,7 @@ import { STATE_DIR, envFile } from '../daemon/daemon.js';
 import { configPath } from '../instance/instance.js';
 import { apiCall, jobCall, ownerToken, post, textArg } from '../daemon/api/client.js';
 import { sessionToken } from '../daemon/api/server.js';
+import { epochsNow } from '../core/session/epochs.js';
 import { sessionKey } from '../core/types.js';
 import { chatLines } from '../core/lines.js';
 import {
@@ -23,13 +24,13 @@ import { jobGrants, TOOLS_NEED_NEW } from './job-rules.js';
  *  the table's folder and pinned at install; a command's output with the chat's token, so the daemon
  *  holds its MEDIA: lines to the profile's rules like anything else the agent could have written. A
  *  turn goes with the owner's token and what its run found (grants, its own session, by its agent). */
-const jobDeliver: Deliver = async (kind, key, text, asChat, source, turn) => {
+const jobDeliver = (chatToken: (key: string) => string): Deliver => async (kind, key, text, asChat, source, turn) => {
   if (turn) {
     await post('/turn', { token: ownerToken(), key, text, ...(source ? { source } : {}), job: { grants: turn.grants, ...(turn.session ? { session: turn.session } : {}), by_agent: turn.byAgent, timeout_seconds: turn.timeoutSeconds } });
     return;
   }
   if (!asChat) { await apiCall(kind, key, text, source); return; }
-  await post(`/${kind}`, { token: sessionToken(ownerToken(), key), key, text, ...(source ? { source } : {}) });
+  await post(`/${kind}`, { token: chatToken(key), key, text, ...(source ? { source } : {}) });
 };
 
 const EDIT_USAGE = `       angelia jobs add <job> (--every <30m|2h|1d> | --schedule "<cron>" | --at "YYYY-MM-DD HH:MM") (--turn <text> | --send <text> | --run "<command>")
@@ -278,6 +279,9 @@ export async function jobsCommand(argv: string[]): Promise<void> {
   const onceAt = take('--once');
   // A job runs on the table the owner accepted, as the daemon does (instance/accepted.ts): a timer
   // must not take a sandbox an agent switched off in the table, or a secret it added.
+  // The chats' token counters before the table: a chat that moved in between is then refused by one or the other,
+  // and one that moves while the job runs does not get the old profile's output.
+  const epochs = epochsNow(STATE_DIR), chatToken = (key: string) => sessionToken(ownerToken(), key, epochs(key));
   const live = loadConfig(table);
   const cfg = sub === 'run' ? effectiveTable(live, STATE_DIR).cfg : live;
   const names = (list: string[]) => {
@@ -291,7 +295,7 @@ export async function jobsCommand(argv: string[]): Promise<void> {
       if (!profile || !job) throw new Error(USAGE);
       // Printed from inside: a one-time timer's unload comes after, and may end this process.
       await runAndReport(cfg, profile, job, hash, {
-        once: onceAt, stateDir: STATE_DIR, deliver: jobDeliver, secrets: envFile(STATE_DIR), chatToken: (key) => sessionToken(ownerToken(), key),
+        once: onceAt, stateDir: STATE_DIR, deliver: jobDeliver(chatToken), secrets: envFile(STATE_DIR), chatToken,
         print: (line) => console.log(line),
         unload: (label) => { console.log(`${profile}/${job}: one-time job, its timer is removed`); osTimers(STATE_DIR)?.drop(label); },
       });

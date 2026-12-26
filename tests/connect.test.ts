@@ -324,7 +324,7 @@ test('CLI: a chat whose id is known is routed now, by the same bind', async () =
   const s = instance();
   const logs: string[] = [];
   const out = await cli(s, logs)('recipes', 'whatsapp:120363000000000001@g.us');
-  assert.match(out, /^Connected whatsapp:120363000000000001@g\.us to recipes\.\nThe daemon picks it up at the next restart/);
+  assert.match(out, /^Connected whatsapp:120363000000000001@g\.us to recipes\.\nMake it live with angelia reload; a restart does it too/);
   const fresh = loadConfig(s.table);
   assert.deepEqual(fresh.routes.at(-1), { platform: 'whatsapp', chat: '120363000000000001@g.us', profile: 'recipes', mention: 'required', owners: ['u1'], allow_from: ['u1', 'u2'] });
   assert.equal(readFileSync(join(s.folder, 'CLAUDE.md'), 'utf8'), SET_UP);

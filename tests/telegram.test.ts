@@ -184,6 +184,14 @@ test('the command menu goes to routed chats only: the global one is cleared', as
   assert.deepEqual(logs, []);
 });
 
+test('a table that went live: a menu for the new chats, and none left in the ones that are gone', async () => {
+  const { tg, calls } = rig();
+  await tg.menusChanged(['8'], ['7', '7']);
+  assert.deepEqual(calls.map((c) => [c.method, (c.payload.scope as { chat_id?: number } | undefined)?.chat_id]), [['deleteMyCommands', undefined], ['setMyCommands', 8], ['deleteMyCommands', 7]]);
+  await tg.menusChanged([], []);
+  assert.equal(calls.length, 3);
+});
+
 test('people: known only when every member but this bot is an admin; the bot itself is no person, another bot is one', async () => {
   const tg = new TelegramAdapter({ token: '000:fake', botInfo: ME, inboxFor: () => undefined, onInbound: async () => {} });
   let count = 2;

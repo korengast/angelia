@@ -32,6 +32,7 @@ import { DEFERRED_GO_LINE, DeferredRestart } from './deferred-restart.js';
 import { SCAN_MS } from '../core/screen-asks.js';
 import { newProfileWiring, onboardChat } from '../instance/onboard.js';
 import { connectWiring } from '../instance/connect.js';
+import { applyReload, planReload, type Applied } from '../instance/live-table.js';
 import { apiDeps } from './api/deps.js';
 import { switchBackend as switchProfileBackend } from '../instance/switch-backend.js';
 import { makeCustomer as makeCustomerProfile } from '../instance/set-role.js';
@@ -260,6 +261,22 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   const addApproveRule = (profile: string, rule: string) => addProfileApproveRule({ table, cfg, profile, rule, instance: STATE_DIR });
   // /role customer: the owner opens a profile's chat to the people in it (set-role.ts).
   const makeCustomer = (profile: string, route: Pick<Route, 'platform' | 'chat' | 'thread'>, check?: boolean) => makeCustomerProfile({ table, cfg, profile, route, instance: STATE_DIR, self, check });
+  // /reload and `angelia reload`: the changed table with no restart (live-table.ts). `after`: what the start
+  // does once for the whole table, for what is new in this one.
+  const reloadOpts = { table, cfg, instance: STATE_DIR, self };
+  const afterReload = async (a: Applied): Promise<string[]> => {
+    const lines: string[] = [];
+    const bins = pathWithBins(cfg);
+    if (bins.added.length) { process.env.PATH = bins.path; lines.push(`PATH: added ${bins.added.join(', ')}`); }
+    lines.push(...cliWarnings(cfg).filter((w) => !missing.includes(w)).map((w) => `CLI MISSING: ${w}`));
+    for (const name of a.compiled) { const note = await grokTrust(name); if (note) lines.push(note); }
+    if (!anyTui(a.was) && anyTui(cfg)) { const hidden = tableSecrets(cfg); await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env); }
+    const tg = (rs: Route[]) => rs.filter((r) => r.platform === 'telegram').map((r) => r.chat);
+    const was = tg(a.was.routes), now = tg(cfg.routes);
+    await telegram?.menusChanged(now.filter((c) => !was.includes(c)), was.filter((c) => !now.includes(c)));
+    return lines;
+  };
+  const reload = { plan: () => planReload(reloadOpts), apply: (fingerprint: string) => applyReload(reloadOpts, fingerprint), after: afterReload };
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
     const scope = o.scope === 'instance'
       ? { kind: 'instance' as const }
@@ -270,7 +287,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   };
   // A send's waiting files: the folder exists before any agent starts, and leftovers go.
   try { prepareSendStaging(STATE_DIR); } catch (e) { logLine(`send staging: ${(e as Error).message}`); }
-  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, onboard, newProfile, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key) => sessionToken(apiToken, key), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
+  const orch = new Orchestrator(cfg, senders, { stateDir: STATE_DIR, log: logLine, selfPrompt: self, restart, reload, onboard, newProfile, connect, switchBackend, addApproveRule, makeCustomer, setPluginConfig, transcripts: true, secrets, sessionToken: (key, epoch) => sessionToken(apiToken, key, epoch), launchGuard, originGuard: (c, name) => originSandboxRefusal(c, name, STATE_DIR), plugins });
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }

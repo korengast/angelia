@@ -27,6 +27,8 @@ const FREE_PROFILE = new Set(['model', 'effort', 'router', 'shell_timeout_second
 const FREE_ROUTE = new Set(['mention', 'model', 'effort', 'router']);
 const FREE_DEFAULTS = new Set(['idle_exit_minutes', 'pane_idle_hours', 'permission_timeout_minutes', 'turn_stall_minutes', 'platform_down_alert_minutes', 'model', 'effort', 'router']);
 
+const NONE: ReadonlySet<string> = new Set();
+
 const routeName = (r: Config['routes'][number]) => `${r.platform}:${r.chat}${r.thread !== undefined ? `#${r.thread}` : ''}`;
 
 /** The key `view` gives `cfg.routes[index]` in `tableChanges` (`routes.<key>`), deduplicated in table order. */
@@ -42,20 +44,21 @@ export function routeTableKey(cfg: Config, index: number): string {
   return k;
 }
 
-/** What the comparison sees: the table without the free fields, routes by chat (a duplicate keeps its place). */
-function view(cfg: Config): Record<string, unknown> {
-  const drop = (o: Record<string, unknown> | undefined, free: Set<string>) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !free.has(k)));
+/** What the comparison sees: the table without the free fields (with them when `free`), routes by chat (a duplicate keeps its place). */
+function view(cfg: Config, free = false): Record<string, unknown> {
+  const [FP, FR, FD] = free ? [NONE, NONE, NONE] : [FREE_PROFILE, FREE_ROUTE, FREE_DEFAULTS];
+  const drop = (o: Record<string, unknown> | undefined, free: ReadonlySet<string>) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !free.has(k)));
   const routes: Record<string, unknown> = {};
   cfg.routes.forEach((r, i) => {
-    routes[routeTableKey(cfg, i)] = drop(r as Record<string, unknown>, FREE_ROUTE);
+    routes[routeTableKey(cfg, i)] = drop(r as Record<string, unknown>, FR);
   });
   return {
     ...cfg,
     // permission_prompts: chat was the old default and is written out in tables accepted before it
     // became optional; it means what no setting means (ask), so it is no change.
-    profiles: Object.fromEntries(Object.entries(cfg.profiles).map(([n, p]) => [n, drop(p as Record<string, unknown>, p.permission_prompts === 'chat' ? new Set([...FREE_PROFILE, 'permission_prompts']) : FREE_PROFILE)])),
+    profiles: Object.fromEntries(Object.entries(cfg.profiles).map(([n, p]) => [n, drop(p as Record<string, unknown>, p.permission_prompts === 'chat' ? new Set([...FP, 'permission_prompts']) : FP)])),
     routes,
-    defaults: drop(cfg.defaults as Record<string, unknown>, FREE_DEFAULTS),
+    defaults: drop(cfg.defaults as Record<string, unknown>, FD),
   };
 }
 
@@ -84,36 +87,47 @@ export const tablePath = (...parts: string[]): string => parts.map((p, i) => par
 /** A name under profiles: with a dot in it is quoted: `shop.eu` is no field of a profile named `shop`. */
 function part(parent: string, k: string): string { return parent === 'profiles' && k.includes('.') ? JSON.stringify(k) : key(k); }
 
+/** One difference between two tables: where (`['profiles', 'home', 'shell']`, each part as the table has it),
+ *  both values, and the plain line of it. */
+export interface TableChange { at: string[]; was: unknown; now: unknown; line: string }
+
 /** Every difference between two tables, one plain line each, as `profiles.home.shell: false → true`. */
 export function tableChanges(was: Config, now: Config): string[] {
-  const out: string[] = [];
-  const walk = (a: unknown, b: unknown, path: string, parent = '') => {
+  return tableDiff(was, now).map((c) => c.line);
+}
+
+/** tableChanges with the place and the values of each. `free`: the fields that need no yes are in it too. */
+export function tableDiff(was: Config, now: Config, o: { free?: boolean } = {}): TableChange[] {
+  const out: TableChange[] = [];
+  const walk = (a: unknown, b: unknown, path: string, parent = '', where: string[] = []) => {
     if (JSON.stringify(a) === JSON.stringify(b)) return;
+    const put = (line: string) => void out.push({ at: where, was: a, now: b, line });
     const at = (k: string) => (path ? `${path}.${part(path, k)}` : key(k));
     if (isObj(a) && isObj(b)) {
-      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at(k), path);
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at(k), path, [...where, k]);
       return;
     }
     // Something new is listed field by field, so a long one hides nothing.
     if (a === undefined && isObj(b)) {
-      out.push(`${path}: new`);
-      for (const k of Object.keys(b)) if (!isDefault(parent, k, b[k])) walk(undefined, b[k], at(k), path);
+      put(`${path}: new`);
+      for (const k of Object.keys(b)) if (!isDefault(parent, k, b[k])) walk(undefined, b[k], at(k), path, [...where, k]);
       return;
     }
-    if (a === undefined) return void out.push(`${path}: ${show(b)}`);
-    if (b === undefined) return void out.push(`${path}: removed`);
+    if (a === undefined) return put(`${path}: ${show(b)}`);
+    if (b === undefined) return put(`${path}: removed`);
     if (Array.isArray(a) && Array.isArray(b) && [...a, ...b].every((x) => typeof x !== 'object')) {
       const plus = b.filter((x) => !a.includes(x)), minus = a.filter((x) => !b.includes(x));
-      if (plus.length || minus.length) return void out.push(`${path}: ${[...plus.map((x) => `+ ${show(x)}`), ...minus.map((x) => `- ${show(x)}`)].join(', ')}`);
+      if (plus.length || minus.length) return put(`${path}: ${[...plus.map((x) => `+ ${show(x)}`), ...minus.map((x) => `- ${show(x)}`)].join(', ')}`);
     }
-    out.push(`${path}: ${show(a)} → ${show(b)}`);
+    put(`${path}: ${show(a)} → ${show(b)}`);
   };
-  walk(view(was), view(now), '');
+  walk(view(was, o.free), view(now, o.free), '');
   // What a role gives with no field that says so: a new capability reaches every owner and admin profile.
-  return out.map((l) => {
+  return out.map((c) => {
+    const l = c.line;
     const name = Object.keys(now.capabilities).find((n) => l === `${tablePath('capabilities', n)}: new`);
     const who = name === undefined ? [] : Object.keys(now.profiles).filter((p) => now.profiles[p]!.role && !now.profiles[p]!.capabilities.includes(name) && resolveProfile(now, p).allowed.has(name));
-    return who.length ? `${l}, and by their role these profiles get it: ${who.map(key).join(', ')}` : l;
+    return who.length ? { ...c, line: `${l}, and by their role these profiles get it: ${who.map(key).join(', ')}` } : c;
   });
 }
 
@@ -159,7 +173,7 @@ export function effectiveTable(live: Config, stateDir: string): { cfg: Config; p
  *  must be the accepted table, or it would take changes nobody saw. Returns why not, if not. */
 export function pendingRefusal(live: Config, stateDir: string): string | undefined {
   const { pending } = effectiveTable(live, stateDir);
-  return pending.length ? `the routing table has ${pending.length} change(s) the owner has not accepted. See them with /restart in a chat or angelia accept --check; take them with /restart confirm or angelia accept` : undefined;
+  return pending.length ? `the routing table has ${pending.length} change(s) the owner has not accepted. See them with /reload or /restart in a chat, or angelia accept --check; take them with your yes there (/restart confirm), or angelia accept` : undefined;
 }
 
 /** After the daemon wrote the table itself: the changes beyond `own` (the paths it meant to change, as

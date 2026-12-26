@@ -121,10 +121,12 @@ By hand:
    A route may also override \`backend\`, \`model\`, \`effort\`, \`router\`, \`tui\` and \`bin\` for its own chat
    (\`angelia guide routing\`).
 3. Route a chat to it (\`angelia guide routing\`).
-4. The owner accepts the table: \`angelia accept\` on the host, or /restart, then /restart confirm.
-5. \`angelia compile <name> --write\`: the deny floor. The daemon starts no agent for a profile
-   that was never compiled. It refuses while the table has changes not accepted.
-6. \`angelia check-config\`, then a restart.
+4. \`angelia check-config\`, then \`angelia reload\`: after the owner's yes the profile is compiled and
+   live, with no restart. Done.
+5. When a restart is needed: the owner accepts the table (\`angelia accept\` on the host, or /restart,
+   then /restart confirm), then \`angelia compile <name> --write\`: the deny floor. The daemon starts no
+   agent for a profile that was never compiled. It refuses while the table has changes not accepted.
+   Then a restart.
 
 bypassPermissions skips every prompt. Only on a folder with no secrets in reach, and never on a
 group open to everyone (allow_from: "*") without the sandbox. A profile no route names is dead
@@ -205,14 +207,21 @@ someone else typed into, or that another session's message or a scheduled prompt
 on a schedule use a job (\`angelia guide jobs\`).
 
 An unknown chat is dropped (defaults.unmatched), or with unmatched: onboard an owner's first message
-there (in a group, one that mentions the bot) makes its profile (\`angelia guide onboard\`). The daemon reads the table only at start:
-after any edit run \`angelia check-config\`, then an owner sends /restart in the chat (it checks the
-table first and refuses a broken one) or runs \`angelia restart\` from a terminal. An agent must never
+there (in a group, one that mentions the bot) makes its profile (\`angelia guide onboard\`). The daemon does not follow the file:
+after any edit run \`angelia check-config\`, then \`angelia reload\` (or an owner sends /reload in the
+chat). The daemon takes the table with no restart: at once when it changes only the model, effort,
+router or /sh timeout of your own profile or the mention, model, effort or router of this chat's route, or
+what was accepted on the host; else after the owner's own yes to the list, which it posts in this chat when only
+owners read it, or in the owner's. You cannot say that yes, and a bare yes does not count: tell the owner to
+reply to the list. While one list waits, no other is posted. The table is taken whole or not at all. When the command names fields that
+need a restart (a platform, owners, turn_origin, role, cwd, a new secret or plugin, some defaults), the
+owner sends /restart. If your own profile changed, your session ends after this turn and the next message opens it
+again with the same conversation; background work of yours may end with it. An agent must never
 restart the daemon it runs under: \`angelia restart\` refuses, and /sh cannot do it either.
 On Linux a systemd system unit may run the daemon. A restart then goes through that unit. When it, or
 \`angelia update\`, needs root, nothing changes and the message names the commands: give them to the owner.
-The daemon runs on the table the owner last accepted. After an edit, /restart lists the changes and
-the owner sends /restart confirm, or runs \`angelia accept\` on the host (\`--check\` lists them).
+The daemon runs on the table the owner last accepted. After an edit, /reload lists the changes and
+the owner replies yes to the list; or /restart lists them and the owner sends /restart confirm, or runs \`angelia accept\` on the host (\`--check\` lists them).
 \`angelia compile --write\` refuses until the table is accepted. Only model, effort, router and a few timeouts
 change without that. Accepting is the owner's step: show the owner the list, and never accept a
 change you did not make.`,
@@ -248,7 +257,7 @@ for and writes its own instructions and memory. The shipped prompt is prompts/on
 Angelia package; copy it and point onboard.prompt at the copy to change it.
 
 \`angelia profile add <platform:chat> [name]\` does the same by hand, for a chat nobody has written in
-yet; the daemon picks it up at the next restart. Adding the bot to a group is not enough to get an
+yet; \`angelia reload\` makes it live, and so does a restart. Adding the bot to a group is not enough to get an
 agent: only an owner's message is.
 
 A new profile with a WhatsApp group of its own, asked for in a chat (new_profiles: { enabled: true } on
@@ -298,7 +307,7 @@ writing, a command, a chat in skip:, or a group message with no mention goes the
 \`angelia profile connect --cancel whatsapp\` takes the arm back.
 For a chat whose id you know (a group already there, with no route):
 \`angelia profile connect <profile> whatsapp:<id>\` routes it now (the same flags apply); the daemon
-picks it up at the next restart, and an arm does not route that chat a second time meanwhile. A profile with shared_write is refused: write its routes by hand.`,
+picks it up with \`angelia reload\` or at the next restart, and an arm does not route that chat a second time meanwhile. A profile with shared_write is refused: write its routes by hand.`,
   },
   capabilities: {
     title: 'skills, scripts and tools: where each one lives',
@@ -348,7 +357,8 @@ user-level server, compile it again, or it does not start.
 defaults.capabilities goes to every profile, defaults.deny to none; a profile adds with
 capabilities:, drops a default with except:, and denies with deny:, which wins over everything.
 Without --write, compile only prints what it would change. It writes only from an accepted table
-(\`angelia accept\`). After a write, a restart.
+(\`angelia accept\`). After a write, a restart. \`angelia reload\` does both for a changed table: it
+compiles the profiles the change touches.
 
 Starter skills ship with Angelia and \`angelia init\` copies them into _capabilities/skills/
 (an existing folder of the same name is left alone): checkout (build the cart, hand the owner a
@@ -655,7 +665,7 @@ The page for people: https://useangelia.com/docs/api.md`,
     get body() {
       return `${usageLines().join('\n')}
 
-In a chat the router itself answers /new /stop /resume /status /model /effort (also /thinking, /reasoning) /backend /sh /restart /help;
+In a chat the router itself answers /new /stop /resume /status /model /effort (also /thinking, /reasoning) /backend /sh /reload /restart /help;
 those never reach the agent. angelia restart from a terminal is owner only; in a chat the owner
 sends /restart.
 

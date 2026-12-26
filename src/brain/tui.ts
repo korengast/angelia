@@ -23,7 +23,7 @@ import { DeadMcpTracker } from './mcp-dead.js';
 import { HOOK, PERMISSION_HOOK, PRETOOL_HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, tuiLaunchProblem } from './tui-launch.js';
 
 export { transcriptPath } from './transcripts.js';
-export { buildIn, paneActivity, paneBuild, paneEndReason, reapPanes, sweepPanes, type IdlePane } from './tui-panes.js';
+export { buildIn, endPane, paneActivity, paneBuild, paneEndReason, paneState, reapPanes, sweepPanes, type IdlePane } from './tui-panes.js';
 export { claudeSettingsFiles, HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, otherStopHooks, PERMISSION_HOOK, PRETOOL_HOOK, scrubTmuxServer, tmuxVersion, tmuxWarnings, tuiHookWarnings, tuiLaunchProblem } from './tui-launch.js';
 /** own-work.json: at most this many bytes are read (500 ids of 100 characters fit). */
 const WORK_FILE_MAX = 128 * 1024;
@@ -893,6 +893,8 @@ export class TuiBrain extends EventEmitter implements Brain {
       `env=${Object.entries(CLAUDE_ENV).map(([k, v]) => `${k}=${v}`).join(',')}`,
       `permission-hook=${PERMISSION_HOOK}`,
     ];
+    // Only when it rose, so no pane of an older version is launched again for it.
+    if (this.opts.tokenEpoch) extra.push(`token=${this.opts.tokenEpoch}`);
     if (this.opts.stopChecks?.length) extra.push(`stop-checks=${JSON.stringify(this.opts.stopChecks)}`);
     if (this.opts.extraSettings && Object.keys(this.opts.extraSettings).length) extra.push(`extra-settings=${JSON.stringify(this.opts.extraSettings)}`);
     const { advisor } = resolveClaudeRouter(this.profile.model, this.profile.router);

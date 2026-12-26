@@ -114,7 +114,7 @@ try {
       // Read only: a table nobody accepted yet is the daemon's to record at its next start.
       try {
         const { pending } = effectiveTable(cfg, STATE_DIR);
-        if (pending.length) warnings.push(`${pending.length} change(s) to the table not accepted yet: the daemon runs on the accepted table until /restart confirm or angelia accept (angelia accept --check lists them)`);
+        if (pending.length) warnings.push(`${pending.length} change(s) to the table not accepted yet: the daemon runs on the accepted table until /reload, /restart confirm or angelia accept (angelia accept --check lists them)`);
       } catch (e) { warnings.push(`the accepted table cannot be read: ${(e as Error).message}`); }
       const { registry: checkPlugins } = await loadCliPlugins('check', rest[0], true);
       if (checkPlugins) warnings.push(...(await checkPlugins.configWarnings(cfg, STATE_DIR)));
@@ -262,7 +262,7 @@ try {
       const { onboardChat } = await import('../instance/onboard.js');
       const { selfPrompt } = await import('../daemon/self.js');
       const made = onboardChat({ table, cfg, platform, chat: id, chatName: words.join(' ') || undefined, instance: STATE_DIR, self: (p) => selfPrompt({ profile: p, table, instance: STATE_DIR }) });
-      console.log(`Made profile ${made.name} in ${made.folder}, routed to ${chat}.${made.git ? ` Workspace git: ${await made.git}.` : ''}\nIts starter instructions ask it to set itself up on the first message. The daemon picks it up at the next restart (/restart in a chat you own, or angelia restart).`);
+      console.log(`Made profile ${made.name} in ${made.folder}, routed to ${chat}.${made.git ? ` Workspace git: ${await made.git}.` : ''}\nIts starter instructions ask it to set itself up on the first message. Make it live with angelia reload; a restart does it too.`);
       break;
     }
     case 'guide':
@@ -314,6 +314,11 @@ try {
     case 'accept': {
       const { acceptCommand } = await import('../instance/accept-cli.js');
       await acceptCommand(rest);
+      break;
+    }
+    case 'reload': {
+      const { reloadCall } = await import('../daemon/api/reload-cli.js');
+      await reloadCall(rest);
       break;
     }
     case 'compile': {

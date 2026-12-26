@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync, type Dirent } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, readlinkSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync, type Dirent } from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { parse as parseYaml } from 'yaml';
@@ -294,6 +294,8 @@ export function strictMcpArgs(cwd: string): string[] { return mcpLaunch(cwd).arg
  */
 export interface LaunchGuard {
   cwd: string; deny: string[]; sandbox?: boolean; sandboxMust?: boolean;
+  /** The table went live and this profile's files could not be compiled for it (closeGuard): why it does not start. The next compile clears it. */
+  closed?: string;
   /** Compiled as a customer profile (role: customer). Without it one does not start, whatever its sandbox. */
   customer?: boolean;
   /** Claude on Linux: the literal sandbox.filesystem.denyRead paths compile set (sandboxDenyRead). */
@@ -374,6 +376,11 @@ function writeGuard(stateDir: string, name: string, g: LaunchGuard): void {
   writeFileSync(guardFile(stateDir, name), JSON.stringify(g, null, 2) + '\n', { mode: 0o600 });
 }
 
+/** Keep a profile's agent from starting until its next compile: its files hold more than the table gives it now. */
+export function closeGuard(stateDir: string, name: string, cwd: string, why: string): void {
+  writeGuard(stateDir, name, { ...(readGuard(stateDir, name) ?? { cwd, deny: [] }), closed: why });
+}
+
 /**
  * What stops a profile's agent from starting: empty means go. Fails closed: a profile never compiled,
  * a guard compiled for another folder, a settings file that cannot be read, a deny rule the last
@@ -387,6 +394,7 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   let g: LaunchGuard;
   try { g = JSON.parse(readPlainText(guardFile(stateDir, name))) as LaunchGuard; }
   catch (e) { return [(e as NodeJS.ErrnoException).code === 'ENOENT' ? 'never compiled' : `the compiled record in ${join(stateDir, 'compiled')} cannot be read`]; }
+  if (g.closed) return [g.closed];
   if (resolve(g.cwd) !== resolve(p.cwd)) return [`compiled for another folder (${g.cwd})`];
   // A guard seeded from an old record (seedGuards) names no backend: it was Claude Code's then. Read so
   // once the profile has more than one CLI, so a grok or codex route added since needs a compile (review L3).
@@ -1961,6 +1969,8 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     changes.push(`~ backends: ${backends.join(', ')} (was ${prevBackends.join(', ')})`);
   }
 
+  if (readGuard(stateDir, name)?.closed) changes.push('~ start guard: the profile starts again (its files were behind the table)');
+
   // Skills: a link per allowed skill; a denied one must not be there at all.
   // Codex finds project skills in .agents/skills (measured with skills/list), not in Claude's folder.
   // agy: in its own --gemini-dir, config/skills (measured 1.5.14: a linked skill folder there loads).
@@ -2448,6 +2458,66 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
       // path is the guard of a profile named `<name>.settings`.
       if (!(`${name}.settings` in cfg.profiles)) rmSync(legacySettingsFile(stateDir, name), { force: true });
     }, o.waitMs); },
+  };
+}
+
+/**
+ * What a compile of this profile may write, as it is now; the function returned puts it back, and says what
+ * it could not. Call both under the compile lock (withCompileLock). Text files by a new file renamed over,
+ * links by their target, through no link on the way: the agent can write in its folder meanwhile.
+ * `cfg`: the table to be compiled.
+ */
+export function keepCompiled(cfg: Config, name: string, stateDir = INSTANCE_DIR): () => string[] {
+  const cwd = cfg.profiles[name]!.cwd, gdir = agyGeminiPath(stateDir, name);
+  const inCwd = [join('.claude', 'settings.json'), '.mcp.json', 'CLAUDE.md', RECORD].map((f) => ({ base: cwd, f }));
+  const inState = [guardFile(stateDir, name), mcpSettingsFile(stateDir, name), legacySettingsFile(stateDir, name), recordKeyFile(stateDir), join(gdir, 'config', 'mcp_config.json'), join(gdir, 'config', 'config.json')]
+    .map((f) => ({ base: stateDir, f: relative(stateDir, f) }));
+  const kept = [...inCwd, ...inState].map((x) => {
+    try { return { ...x, text: readPlainText(join(x.base, x.f)) }; }
+    catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { ...x, text: null } : { ...x, text: undefined }; } // undefined: not a file a compile writes either
+  });
+  // Every place a compile links a skill, for any CLI: a route may have added one.
+  const skillDirs = [{ base: cwd, d: ['.claude', 'skills'] }, { base: cwd, d: ['.agents', 'skills'] }, { base: stateDir, d: [...relative(stateDir, gdir).split(sep), 'config', 'skills'] }];
+  const target = (at: string) => { try { return readlinkSync(at); } catch { return undefined; } };
+  const linksOf = (dir: string) => { let names: string[] = []; try { names = readdirSync(dir); } catch { /* none */ } return new Map(names.flatMap((n) => { const t = target(join(dir, n)); return t === undefined ? [] : [[n, t] as const]; })); };
+  const links = skillDirs.map((x) => linksOf(join(x.base, ...x.d)));
+  const ours = new Set([...resolveProfile(cfg, name).allowed].flatMap(([n, c]) => (c.kind === 'skill' ? [n] : [])));
+  const made = [...new Set([join(cwd, '.claude'), join(gdir), join(gdir, 'config'), commonDir(stateDir), ...skillDirs.flatMap((x) => [join(x.base, ...x.d.slice(0, -1)), join(x.base, ...x.d)])])].filter((d) => !existsOrLink(d));
+  return () => {
+    const failed: string[] = [];
+    const attempt = (what: string, f: () => void) => { try { f(); } catch (e) { failed.push(`${what}: ${(e as Error).message}`); } };
+    const plainWay = (base: string, parts: string[]) => { const l = linkedFolders(base, [parts]); if (l.length) throw new Error(`${l[0]} is a link`); };
+    skillDirs.forEach((x, i) => {
+      const dir = join(x.base, ...x.d), was = links[i]!, now = linksOf(dir);
+      for (const n of new Set([...was.keys(), ...now.keys()])) {
+        const at = join(dir, n), want = was.get(n);
+        if (want === now.get(n) || (want === undefined && !ours.has(n))) continue;
+        attempt(at, () => {
+          plainWay(x.base, x.d);
+          if (want === undefined) return unlinkSync(at);
+          if (existsOrLink(at) && !lstatSync(at).isSymbolicLink()) throw new Error('something else is in its place');
+          mkdirSync(dir, { recursive: true });
+          const tmp = `${at}.angelia-relink`;
+          rmSync(tmp, { force: true }); symlinkSync(want, tmp); renameSync(tmp, at);
+        });
+      }
+    });
+    for (const k of kept) {
+      if (k.text === undefined) continue;
+      const at = join(k.base, k.f);
+      attempt(at, () => {
+        let now: string | null;
+        try { now = readPlainText(at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; now = null; }
+        if (now === k.text) return;
+        plainWay(k.base, k.f.split(sep).slice(0, -1));
+        if (k.text === null) { unlinkSync(at); return; }
+        mkdirSync(dirname(at), { recursive: true });
+        replacePlain(k.base, at, k.text!, k.base === stateDir ? 0o600 : 0o644);
+      });
+    }
+    // Folders it made, the innermost first; one that holds something else stays.
+    for (const d of made.sort((a, b) => b.length - a.length)) try { rmdirSync(d); } catch { /* not there, or not empty */ }
+    return failed;
   };
 }
 

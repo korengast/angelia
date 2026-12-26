@@ -33,7 +33,7 @@ export interface Route {
   description?: string;
   /** none: no token; owner: the owner's token only; any: the owner's, or an agent's for its own chat
    *  (and for another profile's chat when the daemon allows that, with `from`). */
-  token: 'none' | 'owner' | 'any' | 'chat';
+  token: 'none' | 'owner' | 'any' | 'chat' | 'chat-or-owner';
   stability: 'stable' | 'internal';
   query?: z.ZodObject;
   body?: z.ZodObject;
@@ -214,12 +214,21 @@ export const NewProfileBody = z.object({
   purpose: z.string().optional().describe(`What the profile is for, shown in the preview and given to the new agent: at most ${PURPOSE_MAX} characters.`),
   token: legacyToken,
 });
+/** POST /reload. */
+export const ReloadBody = z.object({ key: key.optional(), token: legacyToken });
+export const ReloadAnswerSchema = z.object({
+  status: z.enum(['applied', 'nothing', 'asked', 'waiting', 'restart']).describe('`applied`: live now; nothing in it needed a yes. `nothing`: the daemon runs on the table as it is. `asked`: the changes are in a chat, for an owner\'s yes. `waiting`: the same changes are there already. `restart`: nothing was taken, since some of them need a restart.'),
+  changes: z.number().optional().describe('`applied`: how many.'),
+  where: z.enum(['here', 'owner']).optional().describe('`asked`: in the asking chat, or in an owner\'s own.'),
+  fields: z.array(z.string()).optional().describe('`restart`: the fields that need one, with no value and no name.'),
+});
 export const LedgerRowSchema = z.object({
   id: z.string(), at: z.number().describe('Epoch milliseconds.'), profile: z.string(), chat: z.string().describe('The chat of the request.'),
   requester: z.string().describe('The platform sender whose turn asked, and whose answer counted.'),
   sha256: z.string().describe('Of the text; the text itself is never kept.'), length: z.number(),
-  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window']).describe('`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
+  answer: z.enum(['open', 'yes', 'no', 'expired', 'failed', 'interrupted', 'dropped', 'window', 'superseded']).describe('`superseded`: over with no answer, since a newer list of table changes took its place or the chat\'s route changed. `open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify.'),
   make: z.string().optional().describe('A request of `angelia profile new`: the name asked for. It has no targets.'),
+  table: z.literal(true).optional().describe('A request to take a changed routing table (`/reload`, `angelia reload`). It has no targets.'),
   target: z.string().optional(), status: z.enum(NOTICE_STATUSES).optional().describe('With `target`: sent, acked, delivered, read, failed, unreachable (not on WhatsApp, not a member) or skipped (stopped, a daily cap).'),
   error: z.string().optional(), targets: z.array(z.string()).optional().describe('A `yes` row without `target`: the start of the sends, every target. A `no`, `expired` or `failed` row: every target of the request. An `interrupted` row: the targets not reached.'),
   msg: z.string().optional().describe('An `open` row of a request that a person\'s reply to a relayed line made: that reply\'s platform message id.'),
@@ -402,6 +411,13 @@ export const ROUTES: Route[] = [
       + 'The daemon posts a preview in the chat; after that person\'s yes it creates the group, the profile and its route, live with no restart, and says in the chat what came of it. The new profile\'s settings come from the `onboard:` block. '
       + '400: a bad body, name or purpose, a taken name, a Telegram chat, no `onboard:` block, or a routing table that does not load or is not accepted. 403: the setting is off, a customer or isolated profile, a requester who is no owner, or a running turn that is not one person\'s in this chat. 404: the chat is not routed. 429: a request of this chat already waits, or the daily limit is reached. 503: WhatsApp is not connected, or the ledger cannot be written.',
     body: NewProfileBody, response: ok, errors: [400, 404, 429, 503], answer: { ok: true },
+  },
+  {
+    method: 'POST', path: '/reload', summary: 'Take the changed routing table with no restart, after the owner\'s yes (`angelia reload`)', token: 'chat-or-owner', stability: 'internal',
+    description: 'A chat\'s own token with its own chat as key, or the owner\'s token with no key (a terminal). Neither is a yes. At once go live: changes that grant nothing (a model, an effort, `mention`) of the asking agent\'s own profile or its own chat\'s route, and changes an owner accepted on the host; an owner is told of the latter. '
+      + 'For any other, the daemon posts the list in a chat that only owners read (of the instance, or of that chat by its route), and one answers it there by a reply or its id; the yes is for exactly the tables the list was made from. A table with a change that needs a restart is not taken at all. '
+      + '400: the table does not load, a profile\'s files cannot be compiled, or there is no direct chat with an owner. 403: a customer or isolated profile, or an owner said no to a list of this asker in the last hour. 404: the chat is not routed. 429: too many calls or lists in an hour, or another request waits in that chat, which an agent\'s never replaces. 503: the table is being written by another process.',
+    body: ReloadBody, response: ReloadAnswerSchema, errors: [400, 403, 404, 429, 503], answer: { status: 'asked', where: 'here' },
   },
   {
     method: 'GET', path: '/notify', summary: 'The notify ledger, newest last (`angelia notify --list`)', token: 'owner', stability: 'internal',

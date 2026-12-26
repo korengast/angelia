@@ -2688,13 +2688,19 @@
                               "failed",
                               "interrupted",
                               "dropped",
-                              "window"
+                              "window",
+                              "superseded"
                             ],
-                            "description": "`open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify."
+                            "description": "`superseded`: over with no answer, since a newer list of table changes took its place or the chat's route changed. `open`: the request was made. `failed`: the preview could not be posted, so nobody could answer. `interrupted`: a restart cut the sends, and the chat was told. `dropped`: a restart dropped it before an answer, and the chat was told. `window`: a reply window opened or refreshed (no text; sha256 and length empty; requester: who asked for the send that opened it); kept in the ledger, never listed by GET /notify."
                           },
                           "make": {
                             "description": "A request of `angelia profile new`: the name asked for. It has no targets.",
                             "type": "string"
+                          },
+                          "table": {
+                            "description": "A request to take a changed routing table (`/reload`, `angelia reload`). It has no targets.",
+                            "type": "boolean",
+                            "const": true
                           },
                           "target": {
                             "type": "string"
@@ -2840,6 +2846,108 @@
                 },
                 "example": {
                   "ok": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/reload": {
+      "post": {
+        "summary": "Take the changed routing table with no restart, after the owner's yes (`angelia reload`)",
+        "description": "A chat's own token with its own chat as key, or the owner's token with no key (a terminal). Neither is a yes. At once go live: changes that grant nothing (a model, an effort, `mention`) of the asking agent's own profile or its own chat's route, and changes an owner accepted on the host; an owner is told of the latter. For any other, the daemon posts the list in a chat that only owners read (of the instance, or of that chat by its route), and one answers it there by a reply or its id; the yes is for exactly the tables the list was made from. A table with a change that needs a restart is not taken at all. 400: the table does not load, a profile's files cannot be compiled, or there is no direct chat with an owner. 403: a customer or isolated profile, or an owner said no to a list of this asker in the last hour. 404: the chat is not routed. 429: too many calls or lists in an hour, or another request waits in that chat, which an agent's never replaces. 503: the table is being written by another process.\n\nToken: A chat's own agent token (`ANGELIA_API_TOKEN`), with that chat as `key`, or the owner's token with no key.",
+        "operationId": "postReload",
+        "tags": [
+          "internal"
+        ],
+        "x-stability": "internal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A routed chat as `platform:chat`, such as `telegram:123456` or `whatsapp:1203630000…@g.us`; `angelia profiles --json` lists them."
+                  },
+                  "token": {
+                    "deprecated": true,
+                    "description": "The token, for clients that predate the Authorization header. Prefer the header.",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "applied",
+                        "nothing",
+                        "asked",
+                        "waiting",
+                        "restart"
+                      ],
+                      "description": "`applied`: live now; nothing in it needed a yes. `nothing`: the daemon runs on the table as it is. `asked`: the changes are in a chat, for an owner's yes. `waiting`: the same changes are there already. `restart`: nothing was taken, since some of them need a restart."
+                    },
+                    "changes": {
+                      "description": "`applied`: how many.",
+                      "type": "number"
+                    },
+                    "where": {
+                      "description": "`asked`: in the asking chat, or in an owner's own.",
+                      "type": "string",
+                      "enum": [
+                        "here",
+                        "owner"
+                      ]
+                    },
+                    "fields": {
+                      "description": "`restart`: the fields that need one, with no value and no name.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                },
+                "example": {
+                  "status": "asked",
+                  "where": "here"
                 }
               }
             }
