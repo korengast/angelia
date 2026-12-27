@@ -240,6 +240,8 @@ export interface OrchestratorOptions {
    *  long a message waits for a session of the old table that is busy by itself (OLD_SESSION_WAIT_MS). */
   reloadSettleMs?: number;
   oldSessionWaitMs?: number;
+  /** Tests: the one try again of a waiting profile's compile after its last old session ended (5 s). */
+  heldRetryMs?: number;
   /** defaults.unmatched: onboard. Makes the profile and route for a new chat, adds them to the live
    *  config, and returns the new profile's name and the prompt for its first turn (onboard.ts). */
   onboard?: (i: Inbound, chatName?: string) => Onboarded | Promise<Onboarded>;
@@ -452,6 +454,8 @@ export class Orchestrator {
   private readonly turnSecrets = new WeakMap<Brain, string>();
   /** Job turns running in a new session of their own (`session: new`), by chat and job: one each at a time. */
   private readonly jobSessions = new Map<string, { stop(why: ScheduledWhy): void; done: Promise<void> }>();
+  /** Profiles whose owner heard that their compile after the turn failed, since they were last left waiting. */
+  private readonly notCompiledTold = new Set<string>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
@@ -746,7 +750,7 @@ export class Orchestrator {
       lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
       post: (n, text) => this.postPreview(n, text),
       tell: (key, text, list) => (list ? this.outbound.post(this.chatOf(key), text, false, false, undefined, true, false, true, true).then(() => {}) : this.noticeTold(this.chatOf(key), text, true)).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
-      applied: (a) => this.tableLive(a), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
+      applied: (a) => this.tableLive(a), busy: (p) => this.profileBusy(p), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
       cfg: this.cfg,
@@ -3560,6 +3564,27 @@ export class Orchestrator {
     if (open && !open.size) this.asks.delete(key);
     if (tasks) this.workCut.add(key);
     if (tasks && !x.moved && this.profileName(key)) void this.notify(key, this.lineTable(key).tableWorkEnded(), undefined, { ownLine: true }).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`));
+    this.compileHeld(x.profile);
+  }
+
+  /** Does a turn of this profile run now: a chat's, or a job's? */
+  private profileBusy(profile: string): boolean {
+    return [...this.running.keys(), ...[...this.jobSessions.keys()].map((id) => id.split(' ')[0]!)].some((k) => this.profileName(k) === profile);
+  }
+
+  /** A profile the table left waiting (Applied.waiting): compiled once its last old session is gone, the CLI and its
+   *  commands with it. One try again shortly, for a command that was still ending; then the owner hears it, once. */
+  private compileHeld(profile: string, again = true): void {
+    const compile = this.opts.reload?.compileHeld;
+    if (!compile || this.stopping || this.closingDown || !Object.hasOwn(this.cfg.profiles, profile) || this.oldSessions.ofProfile(profile) || this.profileBusy(profile)) return;
+    try { if (compile(profile)) this.log(`table live: ${profile} compiled, now that its turn ended`); }
+    catch (e) {
+      this.log(`table live: ${profile} not compiled after its turn${again ? ', tried again shortly' : ''}: ${(e as Error).message}`);
+      if (again) { setTimeout(() => this.compileHeld(profile, false), this.opts.heldRetryMs ?? 5000).unref(); return; }
+      if (this.notCompiledTold.has(profile)) return;
+      this.notCompiledTold.add(profile);
+      void this.tellOwner((L) => L.tableNotCompiled(profile));
+    }
   }
 
   /** Every routed chat has a row with its profile (session/epochs.ts), so a chat only a job writes to, or one just
@@ -3636,6 +3661,7 @@ export class Orchestrator {
   /** The table changed under the chats (TableReload): what each one had waiting, open or running follows it. */
   private async tableLive(a: Applied): Promise<Touched> {
     this.tableMoved = true;
+    for (const p of a.waiting) this.notCompiledTold.delete(p);
     const out: Touched = { running: [], kept: [], ended: [], gone: 0 };
     const at = (cfg: Config, key: string) => matchRoute(cfg, parseSessionKey(key)) ?? this.opts.plugins?.resolvePlatform(key, cfg)?.route;
     const keys = new Set([...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...this.running.keys(), ...this.resends.keys(), ...this.asks.keys(), ...this.restoredAsks.keys(), ...this.held.keys(), ...this.notices.waitingChats()]);

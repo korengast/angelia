@@ -69,6 +69,8 @@ export class OldSessions {
   }
 
   get(key: string): OldSession | undefined { return this.marks.get(key); }
+  /** Does a session of this profile still run on the table before? */
+  ofProfile(profile: string): boolean { return [...this.marks.values()].some((s) => s.profile === profile); }
   /** Does the chat's session hold rights the table may have taken away? */
   hard(key: string): boolean { return this.marks.get(key)?.how === 'hard'; }
   /** Is the chat's session one of a profile that does not serve the chat now? What it asks is refused. */

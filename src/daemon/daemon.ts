@@ -24,7 +24,7 @@ import { matchRoute } from '../core/router/match.js';
 import { gate as routeGate } from '../core/router/gate.js';
 import { API_SOCKET, ApiServer, claimSocket, groupId, loadOrMintToken, sessionToken } from './api/server.js';
 import { selfPrompt, selfOverrideWarning, upsertSelfBlock, FILE_BACKENDS } from './self.js';
-import { blockText, floorWarnings, nestingWarnings, originSandboxRefusal, readRecord, seedGuards } from '../capabilities/compile.js';
+import { blockText, compileHeld, floorWarnings, nestingWarnings, originSandboxRefusal, readRecord, seedGuards } from '../capabilities/compile.js';
 import { makeLaunchGuard, refreshAtStart } from './launch-guard.js';
 import { launchChatRestart, takeRestartNote } from './restart.js';
 import { CUT_LINE, takeCutTurns } from '../core/cut-turns.js';
@@ -201,7 +201,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   // closed: a profile never compiled, or whose check cannot run, is not started (compile.ts, launchCheck).
   const seeded = seedGuards(cfg, STATE_DIR);
   if (seeded.length) logLine(`launch guard: took the compiled deny rules of ${seeded.join(', ')} from their own records (first start with the state-side guard)`);
-  const launchGuard = makeLaunchGuard(cfg, STATE_DIR, logLine);
+  const launchGuard = makeLaunchGuard(cfg, STATE_DIR, logLine, homedir(), self);
   // A connectors check's settings files that a daemon killed mid-check left (connectors-check.ts).
   try { clearMcpListFiles(STATE_DIR); } catch (e) { logLine(`connectors check: old settings files not removed: ${(e as Error).message}`); }
 
@@ -276,7 +276,10 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     await telegram?.menusChanged(now.filter((c) => !was.includes(c)), was.filter((c) => !now.includes(c)));
     return lines;
   };
-  const reload = { plan: () => planReload(reloadOpts), apply: (fingerprint: string) => applyReload(reloadOpts, fingerprint), after: afterReload };
+  const reload = {
+    plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: (p: string) => boolean) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
+    compileHeld: (p: string) => compileHeld(cfg, p, { stateDir: STATE_DIR, self }),
+  };
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
     const scope = o.scope === 'instance'
       ? { kind: 'instance' as const }

@@ -167,7 +167,9 @@ table:
     one: " 1 chat is no longer served."
     other: " {count} chats are no longer served."
   closed: " Files are in the way of the new settings, so these profiles do not start until they are compiled on the host (angelia compile <name> --write): {names}."
+  waiting: " Each of these changes when its running turn ends, and its files are compiled then: {names}."
   problems: " Something in it needs a look: see angelia check-config and the daemon log."
+  notCompiled: "🗂 {profile} was to take the new settings when its running turn ended, but its files cannot be compiled for them, so it does not start. On the host: angelia compile {profile} --write"
   byAgent:
     one: "🗂 1 change of the routing table that was accepted on the host is live now, because the agent of {profile} asked for it. The daemon log lists it."
     other: "🗂 {count} changes of the routing table that were accepted on the host are live now, because the agent of {profile} asked for it. The daemon log lists them."

@@ -33,6 +33,8 @@ const LIVE_DEFAULTS = new Set(['unmatched', 'max_in_per_hour', 'burst_ms', 'idle
   'router', 'tui', 'capabilities', 'deny', 'connectors', 'handoff', 'session_prefix', 'language', 'new_profiles']);
 /** They choose how the agent thinks, not what it may do: a session with background work keeps the old ones until that work ends. */
 const NO_RIGHTS = new Set(['model', 'effort', 'router']);
+/** The start guard's reason for a profile closed until its running turn ends (applyReload). */
+export const WAITS = 'the table went live while its turn ran, and its files are compiled when that turn ends';
 
 /** Why this change cannot go in live, or undefined when it can. */
 function restartReason(c: TableChange, was: Config, now: Config): string | undefined {
@@ -200,6 +202,8 @@ export interface ReloadOpts {
   instance?: string;
   home?: string;
   self?: (profile: string) => string;
+  /** Does a turn of this profile run now? Its files are not compiled then (Applied.waiting). */
+  busy?: (profile: string) => boolean;
 }
 
 export interface Applied {
@@ -212,6 +216,9 @@ export interface Applied {
   compiled: string[];
   /** The profiles whose files had to change and could not be compiled, in a table that may take something: they do not start until they are. */
   closed: string[];
+  /** The profiles a turn of which ran: compiled when their last old session ends, or before a start; until then
+   *  closed in a table that may take (LaunchGuard.waits). */
+  waiting: string[];
   relaunch: Map<string, Relaunch>;
   /** For the daemon log: the compile's notes. */
   notes: string[];
@@ -273,7 +280,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     const { compile, relaunch, launch } = reached(was, now, live);
     const added = Object.keys(now.profiles).filter((n) => !Object.hasOwn(was.profiles, n)), removed = Object.keys(was.profiles).filter((n) => !Object.hasOwn(now.profiles, n));
     const opts = { self: o.self, stateDir: state, home };
-    const undo: { name: string; back: () => string[] }[] = [], compiled: string[] = [], closed: string[] = [], notes: string[] = [], problems: string[] = [];
+    const undo: { name: string; back: () => string[] }[] = [], compiled: string[] = [], closed: string[] = [], waiting: string[] = [], notes: string[] = [], problems: string[] = [];
     withCompileLock(state, () => {
       try {
         const plans: ProfilePlan[] = [];
@@ -289,12 +296,21 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           if (Object.hasOwn(was.profiles, name)) relaunch.set(name, 'hard');
           problems.push(`${name} does not start until angelia compile ${name} --write works: ${why}`);
         };
+        // Never compiled while a turn of its own runs: a sandboxed command of it has empty placeholders in its folder
+        // until it ends. The turn goes on; its files are compiled when its last old session ends, or before a start.
+        const wait = (name: string) => {
+          undo.push({ name, back: closeGuard(state, name, now.profiles[name]!.cwd, takes ? WAITS : undefined, true) });
+          waiting.push(name);
+          relaunch.set(name, takes ? 'hard' : worse(relaunch.get(name), 'soft'));
+        };
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
+          const busy = Object.hasOwn(was.profiles, name) && !!o.busy?.(name);
           try {
             pl = planProfile(now, name, opts);
             if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
+            if (busy) { wait(name); continue; }
             if (!takes) throw e;
             const why = e instanceof ReloadError ? e.detail! : (e as Error).message;
             // Nothing the CLI holds changed, and the files are what the last compile wrote: they still fit.
@@ -304,6 +320,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           }
           const real = pl.changes.filter((c) => !pl.stateOnly.includes(c));
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
+          if (busy) { wait(name); continue; }
           plans.push(pl);
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
           // Only a deny that is gone (another profile was removed) takes nothing away.
@@ -326,7 +343,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         // A new profile's folder is closed to every other one, whose rules name it (onboard.ts does the same).
         // One whose files cannot take it is no reason to stop: its next start tries again, and is refused without it (launch-guard.ts).
         if (added.length || compiled.length) for (const name of Object.keys(now.profiles)) {
-          if (compiled.includes(name) || closed.includes(name)) continue;
+          if (compiled.includes(name) || closed.includes(name) || waiting.includes(name)) continue;
           try { const r = refreshFloor(now, name, state, home); undo.push({ name, back: () => { r.undo(); return []; } }); }
           catch (e) { problems.push(`${name}: its deny rules could not be brought up to date, so it may not start: ${(e as Error).message}`); }
         }
@@ -346,7 +363,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     if (now.onboard) o.cfg.onboard = now.onboard; else delete o.cfg.onboard;
     const ws = workspaceDir(state), before = safely(() => configWarnings(was, ws)) ?? [];
     problems.push(...(safely(() => configWarnings(o.cfg, ws)) ?? []).filter((w) => !before.includes(w)).map((w) => `config warning: ${w}`));
-    return { was, changes: live.map((c) => c.line), added, removed, compiled, closed, relaunch, notes, problems };
+    return { was, changes: live.map((c) => c.line), added, removed, compiled, closed, waiting, relaunch, notes, problems };
   });
 }
 
