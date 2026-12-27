@@ -19,8 +19,7 @@ export function makeLaunchGuard(cfg: Config, stateDir: string, log: (line: strin
     try {
       let floor: string[] | undefined;
       if (start) {
-        // A profile a live table closed, or left waiting for its turn's end: compiled first (ADR 0028). It stays closed when that fails.
-        // `idle`: nothing else of it runs, so an empty placeholder in its folder is no command's (PlanOptions.idle).
+        // A profile a live table closed, or left waiting: compiled first (ADR 0028); it stays closed when that fails. `idle`: nothing else of it runs.
         try { if (compileHeld(cfg, name, { stateDir, home, self, idle })) log(`launch guard: ${name}: compiled before its start, for the live table`); }
         catch (e) { log(`launch guard: ${name}: not compiled before its start: ${(e as Error).message}`); }
         // Before the agent runs: a folder made later would be in view of a command already running.

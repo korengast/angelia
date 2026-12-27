@@ -310,8 +310,7 @@ export interface LaunchGuard {
   cwd: string; deny: string[]; sandbox?: boolean; sandboxMust?: boolean;
   /** The table went live and this profile's files could not be compiled for it (closeGuard): why it does not start. The next compile clears it. */
   closed?: string;
-  /** The table went live while a turn of this profile ran, so it was not compiled then (ADR 0028): its files are
-   *  compiled when its last old session ends, and before each start. Closed beside it when the table may take. */
+  /** The table went live while something of this profile ran, so it was not compiled then (ADR 0028); closed beside it when the table may take. */
   waits?: boolean;
   /** The owner heard that a waiting profile's files cannot be compiled: once per closing, till a compile works. */
   told?: boolean;
@@ -400,7 +399,6 @@ function writeGuard(stateDir: string, name: string, g: LaunchGuard): void {
  *  Returns the undo: the guard as it was (none: no guard, so it does not start). */
 export function closeGuard(stateDir: string, name: string, cwd: string, why: string | undefined, waits = false): () => string[] {
   const was = readGuard(stateDir, name);
-  // No guard: it never starts, as with none (review L3).
   writeGuard(stateDir, name, { ...(was ?? { cwd, deny: [] }), ...(why || !was ? { closed: why ?? 'never compiled' } : {}), ...(waits ? { waits } : {}) });
   return () => { try { if (was) writeGuard(stateDir, name, was); else rmSync(guardFile(stateDir, name), { force: true }); return []; } catch (e) { return [`its start guard: ${(e as Error).message}`]; } };
 }
@@ -419,9 +417,9 @@ export function compileHeld(cfg: Config, name: string, opts: PlanOptions & { sta
   }, waitMs);
 }
 
-/** The owner heard it (LaunchGuard.told). */
+/** The owner heard it (LaunchGuard.told). Not written (the lock held): told again at the next failure, never not at all. */
 export function markTold(stateDir: string, name: string): void {
-  withCompileLock(stateDir, () => { const g = readGuard(stateDir, name); if (g?.closed) writeGuard(stateDir, name, { ...g, told: true }); }, 200);
+  try { withCompileLock(stateDir, () => { const g = readGuard(stateDir, name); if (g?.closed) writeGuard(stateDir, name, { ...g, told: true }); }, 200); } catch { /* as said */ }
 }
 
 /**

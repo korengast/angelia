@@ -203,7 +203,7 @@ export interface ReloadOpts {
   home?: string;
   self?: (profile: string) => string;
   /** Does anything of this profile run now (the question OldSessions.end asks)? Its files are not compiled then (Applied.waiting). */
-  busy?: (profile: string) => boolean;
+  busy?: ReadonlySet<string>;
 }
 
 export interface Applied {
@@ -216,8 +216,7 @@ export interface Applied {
   compiled: string[];
   /** The profiles whose files had to change and could not be compiled, in a table that may take something: they do not start until they are. */
   closed: string[];
-  /** The profiles a turn of which ran: compiled when their last old session ends, or before a start; until then
-   *  closed in a table that may take (LaunchGuard.waits). */
+  /** The profiles something of which ran: compiled once nothing does, or before a start; closed till then in a table that may take (LaunchGuard.waits). */
   waiting: string[];
   relaunch: Map<string, Relaunch>;
   /** For the daemon log: the compile's notes. */
@@ -296,8 +295,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           if (Object.hasOwn(was.profiles, name)) relaunch.set(name, 'hard');
           problems.push(`${name} does not start until angelia compile ${name} --write works: ${why}`);
         };
-        // Never compiled while a turn of its own runs: a sandboxed command of it has empty placeholders in its folder
-        // until it ends. The turn goes on; its files are compiled when its last old session ends, or before a start.
+        // Never compiled while anything of it runs (a sandboxed command has empty placeholders in its folder): later (LaunchGuard.waits).
         const wait = (name: string) => {
           undo.push({ name, back: closeGuard(state, name, now.profiles[name]!.cwd, takes ? WAITS : undefined, true) });
           waiting.push(name);
@@ -306,13 +304,12 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
           // Busy as OldSessions.end asks it (ReloadOpts.busy), or by its files: a placeholder is there only while a command runs.
-          const busy = Object.hasOwn(was.profiles, name) && (!!o.busy?.(name) || placeholderIn(was.profiles[name]!.cwd));
+          const busy = Object.hasOwn(was.profiles, name) && (!!o.busy?.has(name) || placeholderIn(was.profiles[name]!.cwd));
           try {
             pl = planProfile(now, name, opts);
             if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
-            // A placeholder fails no plan (it reads as none, and is replaced at a write): this is a real failure, busy
-            // or not, and is handled as before. Only a plan that would work waits (review M3).
+            // A placeholder fails no plan (it reads as none): a real failure, handled as before, busy or not (review M3).
             if (!takes) throw e;
             const why = e instanceof ReloadError ? e.detail! : (e as Error).message;
             // Nothing the CLI holds changed, and the files are what the last compile wrote: they still fit.

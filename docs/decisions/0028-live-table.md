@@ -77,13 +77,20 @@ memory, each for its own field. This does it for the owner's own edits.
    - *Another profile whose deny rules cannot be written* is named, and its own next start is refused without them.
    - *A profile with a turn running is not compiled* (found live, 2026-12-27): on Linux, while a sandboxed command of
      Claude Code runs, its sandbox has an empty file in the profile's folder at each protected path that is not
-     there (`.mcp.json`, `.claude/settings.local.json` among them), gone when the command ends. Its guard is marked
-     waiting, and closed too when the table may take; the turn goes on, and the table goes live. It is compiled
-     when its last old session has ended, after the CLI and its commands are gone (one try again 5 s later), and
-     before each start of a closed or waiting profile, a daemon restart in between included. That works: the guard
-     opens. It fails: it stays closed, and an owner hears it once per closing. The reply says that it changes when its
-     running turn ends; "compile on the host" stays for a real failure. An empty file of those two names reads as
-     none, in the compile, the launch check and the launch flags; an empty `settings.json` or record is still an error.
+     there (`.mcp.json`, `.claude/settings.local.json` among them), gone when the command ends. "Running" is the
+     question an old session's end asks: a chat's or a job's turn, a turn in the background, a pane or CLI busy by
+     itself, background work, an old session not ended yet (a pane kept over a restart too); and an empty read-only
+     file of those two names in the folder. Only a plan that would work waits: one that fails is refused or closed as
+     above, busy or not. Its guard is marked waiting, and closed too when the table may take; the turn goes on, and
+     the table goes live. It is compiled at the end of each of its turns, jobs and old sessions once nothing of it
+     runs (one try again 5 s later), with every file put back when that fails, and before each start of a closed or
+     waiting profile, a daemon restart in between included. A message that finds it still closed waits for that try
+     once, then hears to send it again in a moment. That works: the guard opens. It fails: it stays closed, and an
+     owner hears it once per closing (a mark in the guard, cleared only by a compile that works). The reply says that
+     it changes when its running turn ends; "compile on the host" stays for a real failure. An empty file of those two
+     names reads as none, in the compile, the launch check and the launch flags (a strict profile still launches
+     strict, with no server); an empty `settings.json` or record is still an error. Nothing is written into an empty
+     one while anything of the profile may run; one left behind when nothing runs is replaced by a new file.
 6. **A session is opened again only where the CLI holds the change**, at the end of its turn, with the same
    conversation. A turn is never cut. Fields the daemon reads itself (`permissions`, `shell`, `allow_from`, limits,
    ...) need no new session, but for a customer profile's `permissions`, which choose its tools at launch.

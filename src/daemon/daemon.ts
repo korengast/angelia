@@ -277,8 +277,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     return lines;
   };
   const reload = {
-    plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: (p: string) => boolean) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
-    // Called once nothing of the profile runs (Orchestrator.compileHeld): a placeholder left there is no command's.
+    plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: ReadonlySet<string>) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
     compileHeld: (p: string) => compileHeld(cfg, p, { stateDir: STATE_DIR, self, idle: true }),
   };
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {

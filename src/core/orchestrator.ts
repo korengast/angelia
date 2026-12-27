@@ -748,7 +748,7 @@ export class Orchestrator {
       lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
       post: (n, text) => this.postPreview(n, text),
       tell: (key, text, list) => (list ? this.outbound.post(this.chatOf(key), text, false, false, undefined, true, false, true, true).then(() => {}) : this.noticeTold(this.chatOf(key), text, true)).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
-      applied: (a) => this.tableLive(a), busy: () => this.busyProfiles(), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
+      applied: (a) => this.tableLive(a), busy: async () => new Set((await Promise.all(Object.keys(this.cfg.profiles).map(async (p) => ((await this.profileBusy(p)) ? [p] : [])))).flat()), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
       cfg: this.cfg,
@@ -3570,9 +3570,8 @@ export class Orchestrator {
     void this.compileHeld(x.profile);
   }
 
-  /** Does anything of this profile run, the question OldSessions.end asks: a chat's turn or a job's, a turn handed to the
-   *  background, a session of an older table not ended yet (a pane kept over a restart too), a pane or CLI busy by
-   *  itself, background work. `except`: the chat or job that asks, for its own start. */
+  /** Does anything of this profile run, as OldSessions.end asks: a chat's or a job's turn, one in the background, an old session not ended
+   *  (a pane kept over a restart too), a pane or CLI busy by itself, background work. `except`: the chat or job that asks, for its own start. */
   private async profileBusy(profile: string, except?: string): Promise<boolean> {
     const of = (k: string) => k !== except && this.profileName(k) === profile;
     if (this.oldSessions.ofProfile(profile) || [...this.jobSessions.keys()].some((id) => id !== except && this.profileName(id.split(' ')[0]!) === profile)
@@ -3585,12 +3584,6 @@ export class Orchestrator {
   private async idleFor(profile: string, except: string): Promise<boolean> {
     const g = readGuard(this.stateDir, profile);
     return !!(g?.closed || g?.waits) && !(await this.profileBusy(profile, except));
-  }
-
-  private async busyProfiles(): Promise<Set<string>> {
-    const out = new Set<string>();
-    for (const p of Object.keys(this.cfg.profiles)) if (await this.profileBusy(p)) out.add(p);
-    return out;
   }
 
   /** At the end of each turn, job and old session of a profile the table left waiting (LaunchGuard.waits): compiled once

@@ -136,9 +136,8 @@ export class OldSessions {
     setTimeout(() => { if (this.marks.has(key) && !this.h.running.has(key) && this.h.queue.queued(key) === 0) void this.soon(key); }, LOOK_AGAIN_MS).unref();
   }
 
-  /** Does anything run in the chat's session: a turn (its own, or one nobody here typed), or background work, or none
-   *  can tell? The question end() asks, for /reload and its compile too (ADR 0028). */
-  async busy(key: string): Promise<boolean> { return (await this.end(key, true)) !== 'none'; }
+  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question, for /reload too (ADR 0028). */
+  async busy(key: string): Promise<boolean> { return (await this.end(key, true).catch(() => 'busy' as const)) !== 'none'; }
 
   /** `ask`: only the question, as for a session that lost nothing (soft): 'none' when nothing runs; nothing is ended. */
   private async end(key: string, ask = false): Promise<Settled> {

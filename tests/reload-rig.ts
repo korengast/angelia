@@ -45,7 +45,7 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   const sender = { send: async (chat: string, text: string, _t?: string, _o?: SendOptions) => { const id = `m${++n}`; sent.push({ chat, text, id }); return { id }; }, people: async (chat: string) => people[chat] };
   // As the daemon wires it (daemon.ts): a busy profile waits, and is compiled when its last old session ends.
   const ro = { table, cfg, instance: state, home }, reload = {
-    plan: () => planReload(ro), apply: (f: string, busy?: (p: string) => boolean) => applyReload({ ...ro, busy }, f),
+    plan: () => planReload(ro), apply: (f: string, busy?: ReadonlySet<string>) => applyReload({ ...ro, busy }, f),
     compileHeld: (p: string) => compileHeld(cfg, p, { stateDir: state, home, idle: true }),
   };
   const make = () => new Orchestrator(cfg, { telegram: sender }, {

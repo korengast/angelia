@@ -10,8 +10,8 @@ import { fitting, shown, visible } from './table-list.js';
  *  time (grok's trust in a new folder, the PATH, Telegram's menus); its lines go to the log. */
 export interface ReloadOption {
   plan(): ReloadPlan;
-  /** `busy`: does anything of this profile run now (Applied.waiting)? */
-  apply(fingerprint: string, busy?: (profile: string) => boolean): Applied;
+  /** `busy`: the profiles anything of which runs now (Applied.waiting). */
+  apply(fingerprint: string, busy?: ReadonlySet<string>): Applied;
   after?(a: Applied): Promise<string[]>;
   /** A profile the table left waiting, once its last old session ended: compile it (compileHeld). Throws when it fails. */
   compileHeld?(profile: string): boolean;
@@ -139,8 +139,7 @@ export class TableReload {
     const list = this.needs(p, key, true);
     if (!list.yes.length) {
       let a: Applied;
-      const busy = await this.h.busy();
-      try { a = this.h.opt.apply(p.fingerprint, (n) => busy.has(n)); } catch (e) { throw this.apiError(e); }
+      try { a = this.h.opt.apply(p.fingerprint, await this.h.busy()); } catch (e) { throw this.apiError(e); }
       await this.live(a, key ? `the agent of ${key}` : 'a terminal');
       await this.report(a, p, key);
       return { status: 'applied', changes: a.changes.length };
@@ -195,8 +194,7 @@ export class TableReload {
   private async take(to: Answerer, fingerprint: string, byAgent: boolean, from?: string, unseen: string[] = []): Promise<void> {
     const key = to.key;
     let a: Applied;
-    const busy = await this.h.busy();
-    try { a = this.h.opt!.apply(fingerprint, (n) => busy.has(n)); }
+    try { a = this.h.opt!.apply(fingerprint, await this.h.busy()); }
     catch (e) {
       if (!(e instanceof ReloadChanged)) return this.h.tell(key, this.failed(key, e));
       this.h.log(`table not taken key=${mask(key)}: it changed since it was shown`);
