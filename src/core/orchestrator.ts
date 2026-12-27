@@ -2580,8 +2580,7 @@ export class Orchestrator {
       await this.told(i, `This chat's agent was not started: ${pluginGuard}.`);
       return 'plugin launch refused';
     }
-    // Up to here nothing of a cold turn runs (starting): two chats that start together do not hold each other up.
-    const held = coldBeforeGuard ? await this.compileHeld(name) : undefined;
+    const held = coldBeforeGuard ? await this.compileHeld(name) : undefined; // nothing of a cold turn runs up to here (starting)
     const refused = coldBeforeGuard ? this.opts.launchGuard?.(name, true) ?? [] : [];
     this.starting.delete(key);
     if (refused.length) {
@@ -3574,8 +3573,7 @@ export class Orchestrator {
     void this.compileHeld(x.profile);
   }
 
-  /** The profile a chat's session was started for: its old-session mark's, else its route's now. */
-  private startedFor(key: string): string | undefined { return this.oldSessions.get(key)?.profile ?? this.profileName(key); }
+  private startedFor(key: string): string | undefined { return this.oldSessions.get(key)?.profile ?? this.profileName(key); } // its session's profile: the mark's, else the route's
 
   /** Does anything of this profile run, as OldSessions.end asks (and busyNow, again after each wait)? A pane no brain holds too (a restart's). */
   private async profileBusy(profile: string): Promise<boolean> {
@@ -3590,8 +3588,7 @@ export class Orchestrator {
       || [...this.pool.background.values()].some((e) => e.profile === profile) || [...this.jobSessions.values()].some((j) => j.name === profile);
   }
 
-  /** The minute sweep, and once at the start: each held profile is tried, as at the end of a turn. */
-  async compileAllHeld(): Promise<void> {
+  async compileAllHeld(): Promise<void> { // the minute sweep, and once at the start: each held profile, as at a turn's end
     await Promise.all(Object.keys(this.cfg.profiles).filter((p) => { const g = readGuard(this.stateDir, p); return g?.waits || g?.closed === WAITS; }).map((p) => this.compileHeld(p)));
   }
 
@@ -3602,11 +3599,8 @@ export class Orchestrator {
     if (await this.profileBusy(profile)) return 'busy';
     let r: boolean | string, why: string | undefined;
     try { r = compile(profile, () => !this.busyNow(profile)); } catch (e) { r = false; why = (e as Error).message; }
-    if (r === true) {
-      // The sessions started on its old files meanwhile end once idle, as after a table that takes nothing.
-      for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if ((this.brains.get(k)?.alive || this.pool.parked.has(k)) && this.startedFor(k) === profile) { this.oldSessions.mark(k, { how: 'soft', moved: false, profile }); void this.oldSessions.soon(k); }
-      return void this.log(`table live: ${profile} compiled, now that nothing of it runs`);
-    }
+    if (r === true) for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if ((this.brains.get(k)?.alive || this.pool.parked.has(k)) && this.startedFor(k) === profile) { this.oldSessions.mark(k, { how: 'soft', moved: false, profile }); void this.oldSessions.soon(k); } // on the old files: ended once idle
+    if (r === true) { this.log(`table live: ${profile} compiled, now that nothing of it runs`); return; }
     if (r === false && !why) return 'busy'; // something of it began to run
     this.log(`table live: ${profile} not compiled${again ? ', tried again shortly' : ''}: ${why ?? `the empty file ${r} is in its folder`}`);
     if (again) return void setTimeout(() => void this.compileHeld(profile, false), this.opts.heldRetryMs ?? 5000).unref();

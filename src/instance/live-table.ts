@@ -315,11 +315,11 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
           // Busy (OldSessions.end's question, or an empty file a sandboxed command keeps): it waits (LaunchGuard.waits), closed if its own change takes.
           const own = busy && (relaunch.get(name) === 'hard' || real.some((c) => !GIVES.test(c)));
-          if (busy) { undo.push({ name, back: keepCompiled(now, name, state) }); closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true); waiting.push(name); relaunch.set(name, own ? 'hard' : worse(relaunch.get(name), 'soft')); continue; }
-          plans.push(pl);
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
-          // Only a deny that is gone (another profile was removed) takes nothing away.
+          // Only a deny that is gone (another profile was removed) takes nothing away. Busy or not.
           if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, real.every((c) => GIVES.test(c)) ? 'soft' : 'hard');
+          if (busy) { undo.push({ name, back: keepCompiled(now, name, state) }); closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true); waiting.push(name); continue; }
+          plans.push(pl);
         }
         for (const pl of plans) {
           const back = keepCompiled(now, pl.profile, state);

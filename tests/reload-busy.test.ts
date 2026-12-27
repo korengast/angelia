@@ -515,16 +515,23 @@ test('a session counts for the profile it was started for: a moved chat\'s turn 
   await until(() => (r.o as any).running.has(SHOP2), 'the turn');
   await r.take((x) => { x.routes.find((y: any) => y.chat === '-200').profile = 'desk'; });
   await r.take((x) => { x.profiles.desk.capabilities = ['more']; x.profiles.shop.capabilities = ['gmail', 'more']; });
-  const line = r.logs.filter((l) => /^table live by=/.test(l)).at(-1)!;
+  const line = r.logs.filter((l) => l.startsWith('table live by=')).at(-1)!;
   assert.match(line, / waiting=shop:/, line);
   assert.match(line, / compiled=\S*desk/, line);
   go();
   await until(() => open(r), 'shop compiled once the moved chat\'s turn ended');
 });
 
-test('a server added to a busy profile is no gift: it waits closed (red team M2)', async (t) => {
-  const { r, go } = await busy(t);
-  assert.match(await r.take((x) => { x.profiles.shop.capabilities = ['gmail', 'tool']; }), WAITING);
+test('a server its files lack is no gift for a busy profile: a soft change waits closed (red team M2)', async (t) => {
+  const { r, go } = await busy(t, {}, (x) => { gmail(x); x.profiles.shop.capabilities = []; });
+  // The server went into the live table earlier and was never compiled; now only its effort changes.
+  r.edit((x) => { x.profiles.shop.capabilities = ['tool']; });
+  r.cfg.profiles.shop!.capabilities = ['tool'];
+  writeAccepted(r.cfg, r.state);
+  const from = r.to(HOME).length;
+  r.edit((x) => { x.profiles.shop.effort = 'high'; });
+  await r.say(HOME, '/reload'); // a free field: no list to say yes to
+  assert.match(await r.heard(HOME, /is live/, from), WAITING);
   assert.equal(readGuard(r.state, 'shop')?.closed, WAITS);
   go();
   await r.heard(SHOP, /worked quietly/);

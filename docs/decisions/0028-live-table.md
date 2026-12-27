@@ -79,22 +79,42 @@ memory, each for its own field. This does it for the owner's own edits.
      Claude Code runs, its sandbox has an empty file in the profile's folder at each protected path that is not
      there (`.mcp.json`, `.claude/settings.local.json` among them), gone when the command ends. "Running" is the
      question an old session's end asks: a chat's or a job's turn, a turn in the background, a pane or CLI busy by
-     itself, background work, an old session not ended yet (a pane kept over a restart too); and an empty file of
-     those two names in the folder. Only a plan that would work waits: one that fails is refused or closed as above,
-     busy or not. Its guard is marked waiting, and closed too when its own change or plan takes something; else it
-     starts on its old files, and its sessions keep their background work. The turn goes on, and the table goes live.
-     It is compiled only when nothing of it runs and no such empty file is in its folder, asked again under the
-     compile lock just before: at the end of each of its turns, jobs, background turns and old sessions (one try
-     again 5 s later), and at a chat's own start when nothing else of it runs; never from `angelia ask`, a memory
-     one-shot or a `session: new` job, which are refused or run as the guard says. A failure puts every file back.
-     A message refused for the waiting alone hears at once to send it again in a moment. An owner hears it once per
-     closing (a closing clears the mark), only when a compile was tried and failed for another reason, or when the
-     empty file is still there and nothing of it runs (the line names it). The reply says it takes the new settings
-     once nothing of it runs, or at its next start; "compile on the host" stays for a real failure. An empty file of
-     those two names reads as none, in the compile, the launch check, the launch flags and `/role` (a strict profile
-     still launches strict, with no server); an empty `settings.json` or record is still an error. No compile writes
-     into, renames over or removes one, whoever runs it: a plan that must write it has a conflict that says to remove
-     it if no command of the profile runs.
+     itself, background work, an old session not ended yet (its mark with a pane is kept over a restart, soft or
+     hard), a pane of the profile that no brain holds (as a restart leaves them) with its screen busy or a task open
+     in its transcript, or one that cannot be read; each counts for the profile it was started for, not the chat's
+     route now. A chat's turn that has not passed its launch guard runs nothing yet, so two chats that start together
+     do not hold each other up. It is asked before the list and again under the compile lock, per profile, when the
+     table is applied. This waiting is for Claude Code on Linux, where the empty files are: another CLI, and macOS,
+     are compiled at once, as before. An empty file of those two names holds any profile. Only a plan that would work
+     waits: one that fails is refused or closed as above, busy or not. Its guard is marked waiting, and closed too
+     when its own change or plan takes something, by the same rule as for a profile not busy (only a deny that is gone
+     takes nothing); else it starts on its old files, and its sessions keep their background work. The turn goes on,
+     and the table goes live. It is compiled only when nothing of it runs and no such empty file is in its folder,
+     asked again under the compile lock just before: at the end of each of its turns, jobs, background turns and old
+     sessions, at a chat's own start, at the daemon's start once the old sessions are read, and at the minute sweep
+     (each with one try again 5 s later); never from `angelia ask`, a memory one-shot or a `session: new` job, which
+     are refused or run as the guard says. A failure puts every file back; the put-back never removes or makes an
+     empty file of those two names. Once compiled, the profile's sessions started on its old files end when idle,
+     as for a table that takes nothing, and open again on the new ones. A message refused while something of it runs
+     hears at once to send it again in a moment; after a compile that was tried and failed, or with the empty file
+     in the way and nothing running, it hears the fixed "not started, the owner can fix it" line. An owner hears it
+     once per closing (a closing clears the mark), only when a compile was tried and failed for another reason, or
+     when the empty file is still there and nothing of it runs: the line names the file and how to check that no
+     process works in the folder first. The reply says it takes the new settings once nothing of it runs, or at its
+     next start; "compile on the host" stays for a real failure. An empty file of those two names reads as none, in
+     the compile, the launch check and `/role`; an empty `settings.json` or record is still an error. No compile
+     writes into, renames over or removes one, whoever runs it: a plan that must write it has a conflict that says to
+     remove it if no command of the profile runs. A strict profile whose `.mcp.json` is empty or missing does not
+     start (the launch check: ".mcp.json is gone"; its compile then meets that conflict while the file is empty);
+     where the launch flags are made all the same, from a record from before connectors too and on every platform,
+     they stay strict, with no server.
+   - *Who removes an empty file left behind* (measured 2026-12-28, Claude Code 2.1.329 on Linux, `claude -p --model
+     haiku` in folders of our own, one foreground sandboxed command each). SIGTERM to the CLI or to its process
+     group, and SIGHUP to its group (a tmux pane that is ended), let Claude Code remove every empty file within 5 s,
+     and the command ended too. SIGKILL left all of them, with nothing running. The daemon ends a CLI with EOF, then
+     SIGTERM, and SIGKILL only when that did not work; so files are left only after such a SIGKILL, a daemon or a
+     machine that was killed, or a `claude` outside Angelia. The daemon removes none of them: it cannot tell in a
+     few lines that a file is not the owner's own or a live sandbox's. The owner's line above is the way out.
 6. **A session is opened again only where the CLI holds the change**, at the end of its turn, with the same
    conversation. A turn is never cut. Fields the daemon reads itself (`permissions`, `shell`, `allow_from`, limits,
    ...) need no new session, but for a customer profile's `permissions`, which choose its tools at launch.
@@ -141,7 +161,7 @@ memory, each for its own field. This does it for the owner's own edits.
 
 ## Not covered
 
-Files that Angelia writes while a sandboxed command of another chat of the same profile runs, and the floor refresh: they may still write where the sandbox has its empty files. A `claude` the owner runs in the folder outside Angelia is seen only by its empty files.
+Files that Angelia writes while a sandboxed command of another chat of the same profile runs, and the floor refresh: they may still write where the sandbox has its empty files. A `claude` the owner runs in the folder outside Angelia is seen only by its empty files, and one Angelia ended with SIGKILL leaves them for the owner to remove. A print-mode CLI that outlived a killed daemon is not seen at all. Not measured: tmux mode, a command in the background.
 
 ## Not proven yet
 

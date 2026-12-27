@@ -135,8 +135,7 @@ export class OldSessions {
     setTimeout(() => { if (this.marks.has(key) && !this.h.running.has(key) && this.h.queue.queued(key) === 0) void this.soon(key); }, LOOK_AGAIN_MS).unref();
   }
 
-  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question (`ask`), and nothing is ended (ADR 0028).
-   *  `at`: a pane no brain holds, as a restart leaves them. */
+  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question (`ask`), and nothing is ended (ADR 0028). `at`: a pane no brain holds. */
   async busy(key: string, at?: { name: string; transcript?: string }): Promise<boolean> { return (await this.end(key, at ?? true).catch(() => 'busy' as const)) !== 'none'; }
   private async end(key: string, ask: boolean | { name: string; transcript?: string } = false): Promise<Settled> {
     const s = ask ? { profile: '', moved: false, ...(ask === true ? {} : { pane: ask.name, transcript: ask.transcript }), ...this.marks.get(key), how: 'soft' as const } : this.marks.get(key);
