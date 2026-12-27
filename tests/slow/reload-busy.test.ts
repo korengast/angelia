@@ -2,15 +2,15 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeGuard, compileHeld, guardMcpLaunch, keepCompiled, launchCheck, mcpLaunch, noFile, planProfile, readGuard, RECORD } from '../src/capabilities/compile.js';
-import { loadConfig } from '../src/instance/config/load.js';
-import { writeAccepted } from '../src/instance/accepted.js';
-import { WAITS } from '../src/instance/live-table.js';
-import { makeCustomer } from '../src/instance/set-role.js';
-import { reloadLine } from '../src/daemon/api/reload-cli.js';
-import { OldSessions, type OldSessionsHost } from '../src/core/old-sessions.js';
-import { HOME, rig, SHOP, until } from './reload-rig.js';
-import { tmp } from './tmp.js';
+import { closeGuard, compileHeld, guardMcpLaunch, keepCompiled, launchCheck, mcpLaunch, noFile, planProfile, readGuard, RECORD } from '../../src/capabilities/compile.js';
+import { loadConfig } from '../../src/instance/config/load.js';
+import { writeAccepted } from '../../src/instance/accepted.js';
+import { WAITS } from '../../src/instance/live-table.js';
+import { makeCustomer } from '../../src/instance/set-role.js';
+import { reloadLine } from '../../src/daemon/api/reload-cli.js';
+import { OldSessions, type OldSessionsHost } from '../../src/core/old-sessions.js';
+import { HOME, rig, SHOP, until } from '../reload-rig.js';
+import { tmp } from '../tmp.js';
 
 /**
  * /reload while a sandboxed command of a profile runs (ADR 0028, 5): Claude Code's sandbox on Linux has an empty
