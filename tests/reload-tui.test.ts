@@ -129,7 +129,9 @@ test('background work in a pane: kept where the session only gets more, ended an
   transcript(true);
   await pane();
   // A pane no brain holds, with a task open in its transcript: the profile counts as running (red team M3).
-  assert.match(await take(r, soft), /nothing was taken away there: shop\. Each of these takes the new settings once nothing of it runs \(a turn, a job, a command\), or at its next start: shop\.$/);
+  const kept = await take(r, soft);
+  assert.match(kept, /nothing was taken away there: shop\./);
+  assert.equal(/Each of these takes the new settings/.test(kept), process.platform === 'linux', 'only there a running command holds the files (ADR 0028)');
   assert.ok(there(name));
   await r.o.reapIdle();
   assert.ok(there(name));

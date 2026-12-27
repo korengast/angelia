@@ -186,7 +186,9 @@ test('background work: it keeps a session that only gets more, and goes with one
   await r.say(SHOP, 'BGSTART');
   await r.heard(SHOP, /started/);
   const b = r.brain(SHOP)!;
-  assert.match(await take(r, (x) => { x.profiles.shop.capabilities = ['more']; }), /Background work is running, so the session keeps the old settings until it ends; nothing was taken away there: shop\. Each of these takes the new settings once nothing of it runs \(a turn, a job, a command\), or at its next start: shop\.$/, 'background work is busy too (ADR 0028)');
+  const kept = await take(r, (x) => { x.profiles.shop.capabilities = ['more']; });
+  assert.equal(/Each of these takes the new settings/.test(kept), process.platform === 'linux', 'only there a running command holds the files');
+  assert.match(kept, /Background work is running, so the session keeps the old settings until it ends; nothing was taken away there: shop\.( Each of these takes the new settings once nothing of it runs \(a turn, a job, a command\), or at its next start: shop\.)?$/, 'background work is busy too on Linux (ADR 0028)');
   await r.o.reapIdle();
   assert.equal(b.alive, true);
   assert.match(await take(r, (x) => { x.profiles.shop.capabilities = []; }), /Background work was ended, because it ran with the old settings: shop\.$/, 'compiled as its session ended, in the settle wait: not named as waiting (review L5)');
