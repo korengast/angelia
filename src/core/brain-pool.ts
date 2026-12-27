@@ -51,7 +51,7 @@ export class BrainPool {
   private unreadSince = new Map<string, number>();
   /** Sessions a handoff moved a chat away from while their turn ran, by session id. Their panes go on
    *  with nobody reading them until the turn is over, or `/resume` takes one back (handoff). */
-  readonly background = new Map<string, { key: string; brain: Brain }>();
+  readonly background = new Map<string, { key: string; brain: Brain; profile?: string }>(); // profile: the one it was started for
   /** Bumped every time a session is deliberately dropped (/stop, /new, /model, a resume). A turn
    *  that was running at the time sees its era go stale, and knows the failure it is about to
    *  report was the user pulling the plug rather than the agent crashing. */

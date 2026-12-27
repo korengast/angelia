@@ -276,7 +276,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     await telegram?.menusChanged(now.filter((c) => !was.includes(c)), was.filter((c) => !now.includes(c)));
     return lines;
   };
-  const reload = { plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: ReadonlySet<string>) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
+  const reload = { plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: (p: string) => boolean) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
     compileHeld: (p: string, idle: () => boolean) => { const r = compileHeld(cfg, p, { stateDir: STATE_DIR, self }, idle); if (r === true) void grokTrust(p).then((n) => { if (n) logLine(`table live: ${n}`); }, (e: Error) => logLine(`table live: ${e.message}`)); return r; } };
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
     const scope = o.scope === 'instance'
@@ -460,6 +460,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   // Turns a handoff sent to the background before this restart: read them again, or drop their mark.
   // Before the first sweep below, so their panes count as ours.
   await orch.restoreBackground().catch((e) => logLine(`background restore failed: ${(e as Error).message}`));
+  void orch.compileAllHeld(); // the old sessions are read: a profile held at the stop, once nothing of it runs (ADR 0028)
   // /resends the owner set before this restart: set again, or the chat told it was too late.
   await orch.restoreResends().catch((e) => logLine(`resend restore failed: ${(e as Error).message}`));
   const reapTimer = setInterval(() => void reap().catch((e) => logLine(`idle reap failed: ${(e as Error).message}`)), 60_000);

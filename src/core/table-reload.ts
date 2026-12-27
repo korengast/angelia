@@ -11,7 +11,7 @@ import { readGuard } from '../capabilities/compile.js';
  *  time (grok's trust in a new folder, the PATH, Telegram's menus); its lines go to the log. */
 export interface ReloadOption {
   plan(): ReloadPlan;
-  apply(fingerprint: string, busy?: ReadonlySet<string>): Applied; // busy: the profiles anything of which runs (Applied.waiting)
+  apply(fingerprint: string, busy?: (profile: string) => boolean): Applied; // busy: does anything of it run (Applied.waiting)
   after?(a: Applied): Promise<string[]>;
   compileHeld?(profile: string, idle: () => boolean): boolean | string; // a held profile, once nothing of it runs (compile.ts)
 }
@@ -48,7 +48,7 @@ export interface TableReloadHost {
   tell(key: string, text: string, list?: boolean): Promise<void>;
   /** The table went live: queues, requests and sessions follow it. */
   applied(a: Applied): Promise<Touched>;
-  busy(): Promise<Set<string>>; // the profiles something of which runs now (Orchestrator.profileBusy)
+  busy(): Promise<(profile: string) => boolean>; // what runs (Orchestrator.profileBusy), asked again at once when called
   /** Who may say yes to an agent's request, and where: this chat when only owners read it, else an owner's own. */
   answerer(key: string): Promise<Answerer | undefined>;
   /** Where an owner who typed /reload here reads the changes: here, or their own chat when others read this one. */

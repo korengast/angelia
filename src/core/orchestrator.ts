@@ -452,7 +452,7 @@ export class Orchestrator {
   /** Each CLI process's turn secret (ANGELIA_TURN_SECRET): a grant and its check need it. */
   private readonly turnSecrets = new WeakMap<Brain, string>();
   /** Job turns running in a new session of their own (`session: new`), by chat and job: one each at a time. */
-  private readonly jobSessions = new Map<string, { stop(why: ScheduledWhy): void; done: Promise<void> }>();
+  private readonly jobSessions = new Map<string, { stop(why: ScheduledWhy): void; done: Promise<void>; name?: string }>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
@@ -628,6 +628,7 @@ export class Orchestrator {
   /** The chats whose background work went with their old session, since tableLive last looked. */
   private readonly workCut = new Set<string>();
   private readonly telling = new Set<string>(); // profiles whose owner is being told (compileHeld)
+  private readonly starting = new Set<string>(); // chats whose start has not passed the launch guard yet
   /** A table went live since the start: only then can what was let in before it need a second look. */
   private tableMoved = false;
   /** `angelia profile new` after its yes (core/new-profile.ts). */
@@ -748,7 +749,7 @@ export class Orchestrator {
       lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
       post: (n, text) => this.postPreview(n, text),
       tell: (key, text, list) => (list ? this.outbound.post(this.chatOf(key), text, false, false, undefined, true, false, true, true).then(() => {}) : this.noticeTold(this.chatOf(key), text, true)).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
-      applied: (a) => this.tableLive(a), busy: async () => new Set((await Promise.all(Object.keys(this.cfg.profiles).map(async (p) => ((await this.profileBusy(p)) ? [p] : [])))).flat()), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
+      applied: (a) => this.tableLive(a), busy: async () => { const was = new Set((await Promise.all(Object.keys(this.cfg.profiles).map(async (p) => ((await this.profileBusy(p)) ? [p] : [])))).flat()); return (p) => was.has(p) || this.busyNow(p); }, answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
       cfg: this.cfg,
@@ -2346,6 +2347,7 @@ export class Orchestrator {
     // The daemon stops: a turn started now would run under adapters that are going, with its CLI ended.
     if (this.stopping) { this.log(`shutdown: turn not started key=${key}`); return; }
     this.running.set(key, i);
+    if (!this.brains.get(key)?.alive) this.starting.add(key); // no CLI of it runs until the launch guard is passed
     this.denied.delete(key);
     const turn = i.turnId ?? randomUUID();
     this.turnIds.set(key, turn);
@@ -2409,6 +2411,7 @@ export class Orchestrator {
       if (rec?.i === i) { this.origins.delete(key); this.grants.endTurn(key, rec.turn); }
       if (this.running.get(key) === i) {
         this.running.delete(key);
+        this.starting.delete(key);
         // Requests the turn left open (a /stop, a crash) are gone with it. One the brain still holds (asked
         // between turns, its hook waiting) stays: the chat can still answer it.
         const b = this.brains.get(key), open = this.asks.get(key);
@@ -2577,14 +2580,17 @@ export class Orchestrator {
       await this.told(i, `This chat's agent was not started: ${pluginGuard}.`);
       return 'plugin launch refused';
     }
-    if (coldBeforeGuard) await this.compileHeld(name, key);
+    // Up to here nothing of a cold turn runs (starting): two chats that start together do not hold each other up.
+    const held = coldBeforeGuard ? await this.compileHeld(name) : undefined;
     const refused = coldBeforeGuard ? this.opts.launchGuard?.(name, true) ?? [] : [];
+    this.starting.delete(key);
     if (refused.length) {
       this.log(`launch refused key=${key} profile=${name}: ${refused.join('; ')}`);
-      if (refused[0] === WAITS) { await this.toldOwn(i, this.lineTable(key).tableStartLater()); return 'launch refused'; }
+      if (refused[0] === WAITS && held === 'busy') { await this.toldOwn(i, this.lineTable(key).tableStartLater()); return 'launch refused'; }
       // Only a fixed line reaches the chat (groups too): a refusal can carry a deny rule with a home
       // path, a raw file error or a lock holder's pid, so the detail stays in the log (review fix M1).
       const why = refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
+        : refused[0] === WAITS ? 'its files could not be compiled for the new settings (the daemon log says why)'
         : refused.every((r) => r.startsWith('deny ') || r.startsWith('sandbox off')) ? `${refused.length} of its protections were changed outside Angelia`
         : 'its protections could not be checked (the daemon log says why)';
       await this.toldOwn(i, `This chat's agent was not started: ${why}. Nothing was sent to it. The owner can fix it with: angelia compile --write ${name}`);
@@ -3568,31 +3574,46 @@ export class Orchestrator {
     void this.compileHeld(x.profile);
   }
 
-  /** Does anything of this profile run, as OldSessions.end asks (and busyNow, again after each wait)? `except`: a chat's own start. */
-  private async profileBusy(profile: string, except?: string): Promise<boolean> {
-    for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if (this.busyNow(profile, except) || (k !== except && this.profileName(k) === profile && await this.oldSessions.busy(k))) return true;
-    return this.busyNow(profile, except);
+  /** The profile a chat's session was started for: its old-session mark's, else its route's now. */
+  private startedFor(key: string): string | undefined { return this.oldSessions.get(key)?.profile ?? this.profileName(key); }
+
+  /** Does anything of this profile run, as OldSessions.end asks (and busyNow, again after each wait)? A pane no brain holds too (a restart's). */
+  private async profileBusy(profile: string): Promise<boolean> {
+    const of = (k: string) => !this.starting.has(k) && this.startedFor(k) === profile;
+    for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if (this.busyNow(profile) || (of(k) && await this.oldSessions.busy(k))) return true;
+    for (const p of this.pool.idlePanes(Infinity)) if (of(p.key) && await this.oldSessions.busy(p.key, p)) return true; // Infinity: each one, none skipped
+    return this.busyNow(profile);
   }
 
-  private busyNow(profile: string, except?: string): boolean {
-    const of = (k: string) => this.profileName(k) === profile;
-    return this.oldSessions.ofProfile(profile) || [...this.running.keys()].some((k) => k !== except && of(k)) || [...this.pool.background.values()].some((e) => of(e.key)) || [...this.jobSessions.keys()].some((id) => of(id.split(' ')[0]!));
+  private busyNow(profile: string): boolean {
+    return this.oldSessions.ofProfile(profile) || [...this.running.keys()].some((k) => !this.starting.has(k) && this.startedFor(k) === profile)
+      || [...this.pool.background.values()].some((e) => e.profile === profile) || [...this.jobSessions.values()].some((j) => j.name === profile);
   }
 
-  /** A held profile, compiled once nothing of it runs (ADR 0028), at a chat's own start too (`except`); one try again, then the owner hears why. */
-  private async compileHeld(profile: string, except?: string, again = true): Promise<void> {
+  /** The minute sweep, and once at the start: each held profile is tried, as at the end of a turn. */
+  async compileAllHeld(): Promise<void> {
+    await Promise.all(Object.keys(this.cfg.profiles).filter((p) => { const g = readGuard(this.stateDir, p); return g?.waits || g?.closed === WAITS; }).map((p) => this.compileHeld(p)));
+  }
+
+  /** A held profile, compiled once nothing of it runs (ADR 0028); one try again, then the owner hears why. 'busy': not tried, for that. */
+  private async compileHeld(profile: string, again = true): Promise<'busy' | undefined> {
     const compile = this.opts.reload?.compileHeld, g = readGuard(this.stateDir, profile);
-    if (!compile || this.stopping || this.closingDown || !Object.hasOwn(this.cfg.profiles, profile) || !(g?.closed || g?.waits) || await this.profileBusy(profile, except)) return;
+    if (!compile || this.stopping || this.closingDown || !Object.hasOwn(this.cfg.profiles, profile) || !(g?.closed || g?.waits)) return;
+    if (await this.profileBusy(profile)) return 'busy';
     let r: boolean | string, why: string | undefined;
-    try { r = compile(profile, () => !this.busyNow(profile, except)); } catch (e) { r = false; why = (e as Error).message; }
-    if (r === true) return this.log(`table live: ${profile} compiled, now that nothing of it runs`);
-    if (r === false && !why) return; // something of it began to run
+    try { r = compile(profile, () => !this.busyNow(profile)); } catch (e) { r = false; why = (e as Error).message; }
+    if (r === true) {
+      // The sessions started on its old files meanwhile end once idle, as after a table that takes nothing.
+      for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if ((this.brains.get(k)?.alive || this.pool.parked.has(k)) && this.startedFor(k) === profile) { this.oldSessions.mark(k, { how: 'soft', moved: false, profile }); void this.oldSessions.soon(k); }
+      return void this.log(`table live: ${profile} compiled, now that nothing of it runs`);
+    }
+    if (r === false && !why) return 'busy'; // something of it began to run
     this.log(`table live: ${profile} not compiled${again ? ', tried again shortly' : ''}: ${why ?? `the empty file ${r} is in its folder`}`);
-    if (again) return void setTimeout(() => void this.compileHeld(profile, undefined, false), this.opts.heldRetryMs ?? 5000).unref();
+    if (again) return void setTimeout(() => void this.compileHeld(profile, false), this.opts.heldRetryMs ?? 5000).unref();
     const now = readGuard(this.stateDir, profile);
     if (!now?.waits || now.told || this.telling.has(profile)) return;
     this.telling.add(profile);
-    try { if (await this.tellOwner((L) => L.tableNotCompiled(profile, why ? undefined : r as string))) markTold(this.stateDir, profile); } finally { this.telling.delete(profile); }
+    try { if (await this.tellOwner((L) => L.tableNotCompiled(profile, why ? undefined : r as string, this.cfg.profiles[profile]!.cwd))) markTold(this.stateDir, profile); } finally { this.telling.delete(profile); }
   }
 
   /** Every routed chat has a row with its profile (session/epochs.ts), so a chat only a job writes to, or one just
@@ -4584,7 +4605,7 @@ export class Orchestrator {
         void this.compileHeld(name);
       }
     })();
-    this.jobSessions.set(id, { stop, done });
+    this.jobSessions.set(id, { stop, done, name });
   }
 
   /** `jobTurn`: what a job's timer adds to its turn, from the owner's token only (POST /turn): its grants,
@@ -4763,7 +4784,7 @@ export class Orchestrator {
   }
 
   private toBackground(key: string, id: string, b: Brain, since: number): void {
-    this.background.set(id, { key, brain: b });
+    this.background.set(id, { key, brain: b, profile: this.startedFor(key) });
     this.map.setBackground(key, id, new Date(since));
     void this.watchBackground(id);
   }
@@ -4790,7 +4811,7 @@ export class Orchestrator {
     this.map.setBackground(e.key, id, null);
     this.log(`background turn over key=${e.key} session=${id.slice(0, 8)}${result?.isError ? ` reason=${result.reason}` : ''}`);
     await this.end(e.key, e.brain);
-    void this.compileHeld(this.profileName(e.key) ?? '');
+    void this.compileHeld(e.profile ?? '');
   }
 
   /** At startup: take back the background turns a restart cut off from their reader. A pane that is
@@ -5081,7 +5102,7 @@ export class Orchestrator {
   idlePanes(now = Date.now()): IdlePane[] { return this.pool.idlePanes(now); }
   mayEndPane(p: IdlePane, now = Date.now()): boolean { return this.pool.mayEndPane(p, now); }
   paneEnded(p: IdlePane): void { this.pool.paneEnded(p); }
-  async reapIdle(now = Date.now()): Promise<void> { this.syncEpochs(); await this.oldSessions.sweep(); await this.pool.reapIdle(now); }
+  async reapIdle(now = Date.now()): Promise<void> { this.syncEpochs(); await this.oldSessions.sweep(); await this.compileAllHeld(); await this.pool.reapIdle(now); }
 
   /** `running`: a turn is being answered now, so a client that connects mid-turn can show it. */
   status(): { key: string; alive: boolean; queued: number; running: boolean }[] {

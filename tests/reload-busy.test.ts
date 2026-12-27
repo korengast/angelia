@@ -8,6 +8,7 @@ import { writeAccepted } from '../src/instance/accepted.js';
 import { WAITS } from '../src/instance/live-table.js';
 import { makeCustomer } from '../src/instance/set-role.js';
 import { reloadLine } from '../src/daemon/api/reload-cli.js';
+import { OldSessions, type OldSessionsHost } from '../src/core/old-sessions.js';
 import { HOME, rig, SHOP, until } from './reload-rig.js';
 import { tmp } from './tmp.js';
 
@@ -32,15 +33,19 @@ const gmail = (x: any) => {
   x.capabilities.tool = { kind: 'mcp', command: 'tool' };
   x.profiles.shop.capabilities = ['gmail'];
   x.routes.push({ platform: 'telegram', chat: '-200', profile: 'shop', owners: ['1'], mention: 'any' });
+  x.profiles.extra = { cwd: join(x.profiles.shop.cwd, '..', 'p-new') };
 };
 /** The case found live: the connector taken away, and the effort changed. */
 const take = (x: any) => { x.profiles.shop.capabilities = []; x.profiles.shop.effort = 'low'; };
 /** The same, and an MCP server denied: the profile is strict, so its compile must write .mcp.json. */
 const strict = (x: any) => { take(x); x.profiles.shop.deny = ['tool']; };
-/** A table that only gives to shop. */
-const gives = (x: any) => { x.profiles.shop.capabilities = ['gmail', 'more']; };
+/** A table that only gives to shop: its effort, and another profile goes, with shop's deny rules on its folder (red team M2). */
+const gives = (x: any) => { delete x.profiles.extra; x.profiles.shop.effort = 'high'; };
+const denied = (r: { dir: string }) => readFileSync(join(r.dir, 'p-shop', '.claude', 'settings.json'), 'utf8').includes('p-new');
 const WAITING = /takes the new settings once nothing of it runs \(a turn, a job, a command\), or at its next start: shop\./;
 const LATER = /send the message again in a moment/;
+const FIXED = /agent was not started: its files could not be compiled for the new settings .*angelia compile --write shop/;
+const START = /agent was not started|send/;
 const NOT_COMPILED = /shop was to take the new settings once nothing of it ran, but its files cannot be compiled/;
 const EMPTY_TOLD = /shop waits for the new settings, but an empty file is in its folder/;
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
@@ -89,7 +94,7 @@ test('a table that only gives, while a sandboxed command runs: taken, the profil
   go();
   await r.heard(SHOP, /worked quietly/);
   await until(() => !readGuard(r.state, 'shop')?.waits, 'the compile at the end of the turn');
-  assert.ok(JSON.parse(readFileSync(join(r.dir, 'p-shop', '.claude', 'settings.json'), 'utf8')).permissions.additionalDirectories.includes(join(r.dir, 'p-new')));
+  assert.equal(denied(r), false);
 });
 
 test('a busy profile with a real conflict, in a table that only gives: refused as before, nothing taken', async (t) => {
@@ -115,17 +120,23 @@ test('a second chat of the same profile, idle, starts while the other one\'s tur
   await r.heard(SHOP2, /echo: .*hello/s, from);
   assert.equal(readGuard(r.state, 'shop')?.waits, true, 'not compiled under the other turn');
   assert.equal(r.brain(SHOP)!.alive, true, 'the other turn goes on');
+  assert.equal(denied(r), true);
   go();
   await r.heard(SHOP, /worked quietly/);
+  await until(() => open(r), 'the compile once both are done (L7)');
+  assert.equal(denied(r), false);
+  // The second chat's session started on the old files: it ends once idle, and its next message starts on the new ones (L3).
+  await until(() => !r.brain(SHOP2)?.alive, 'the session on the old files ended');
+  await r.say(SHOP2, 'again', '1');
+  await r.heard(SHOP2, /echo: .*again/s, from);
 });
 
 test('.mcp.json must be written while a command runs: no caller writes the placeholder, the chat hears at once to send again, the owner nothing (H1, red team 1, 6)', async (t) => {
-  const { r, go, mcp } = await busy(t, { heldRetryMs: 1500 });
+  const { r, go, mcp } = await busy(t, { heldRetryMs: 60_000 });
   assert.match(await r.take(strict), WAITING);
-  const from = r.to(SHOP2).length, at = Date.now(), home = r.to(HOME).length;
+  const from = r.to(SHOP2).length, home = r.to(HOME).length;
   await r.say(SHOP2, 'hello', '1');
-  await r.heard(SHOP2, LATER, from);
-  assert.ok(Date.now() - at < 1200, 'no wait for the try again inside the turn');
+  await r.heard(SHOP2, LATER, from); // within until's 6 s: no wait for a try again inside the turn (L8)
   assert.match(planProfile(r.cfg, 'shop', { stateDir: r.state, home: r.home }).conflicts.join('\n'), /a command of this profile may still run; if none does, remove the empty file .*\.mcp\.json/, 'the host compile too');
   await sleep(2000);
   assert.equal(told(r, /🗂 shop/, home), 0, 'nothing failed: the owner hears nothing while the turn runs');
@@ -166,16 +177,21 @@ test('a busy profile whose files are behind the table is closed by a table that 
   await until(() => open(r), 'the compile at the end of the turn');
 });
 
-test('a waiting profile refused for another reason gets that refusal, not "send again" (M3, red team 4)', async (t) => {
+test('"send again" only while something runs; once a compile was tried and failed, the fixed line (review M1, L6, red team L3)', async (t) => {
   const { r, go } = await busy(t);
-  await r.take(gives);
+  await r.take(take);
   writeFileSync(join(r.dir, 'p-shop', '.claude', 'settings.json'), '{ broken');
   const from = r.to(SHOP2).length;
   await r.say(SHOP2, 'hello', '1');
-  const line = await r.heard(SHOP2, /agent was not started|send/, from);
-  assert.doesNotMatch(line, LATER);
+  await r.heard(SHOP2, LATER, from);
   go();
   await r.heard(SHOP, /worked quietly/);
+  await until(() => r.logs.some((l) => /shop not compiled, tried again shortly/.test(l)), 'the old session ended, and a compile tried');
+  const again = r.to(SHOP2).length;
+  await r.say(SHOP2, 'again', '1');
+  const line = await r.heard(SHOP2, START, again);
+  assert.doesNotMatch(line, LATER);
+  assert.match(line, FIXED);
 });
 
 test('a compile that fails for a moment at the end of the turn: the try again works, and nobody is told (L8)', async (t) => {
@@ -208,7 +224,7 @@ test('a really broken .mcp.json stays closed after the turn; the owner hears it 
   // Messages in both chats at once: each start and each turn end tries again; still one line.
   const from = r.to(SHOP).length;
   await Promise.all([r.say(SHOP, 'after'), r.say(SHOP2, 'after', '1')]);
-  assert.match(await r.heard(SHOP, LATER, from), LATER);
+  assert.match(await r.heard(SHOP, START, from), FIXED, 'tried and failed: no "send again"');
   await sleep(800);
   assert.equal(told(r, NOT_COMPILED, home), 1, 'told once');
   // Closed again by a table that takes, for its files: no waiting any more, and the chat hears the hint.
@@ -274,7 +290,7 @@ test('the agent\'s own reload while its turn runs: the answer and the owner say 
   writeAccepted(loadConfig(r.table), r.state);
   const home = r.to(HOME).length;
   const a = await r.o.requestReload(SHOP);
-  assert.deepEqual(a, { status: 'applied', changes: 1, waiting: 1 });
+  assert.deepEqual(a, { status: 'applied', changes: 2, waiting: 1 });
   assert.match(reloadLine(a), /1 profile\(s\), take them only once nothing of theirs runs/);
   assert.match(await r.heard(HOME, /because the agent of shop asked/, home), WAITING);
   go();
@@ -286,10 +302,11 @@ test('a daemon restart, a placeholder left behind: never written over; the owner
   await r.take(strict);
   // The daemon stops with the turn; its placeholder is still there, and nothing Angelia knows of runs.
   await r.restart();
-  await r.say(SHOP, 'after');
-  await r.heard(SHOP, LATER);
-  const line = await r.heard(HOME, EMPTY_TOLD);
+  const line = await r.heard(HOME, EMPTY_TOLD); // from the start, before any message (review M2)
   assert.ok(line.includes(mcp), line);
+  assert.ok(line.includes(`lsof +D ${join(r.dir, 'p-shop')}`), 'how to check that nothing runs (red team M3)');
+  await r.say(SHOP, 'after');
+  assert.match(await r.heard(SHOP, START), FIXED, 'nothing runs: no "send again"');
   assert.equal(readFileSync(mcp, 'utf8'), '');
   assert.equal(lstatSync(mcp).mode & 0o222, 0, 'the placeholder as it was');
   assert.equal(readGuard(r.state, 'shop')?.closed, WAITS);
@@ -311,7 +328,7 @@ test('a daemon restart in between, and its files cannot be compiled: it stays cl
   writeFileSync(mcp, '{ broken');
   const home = r.to(HOME).length;
   await r.say(SHOP, 'after');
-  await r.heard(SHOP, LATER);
+  assert.match(await r.heard(SHOP, START), FIXED);
   await r.heard(HOME, NOT_COMPILED, home);
   assert.equal(readGuard(r.state, 'shop')?.closed, WAITS);
 });
@@ -374,16 +391,18 @@ test('an empty .mcp.json that must be written is a conflict for every caller, wh
   }
 });
 
-test('a file put back keeps its own mode, an empty one too (M4)', (t) => {
-  const { cfg, state, home, cwd } = one(t, 'gmail');
+test('a put-back never removes an empty .mcp.json, nor makes one (review L5, red team L2)', (t) => {
+  const { cfg, state, home, mcp } = one(t, 'gmail');
   planProfile(cfg, 'p', { stateDir: state, home }).apply();
-  const settings = join(cwd, '.claude', 'settings.json'), was = readFileSync(settings, 'utf8');
-  chmodSync(settings, 0o600);
-  const back = keepCompiled(cfg, 'p', state);
-  writeFileSync(settings, '');
-  assert.deepEqual(back(), []);
-  assert.equal(readFileSync(settings, 'utf8'), was);
-  assert.equal(lstatSync(settings).mode & 0o777, 0o600);
+  assert.equal(existsSync(mcp), false);
+  const none = keepCompiled(cfg, 'p', state);
+  writeFileSync(mcp, '', { mode: 0o444 });
+  assert.deepEqual(none(), []);
+  assert.equal(readFileSync(mcp, 'utf8'), '', 'a placeholder that came meanwhile stays');
+  const empty = keepCompiled(cfg, 'p', state);
+  rmSync(mcp);
+  assert.deepEqual(empty(), []);
+  assert.equal(existsSync(mcp), false, 'one that went meanwhile is not made again');
 });
 
 test('a strict profile compiled before connectors, with an empty .mcp.json: still a strict launch', (t) => {
@@ -438,4 +457,84 @@ test('/role customer reads an empty settings.local.json as none (red team 7)', (
   rmSync(local);
   writeFileSync(local, '{ broken');
   assert.throws(check, /settings\.local\.json cannot be read/, 'one that is not empty is read as before');
+});
+
+/** shop held by hand, its files behind the table (the connector out), and nothing of it running. */
+function held(t: TestContext) {
+  const r = rig(t, gmail);
+  r.cfg.profiles.shop!.capabilities = [];
+  closeGuard(r.state, 'shop', r.cfg.profiles.shop!.cwd, WAITS, true);
+  return r;
+}
+
+test('the minute sweep compiles a held profile that nothing else reaches (review M2, red team L5)', async (t) => {
+  const r = held(t);
+  await r.o.reapIdle();
+  assert.ok(open(r));
+  assert.deepEqual(readGuard(r.state, 'shop')?.mcp?.connectors, []);
+});
+
+test('two chats of a held profile that start together do not hold each other up (L2)', async (t) => {
+  const r = held(t);
+  await Promise.all([r.say(SHOP, 'one'), r.say(SHOP2, 'two', '1')]);
+  await r.heard(SHOP, /echo: .*one/s);
+  await r.heard(SHOP2, /echo: .*two/s);
+  assert.ok(open(r));
+  assert.equal(r.to(SHOP).concat(r.to(SHOP2)).filter((l) => LATER.test(l)).length, 0);
+});
+
+test('what runs is asked again when the table is applied, not only before (L1 in both)', async (t) => {
+  const r = rig(t, gmail), go = sandboxed(t, r.dir, { FAKE_CLAUDE_PLACEHOLDERS: '' });
+  const now = await (r.o as any).tableReload.h.busy() as (p: string) => boolean;
+  assert.equal(now('shop'), false);
+  void r.say(SHOP, 'QUIETWORK');
+  await until(() => now('shop'), 'a turn that began after the first look');
+  go();
+  await r.heard(SHOP, /worked quietly/);
+});
+
+test('waiting for what runs is for Claude Code on Linux: another CLI, or macOS, is compiled at once as before; an empty file holds any (review M3)', async (t) => {
+  const r = rig(t, (x) => { gmail(x); x.profiles.desk.backend = 'codex'; x.profiles.desk.capabilities = ['more']; });
+  r.edit((x) => { x.profiles.desk.capabilities = []; take(x); });
+  const a = r.reload.apply(r.reload.plan().fingerprint, () => true);
+  assert.deepEqual(a.waiting, ['shop']);
+  assert.ok(a.compiled.includes('desk'), a.compiled.join(','));
+  const m = rig(t, gmail), was = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  writeFileSync(join(m.dir, 'p-desk', '.mcp.json'), '', { mode: 0o444 });
+  m.edit((x) => { take(x); x.profiles.desk.effort = 'low'; x.profiles.desk.permission_mode = 'plan'; });
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  let b;
+  try { b = m.reload.apply(m.reload.plan().fingerprint, () => true); } finally { Object.defineProperty(process, 'platform', was); }
+  assert.deepEqual(b.waiting, ['desk'], 'the empty file holds it there too');
+  assert.ok(b.compiled.includes('shop'), b.compiled.join(','));
+});
+
+test('a session counts for the profile it was started for: a moved chat\'s turn holds up its old profile, not its new one (red team M1)', async (t) => {
+  const r = rig(t, gmail), go = sandboxed(t, r.dir, { FAKE_CLAUDE_PLACEHOLDERS: '' });
+  void r.say(SHOP2, 'QUIETWORK', '1');
+  await until(() => (r.o as any).running.has(SHOP2), 'the turn');
+  await r.take((x) => { x.routes.find((y: any) => y.chat === '-200').profile = 'desk'; });
+  await r.take((x) => { x.profiles.desk.capabilities = ['more']; x.profiles.shop.capabilities = ['gmail', 'more']; });
+  const line = r.logs.filter((l) => /^table live by=/.test(l)).at(-1)!;
+  assert.match(line, / waiting=shop:/, line);
+  assert.match(line, / compiled=\S*desk/, line);
+  go();
+  await until(() => open(r), 'shop compiled once the moved chat\'s turn ended');
+});
+
+test('a server added to a busy profile is no gift: it waits closed (red team M2)', async (t) => {
+  const { r, go } = await busy(t);
+  assert.match(await r.take((x) => { x.profiles.shop.capabilities = ['gmail', 'tool']; }), WAITING);
+  assert.equal(readGuard(r.state, 'shop')?.closed, WAITS);
+  go();
+  await r.heard(SHOP, /worked quietly/);
+  await until(() => open(r), 'the compile at the end of the turn');
+});
+
+test('a soft mark with a pane is kept over a restart, and its profile still counts as running (red team M3)', (t) => {
+  const host = { stateDir: tmp(t, 'angelia-marks-'), log: () => {}, now: () => 1 } as unknown as OldSessionsHost;
+  new OldSessions(host).mark('telegram:5', { how: 'soft', moved: false, profile: 'shop', pane: 'angelia-shop-x' });
+  const again = new OldSessions(host);
+  assert.equal(again.get('telegram:5')?.how, 'soft');
+  assert.equal(again.ofProfile('shop'), true);
 });

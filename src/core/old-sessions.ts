@@ -7,7 +7,7 @@ import type { BrainPool } from './brain-pool.js';
 import type { KeyedQueue } from './session/queue.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 
-/** The file of the marks that take something away, in the state folder's kept/. */
+/** The file of the marks with a pane, in the state folder's kept/: a soft one too, so its profile still counts as running (ADR 0028). */
 export const OLD_SESSIONS_FILE = 'old-sessions.json';
 
 /** One chat whose session was started on a table that is no longer the running one. */
@@ -65,7 +65,7 @@ export class OldSessions {
     this.file = join(h.stateDir, KEPT_DIR, OLD_SESSIONS_FILE);
     // A pane outlives the daemon: one that held removed rights at the stop still does.
     const kept = readKept(this.file, 1024 * 1024, (x) => Array.isArray((x as { sessions?: unknown } | null)?.sessions), (l) => h.log(l)) as { sessions: { key?: unknown; s?: OldSession }[] } | undefined;
-    for (const x of kept?.sessions ?? []) if (typeof x?.key === 'string' && typeof x.s?.pane === 'string' && typeof x.s.profile === 'string') this.marks.set(x.key, { how: 'hard', moved: x.s.moved === true, profile: x.s.profile, pane: x.s.pane, ...(typeof x.s.transcript === 'string' ? { transcript: x.s.transcript } : {}), since: typeof x.s.since === 'number' ? x.s.since : h.now(), ...(typeof x.s.toldAt === 'number' ? { toldAt: x.s.toldAt } : {}) });
+    for (const x of kept?.sessions ?? []) if (typeof x?.key === 'string' && typeof x.s?.pane === 'string' && typeof x.s.profile === 'string') this.marks.set(x.key, { how: x.s.how === 'soft' ? 'soft' : 'hard', moved: x.s.moved === true, profile: x.s.profile, pane: x.s.pane, ...(typeof x.s.transcript === 'string' ? { transcript: x.s.transcript } : {}), since: typeof x.s.since === 'number' ? x.s.since : h.now(), ...(typeof x.s.toldAt === 'number' ? { toldAt: x.s.toldAt } : {}) });
   }
 
   get(key: string): OldSession | undefined { return this.marks.get(key); }
@@ -85,7 +85,7 @@ export class OldSessions {
   private drop(key: string): void { this.marks.delete(key); this.save(); }
 
   private save(): void {
-    const sessions = [...this.marks].filter(([, s]) => s.how === 'hard' && s.pane).map(([key, s]) => ({ key, s }));
+    const sessions = [...this.marks].filter(([, s]) => s.pane).map(([key, s]) => ({ key, s }));
     if (!sessions.length && !existsSync(this.file)) return;
     try { writeKept(this.file, { sessions }); } catch (e) { this.h.log(`${OLD_SESSIONS_FILE} not written: ${(e as Error).message}`); }
   }
@@ -135,10 +135,11 @@ export class OldSessions {
     setTimeout(() => { if (this.marks.has(key) && !this.h.running.has(key) && this.h.queue.queued(key) === 0) void this.soon(key); }, LOOK_AGAIN_MS).unref();
   }
 
-  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question (`ask`), and nothing is ended (ADR 0028). */
-  async busy(key: string): Promise<boolean> { return (await this.end(key, true).catch(() => 'busy' as const)) !== 'none'; }
-  private async end(key: string, ask = false): Promise<Settled> {
-    const s = ask ? { profile: '', moved: false, ...this.marks.get(key), how: 'soft' as const } : this.marks.get(key);
+  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question (`ask`), and nothing is ended (ADR 0028).
+   *  `at`: a pane no brain holds, as a restart leaves them. */
+  async busy(key: string, at?: { name: string; transcript?: string }): Promise<boolean> { return (await this.end(key, at ?? true).catch(() => 'busy' as const)) !== 'none'; }
+  private async end(key: string, ask: boolean | { name: string; transcript?: string } = false): Promise<Settled> {
+    const s = ask ? { profile: '', moved: false, ...(ask === true ? {} : { pane: ask.name, transcript: ask.transcript }), ...this.marks.get(key), how: 'soft' as const } : this.marks.get(key);
     if (!s) return 'none';
     if (this.h.running.has(key)) return 'busy';
     const brains = [this.h.pool.brains.get(key), this.h.pool.parked.get(key)].filter((b): b is Brain => !!b);

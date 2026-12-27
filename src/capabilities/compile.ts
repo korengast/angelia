@@ -2537,7 +2537,7 @@ export function keepCompiled(cfg: Config, name: string, stateDir = INSTANCE_DIR)
       attempt(at, () => {
         let now: string | null;
         try { now = readPlainText(at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; now = null; }
-        if (now === k.text) return;
+        if (now === k.text || emptyAt(at, cwd) || (k.text === '' && places(cwd).includes(at))) return; // an empty file of the two names: never removed or made (ADR 0028)
         plainWay(k.base, k.f.split(sep).slice(0, -1));
         if (k.text === null) { unlinkSync(at); return; }
         mkdirSync(dirname(at), { recursive: true });

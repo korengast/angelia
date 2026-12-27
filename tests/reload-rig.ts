@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import { loadConfig } from '../src/instance/config/load.js';
+import type { Config } from '../src/instance/config/schema.js';
 import { writeAccepted } from '../src/instance/accepted.js';
 import { applyReload, planReload } from '../src/instance/live-table.js';
 import { compileHeld, planProfile } from '../src/capabilities/compile.js';
@@ -44,19 +45,20 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   const people: Record<string, string[]> = { '-100': [OWNER, GUEST] };
   const sender = { send: async (chat: string, text: string, _t?: string, _o?: SendOptions) => { const id = `m${++n}`; sent.push({ chat, text, id }); return { id }; }, people: async (chat: string) => people[chat] };
   // As the daemon wires it (daemon.ts): a busy profile waits, and is compiled when its last old session ends.
-  const ro = { table, cfg, instance: state, home }, reload = {
-    plan: () => planReload(ro), apply: (f: string, busy?: ReadonlySet<string>) => applyReload({ ...ro, busy }, f),
-    compileHeld: (p: string, idle: () => boolean) => compileHeld(cfg, p, { stateDir: state, home }, idle),
+  const wire = (cfg: Config) => {
+    const ro = { table, cfg, instance: state, home };
+    return { plan: () => planReload(ro), apply: (f: string, busy?: (p: string) => boolean) => applyReload({ ...ro, busy }, f), compileHeld: (p: string, idle: () => boolean) => compileHeld(cfg, p, { stateDir: state, home }, idle) };
   };
-  const make = () => new Orchestrator(cfg, { telegram: sender }, {
+  const reload = wire(cfg);
+  const make = (c = cfg, rl = reload) => new Orchestrator(c, { telegram: sender }, {
     stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000, heldRetryMs: 200,
-    launchGuard: makeLaunchGuard(cfg, state, (l) => logs.push(l), home), sessionToken: (k, epoch) => sessionToken(OWNER_TOKEN, k, epoch),
-    reload, ...opts,
+    launchGuard: makeLaunchGuard(c, state, (l) => logs.push(l), home), sessionToken: (k, epoch) => sessionToken(OWNER_TOKEN, k, epoch),
+    reload: rl, ...opts,
   });
   let o = make();
   t.after(() => o.shutdown());
-  /** The daemon stops and starts again on the same folders. */
-  const restart = async () => { await o.shutdown(); o = make(); return o; };
+  /** The daemon stops and starts again on the same folders, with the table read from disk, and tries its held profiles (daemon.ts). */
+  const restart = async () => { await o.shutdown(); const c = loadConfig(table); o = make(c, wire(c)); await o.compileAllHeld(); return o; };
   let at = Date.now() - 1000;
   const say = (key: string, text: string, who = key === SHOP ? OWNER : key.split(':')[1]!, extra: Partial<Inbound> = {}) => o.handle({ platform: 'telegram', chat: key.split(':')[1]!, sender: who, text, isGroup: key === SHOP, mentioned: true, media: [], at: at = Math.max(at + 1, Date.now()), ...extra });
   const to = (key: string) => sent.filter((s) => `telegram:${s.chat}` === key).map((s) => s.text);

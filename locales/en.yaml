@@ -170,7 +170,7 @@ table:
   waiting: " Each of these takes the new settings once nothing of it runs (a turn, a job, a command), or at its next start: {names}."
   problems: " Something in it needs a look: see angelia check-config and the daemon log."
   notCompiled: "🗂 {profile} was to take the new settings once nothing of it ran, but its files cannot be compiled for them. Until they are, it does not start, or, if the table took nothing from it, it starts on its old files. On the host: angelia compile {profile} --write"
-  emptyFile: "🗂 {profile} waits for the new settings, but an empty file is in its folder, where a running sandboxed command keeps one, and nothing of it runs that Angelia knows of: {file}. If no command of it runs, remove that file; the profile is compiled at its next start."
+  emptyFile: "🗂 {profile} waits for the new settings, but an empty file is in its folder, where a running sandboxed command keeps one, and nothing of it runs that Angelia knows of: {file}. Check first that no process still works in its folder (lsof +D {folder} lists none), then remove that file; the profile is compiled within a minute."
   startLater: "This chat's agent takes new settings once nothing else of its profile runs, and is not ready yet. Nothing was sent to it: send the message again in a moment."
   byAgent:
     one: "🗂 1 change of the routing table that was accepted on the host is live now, because the agent of {profile} asked for it. The daemon log lists it."
