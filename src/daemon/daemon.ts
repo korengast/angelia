@@ -276,11 +276,8 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     await telegram?.menusChanged(now.filter((c) => !was.includes(c)), was.filter((c) => !now.includes(c)));
     return lines;
   };
-  const reload = {
-    plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: ReadonlySet<string>) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
-    // A held profile compiled later is trusted by grok then (L6).
-    compileHeld: (p: string, idle: () => boolean) => { const r = compileHeld(cfg, p, { stateDir: STATE_DIR, self }, idle); if (r === true) void grokTrust(p).then((n) => { if (n) logLine(`table live: ${n}`); }, (e: Error) => logLine(`table live: ${e.message}`)); return r; },
-  };
+  const reload = { plan: () => planReload(reloadOpts), apply: (fingerprint: string, busy?: ReadonlySet<string>) => applyReload({ ...reloadOpts, busy }, fingerprint), after: afterReload,
+    compileHeld: (p: string, idle: () => boolean) => { const r = compileHeld(cfg, p, { stateDir: STATE_DIR, self }, idle); if (r === true) void grokTrust(p).then((n) => { if (n) logLine(`table live: ${n}`); }, (e: Error) => logLine(`table live: ${e.message}`)); return r; } };
   const setPluginConfig = (o: { pluginId: string; scope: 'route' | 'profile' | 'instance'; profile: string; route?: Pick<Route, 'platform' | 'chat' | 'thread'>; value: boolean | Record<string, unknown> | null }) => {
     const scope = o.scope === 'instance'
       ? { kind: 'instance' as const }

@@ -164,11 +164,8 @@ const tableLines = (lang: Lang) => {
     /** `running`, `kept`, `ended`, `closed`: profile names. `gone`: chats no route takes any more. */
     tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; closed: string[]; waiting?: string[]; problems: boolean }): string =>
       tb('live', { count: r.count }) + (r.running.length ? tb('running', { names: list(r.running) }) : '') + (r.kept.length ? tb('kept', { names: list(r.kept) }) : '')
-      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.closed.length ? tb('closed', { names: list(r.closed) }) : '')
-      + (r.waiting?.length ? tb('waiting', { names: list(r.waiting) }) : '') + (r.problems ? tb('problems') : ''),
-    /** To an owner, once per closing: a waiting profile cannot be compiled, or (`file`) an empty file is in the way while nothing of it runs. */
-    tableNotCompiled: (profile: string, file?: string): string => tb(file ? 'emptyFile' : 'notCompiled', { profile: inIsolate(lang, profile), file: inIsolate(lang, file ?? '') }),
-    /** To the chat: its agent waits for the files of a live table, compiled once nothing of its profile runs. */
+      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.closed.length ? tb('closed', { names: list(r.closed) }) : '') + (r.waiting?.length ? tb('waiting', { names: list(r.waiting) }) : '') + (r.problems ? tb('problems') : ''),
+    tableNotCompiled: (profile: string, file?: string): string => tb(file ? 'emptyFile' : 'notCompiled', { profile: inIsolate(lang, profile), file: inIsolate(lang, file ?? '') }), // to an owner, once per closing: `file` is in the way
     tableStartLater: (): string => tb('startLater'),
     /** `live`, and what went in with no list shown before. */
     tableTook: (live: string, changes: string[], more = 0): string => tb('took', { live, body: body([...changes, ...(more ? [tb('more', { count: more })] : [])].join('\n')) }),

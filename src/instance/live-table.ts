@@ -33,7 +33,6 @@ const LIVE_DEFAULTS = new Set(['unmatched', 'max_in_per_hour', 'burst_ms', 'idle
   'router', 'tui', 'capabilities', 'deny', 'connectors', 'handoff', 'session_prefix', 'language', 'new_profiles']);
 /** They choose how the agent thinks, not what it may do: a session with background work keeps the old ones until that work ends. */
 const NO_RIGHTS = new Set(['model', 'effort', 'router']);
-/** The start guard's reason for a profile closed until nothing of it runs (applyReload). */
 export const WAITS = 'the table went live while something of it ran, and its files are compiled once nothing does';
 /** A compile's lines that take nothing away (planProfile); any other one may. */
 const GIVES = /^(- (deny|sandbox denyRead)|\+ (mcp server|skill link|connectors?|additionalDirectories|sandbox socket))\b/;
@@ -299,11 +298,9 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         };
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
-          // Busy as OldSessions.end asks it (ReloadOpts.busy), or by its files: a sandboxed command has an empty one there.
           const busy = Object.hasOwn(was.profiles, name) && (!!o.busy?.has(name) || !!placeholderIn(was.profiles[name]!.cwd));
           try {
             pl = planProfile(now, name, opts);
-            // Only that empty file in the way of a busy one: it waits. Any other failure as before, busy or not (review M3).
             if (pl.conflicts.length && !(busy && pl.conflicts.every((c) => c.startsWith(EMPTY_FILE)))) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
             if (!takes) throw e;
@@ -315,9 +312,9 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           }
           const real = pl.changes.filter((c) => !pl.stateOnly.includes(c));
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
-          // Not compiled while anything of it runs (LaunchGuard.waits); closed till then when its own change or plan takes something (M1, M2).
+          // Busy (OldSessions.end's question, or an empty file a sandboxed command keeps): it waits (LaunchGuard.waits), closed if its own change takes.
           const own = busy && (relaunch.get(name) === 'hard' || real.some((c) => !GIVES.test(c)));
-          if (busy) { undo.push({ name, back: closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true) }); waiting.push(name); relaunch.set(name, own ? 'hard' : worse(relaunch.get(name), 'soft')); continue; }
+          if (busy) { undo.push({ name, back: keepCompiled(now, name, state) }); closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true); waiting.push(name); relaunch.set(name, own ? 'hard' : worse(relaunch.get(name), 'soft')); continue; }
           plans.push(pl);
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
           // Only a deny that is gone (another profile was removed) takes nothing away.

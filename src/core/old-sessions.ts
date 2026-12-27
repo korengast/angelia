@@ -69,7 +69,6 @@ export class OldSessions {
   }
 
   get(key: string): OldSession | undefined { return this.marks.get(key); }
-  /** Does a session of this profile still run on the table before? */
   ofProfile(profile: string): boolean { return [...this.marks.values()].some((s) => s.profile === profile); }
   /** Does the chat's session hold rights the table may have taken away? */
   hard(key: string): boolean { return this.marks.get(key)?.how === 'hard'; }
@@ -136,10 +135,8 @@ export class OldSessions {
     setTimeout(() => { if (this.marks.has(key) && !this.h.running.has(key) && this.h.queue.queued(key) === 0) void this.soon(key); }, LOOK_AGAIN_MS).unref();
   }
 
-  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question, for /reload too (ADR 0028). */
+  /** Does anything run in the chat's session (a turn, background work, or none can tell)? end()'s question (`ask`), and nothing is ended (ADR 0028). */
   async busy(key: string): Promise<boolean> { return (await this.end(key, true).catch(() => 'busy' as const)) !== 'none'; }
-
-  /** `ask`: only the question, as for a session that lost nothing (soft): 'none' when nothing runs; nothing is ended. */
   private async end(key: string, ask = false): Promise<Settled> {
     const s = ask ? { profile: '', moved: false, ...this.marks.get(key), how: 'soft' as const } : this.marks.get(key);
     if (!s) return 'none';

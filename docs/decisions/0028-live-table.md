@@ -75,22 +75,26 @@ memory, each for its own field. This does it for the owner's own edits.
      the table asks for. When neither is so, it goes on, and the log names the files. This keeps "the whole table or nothing": what lags is one
      profile's files, and nothing runs on them. A table that only gives is refused, with nothing taken.
    - *Another profile whose deny rules cannot be written* is named, and its own next start is refused without them.
-   - *A profile with a turn running is not compiled* (found live, 2026-12-27): on Linux, while a sandboxed command of
+   - *A profile with anything running is not compiled* (found live, 2026-12-27): on Linux, while a sandboxed command of
      Claude Code runs, its sandbox has an empty file in the profile's folder at each protected path that is not
      there (`.mcp.json`, `.claude/settings.local.json` among them), gone when the command ends. "Running" is the
      question an old session's end asks: a chat's or a job's turn, a turn in the background, a pane or CLI busy by
-     itself, background work, an old session not ended yet (a pane kept over a restart too); and an empty read-only
-     file of those two names in the folder. Only a plan that would work waits: one that fails is refused or closed as
-     above, busy or not. Its guard is marked waiting, and closed too when the table may take; the turn goes on, and
-     the table goes live. It is compiled at the end of each of its turns, jobs and old sessions once nothing of it
-     runs (one try again 5 s later), with every file put back when that fails, and before each start of a closed or
-     waiting profile, a daemon restart in between included. A message that finds it still closed waits for that try
-     once, then hears to send it again in a moment. That works: the guard opens. It fails: it stays closed, and an
-     owner hears it once per closing (a mark in the guard, cleared only by a compile that works). The reply says that
-     it changes when its running turn ends; "compile on the host" stays for a real failure. An empty file of those two
-     names reads as none, in the compile, the launch check and the launch flags (a strict profile still launches
-     strict, with no server); an empty `settings.json` or record is still an error. Nothing is written into an empty
-     one while anything of the profile may run; one left behind when nothing runs is replaced by a new file.
+     itself, background work, an old session not ended yet (a pane kept over a restart too); and an empty file of
+     those two names in the folder. Only a plan that would work waits: one that fails is refused or closed as above,
+     busy or not. Its guard is marked waiting, and closed too when its own change or plan takes something; else it
+     starts on its old files, and its sessions keep their background work. The turn goes on, and the table goes live.
+     It is compiled only when nothing of it runs and no such empty file is in its folder, asked again under the
+     compile lock just before: at the end of each of its turns, jobs, background turns and old sessions (one try
+     again 5 s later), and at a chat's own start when nothing else of it runs; never from `angelia ask`, a memory
+     one-shot or a `session: new` job, which are refused or run as the guard says. A failure puts every file back.
+     A message refused for the waiting alone hears at once to send it again in a moment. An owner hears it once per
+     closing (a closing clears the mark), only when a compile was tried and failed for another reason, or when the
+     empty file is still there and nothing of it runs (the line names it). The reply says it takes the new settings
+     once nothing of it runs, or at its next start; "compile on the host" stays for a real failure. An empty file of
+     those two names reads as none, in the compile, the launch check, the launch flags and `/role` (a strict profile
+     still launches strict, with no server); an empty `settings.json` or record is still an error. No compile writes
+     into, renames over or removes one, whoever runs it: a plan that must write it has a conflict that says to remove
+     it if no command of the profile runs.
 6. **A session is opened again only where the CLI holds the change**, at the end of its turn, with the same
    conversation. A turn is never cut. Fields the daemon reads itself (`permissions`, `shell`, `allow_from`, limits,
    ...) need no new session, but for a customer profile's `permissions`, which choose its tools at launch.
@@ -137,7 +141,7 @@ memory, each for its own field. This does it for the owner's own edits.
 
 ## Not covered
 
-Files that Angelia writes while a sandboxed command of another chat of the same profile runs, and the floor refresh: they may still write where the sandbox has its empty files.
+Files that Angelia writes while a sandboxed command of another chat of the same profile runs, and the floor refresh: they may still write where the sandbox has its empty files. A `claude` the owner runs in the folder outside Angelia is seen only by its empty files.
 
 ## Not proven yet
 

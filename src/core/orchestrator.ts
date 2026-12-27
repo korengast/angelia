@@ -240,8 +240,7 @@ export interface OrchestratorOptions {
    *  long a message waits for a session of the old table that is busy by itself (OLD_SESSION_WAIT_MS). */
   reloadSettleMs?: number;
   oldSessionWaitMs?: number;
-  /** Tests: the one try again of a held profile's compile (compileHeld, 5 s). */
-  heldRetryMs?: number;
+  heldRetryMs?: number; // tests: compileHeld's one try again (5 s)
   /** defaults.unmatched: onboard. Makes the profile and route for a new chat, adds them to the live
    *  config, and returns the new profile's name and the prompt for its first turn (onboard.ts). */
   onboard?: (i: Inbound, chatName?: string) => Onboarded | Promise<Onboarded>;
@@ -628,8 +627,7 @@ export class Orchestrator {
   private readonly epochs?: ChatEpochs;
   /** The chats whose background work went with their old session, since tableLive last looked. */
   private readonly workCut = new Set<string>();
-  /** Profiles whose owner is being told they cannot be compiled (notCompiled). */
-  private readonly telling = new Set<string>();
+  private readonly telling = new Set<string>(); // profiles whose owner is being told (compileHeld)
   /** A table went live since the start: only then can what was let in before it need a second look. */
   private tableMoved = false;
   /** `angelia profile new` after its yes (core/new-profile.ts). */
@@ -3570,23 +3568,18 @@ export class Orchestrator {
     void this.compileHeld(x.profile);
   }
 
-  /** Does anything of this profile run, as OldSessions.end asks: a chat's or a job's turn, one in the background, an old session not ended
-   *  (a pane kept over a restart too), a pane or CLI busy by itself, background work. `except`: the chat or job that asks, for its own start. */
+  /** Does anything of this profile run, as OldSessions.end asks (and busyNow, again after each wait)? `except`: a chat's own start. */
   private async profileBusy(profile: string, except?: string): Promise<boolean> {
-    if (this.busyNow(profile, except)) return true;
-    for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if (k !== except && this.profileName(k) === profile && await this.oldSessions.busy(k)) return true;
-    return this.busyNow(profile, except); // a turn may have begun while the panes were read (L1)
+    for (const k of new Set([...this.brains.keys(), ...this.pool.parked.keys()])) if (this.busyNow(profile, except) || (k !== except && this.profileName(k) === profile && await this.oldSessions.busy(k))) return true;
+    return this.busyNow(profile, except);
   }
 
-  /** profileBusy's part with no wait, asked again under the compile lock (compileHeld). */
   private busyNow(profile: string, except?: string): boolean {
-    const of = (k: string) => k !== except && this.profileName(k) === profile;
-    return this.oldSessions.ofProfile(profile) || [...this.running.keys()].some(of) || [...this.pool.background.values()].some((e) => of(e.key))
-      || [...this.jobSessions.keys()].some((id) => id !== except && this.profileName(id.split(' ')[0]!) === profile);
+    const of = (k: string) => this.profileName(k) === profile;
+    return this.oldSessions.ofProfile(profile) || [...this.running.keys()].some((k) => k !== except && of(k)) || [...this.pool.background.values()].some((e) => of(e.key)) || [...this.jobSessions.keys()].some((id) => of(id.split(' ')[0]!));
   }
 
-  /** A profile its guard holds (LaunchGuard.waits, or closed), compiled once nothing of it runs: at the end of each turn, job, background
-   *  turn and old session, and at a chat's own start (`except`), never at an ask (ADR 0028). One try again shortly; then the owner hears why. */
+  /** A held profile, compiled once nothing of it runs (ADR 0028), at a chat's own start too (`except`); one try again, then the owner hears why. */
   private async compileHeld(profile: string, except?: string, again = true): Promise<void> {
     const compile = this.opts.reload?.compileHeld, g = readGuard(this.stateDir, profile);
     if (!compile || this.stopping || this.closingDown || !Object.hasOwn(this.cfg.profiles, profile) || !(g?.closed || g?.waits) || await this.profileBusy(profile, except)) return;
@@ -3595,20 +3588,11 @@ export class Orchestrator {
     if (r === true) return this.log(`table live: ${profile} compiled, now that nothing of it runs`);
     if (r === false && !why) return; // something of it began to run
     this.log(`table live: ${profile} not compiled${again ? ', tried again shortly' : ''}: ${why ?? `the empty file ${r} is in its folder`}`);
-    if (again) setTimeout(() => void this.compileHeld(profile, undefined, false), this.opts.heldRetryMs ?? 5000).unref();
-    else await this.notCompiled(profile, why ? undefined : r as string);
-  }
-
-  /** A waiting profile whose files cannot be compiled, or (`file`) an empty file is in the way while nothing of it runs:
-   *  the owner hears it once per closing (LaunchGuard.told), and never twice at once. */
-  private async notCompiled(profile: string, file?: string): Promise<void> {
-    const g = readGuard(this.stateDir, profile);
-    if (!g?.waits || g.told || this.telling.has(profile)) return;
+    if (again) return void setTimeout(() => void this.compileHeld(profile, undefined, false), this.opts.heldRetryMs ?? 5000).unref();
+    const now = readGuard(this.stateDir, profile);
+    if (!now?.waits || now.told || this.telling.has(profile)) return;
     this.telling.add(profile);
-    try {
-      if (await this.tellOwner((L) => L.tableNotCompiled(profile, file))) markTold(this.stateDir, profile);
-      else this.log(`table live: ${profile} cannot be compiled, and no owner could be told`);
-    } finally { this.telling.delete(profile); }
+    try { if (await this.tellOwner((L) => L.tableNotCompiled(profile, why ? undefined : r as string))) markTold(this.stateDir, profile); } finally { this.telling.delete(profile); }
   }
 
   /** Every routed chat has a row with its profile (session/epochs.ts), so a chat only a job writes to, or one just
@@ -3656,7 +3640,8 @@ export class Orchestrator {
     const to = this.ownerAnswerer();
     if (!to) return false;
     // Not kept for that chat's agent: it names another profile and its chat.
-    return this.outbound.post(this.chatOf(to.key), line(this.lineTable(to.key)), false, false, undefined, true, false, true, true).then(() => true, (e: Error) => { this.log(`table line failed key=${mask(to.key)}: ${e.message}`); return false; });
+    await this.outbound.post(this.chatOf(to.key), line(this.lineTable(to.key)), false, false, undefined, true, false, true, true).catch((e: Error) => this.log(`table line failed key=${mask(to.key)}: ${e.message}`));
+    return true;
   }
 
   /** Where an owner who typed /reload in this chat reads the changes: here, or, when others may read it, their own

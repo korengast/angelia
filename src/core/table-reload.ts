@@ -11,11 +11,9 @@ import { readGuard } from '../capabilities/compile.js';
  *  time (grok's trust in a new folder, the PATH, Telegram's menus); its lines go to the log. */
 export interface ReloadOption {
   plan(): ReloadPlan;
-  /** `busy`: the profiles anything of which runs now (Applied.waiting). */
-  apply(fingerprint: string, busy?: ReadonlySet<string>): Applied;
+  apply(fingerprint: string, busy?: ReadonlySet<string>): Applied; // busy: the profiles anything of which runs (Applied.waiting)
   after?(a: Applied): Promise<string[]>;
-  /** A profile its guard holds, once nothing of it runs (`idle`, asked under the lock): compile it (compileHeld). Throws when it fails. */
-  compileHeld?(profile: string, idle: () => boolean): boolean | string;
+  compileHeld?(profile: string, idle: () => boolean): boolean | string; // a held profile, once nothing of it runs (compile.ts)
 }
 
 /** What became of the sessions of the chats a live change touched, for the line in the chat. */
@@ -50,8 +48,7 @@ export interface TableReloadHost {
   tell(key: string, text: string, list?: boolean): Promise<void>;
   /** The table went live: queues, requests and sessions follow it. */
   applied(a: Applied): Promise<Touched>;
-  /** The profiles something of which runs now (Orchestrator.profileBusy). */
-  busy(): Promise<Set<string>>;
+  busy(): Promise<Set<string>>; // the profiles something of which runs now (Orchestrator.profileBusy)
   /** Who may say yes to an agent's request, and where: this chat when only owners read it, else an owner's own. */
   answerer(key: string): Promise<Answerer | undefined>;
   /** Where an owner who typed /reload here reads the changes: here, or their own chat when others read this one. */
@@ -210,7 +207,6 @@ export class TableReload {
     else await this.h.tell(key, live);
   }
 
-  /** `waiting`: the profiles still held (L5): one whose old session ended in the settle wait is compiled already. */
   private async live(a: Applied, by: string): Promise<Touched & { waiting: string[] }> {
     this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}${a.waiting.length ? ` waiting=${a.waiting.join(',')}` : ''}: ${a.changes.map((c) => visible(c)).join('; ') || 'the accepted copy only'}`);
     for (const x of [...a.notes, ...a.problems]) this.h.log(`table live: ${x}`);

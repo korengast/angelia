@@ -46,7 +46,7 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   // As the daemon wires it (daemon.ts): a busy profile waits, and is compiled when its last old session ends.
   const ro = { table, cfg, instance: state, home }, reload = {
     plan: () => planReload(ro), apply: (f: string, busy?: ReadonlySet<string>) => applyReload({ ...ro, busy }, f),
-    compileHeld: (p: string) => compileHeld(cfg, p, { stateDir: state, home, idle: true }),
+    compileHeld: (p: string, idle: () => boolean) => compileHeld(cfg, p, { stateDir: state, home }, idle),
   };
   const make = () => new Orchestrator(cfg, { telegram: sender }, {
     stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000, heldRetryMs: 200,
