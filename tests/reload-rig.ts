@@ -6,7 +6,7 @@ import { stringify } from 'yaml';
 import { loadConfig } from '../src/instance/config/load.js';
 import { writeAccepted } from '../src/instance/accepted.js';
 import { applyReload, planReload } from '../src/instance/live-table.js';
-import { planProfile } from '../src/capabilities/compile.js';
+import { compileHeld, planProfile } from '../src/capabilities/compile.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
 import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src/core/orchestrator.js';
 import { sessionToken } from '../src/daemon/api/server.js';
@@ -43,9 +43,13 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   let n = 0;
   const people: Record<string, string[]> = { '-100': [OWNER, GUEST] };
   const sender = { send: async (chat: string, text: string, _t?: string, _o?: SendOptions) => { const id = `m${++n}`; sent.push({ chat, text, id }); return { id }; }, people: async (chat: string) => people[chat] };
-  const ro = { table, cfg, instance: state, home }, reload = { plan: () => planReload(ro), apply: (f: string) => applyReload(ro, f) };
+  // As the daemon wires it (daemon.ts): a busy profile waits, and is compiled when its last old session ends.
+  const ro = { table, cfg, instance: state, home }, reload = {
+    plan: () => planReload(ro), apply: (f: string, busy?: (p: string) => boolean) => applyReload({ ...ro, busy }, f),
+    compileHeld: (p: string) => compileHeld(cfg, p, { stateDir: state, home }),
+  };
   const o = new Orchestrator(cfg, { telegram: sender }, {
-    stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000,
+    stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000, heldRetryMs: 200,
     launchGuard: makeLaunchGuard(cfg, state, (l) => logs.push(l), home), sessionToken: (k, epoch) => sessionToken(OWNER_TOKEN, k, epoch),
     reload, ...opts,
   });

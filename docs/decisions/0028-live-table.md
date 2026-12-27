@@ -75,6 +75,15 @@ memory, each for its own field. This does it for the owner's own edits.
      the table asks for. When neither is so, it goes on, and the log names the files. This keeps "the whole table or nothing": what lags is one
      profile's files, and nothing runs on them. A table that only gives is refused, with nothing taken.
    - *Another profile whose deny rules cannot be written* is named, and its own next start is refused without them.
+   - *A profile with a turn running is not compiled* (found live, 2026-12-27): on Linux, while a sandboxed command of
+     Claude Code runs, its sandbox has an empty file in the profile's folder at each protected path that is not
+     there (`.mcp.json`, `.claude/settings.local.json` among them), gone when the command ends. Its guard is marked
+     waiting, and closed too when the table may take; the turn goes on, and the table goes live. It is compiled
+     when its last old session has ended, after the CLI and its commands are gone (one try again 5 s later), and
+     before each start of a closed or waiting profile, a daemon restart in between included. That works: the guard
+     opens. It fails: it stays closed, and an owner hears it once per closing. The reply says that it changes when its
+     running turn ends; "compile on the host" stays for a real failure. An empty file of those two names reads as
+     none, in the compile, the launch check and the launch flags; an empty `settings.json` or record is still an error.
 6. **A session is opened again only where the CLI holds the change**, at the end of its turn, with the same
    conversation. A turn is never cut. Fields the daemon reads itself (`permissions`, `shell`, `allow_from`, limits,
    ...) need no new session, but for a customer profile's `permissions`, which choose its tools at launch.
@@ -118,6 +127,10 @@ memory, each for its own field. This does it for the owner's own edits.
   writer's, `angelia` commands included, so it is not moved for this), or by an edit that needs a restart left in the
   file. `/restart confirm` takes neither into account.
 - A pane that never comes back to its prompt (a dialog nobody answers) keeps its old settings until `/stop`.
+
+## Not covered
+
+Files that Angelia writes while a sandboxed command of another chat of the same profile runs, and the floor refresh: they may still write where the sandbox has its empty files.
 
 ## Not proven yet
 
