@@ -63,7 +63,7 @@ import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, Resolved
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
-import { guardMcpLaunch, originOverlapRefusal, launchSettingsFile, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
+import { guardMcpLaunch, markTold, originOverlapRefusal, launchSettingsFile, readGuard, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
@@ -217,7 +217,7 @@ export interface OrchestratorOptions {
   /** Why a profile's agent may not start (capabilities/compile.ts, launchCheck): never compiled, or a
    *  protection its last compile wrote is gone. Asked before a session starts; anything listed stops it. */
   /** Why the profile's agent may not start; `start`: it is about to (it may write, refreshFloor), else a question that writes nothing. */
-  launchGuard?: (profile: string, start?: boolean) => string[];
+  launchGuard?: (profile: string, start?: boolean, idle?: boolean) => string[];
   /** Why a profile's agent could reach the owner's token or step out of its sandbox (daemon.ts,
    *  originSandboxRefusal), or undefined when it runs sandboxed with the token closed. Absent: no
    *  turn-origin grant is ever given (fail closed). */
@@ -454,8 +454,6 @@ export class Orchestrator {
   private readonly turnSecrets = new WeakMap<Brain, string>();
   /** Job turns running in a new session of their own (`session: new`), by chat and job: one each at a time. */
   private readonly jobSessions = new Map<string, { stop(why: ScheduledWhy): void; done: Promise<void> }>();
-  /** Profiles whose owner heard that their compile after the turn failed, since they were last left waiting. */
-  private readonly notCompiledTold = new Set<string>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
@@ -750,7 +748,7 @@ export class Orchestrator {
       lines: (key) => this.lineTable(key), form: (key) => this.answerForm(key), profileName: (key) => this.profileName(key),
       post: (n, text) => this.postPreview(n, text),
       tell: (key, text, list) => (list ? this.outbound.post(this.chatOf(key), text, false, false, undefined, true, false, true, true).then(() => {}) : this.noticeTold(this.chatOf(key), text, true)).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`)),
-      applied: (a) => this.tableLive(a), busy: (p) => this.profileBusy(p), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
+      applied: (a) => this.tableLive(a), busy: () => this.busyProfiles(), answerer: (key) => this.tableAnswerer(key), place: (key, who) => this.tablePlace(key, who), tellOwner: (line) => this.tellOwner(line), log: (l) => this.log(l),
     });
     this.histories = new ChatHistories({
       cfg: this.cfg,
@@ -2422,6 +2420,7 @@ export class Orchestrator {
           if (this.posted.has(ask)) this.closed.set(key, Date.now());
         }
         if (!open?.size) this.asks.delete(key);
+        void this.compileHeld(name);
       }
       this.lastTurn.set(key, i);
       // A woken turn that began after this turn's Enter and ended while it ran gets its line now, unless
@@ -2578,9 +2577,13 @@ export class Orchestrator {
       await this.told(i, `This chat's agent was not started: ${pluginGuard}.`);
       return 'plugin launch refused';
     }
-    const refused = coldBeforeGuard ? this.opts.launchGuard?.(name, true) ?? [] : [];
+    const guard = async () => (coldBeforeGuard ? this.opts.launchGuard?.(name, true, await this.idleFor(name, key)) ?? [] : []);
+    let refused = await guard();
+    // Left waiting for a turn's end: its compile there may still come (one try again, 5 s), so this start waits for it once (review M1).
+    if (refused.length && readGuard(this.stateDir, name)?.waits) { await new Promise((r) => setTimeout(r, this.opts.heldRetryMs ?? 5000)); refused = await guard(); }
     if (refused.length) {
       this.log(`launch refused key=${key} profile=${name}: ${refused.join('; ')}`);
+      if (readGuard(this.stateDir, name)?.waits) { await this.notCompiled(name); await this.toldOwn(i, this.lineTable(key).tableStartLater()); return 'launch refused'; }
       // Only a fixed line reaches the chat (groups too): a refusal can carry a deny rule with a home
       // path, a raw file error or a lock holder's pid, so the detail stays in the log (review fix M1).
       const why = refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
@@ -3564,27 +3567,51 @@ export class Orchestrator {
     if (open && !open.size) this.asks.delete(key);
     if (tasks) this.workCut.add(key);
     if (tasks && !x.moved && this.profileName(key)) void this.notify(key, this.lineTable(key).tableWorkEnded(), undefined, { ownLine: true }).catch((e: Error) => this.log(`table line failed key=${mask(key)}: ${e.message}`));
-    this.compileHeld(x.profile);
+    void this.compileHeld(x.profile);
   }
 
-  /** Does a turn of this profile run now: a chat's, or a job's? */
-  private profileBusy(profile: string): boolean {
-    return [...this.running.keys(), ...[...this.jobSessions.keys()].map((id) => id.split(' ')[0]!)].some((k) => this.profileName(k) === profile);
+  /** Does anything of this profile run, the question OldSessions.end asks: a chat's turn or a job's, a turn handed to the
+   *  background, a session of an older table not ended yet (a pane kept over a restart too), a pane or CLI busy by
+   *  itself, background work. `except`: the chat or job that asks, for its own start. */
+  private async profileBusy(profile: string, except?: string): Promise<boolean> {
+    const of = (k: string) => k !== except && this.profileName(k) === profile;
+    if (this.oldSessions.ofProfile(profile) || [...this.jobSessions.keys()].some((id) => id !== except && this.profileName(id.split(' ')[0]!) === profile)
+      || [...this.pool.background.values()].some((e) => of(e.key))) return true;
+    for (const k of new Set([...this.running.keys(), ...this.brains.keys(), ...this.pool.parked.keys()])) if (of(k) && await this.oldSessions.busy(k)) return true;
+    return false;
   }
 
-  /** A profile the table left waiting (Applied.waiting): compiled once its last old session is gone, the CLI and its
-   *  commands with it. One try again shortly, for a command that was still ending; then the owner hears it, once. */
-  private compileHeld(profile: string, again = true): void {
+  /** For a start of a profile its guard holds: does nothing else of it run (makeLaunchGuard's `idle`)? */
+  private async idleFor(profile: string, except: string): Promise<boolean> {
+    const g = readGuard(this.stateDir, profile);
+    return !!(g?.closed || g?.waits) && !(await this.profileBusy(profile, except));
+  }
+
+  private async busyProfiles(): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const p of Object.keys(this.cfg.profiles)) if (await this.profileBusy(p)) out.add(p);
+    return out;
+  }
+
+  /** At the end of each turn, job and old session of a profile the table left waiting (LaunchGuard.waits): compiled once
+   *  nothing of it runs. One try again shortly, for a command that was still ending; then the owner hears it. */
+  private async compileHeld(profile: string, again = true): Promise<void> {
     const compile = this.opts.reload?.compileHeld;
-    if (!compile || this.stopping || this.closingDown || !Object.hasOwn(this.cfg.profiles, profile) || this.oldSessions.ofProfile(profile) || this.profileBusy(profile)) return;
+    if (!compile || this.stopping || this.closingDown || !Object.hasOwn(this.cfg.profiles, profile) || !readGuard(this.stateDir, profile)?.waits || await this.profileBusy(profile)) return;
     try { if (compile(profile)) this.log(`table live: ${profile} compiled, now that its turn ended`); }
     catch (e) {
       this.log(`table live: ${profile} not compiled after its turn${again ? ', tried again shortly' : ''}: ${(e as Error).message}`);
-      if (again) { setTimeout(() => this.compileHeld(profile, false), this.opts.heldRetryMs ?? 5000).unref(); return; }
-      if (this.notCompiledTold.has(profile)) return;
-      this.notCompiledTold.add(profile);
-      void this.tellOwner((L) => L.tableNotCompiled(profile));
+      if (again) setTimeout(() => void this.compileHeld(profile, false), this.opts.heldRetryMs ?? 5000).unref();
+      else await this.notCompiled(profile);
     }
+  }
+
+  /** A profile closed while it waited, whose files cannot be compiled: the owner hears it once per closing (LaunchGuard.told). */
+  private async notCompiled(profile: string): Promise<void> {
+    const g = readGuard(this.stateDir, profile);
+    if (!g?.closed || !g.waits || g.told) return;
+    if (await this.tellOwner((L) => L.tableNotCompiled(profile))) markTold(this.stateDir, profile);
+    else this.log(`table live: ${profile} cannot be compiled, and no owner could be told`);
   }
 
   /** Every routed chat has a row with its profile (session/epochs.ts), so a chat only a job writes to, or one just
@@ -3632,8 +3659,7 @@ export class Orchestrator {
     const to = this.ownerAnswerer();
     if (!to) return false;
     // Not kept for that chat's agent: it names another profile and its chat.
-    await this.outbound.post(this.chatOf(to.key), line(this.lineTable(to.key)), false, false, undefined, true, false, true, true).catch((e: Error) => this.log(`table line failed key=${mask(to.key)}: ${e.message}`));
-    return true;
+    return this.outbound.post(this.chatOf(to.key), line(this.lineTable(to.key)), false, false, undefined, true, false, true, true).then(() => true, (e: Error) => { this.log(`table line failed key=${mask(to.key)}: ${e.message}`); return false; });
   }
 
   /** Where an owner who typed /reload in this chat reads the changes: here, or, when others may read it, their own
@@ -3661,7 +3687,6 @@ export class Orchestrator {
   /** The table changed under the chats (TableReload): what each one had waiting, open or running follows it. */
   private async tableLive(a: Applied): Promise<Touched> {
     this.tableMoved = true;
-    for (const p of a.waiting) this.notCompiledTold.delete(p);
     const out: Touched = { running: [], kept: [], ended: [], gone: 0 };
     const at = (cfg: Config, key: string) => matchRoute(cfg, parseSessionKey(key)) ?? this.opts.plugins?.resolvePlatform(key, cfg)?.route;
     const keys = new Set([...this.map.keys(), ...this.brains.keys(), ...this.pool.parked.keys(), ...this.running.keys(), ...this.resends.keys(), ...this.asks.keys(), ...this.restoredAsks.keys(), ...this.held.keys(), ...this.notices.waitingChats()]);
@@ -4540,7 +4565,7 @@ export class Orchestrator {
       try {
         const p = this.cfg.profiles[name];
         const plugin = this.opts.plugins?.platformLaunchGuard(key, name, this.cfg);
-        const refused = this.opts.launchGuard?.(name, true) ?? [];
+        const refused = this.opts.launchGuard?.(name, true, await this.idleFor(name, id)) ?? [];
         // The detail stays in the log, as for a chat's launch: it can carry a home path or a pid.
         if (plugin || refused.length) { this.log(`job session launch refused key=${key} ${source}: ${plugin ?? refused.join('; ')}`); throw new ScheduledError({ kind: 'notStarted' }); }
         if (!this.binFor(p)) throw new ScheduledError({ kind: 'notInstalled', bin: profileBin(p) });
@@ -4574,6 +4599,7 @@ export class Orchestrator {
         clearTimeout(timer);
         await b?.stop();
         this.jobSessions.delete(id);
+        void this.compileHeld(name);
       }
     })();
     this.jobSessions.set(id, { stop, done });

@@ -168,6 +168,8 @@ const tableLines = (lang: Lang) => {
       + (r.waiting?.length ? tb('waiting', { names: list(r.waiting) }) : '') + (r.problems ? tb('problems') : ''),
     /** To an owner, once per closing: a profile that waited for its turn's end still cannot be compiled. */
     tableNotCompiled: (profile: string): string => tb('notCompiled', { profile: inIsolate(lang, profile) }),
+    /** To the chat: its agent waits for the files of a live table, which are compiled when a running turn ends. */
+    tableStartLater: (): string => tb('startLater'),
     /** `live`, and what went in with no list shown before. */
     tableTook: (live: string, changes: string[], more = 0): string => tb('took', { live, body: body([...changes, ...(more ? [tb('more', { count: more })] : [])].join('\n')) }),
     /** To an owner: changes accepted on the host went live because an agent (of `profile`), or a terminal, asked. */

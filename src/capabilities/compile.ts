@@ -98,6 +98,11 @@ export function noFile(path: string): boolean {
   try { const s = lstatSync(path); return s.isFile() && s.size === 0; } catch { return false; }
 }
 
+/** An empty read-only .mcp.json or .claude/settings.local.json in the folder: a sandboxed command of the profile runs (ADR 0028). */
+export function placeholderIn(cwd: string): boolean {
+  return [join(cwd, '.mcp.json'), join(cwd, '.claude', 'settings.local.json')].some((f) => { try { const s = lstatSync(f); return s.isFile() && !s.size && !(s.mode & 0o222); } catch { return false; } });
+}
+
 export function readRecord(cwd: string): CompiledRecord | undefined {
   try { return JSON.parse(readPlainText(join(cwd, RECORD))) as CompiledRecord; } catch { return undefined; }
 }
@@ -214,7 +219,7 @@ export function mcpLaunch(cwd: string, from?: LaunchGuard['mcp']): McpLaunch {
       },
     };
   }
-  if (rec.mcpStrict && !noFile(file)) return { args: ['--strict-mcp-config', '--mcp-config', file], settings: {} };
+  if (rec.mcpStrict) return { args: ['--strict-mcp-config', '--mcp-config', !noFile(file) ? file : '{"mcpServers":{}}'], settings: {} };
   return { args: [], settings: Array.isArray(rec.connectors) ? { disableClaudeAiConnectors: true } : {} };
 }
 
@@ -308,6 +313,8 @@ export interface LaunchGuard {
   /** The table went live while a turn of this profile ran, so it was not compiled then (ADR 0028): its files are
    *  compiled when its last old session ends, and before each start. Closed beside it when the table may take. */
   waits?: boolean;
+  /** The owner heard that a waiting profile's files cannot be compiled: once per closing, till a compile works. */
+  told?: boolean;
   /** Compiled as a customer profile (role: customer). Without it one does not start, whatever its sandbox. */
   customer?: boolean;
   /** Claude on Linux: the literal sandbox.filesystem.denyRead paths compile set (sandboxDenyRead). */
@@ -393,20 +400,28 @@ function writeGuard(stateDir: string, name: string, g: LaunchGuard): void {
  *  Returns the undo: the guard as it was (none: no guard, so it does not start). */
 export function closeGuard(stateDir: string, name: string, cwd: string, why: string | undefined, waits = false): () => string[] {
   const was = readGuard(stateDir, name);
-  writeGuard(stateDir, name, { ...(was ?? { cwd, deny: [] }), ...(why ? { closed: why } : {}), ...(waits ? { waits } : {}) });
+  // No guard: it never starts, as with none (review L3).
+  writeGuard(stateDir, name, { ...(was ?? { cwd, deny: [] }), ...(why || !was ? { closed: why ?? 'never compiled' } : {}), ...(waits ? { waits } : {}) });
   return () => { try { if (was) writeGuard(stateDir, name, was); else rmSync(guardFile(stateDir, name), { force: true }); return []; } catch (e) { return [`its start guard: ${(e as Error).message}`]; } };
 }
 
-/** Compile a profile the guard holds (closed, or waiting for its turn's end), under the lock. False when it holds none. Throws when it fails: it stays closed. */
+/** Compile a profile the guard holds (closed, or waiting for its turn's end), under the lock. False when it holds none. Throws when it
+ *  fails, with every file put back: it stays as it was. `idle`: nothing of it runs, so an empty placeholder may be replaced (PlanOptions). */
 export function compileHeld(cfg: Config, name: string, opts: PlanOptions & { stateDir: string }, waitMs = 200): boolean {
   return withCompileLock(opts.stateDir, () => {
     const g = readGuard(opts.stateDir, name);
     if (!g?.closed && !g?.waits) return false;
     const pl = planProfile(cfg, name, opts);
     if (pl.conflicts.length) throw new Error(`${pl.conflicts.length} conflict(s), such as ${pl.conflicts[0]}`);
-    pl.apply();
+    const back = keepCompiled(cfg, name, opts.stateDir);
+    try { pl.apply(); } catch (e) { const left = back(); throw new Error(`${(e as Error).message}${left.length ? `; not put back: ${left.join('; ')}` : ''}`); }
     return true;
   }, waitMs);
+}
+
+/** The owner heard it (LaunchGuard.told). */
+export function markTold(stateDir: string, name: string): void {
+  withCompileLock(stateDir, () => { const g = readGuard(stateDir, name); if (g?.closed) writeGuard(stateDir, name, { ...g, told: true }); }, 200);
 }
 
 /**
@@ -1791,6 +1806,8 @@ export interface PlanOptions {
   env?: NodeJS.ProcessEnv;
   /** The OS the profile runs on, for the sandbox's literal read denies (H1). Default process.platform. */
   platform?: NodeJS.Platform;
+  /** false: a sandboxed command of it may run, so an empty .mcp.json (its placeholder) is never written over: a conflict. */
+  idle?: boolean;
 }
 
 /** Where Claude Code keeps the user's config and settings: ~/.claude.json and ~/.claude/settings.json,
@@ -2115,7 +2132,10 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     if (strict && !rec?.mcpStrict) changes.push(all ? '+ strict MCP: user-level servers (such as github, tavily) are left out, by name; the account\'s connectors still load (connectors: all)' : '+ strict MCP: only this folder\'s .mcp.json is loaded; user-level servers (such as github, tavily) are left out');
     if (!strict && rec?.mcpStrict) changes.push('- strict MCP: user-level servers (such as github, tavily) load again');
     if (!strict) notes.push('no MCP server is denied here, so MCP is not strict: user-level servers (such as github, tavily) load as well');
-    if (touched) mcpOp = () => writePlain(p.cwd, mcpPath, JSON.stringify({ ...cur, mcpServers: servers }, null, 2) + '\n');
+    // An empty one left by a sandboxed command that is gone is replaced (renamed over), never opened (review M5).
+    const empty = touched && noFile(mcpPath) && existsOrLink(mcpPath);
+    if (empty && opts.idle === false) conflicts.push(`${mcpPath} is empty: a sandboxed command of this profile may still run, so it is not written over now`);
+    if (touched) mcpOp = () => (empty ? replacePlain : writePlain)(p.cwd, mcpPath, JSON.stringify({ ...cur, mcpServers: servers }, null, 2) + '\n');
 
     // connectors: all (allLaunch): every connector of the account, no allow list, a deny list of the
     // ones dropped. A strict profile keeps its user-level servers out by name: --strict-mcp-config
@@ -2503,7 +2523,7 @@ export function keepCompiled(cfg: Config, name: string, stateDir = INSTANCE_DIR)
   const inState = [guardFile(stateDir, name), mcpSettingsFile(stateDir, name), legacySettingsFile(stateDir, name), recordKeyFile(stateDir), join(gdir, 'config', 'mcp_config.json'), join(gdir, 'config', 'config.json')]
     .map((f) => ({ base: stateDir, f: relative(stateDir, f) }));
   const kept = [...inCwd, ...inState].map((x) => {
-    try { return { ...x, text: readPlainText(join(x.base, x.f)) }; }
+    try { return { ...x, text: noFile(join(x.base, x.f)) ? null : readPlainText(join(x.base, x.f)) }; }
     catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { ...x, text: null } : { ...x, text: undefined }; } // undefined: not a file a compile writes either
   });
   // Every place a compile links a skill, for any CLI: a route may have added one.
@@ -2537,7 +2557,7 @@ export function keepCompiled(cfg: Config, name: string, stateDir = INSTANCE_DIR)
       const at = join(k.base, k.f);
       attempt(at, () => {
         let now: string | null;
-        try { now = readPlainText(at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; now = null; }
+        try { now = noFile(at) ? null : readPlainText(at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; now = null; }
         if (now === k.text) return;
         plainWay(k.base, k.f.split(sep).slice(0, -1));
         if (k.text === null) { unlinkSync(at); return; }
@@ -2603,7 +2623,7 @@ function replacePlain(cwd: string, file: string, text: string, mode = 0o644): vo
   const path = join(realpathSync(cwd), relative(cwd, file));
   const tmp = `${path}.angelia-${process.pid}.tmp`;
   // The file keeps its own mode (a 0600 settings file stays 0600, review fix N2); a new one takes `mode`.
-  try { const st = lstatSync(path); if (st.isFile()) mode = st.mode & 0o777; } catch { /* not there yet */ }
+  try { const st = lstatSync(path); if (st.isFile() && st.size) mode = st.mode & 0o777; } catch { /* not there yet (an empty placeholder's 0444 is not kept) */ }
   rmSync(tmp, { force: true });
   const fd = openNoFollow(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
   try { writeSync(fd, text, 0); fchmodSync(fd, mode); } finally { closeSync(fd); }

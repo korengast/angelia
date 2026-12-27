@@ -6,7 +6,7 @@ import type { Config, Profile, Route } from './config/schema.js';
 import { DAEMON_LOCK_WAIT_MS, withTableLock } from './init.js';
 import { INSTANCE_DIR, workspaceDir } from './instance.js';
 import { readAccepted, routeTableKey, tableDiff, writeAccepted, type TableChange } from './accepted.js';
-import { closeGuard, keepCompiled, launchCheck, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
+import { closeGuard, keepCompiled, launchCheck, placeholderIn, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
 import { allCapabilityEnv, connectorMode, resolveProfile } from '../capabilities/resolve.js';
 import { enabledPluginIds } from '../plugin/config.js';
 import { matchRoute } from '../core/router/match.js';
@@ -202,7 +202,7 @@ export interface ReloadOpts {
   instance?: string;
   home?: string;
   self?: (profile: string) => string;
-  /** Does a turn of this profile run now? Its files are not compiled then (Applied.waiting). */
+  /** Does anything of this profile run now (the question OldSessions.end asks)? Its files are not compiled then (Applied.waiting). */
   busy?: (profile: string) => boolean;
 }
 
@@ -305,12 +305,14 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         };
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
-          const busy = Object.hasOwn(was.profiles, name) && !!o.busy?.(name);
+          // Busy as OldSessions.end asks it (ReloadOpts.busy), or by its files: a placeholder is there only while a command runs.
+          const busy = Object.hasOwn(was.profiles, name) && (!!o.busy?.(name) || placeholderIn(was.profiles[name]!.cwd));
           try {
             pl = planProfile(now, name, opts);
             if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
-            if (busy) { wait(name); continue; }
+            // A placeholder fails no plan (it reads as none, and is replaced at a write): this is a real failure, busy
+            // or not, and is handled as before. Only a plan that would work waits (review M3).
             if (!takes) throw e;
             const why = e instanceof ReloadError ? e.detail! : (e as Error).message;
             // Nothing the CLI holds changed, and the files are what the last compile wrote: they still fit.

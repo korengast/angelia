@@ -136,8 +136,13 @@ export class OldSessions {
     setTimeout(() => { if (this.marks.has(key) && !this.h.running.has(key) && this.h.queue.queued(key) === 0) void this.soon(key); }, LOOK_AGAIN_MS).unref();
   }
 
-  private async end(key: string): Promise<Settled> {
-    const s = this.marks.get(key);
+  /** Does anything run in the chat's session: a turn (its own, or one nobody here typed), or background work, or none
+   *  can tell? The question end() asks, for /reload and its compile too (ADR 0028). */
+  async busy(key: string): Promise<boolean> { return (await this.end(key, true)) !== 'none'; }
+
+  /** `ask`: only the question, as for a session that lost nothing (soft): 'none' when nothing runs; nothing is ended. */
+  private async end(key: string, ask = false): Promise<Settled> {
+    const s = ask ? { profile: '', moved: false, ...this.marks.get(key), how: 'soft' as const } : this.marks.get(key);
     if (!s) return 'none';
     if (this.h.running.has(key)) return 'busy';
     const brains = [this.h.pool.brains.get(key), this.h.pool.parked.get(key)].filter((b): b is Brain => !!b);
@@ -160,6 +165,7 @@ export class OldSessions {
       tasks = Math.max(tasks, open ?? 0);
     }
     if (tasks && s.how === 'soft') return 'tasks';
+    if (ask) return 'none';
     // A turn began, or another change came, while the panes were read.
     if (this.h.running.has(key) || this.marks.get(key) !== s) return 'busy';
     await this.h.pool.forget(key);

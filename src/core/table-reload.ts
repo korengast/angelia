@@ -10,7 +10,7 @@ import { fitting, shown, visible } from './table-list.js';
  *  time (grok's trust in a new folder, the PATH, Telegram's menus); its lines go to the log. */
 export interface ReloadOption {
   plan(): ReloadPlan;
-  /** `busy`: does a turn of this profile run now (Applied.waiting)? */
+  /** `busy`: does anything of this profile run now (Applied.waiting)? */
   apply(fingerprint: string, busy?: (profile: string) => boolean): Applied;
   after?(a: Applied): Promise<string[]>;
   /** A profile the table left waiting, once its last old session ended: compile it (compileHeld). Throws when it fails. */
@@ -49,7 +49,8 @@ export interface TableReloadHost {
   tell(key: string, text: string, list?: boolean): Promise<void>;
   /** The table went live: queues, requests and sessions follow it. */
   applied(a: Applied): Promise<Touched>;
-  busy(profile: string): boolean;
+  /** The profiles something of which runs now (Orchestrator.profileBusy). */
+  busy(): Promise<Set<string>>;
   /** Who may say yes to an agent's request, and where: this chat when only owners read it, else an owner's own. */
   answerer(key: string): Promise<Answerer | undefined>;
   /** Where an owner who typed /reload here reads the changes: here, or their own chat when others read this one. */
@@ -138,7 +139,8 @@ export class TableReload {
     const list = this.needs(p, key, true);
     if (!list.yes.length) {
       let a: Applied;
-      try { a = this.h.opt.apply(p.fingerprint, this.h.busy); } catch (e) { throw this.apiError(e); }
+      const busy = await this.h.busy();
+      try { a = this.h.opt.apply(p.fingerprint, (n) => busy.has(n)); } catch (e) { throw this.apiError(e); }
       await this.live(a, key ? `the agent of ${key}` : 'a terminal');
       await this.report(a, p, key);
       return { status: 'applied', changes: a.changes.length };
@@ -193,7 +195,8 @@ export class TableReload {
   private async take(to: Answerer, fingerprint: string, byAgent: boolean, from?: string, unseen: string[] = []): Promise<void> {
     const key = to.key;
     let a: Applied;
-    try { a = this.h.opt!.apply(fingerprint, this.h.busy); }
+    const busy = await this.h.busy();
+    try { a = this.h.opt!.apply(fingerprint, (n) => busy.has(n)); }
     catch (e) {
       if (!(e instanceof ReloadChanged)) return this.h.tell(key, this.failed(key, e));
       this.h.log(`table not taken key=${mask(key)}: it changed since it was shown`);
@@ -209,7 +212,7 @@ export class TableReload {
   }
 
   private async live(a: Applied, by: string): Promise<Touched> {
-    this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}${a.waiting.length ? ` waiting=${a.waiting.join(',')}` : ''}:${a.changes.map((c) => visible(c)).join('; ') || 'the accepted copy only'}`);
+    this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}${a.waiting.length ? ` waiting=${a.waiting.join(',')}` : ''}: ${a.changes.map((c) => visible(c)).join('; ') || 'the accepted copy only'}`);
     for (const x of [...a.notes, ...a.problems]) this.h.log(`table live: ${x}`);
     const t = await this.h.applied(a);
     void this.h.opt?.after?.(a).then((lines) => { for (const l of lines) this.h.log(`table live: ${l}`); }, (e: Error) => this.h.log(`table live: ${e.message}`));
