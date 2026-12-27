@@ -89,19 +89,15 @@ export interface CompiledRecord {
   mcpDeny?: string[];
 }
 
-/** Claude Code's sandbox on Linux puts an empty file at each protected path that is not there while one of its
- *  commands runs, and takes it away when the command ends (measured on 2.1.329). So an empty .mcp.json or
- *  .claude/settings.local.json reads as no file; an empty settings.json or record stays an error. */
-export function noFile(path: string): boolean {
-  try { statSync(path); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT'; }
-  if (basename(path) !== '.mcp.json' && basename(path) !== 'settings.local.json') return false;
-  try { const s = lstatSync(path); return s.isFile() && s.size === 0; } catch { return false; }
-}
-
-/** An empty read-only .mcp.json or .claude/settings.local.json in the folder: a sandboxed command of the profile runs (ADR 0028). */
-export function placeholderIn(cwd: string): boolean {
-  return [join(cwd, '.mcp.json'), join(cwd, '.claude', 'settings.local.json')].some((f) => { try { const s = lstatSync(f); return s.isFile() && !s.size && !(s.mode & 0o222); } catch { return false; } });
-}
+/** Claude Code's sandbox on Linux has an empty file at each protected path that is not there while a command runs (2.1.329): these two
+ *  of a profile's folder read as none when empty (noFile), and nothing is written over one (EMPTY_FILE). An empty settings.json is an error. */
+const places = (cwd: string) => [join(cwd, '.mcp.json'), join(cwd, '.claude', 'settings.local.json')];
+const empty = (f: string) => { try { const s = lstatSync(f); return s.isFile() && !s.size; } catch { return false; } };
+const emptyAt = (path: string, cwd: string): boolean => places(cwd).includes(path) && empty(path);
+export const noFile = (path: string, cwd?: string): boolean => !existsSync(path) || (cwd !== undefined && emptyAt(path, cwd));
+/** The empty one in the folder, if any: a command of the profile may run (ADR 0028). */
+export const placeholderIn = (cwd: string): string | undefined => places(cwd).find(empty);
+export const EMPTY_FILE = 'a command of this profile may still run; if none does, remove the empty file';
 
 export function readRecord(cwd: string): CompiledRecord | undefined {
   try { return JSON.parse(readPlainText(join(cwd, RECORD))) as CompiledRecord; } catch { return undefined; }
@@ -176,7 +172,7 @@ function allLaunch(file: string, own: string[], deniedNames: string[], deniedUrl
   // than the dropped ones too. The launch check refuses such a start anyway.
   const blind = deniedUrls.some(isDeniedHash);
   return {
-    args: !noFile(file) ? ['--mcp-config', file] : [],
+    args: !noFile(file, dirname(file)) ? ['--mcp-config', file] : [],
     settings: { ...(deny.length && !blind ? { deniedMcpServers: deny } : {}), ...(blind ? { disableClaudeAiConnectors: true, ...(deniedNames.length ? { deniedMcpServers: deniedNames.map((serverName) => ({ serverName })) } : {}) } : {}), ...(own.length ? { disabledMcpjsonServers: own } : {}) },
   };
 }
@@ -212,14 +208,14 @@ export function mcpLaunch(cwd: string, from?: LaunchGuard['mcp']): McpLaunch {
   if (connectors.length) {
     const own = strings(rec.mcpOwn);
     return {
-      args: !noFile(file) ? ['--mcp-config', file] : [],
+      args: !noFile(file, dirname(file)) ? ['--mcp-config', file] : [],
       settings: {
         allowedMcpServers: [...strings(rec.mcpAllow).map((serverName) => ({ serverName })), ...[...strings(rec.mcpUrls), ...connectors].map((serverUrl) => ({ serverUrl }))],
         ...(own.length ? { disabledMcpjsonServers: own } : {}),
       },
     };
   }
-  if (rec.mcpStrict) return { args: ['--strict-mcp-config', '--mcp-config', !noFile(file) ? file : '{"mcpServers":{}}'], settings: {} };
+  if (rec.mcpStrict) return { args: ['--strict-mcp-config', '--mcp-config', !noFile(file, dirname(file)) ? file : '{"mcpServers":{}}'], settings: {} };
   return { args: [], settings: Array.isArray(rec.connectors) ? { disableClaudeAiConnectors: true } : {} };
 }
 
@@ -233,14 +229,14 @@ function mcpLaunchFrom(file: string, g: NonNullable<LaunchGuard['mcp']>): McpLau
   if (g.all === true) return allLaunch(file, own, strings(g.deniedNames), strings(g.deniedUrls));
   if (connectors.length) {
     return {
-      args: !noFile(file) ? ['--mcp-config', file] : [],
+      args: !noFile(file, dirname(file)) ? ['--mcp-config', file] : [],
       settings: {
         allowedMcpServers: [...strings(g.allow).map((serverName) => ({ serverName })), ...[...strings(g.urls), ...connectors].map((serverUrl) => ({ serverUrl }))],
         ...(own.length ? { disabledMcpjsonServers: own } : {}),
       },
     };
   }
-  if (g.strict) return { args: ['--strict-mcp-config', '--mcp-config', !noFile(file) ? file : '{"mcpServers":{}}'], settings: {} };
+  if (g.strict) return { args: ['--strict-mcp-config', '--mcp-config', !noFile(file, dirname(file)) ? file : '{"mcpServers":{}}'], settings: {} };
   return { args: [], settings: { disableClaudeAiConnectors: true } };
 }
 
@@ -310,9 +306,9 @@ export interface LaunchGuard {
   cwd: string; deny: string[]; sandbox?: boolean; sandboxMust?: boolean;
   /** The table went live and this profile's files could not be compiled for it (closeGuard): why it does not start. The next compile clears it. */
   closed?: string;
-  /** The table went live while something of this profile ran, so it was not compiled then (ADR 0028); closed beside it when the table may take. */
+  /** The table went live while something of this profile ran, so it was not compiled then (ADR 0028); closed beside it when its own change or plan takes something. */
   waits?: boolean;
-  /** The owner heard that a waiting profile's files cannot be compiled: once per closing, till a compile works. */
+  /** The owner heard that this waiting profile's files cannot be compiled: once per closing (closeGuard), till a compile works. */
   told?: boolean;
   /** Compiled as a customer profile (role: customer). Without it one does not start, whatever its sandbox. */
   customer?: boolean;
@@ -394,21 +390,21 @@ function writeGuard(stateDir: string, name: string, g: LaunchGuard): void {
   writeFileSync(guardFile(stateDir, name), JSON.stringify(g, null, 2) + '\n', { mode: 0o600 });
 }
 
-/** Keep a profile's agent from starting until its next compile: its files hold more than the table gives it now.
- *  `waits`: they are compiled when its running turn ends (LaunchGuard.waits); with no `why` it still starts.
- *  Returns the undo: the guard as it was (none: no guard, so it does not start). */
+/** Keep a profile's agent from starting until its next compile: its files hold more than the table gives it now. `waits`: LaunchGuard.waits;
+ *  with no `why` it still starts. Each closing is new (no `told`). Returns the undo: the guard as it was (none: no guard, so it does not start). */
 export function closeGuard(stateDir: string, name: string, cwd: string, why: string | undefined, waits = false): () => string[] {
   const was = readGuard(stateDir, name);
-  writeGuard(stateDir, name, { ...(was ?? { cwd, deny: [] }), ...(why || !was ? { closed: why ?? 'never compiled' } : {}), ...(waits ? { waits } : {}) });
+  writeGuard(stateDir, name, { ...(was ?? { cwd, deny: [] }), ...(why || !was ? { closed: why ?? 'never compiled' } : {}), waits: waits || undefined, told: undefined });
   return () => { try { if (was) writeGuard(stateDir, name, was); else rmSync(guardFile(stateDir, name), { force: true }); return []; } catch (e) { return [`its start guard: ${(e as Error).message}`]; } };
 }
 
-/** Compile a profile the guard holds (closed, or waiting for its turn's end), under the lock. False when it holds none. Throws when it
- *  fails, with every file put back: it stays as it was. `idle`: nothing of it runs, so an empty placeholder may be replaced (PlanOptions). */
-export function compileHeld(cfg: Config, name: string, opts: PlanOptions & { stateDir: string }, waitMs = 200): boolean {
+/** Compile a profile the guard holds (closed, or waiting), under the lock, only when `idle()` and no empty file is in its folder (ADR 0028).
+ *  False: it holds none, or something runs; that file's path; true: compiled. Throws when it fails, with every file put back. */
+export function compileHeld(cfg: Config, name: string, opts: PlanOptions & { stateDir: string }, idle = () => true, waitMs = 200): boolean | string {
   return withCompileLock(opts.stateDir, () => {
-    const g = readGuard(opts.stateDir, name);
-    if (!g?.closed && !g?.waits) return false;
+    const g = readGuard(opts.stateDir, name), file = placeholderIn(cfg.profiles[name]!.cwd);
+    if ((!g?.closed && !g?.waits) || !idle()) return false;
+    if (file) return file;
     const pl = planProfile(cfg, name, opts);
     if (pl.conflicts.length) throw new Error(`${pl.conflicts.length} conflict(s), such as ${pl.conflicts[0]}`);
     const back = keepCompiled(cfg, name, opts.stateDir);
@@ -419,7 +415,7 @@ export function compileHeld(cfg: Config, name: string, opts: PlanOptions & { sta
 
 /** The owner heard it (LaunchGuard.told). Not written (the lock held): told again at the next failure, never not at all. */
 export function markTold(stateDir: string, name: string): void {
-  try { withCompileLock(stateDir, () => { const g = readGuard(stateDir, name); if (g?.closed) writeGuard(stateDir, name, { ...g, told: true }); }, 200); } catch { /* as said */ }
+  try { withCompileLock(stateDir, () => { const g = readGuard(stateDir, name); if (g?.waits) writeGuard(stateDir, name, { ...g, told: true }); }, 200); } catch { /* as said */ }
 }
 
 /**
@@ -443,7 +439,7 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   const compiled = !named.length && backends.length > 1 ? ['claude-code' as const] : named;
   if (compiled.length && !sameBackends(compiled, backends)) return [`compiled for ${compiled.join(', ')}, not ${backends.join(', ')}; compile again`];
   const read = (f: string): Record<string, any> | undefined => {
-    if (noFile(join(p.cwd, '.claude', f))) return {};
+    if (emptyAt(join(p.cwd, '.claude', f), p.cwd)) return {};
     try { return JSON.parse(readPlainText(join(p.cwd, '.claude', f))); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {}; return undefined; }
   };
@@ -529,7 +525,7 @@ function mcpLaunchProblems(cwd: string, want: LaunchGuard['mcp'], settings: Reco
   const all = want.all === true;
   if (now.strict !== !!want.strict || !same(now.connectors, want.connectors ?? []) || !same(now.allow, want.allow ?? []) || !same(now.own, want.own ?? []) || !same(now.urls, want.urls ?? [])
     || !!now.all !== all || !deniedSame(now.deniedUrls ?? [], want.deniedUrls ?? [], key) || !same(now.deniedNames ?? [], want.deniedNames ?? [])) out.push(`the compiled record's MCP launch (strict MCP, connectors, servers let in or kept out) is not what the last compile wrote; compile again`);
-  if ((all ? (want.own ?? []).length : want.strict || (want.own ?? []).length) && noFile(join(cwd, '.mcp.json'))) out.push(`.mcp.json is gone, so the launch would not ${want.strict && !all && !(want.connectors ?? []).length ? 'be strict: user-level MCP servers would load' : 'load this profile\'s own servers'}; compile again`);
+  if ((all ? (want.own ?? []).length : want.strict || (want.own ?? []).length) && noFile(join(cwd, '.mcp.json'), cwd)) out.push(`.mcp.json is gone, so the launch would not ${want.strict && !all && !(want.connectors ?? []).length ? 'be strict: user-level MCP servers would load' : 'load this profile\'s own servers'}; compile again`);
   // connectors: all on a strict profile: no --strict-mcp-config (it drops every connector), so each
   // user-level server is kept out by name, as the last compile listed them. One added since would load.
   if (all && want.strict) {
@@ -554,7 +550,7 @@ function mcpLaunchProblems(cwd: string, want: LaunchGuard['mcp'], settings: Reco
     // Measured on claude 2.1.332 (tmux): a server in .mcp.json that disabledMcpjsonServers does not
     // name opens the "New MCP server found" dialog, which holds the pane (fix2 L-d).
     const mcpFile = join(cwd, '.mcp.json');
-    if (!noFile(mcpFile)) {
+    if (!noFile(mcpFile, cwd)) {
       let names: string[] | undefined;
       try { names = Object.keys((JSON.parse(readPlainText(mcpFile)) as { mcpServers?: object }).mcpServers ?? {}); } catch { names = undefined; }
       const extra = names?.filter((n) => !(want.own ?? []).includes(n)) ?? [];
@@ -728,7 +724,7 @@ export function originOpenedRefusal(cfg: Config, name: string): string | undefin
   const p = cfg.profiles[name];
   for (const f of ['settings.json', 'settings.local.json']) {
     let x: Record<string, any>;
-    if (noFile(join(p.cwd, '.claude', f))) continue;
+    if (emptyAt(join(p.cwd, '.claude', f), p.cwd)) continue;
     try { x = JSON.parse(readPlainText(join(p.cwd, '.claude', f))) ?? {}; }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; return `profile ${name}'s .claude/${f} cannot be read, so what it opens cannot be told`; }
     const sb = x.sandbox ?? {};
@@ -738,7 +734,7 @@ export function originOpenedRefusal(cfg: Config, name: string): string | undefin
     if (x.mcpServers && Object.keys(x.mcpServers).length) return `profile ${name} has MCP servers in .claude/${f}: they run outside the sandbox, so no grant`;
     if (x.enableAllProjectMcpServers === true || (Array.isArray(x.enabledMcpjsonServers) && x.enabledMcpjsonServers.length)) return `profile ${name} turns on project MCP servers in .claude/${f}: they run outside the sandbox, so no grant`;
   }
-  if (!noFile(join(p.cwd, '.mcp.json'))) return `profile ${name} has a .mcp.json: its servers run outside the sandbox, so no grant`;
+  if (!noFile(join(p.cwd, '.mcp.json'), p.cwd)) return `profile ${name} has a .mcp.json: its servers run outside the sandbox, so no grant`;
   for (const [n, c] of resolveProfile(cfg, name).allowed) if (c.kind === 'mcp') return `profile ${name} is given the MCP server ${n}: it runs outside the sandbox, so no grant`;
   return undefined;
 }
@@ -1782,8 +1778,8 @@ export function blockText(self: string | undefined, lines: string[]): string {
   return [self, lines.join('\n')].filter(Boolean).join('\n\n');
 }
 
-function readJson(path: string): Record<string, any> {
-  if (noFile(path)) return {};
+function readJson(path: string, cwd?: string): Record<string, any> {
+  if (noFile(path, cwd)) return {};
   try { return JSON.parse(readPlainText(path)); } catch (e) { throw new Error(`${path} is not valid JSON (${(e as Error).message}); fix it by hand first`); }
 }
 
@@ -1804,8 +1800,6 @@ export interface PlanOptions {
   env?: NodeJS.ProcessEnv;
   /** The OS the profile runs on, for the sandbox's literal read denies (H1). Default process.platform. */
   platform?: NodeJS.Platform;
-  /** false: a sandboxed command of it may run, so an empty .mcp.json (its placeholder) is never written over: a conflict. */
-  idle?: boolean;
 }
 
 /** Where Claude Code keeps the user's config and settings: ~/.claude.json and ~/.claude/settings.json,
@@ -2014,7 +2008,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     changes.push(`~ backends: ${backends.join(', ')} (was ${prevBackends.join(', ')})`);
   }
 
-  if (readGuard(stateDir, name)?.closed || readGuard(stateDir, name)?.waits) changes.push('~ start guard: the profile starts again (its files were behind the table)');
+  if (readGuard(stateDir, name)?.closed) changes.push('~ start guard: the profile starts again (its files were behind the table)');
 
   // Skills: a link per allowed skill; a denied one must not be there at all.
   // Codex finds project skills in .agents/skills (measured with skills/list), not in Claude's folder.
@@ -2115,12 +2109,12 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     notes.push(`a route of this profile runs a sandboxed agent (${[...new Set(by)].join(', ')}), so every run: job of the profile runs in the job sandbox, which is macOS only; elsewhere those jobs do not run`);
   }
   if (has('claude-code')) {
-    const cur = readJson(mcpPath);
+    const cur = readJson(mcpPath, p.cwd);
     const servers: Record<string, unknown> = { ...cur.mcpServers };
     const ours = new Set(rec?.mcpServers ?? []);
     // A missing file is made only when there is something to put in it, or strict mode needs it to
     // exist: a profile with no capability at all gets its deny floor and nothing else.
-    let touched = noFile(mcpPath) && (Object.keys(wantMcp).length > 0 || strict);
+    let touched = noFile(mcpPath, p.cwd) && (Object.keys(wantMcp).length > 0 || strict);
     for (const n of ours) if (!(n in wantMcp) && n in servers) { delete servers[n]; changes.push(`- mcp server ${n}`); touched = true; }
     for (const [n, e] of Object.entries(wantMcp)) {
       if (n in servers && !ours.has(n) && !same(servers[n], e)) { conflicts.push(`${mcpPath} already has a hand-written server "${n}"; remove it or rename the capability`); continue; }
@@ -2130,10 +2124,9 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
     if (strict && !rec?.mcpStrict) changes.push(all ? '+ strict MCP: user-level servers (such as github, tavily) are left out, by name; the account\'s connectors still load (connectors: all)' : '+ strict MCP: only this folder\'s .mcp.json is loaded; user-level servers (such as github, tavily) are left out');
     if (!strict && rec?.mcpStrict) changes.push('- strict MCP: user-level servers (such as github, tavily) load again');
     if (!strict) notes.push('no MCP server is denied here, so MCP is not strict: user-level servers (such as github, tavily) load as well');
-    // An empty one left by a sandboxed command that is gone is replaced (renamed over), never opened (review M5).
-    const empty = touched && noFile(mcpPath) && existsOrLink(mcpPath);
-    if (empty && opts.idle === false) conflicts.push(`${mcpPath} is empty: a sandboxed command of this profile may still run, so it is not written over now`);
-    if (touched) mcpOp = () => (empty ? replacePlain : writePlain)(p.cwd, mcpPath, JSON.stringify({ ...cur, mcpServers: servers }, null, 2) + '\n');
+    // An empty one may be a running sandbox's (noFile): never written into, renamed over or removed, by any caller.
+    if (touched && emptyAt(mcpPath, p.cwd)) conflicts.push(`${EMPTY_FILE} ${mcpPath}`);
+    if (touched) mcpOp = () => writePlain(p.cwd, mcpPath, JSON.stringify({ ...cur, mcpServers: servers }, null, 2) + '\n');
 
     // connectors: all (allLaunch): every connector of the account, no allow list, a deny list of the
     // ones dropped. A strict profile keeps its user-level servers out by name: --strict-mcp-config
@@ -2182,7 +2175,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
         if (before.some((h) => !h.startsWith('hmac:'))) changes.push('~ record: the dropped connectors are kept as keyed hashes (the key stays in the state folder)');
       }
       if (!same(wasAll ? strings(rec?.mcpDeny) : [], mcpDeny)) changes.push(`~ MCP kept out by name: ${mcpDeny.length ? mcpDeny.join(', ') : 'no server'}`);
-      for (const [f, s] of [['settings.json', readJson(join(p.cwd, '.claude', 'settings.json'))], ['settings.local.json', readJson(join(p.cwd, '.claude', 'settings.local.json'))]] as const) {
+      for (const [f, s] of [['settings.json', readJson(join(p.cwd, '.claude', 'settings.json'))], ['settings.local.json', readJson(join(p.cwd, '.claude', 'settings.local.json'), p.cwd)]] as const) {
         if ('allowedMcpServers' in s) notes.push(`.claude/${f} lists allowedMcpServers, so Claude Code loads only what it names; the connectors this profile drops stay out all the same`);
         if (s.disableClaudeAiConnectors === true) notes.push(`.claude/${f} sets disableClaudeAiConnectors, so no connector loads`);
       }
@@ -2234,7 +2227,7 @@ export function planProfile(cfg: Config, name: string, opts: PlanOptions = {}): 
         // The names only: an address may hold a host the owner keeps private (fix2 N1).
         else if (!same(rec?.mcpAllow ?? [], mcpAllow) || !same(rec?.mcpUrls ?? [], mcpUrls)) changes.push(`~ MCP allow list: ${mcpAllow.length ? mcpAllow.join(', ') : 'no server'}${mcpUrls.length ? ` (${mcpUrls.length} remote by address too)` : ''}, beside the connectors`);
         if (!strict) notes.push('MCP servers that come from a plugin are not in the allow list, so they may not load for this profile');
-        for (const [f, s] of [['settings.json', readJson(join(p.cwd, '.claude', 'settings.json'))], ['settings.local.json', readJson(join(p.cwd, '.claude', 'settings.local.json'))]] as const) {
+        for (const [f, s] of [['settings.json', readJson(join(p.cwd, '.claude', 'settings.json'))], ['settings.local.json', readJson(join(p.cwd, '.claude', 'settings.local.json'), p.cwd)]] as const) {
           if ('allowedMcpServers' in s) conflicts.push(`${join(p.cwd, '.claude', f)} lists allowedMcpServers, which Claude Code adds to the list Angelia passes, so it would let in servers or connectors this profile was not granted; remove it by hand`);
           if (s.disableClaudeAiConnectors === true) notes.push(`.claude/${f} sets disableClaudeAiConnectors, so no connector loads, the granted ones included`);
         }
@@ -2521,7 +2514,7 @@ export function keepCompiled(cfg: Config, name: string, stateDir = INSTANCE_DIR)
   const inState = [guardFile(stateDir, name), mcpSettingsFile(stateDir, name), legacySettingsFile(stateDir, name), recordKeyFile(stateDir), join(gdir, 'config', 'mcp_config.json'), join(gdir, 'config', 'config.json')]
     .map((f) => ({ base: stateDir, f: relative(stateDir, f) }));
   const kept = [...inCwd, ...inState].map((x) => {
-    try { return { ...x, text: noFile(join(x.base, x.f)) ? null : readPlainText(join(x.base, x.f)) }; }
+    try { return { ...x, text: emptyAt(join(x.base, x.f), x.base) ? null : readPlainText(join(x.base, x.f)) }; }
     catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { ...x, text: null } : { ...x, text: undefined }; } // undefined: not a file a compile writes either
   });
   // Every place a compile links a skill, for any CLI: a route may have added one.
@@ -2555,7 +2548,7 @@ export function keepCompiled(cfg: Config, name: string, stateDir = INSTANCE_DIR)
       const at = join(k.base, k.f);
       attempt(at, () => {
         let now: string | null;
-        try { now = noFile(at) ? null : readPlainText(at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; now = null; }
+        try { now = emptyAt(at, k.base) ? null : readPlainText(at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; now = null; }
         if (now === k.text) return;
         plainWay(k.base, k.f.split(sep).slice(0, -1));
         if (k.text === null) { unlinkSync(at); return; }
@@ -2621,7 +2614,7 @@ function replacePlain(cwd: string, file: string, text: string, mode = 0o644): vo
   const path = join(realpathSync(cwd), relative(cwd, file));
   const tmp = `${path}.angelia-${process.pid}.tmp`;
   // The file keeps its own mode (a 0600 settings file stays 0600, review fix N2); a new one takes `mode`.
-  try { const st = lstatSync(path); if (st.isFile() && st.size) mode = st.mode & 0o777; } catch { /* not there yet (an empty placeholder's 0444 is not kept) */ }
+  try { const st = lstatSync(path); if (st.isFile()) mode = st.mode & 0o777; } catch { /* not there yet */ }
   rmSync(tmp, { force: true });
   const fd = openNoFollow(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
   try { writeSync(fd, text, 0); fchmodSync(fd, mode); } finally { closeSync(fd); }

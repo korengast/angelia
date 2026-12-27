@@ -6,7 +6,7 @@ import type { Config, Profile, Route } from './config/schema.js';
 import { DAEMON_LOCK_WAIT_MS, withTableLock } from './init.js';
 import { INSTANCE_DIR, workspaceDir } from './instance.js';
 import { readAccepted, routeTableKey, tableDiff, writeAccepted, type TableChange } from './accepted.js';
-import { closeGuard, keepCompiled, launchCheck, placeholderIn, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
+import { EMPTY_FILE, closeGuard, keepCompiled, launchCheck, placeholderIn, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
 import { allCapabilityEnv, connectorMode, resolveProfile } from '../capabilities/resolve.js';
 import { enabledPluginIds } from '../plugin/config.js';
 import { matchRoute } from '../core/router/match.js';
@@ -33,8 +33,10 @@ const LIVE_DEFAULTS = new Set(['unmatched', 'max_in_per_hour', 'burst_ms', 'idle
   'router', 'tui', 'capabilities', 'deny', 'connectors', 'handoff', 'session_prefix', 'language', 'new_profiles']);
 /** They choose how the agent thinks, not what it may do: a session with background work keeps the old ones until that work ends. */
 const NO_RIGHTS = new Set(['model', 'effort', 'router']);
-/** The start guard's reason for a profile closed until its running turn ends (applyReload). */
-export const WAITS = 'the table went live while its turn ran, and its files are compiled when that turn ends';
+/** The start guard's reason for a profile closed until nothing of it runs (applyReload). */
+export const WAITS = 'the table went live while something of it ran, and its files are compiled once nothing does';
+/** A compile's lines that take nothing away (planProfile); any other one may. */
+const GIVES = /^(- (deny|sandbox denyRead)|\+ (mcp server|skill link|connectors?|additionalDirectories|sandbox socket))\b/;
 
 /** Why this change cannot go in live, or undefined when it can. */
 function restartReason(c: TableChange, was: Config, now: Config): string | undefined {
@@ -295,21 +297,15 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           if (Object.hasOwn(was.profiles, name)) relaunch.set(name, 'hard');
           problems.push(`${name} does not start until angelia compile ${name} --write works: ${why}`);
         };
-        // Never compiled while anything of it runs (a sandboxed command has empty placeholders in its folder): later (LaunchGuard.waits).
-        const wait = (name: string) => {
-          undo.push({ name, back: closeGuard(state, name, now.profiles[name]!.cwd, takes ? WAITS : undefined, true) });
-          waiting.push(name);
-          relaunch.set(name, takes ? 'hard' : worse(relaunch.get(name), 'soft'));
-        };
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
-          // Busy as OldSessions.end asks it (ReloadOpts.busy), or by its files: a placeholder is there only while a command runs.
-          const busy = Object.hasOwn(was.profiles, name) && (!!o.busy?.has(name) || placeholderIn(was.profiles[name]!.cwd));
+          // Busy as OldSessions.end asks it (ReloadOpts.busy), or by its files: a sandboxed command has an empty one there.
+          const busy = Object.hasOwn(was.profiles, name) && (!!o.busy?.has(name) || !!placeholderIn(was.profiles[name]!.cwd));
           try {
             pl = planProfile(now, name, opts);
-            if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
+            // Only that empty file in the way of a busy one: it waits. Any other failure as before, busy or not (review M3).
+            if (pl.conflicts.length && !(busy && pl.conflicts.every((c) => c.startsWith(EMPTY_FILE)))) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
-            // A placeholder fails no plan (it reads as none): a real failure, handled as before, busy or not (review M3).
             if (!takes) throw e;
             const why = e instanceof ReloadError ? e.detail! : (e as Error).message;
             // Nothing the CLI holds changed, and the files are what the last compile wrote: they still fit.
@@ -319,7 +315,9 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           }
           const real = pl.changes.filter((c) => !pl.stateOnly.includes(c));
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
-          if (busy) { wait(name); continue; }
+          // Not compiled while anything of it runs (LaunchGuard.waits); closed till then when its own change or plan takes something (M1, M2).
+          const own = busy && (relaunch.get(name) === 'hard' || real.some((c) => !GIVES.test(c)));
+          if (busy) { undo.push({ name, back: closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true) }); waiting.push(name); relaunch.set(name, own ? 'hard' : worse(relaunch.get(name), 'soft')); continue; }
           plans.push(pl);
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
           // Only a deny that is gone (another profile was removed) takes nothing away.
