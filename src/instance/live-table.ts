@@ -298,8 +298,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         };
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
-          // Something of it runs, asked now under the lock: Claude Code on Linux only (its sandbox's empty files); such a file, for all.
-          const busy = Object.hasOwn(was.profiles, name) && ((process.platform === 'linux' && profileBackends(was, name).includes('claude-code') && !!o.busy?.(name)) || !!placeholderIn(was.profiles[name]!.cwd));
+          const busy = Object.hasOwn(was.profiles, name) && ((process.platform === 'linux' && profileBackends(was, name).includes('claude-code') && !!o.busy?.(name)) || !!placeholderIn(was.profiles[name]!.cwd)); // asked now, under the lock: what runs, for Claude Code on Linux; an empty file, for all
           try {
             pl = planProfile(now, name, opts);
             if (pl.conflicts.length && !(busy && pl.conflicts.every((c) => c.startsWith(EMPTY_FILE)))) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
@@ -316,7 +315,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           // Busy (OldSessions.end's question, or an empty file a sandboxed command keeps): it waits (LaunchGuard.waits), closed if its own change takes.
           const own = busy && (relaunch.get(name) === 'hard' || real.some((c) => !GIVES.test(c)));
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
-          // Only a deny that is gone (another profile was removed) takes nothing away. Busy or not.
+          // Only a deny that is gone (another profile was removed) takes nothing away.
           if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, real.every((c) => GIVES.test(c)) ? 'soft' : 'hard');
           if (busy) { undo.push({ name, back: keepCompiled(now, name, state) }); closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true); waiting.push(name); continue; }
           plans.push(pl);
