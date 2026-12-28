@@ -5,13 +5,15 @@ import { type AnswerForm, NoticeBook, NoticeError, mask, type Notice } from './n
 import type { LineTable } from './lines.js';
 import { KEPT_DIR, readKept, writeKept } from './session/kept-file.js';
 import { fitting, shown, visible } from './table-list.js';
+import { readGuard } from '../capabilities/compile.js';
 
 /** What the daemon hands in (instance/live-table.ts). `after`: what follows a table that went live and may take
  *  time (grok's trust in a new folder, the PATH, Telegram's menus); its lines go to the log. */
 export interface ReloadOption {
   plan(): ReloadPlan;
-  apply(fingerprint: string): Applied;
+  apply(fingerprint: string, busy?: (profile: string) => boolean): Applied; // busy: does anything of it run (Applied.waiting)
   after?(a: Applied): Promise<string[]>;
+  compileHeld?(profile: string, idle: () => boolean): boolean | string; // a held profile, once nothing of it runs (compile.ts)
 }
 
 /** What became of the sessions of the chats a live change touched, for the line in the chat. */
@@ -19,7 +21,7 @@ export interface Touched { running: string[]; kept: string[]; ended: string[]; g
 
 /** What an agent, or a terminal, hears. Never a value or a name of the table: the asker may not be allowed to read it. */
 export type ReloadAnswer =
-  | { status: 'applied'; changes: number }
+  | { status: 'applied'; changes: number; waiting?: number }
   | { status: 'nothing' }
   | { status: 'asked'; where: 'here' | 'owner' }
   | { status: 'waiting' }
@@ -46,6 +48,7 @@ export interface TableReloadHost {
   tell(key: string, text: string, list?: boolean): Promise<void>;
   /** The table went live: queues, requests and sessions follow it. */
   applied(a: Applied): Promise<Touched>;
+  busy(): Promise<(profile: string) => boolean>; // what runs (Orchestrator.profileBusy), asked again at once when called
   /** Who may say yes to an agent's request, and where: this chat when only owners read it, else an owner's own. */
   answerer(key: string): Promise<Answerer | undefined>;
   /** Where an owner who typed /reload here reads the changes: here, or their own chat when others read this one. */
@@ -134,10 +137,10 @@ export class TableReload {
     const list = this.needs(p, key, true);
     if (!list.yes.length) {
       let a: Applied;
-      try { a = this.h.opt.apply(p.fingerprint); } catch (e) { throw this.apiError(e); }
-      await this.live(a, key ? `the agent of ${key}` : 'a terminal');
-      await this.report(a, p, key);
-      return { status: 'applied', changes: a.changes.length };
+      try { a = this.h.opt.apply(p.fingerprint, await this.h.busy()); } catch (e) { throw this.apiError(e); }
+      const { waiting } = await this.live(a, key ? `the agent of ${key}` : 'a terminal');
+      await this.report(a, p, key, waiting);
+      return { status: 'applied', changes: a.changes.length, ...(waiting.length ? { waiting: waiting.length } : {}) };
     }
     // Whatever the list says now: one more line in it would step around a no to the lines alone.
     if (mine(this.asks.refused)) throw new NoticeError(403, 'an owner said no to a list you asked for less than an hour ago; an owner can send /reload');
@@ -155,10 +158,10 @@ export class TableReload {
   }
 
   /** An agent, or a terminal, made changes live that are not free fields of its own: an owner hears of it. */
-  private async report(a: Applied, p: ReloadPlan, key: string | undefined): Promise<void> {
+  private async report(a: Applied, p: ReloadPlan, key: string | undefined, waiting: string[]): Promise<void> {
     if (p.free.every((c) => !c.accepted && key !== undefined && this.h.own(key, c.at))) return;
     const name = key === undefined ? undefined : this.h.profileName(key) ?? '?';
-    if (!await this.h.tellOwner((L) => L.tableByAgent(a.changes.length, name))) this.h.log('table live: no direct chat with an owner to tell');
+    if (!await this.h.tellOwner((L) => L.tableByAgent(a.changes.length, name, waiting))) this.h.log('table live: no direct chat with an owner to tell');
   }
 
   /** The list, in one message: a second one would not start with Angelia's own words. */
@@ -189,7 +192,7 @@ export class TableReload {
   private async take(to: Answerer, fingerprint: string, byAgent: boolean, from?: string, unseen: string[] = []): Promise<void> {
     const key = to.key;
     let a: Applied;
-    try { a = this.h.opt!.apply(fingerprint); }
+    try { a = this.h.opt!.apply(fingerprint, await this.h.busy()); }
     catch (e) {
       if (!(e instanceof ReloadChanged)) return this.h.tell(key, this.failed(key, e));
       this.h.log(`table not taken key=${mask(key)}: it changed since it was shown`);
@@ -204,12 +207,12 @@ export class TableReload {
     else await this.h.tell(key, live);
   }
 
-  private async live(a: Applied, by: string): Promise<Touched> {
-    this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}: ${a.changes.map((c) => visible(c)).join('; ') || 'the accepted copy only'}`);
+  private async live(a: Applied, by: string): Promise<Touched & { waiting: string[] }> {
+    this.h.log(`table live by=${by}${a.compiled.length ? ` compiled=${a.compiled.join(',')}` : ''}${a.closed.length ? ` closed=${a.closed.join(',')}` : ''}${a.waiting.length ? ` waiting=${a.waiting.join(',')}` : ''}: ${a.changes.map((c) => visible(c)).join('; ') || 'the accepted copy only'}`);
     for (const x of [...a.notes, ...a.problems]) this.h.log(`table live: ${x}`);
     const t = await this.h.applied(a);
     void this.h.opt?.after?.(a).then((lines) => { for (const l of lines) this.h.log(`table live: ${l}`); }, (e: Error) => this.h.log(`table live: ${e.message}`));
-    return t;
+    return { ...t, waiting: a.waiting.filter((n) => readGuard(this.h.stateDir, n)?.waits) };
   }
 
   private logFailed(e: Error): void { this.h.log(`table not taken: ${e.message}${e instanceof ReloadError && e.detail ? `: ${e.detail}` : ''}`); }

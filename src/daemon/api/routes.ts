@@ -219,6 +219,7 @@ export const ReloadBody = z.object({ key: key.optional(), token: legacyToken });
 export const ReloadAnswerSchema = z.object({
   status: z.enum(['applied', 'nothing', 'asked', 'waiting', 'restart']).describe('`applied`: live now; nothing in it needed a yes. `nothing`: the daemon runs on the table as it is. `asked`: the changes are in a chat, for an owner\'s yes. `waiting`: the same changes are there already. `restart`: nothing was taken, since some of them need a restart.'),
   changes: z.number().optional().describe('`applied`: how many.'),
+  waiting: z.number().optional().describe('`applied`: how many profiles take it only once nothing of theirs runs (a turn, a job, a command): the asking agent\'s own too, when it reaches it.'),
   where: z.enum(['here', 'owner']).optional().describe('`asked`: in the asking chat, or in an owner\'s own.'),
   fields: z.array(z.string()).optional().describe('`restart`: the fields that need one, with no value and no name.'),
 });

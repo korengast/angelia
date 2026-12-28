@@ -21,7 +21,9 @@
 //   text contains "HANG"     -> no output at all, ever (a stuck CLI)
 //   text contains "GRANDCHILD" -> starts `sleep 300` (a long tool), answers with its pid, then ignores EOF
 //   text contains "QUIETWORK" -> system lines (work with no text) every 50 ms until the file
-//                               FAKE_CLAUDE_QUIET_GO names exists, then the answer
+//                               FAKE_CLAUDE_QUIET_GO names exists, then the answer. With FAKE_CLAUDE_PLACEHOLDERS
+//                               (paths in the folder, comma between) a sandboxed command as Claude Code's on Linux:
+//                               an empty 0444 file at each that is not there, until the end (one written to stays)
 //   text contains "TOOLOPEN" -> a tool_use row, then nothing until the file FAKE_CLAUDE_QUIET_GO names
 //                               exists, then its tool_result and the answer (a long tool call)
 //   text contains "SEPARATOR" -> the answer holds a raw U+2028 (JSON.stringify leaves it unescaped)
@@ -33,7 +35,8 @@
 // env FAKE_CLAUDE_VERSION   -> claude_code_version override
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // `angelia ask`: one question, the prompt on stdin, one JSON result. The answer echoes what the copy
 // was started with, so a test can see the flags. "ASKSLOW" answers after 1.5 s, "ASKFAIL" fails.
@@ -188,10 +191,13 @@ rl.on('line', (line) => {
   }
   if (text.includes('QUIETWORK')) {
     const go = process.env.FAKE_CLAUDE_QUIET_GO ?? '';
+    const made = (process.env.FAKE_CLAUDE_PLACEHOLDERS ?? '').split(',').filter(Boolean).map((n) => join(process.cwd(), n)).filter((p) => !existsSync(p));
+    for (const p of made) writeFileSync(p, '', { mode: 0o444 });
     out({ type: 'system', subtype: 'status' });
     const t = setInterval(() => {
       if (!existsSync(go)) return out({ type: 'system', subtype: 'status' });
       clearInterval(t);
+      for (const p of made) { try { if (lstatSync(p).size === 0) unlinkSync(p); } catch { /* gone */ } }
       out({ type: 'result', subtype: 'success', is_error: false, result: 'worked quietly', session_id: sid });
     }, 50);
     return;

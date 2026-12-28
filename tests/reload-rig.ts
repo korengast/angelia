@@ -4,9 +4,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import { loadConfig } from '../src/instance/config/load.js';
+import type { Config } from '../src/instance/config/schema.js';
 import { writeAccepted } from '../src/instance/accepted.js';
 import { applyReload, planReload } from '../src/instance/live-table.js';
-import { planProfile } from '../src/capabilities/compile.js';
+import { compileHeld, planProfile } from '../src/capabilities/compile.js';
 import { makeLaunchGuard } from '../src/daemon/launch-guard.js';
 import { Orchestrator, type OrchestratorOptions, type SendOptions } from '../src/core/orchestrator.js';
 import { sessionToken } from '../src/daemon/api/server.js';
@@ -43,13 +44,21 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   let n = 0;
   const people: Record<string, string[]> = { '-100': [OWNER, GUEST] };
   const sender = { send: async (chat: string, text: string, _t?: string, _o?: SendOptions) => { const id = `m${++n}`; sent.push({ chat, text, id }); return { id }; }, people: async (chat: string) => people[chat] };
-  const ro = { table, cfg, instance: state, home }, reload = { plan: () => planReload(ro), apply: (f: string) => applyReload(ro, f) };
-  const o = new Orchestrator(cfg, { telegram: sender }, {
-    stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000,
-    launchGuard: makeLaunchGuard(cfg, state, (l) => logs.push(l), home), sessionToken: (k, epoch) => sessionToken(OWNER_TOKEN, k, epoch),
-    reload, ...opts,
+  // As the daemon wires it (daemon.ts): a busy profile waits, and is compiled when its last old session ends.
+  const wire = (cfg: Config) => {
+    const ro = { table, cfg, instance: state, home };
+    return { plan: () => planReload(ro), apply: (f: string, busy?: (p: string) => boolean) => applyReload({ ...ro, busy }, f), compileHeld: (p: string, idle: () => boolean) => compileHeld(cfg, p, { stateDir: state, home }, idle) };
+  };
+  const reload = wire(cfg);
+  const make = (c = cfg, rl = reload) => new Orchestrator(c, { telegram: sender }, {
+    stateDir: state, bins: { 'claude-code': FAKE }, log: (l) => logs.push(l), bareAnswerMinMs: 0, bareAfterCloseMs: 0, reloadSettleMs: 5000, heldRetryMs: 200,
+    launchGuard: makeLaunchGuard(c, state, (l) => logs.push(l), home), sessionToken: (k, epoch) => sessionToken(OWNER_TOKEN, k, epoch),
+    reload: rl, ...opts,
   });
+  let o = make();
   t.after(() => o.shutdown());
+  /** The daemon stops and starts again on the same folders, with the table read from disk, and tries its held profiles (daemon.ts). */
+  const restart = async () => { await o.shutdown(); const c = loadConfig(table); o = make(c, wire(c)); await o.compileAllHeld(); return o; };
   let at = Date.now() - 1000;
   const say = (key: string, text: string, who = key === SHOP ? OWNER : key.split(':')[1]!, extra: Partial<Inbound> = {}) => o.handle({ platform: 'telegram', chat: key.split(':')[1]!, sender: who, text, isGroup: key === SHOP, mentioned: true, media: [], at: at = Math.max(at + 1, Date.now()), ...extra });
   const to = (key: string) => sent.filter((s) => `telegram:${s.chat}` === key).map((s) => s.text);
@@ -59,7 +68,7 @@ export function rig(t: TestContext, change: (x: T) => void = () => {}, opts: Orc
   const listed = async (key: string, from = 0) => /request (\w{8})/.exec(await heard(key, /Routing table request/, from))![1]!;
   /** /reload in the owner's chat and the yes to its list; the line that says it is live. */
   const take = async (f: (x: T) => void) => { const from = to(HOME).length; edit(f); await say(HOME, '/reload'); await say(HOME, `yes ${await listed(HOME, from)}`); return heard(HOME, /is live/, from); };
-  return { dir, table, state, home, cfg, o, edit, logs, sent, say, to, heard, brain, listed, people, take, reload };
+  return { dir, table, state, home, cfg, o, edit, logs, sent, say, to, heard, brain, listed, people, take, reload, restart };
 }
 
 export async function until<V>(f: () => V | undefined | false, what: string | (() => string), ms = 6000): Promise<V> {

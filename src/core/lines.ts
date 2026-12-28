@@ -162,13 +162,15 @@ const tableLines = (lang: Lang) => {
     tableTooLong: (): string => tb('tooLong'),
     tableWaits: (): string => tb('waits'),
     /** `running`, `kept`, `ended`, `closed`: profile names. `gone`: chats no route takes any more. */
-    tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; closed: string[]; problems: boolean }): string =>
+    tableLive: (r: { count: number; running: string[]; kept: string[]; ended: string[]; gone: number; closed: string[]; waiting?: string[]; problems: boolean }): string =>
       tb('live', { count: r.count }) + (r.running.length ? tb('running', { names: list(r.running) }) : '') + (r.kept.length ? tb('kept', { names: list(r.kept) }) : '')
-      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.closed.length ? tb('closed', { names: list(r.closed) }) : '') + (r.problems ? tb('problems') : ''),
+      + (r.ended.length ? tb('ended', { names: list(r.ended) }) : '') + (r.gone ? tb('gone', { count: r.gone }) : '') + (r.closed.length ? tb('closed', { names: list(r.closed) }) : '') + (r.waiting?.length ? tb('waiting', { names: list(r.waiting) }) : '') + (r.problems ? tb('problems') : ''),
+    tableNotCompiled: (profile: string, file?: string, folder = ''): string => tb(file ? 'emptyFile' : 'notCompiled', { profile: inIsolate(lang, profile), file: inIsolate(lang, file ?? ''), folder: inIsolate(lang, folder) }), // to an owner, once per closing: `file` is in the way
+    tableStartLater: (): string => tb('startLater'),
     /** `live`, and what went in with no list shown before. */
     tableTook: (live: string, changes: string[], more = 0): string => tb('took', { live, body: body([...changes, ...(more ? [tb('more', { count: more })] : [])].join('\n')) }),
     /** To an owner: changes accepted on the host went live because an agent (of `profile`), or a terminal, asked. */
-    tableByAgent: (count: number, profile: string | undefined): string => tb(profile === undefined ? 'byTerminal' : 'byAgent', { count, profile: inIsolate(lang, profile ?? '') }),
+    tableByAgent: (count: number, profile: string | undefined, waiting: string[] = []): string => tb(profile === undefined ? 'byTerminal' : 'byAgent', { count, profile: inIsolate(lang, profile ?? '') }) + (waiting.length ? tb('waiting', { names: list(waiting) }) : ''),
     /** To an owner: a session goes on with rights the table took away. `end`: how to end it. */
     tableOverdue: (profile: string, chat: string, min: number, end: { stop: true } | { pane?: string }): string =>
       tb('overdue', { profile: inIsolate(lang, profile), chat: inIsolate(lang, chat), minutes: t(lang, 'notify.minutes', { count: min }), end: 'stop' in end ? tb('endStop') : end.pane !== undefined ? tb('endPane', { pane: end.pane }) : tb('endRestart') }),

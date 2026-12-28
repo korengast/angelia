@@ -14,7 +14,7 @@ export async function reloadCall(argv: string[], socket = apiSocket()): Promise<
 
 export function reloadLine(r: ReloadAnswer): string {
   switch (r.status) {
-    case 'applied': return `live now, with no restart: ${r.changes} change(s)`;
+    case 'applied': return `live now, with no restart: ${r.changes} change(s)${r.waiting ? `; ${r.waiting} profile(s), take them only once nothing of theirs runs, this agent's own too if they reach it` : ''}`;
     case 'nothing': return 'nothing to take: the daemon runs on the table as it is';
     case 'asked': return r.where === 'here' ? 'waiting for the owner\'s yes in this chat: a reply to the list, not a bare yes' : 'waiting for the owner\'s yes in their own chat';
     case 'waiting': return 'the same changes already wait for the owner\'s yes';

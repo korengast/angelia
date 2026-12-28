@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { configWarnings, loadConfigText } from './config/load.js';
-import type { Config, Profile, Route } from './config/schema.js';
+import { profileBackends, type Config, type Profile, type Route } from './config/schema.js';
 import { DAEMON_LOCK_WAIT_MS, withTableLock } from './init.js';
 import { INSTANCE_DIR, workspaceDir } from './instance.js';
 import { readAccepted, routeTableKey, tableDiff, writeAccepted, type TableChange } from './accepted.js';
-import { closeGuard, keepCompiled, launchCheck, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
+import { EMPTY_FILE, closeGuard, keepCompiled, launchCheck, placeholderIn, planProfile, refreshFloor, withCompileLock, type ProfilePlan } from '../capabilities/compile.js';
 import { allCapabilityEnv, connectorMode, resolveProfile } from '../capabilities/resolve.js';
 import { enabledPluginIds } from '../plugin/config.js';
 import { matchRoute } from '../core/router/match.js';
@@ -33,6 +33,9 @@ const LIVE_DEFAULTS = new Set(['unmatched', 'max_in_per_hour', 'burst_ms', 'idle
   'router', 'tui', 'capabilities', 'deny', 'connectors', 'handoff', 'session_prefix', 'language', 'new_profiles']);
 /** They choose how the agent thinks, not what it may do: a session with background work keeps the old ones until that work ends. */
 const NO_RIGHTS = new Set(['model', 'effort', 'router']);
+export const WAITS = 'the table went live while something of it ran, and its files are compiled once nothing does';
+/** A compile's lines that take nothing away (planProfile), busy or not; any other one may. */
+const GIVES = /^- (deny|sandbox denyRead) /;
 
 /** Why this change cannot go in live, or undefined when it can. */
 function restartReason(c: TableChange, was: Config, now: Config): string | undefined {
@@ -200,6 +203,8 @@ export interface ReloadOpts {
   instance?: string;
   home?: string;
   self?: (profile: string) => string;
+  /** Does anything of this profile run now (the question OldSessions.end asks)? Its files are not compiled then (Applied.waiting). */
+  busy?: (profile: string) => boolean;
 }
 
 export interface Applied {
@@ -212,6 +217,8 @@ export interface Applied {
   compiled: string[];
   /** The profiles whose files had to change and could not be compiled, in a table that may take something: they do not start until they are. */
   closed: string[];
+  /** The profiles something of which ran: compiled once nothing does, or before a start; closed till then in a table that may take (LaunchGuard.waits). */
+  waiting: string[];
   relaunch: Map<string, Relaunch>;
   /** For the daemon log: the compile's notes. */
   notes: string[];
@@ -273,7 +280,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     const { compile, relaunch, launch } = reached(was, now, live);
     const added = Object.keys(now.profiles).filter((n) => !Object.hasOwn(was.profiles, n)), removed = Object.keys(was.profiles).filter((n) => !Object.hasOwn(now.profiles, n));
     const opts = { self: o.self, stateDir: state, home };
-    const undo: { name: string; back: () => string[] }[] = [], compiled: string[] = [], closed: string[] = [], notes: string[] = [], problems: string[] = [];
+    const undo: { name: string; back: () => string[] }[] = [], compiled: string[] = [], closed: string[] = [], waiting: string[] = [], notes: string[] = [], problems: string[] = [];
     withCompileLock(state, () => {
       try {
         const plans: ProfilePlan[] = [];
@@ -291,9 +298,10 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         };
         for (const name of compile) {
           let pl: ProfilePlan | undefined;
+          const busy = Object.hasOwn(was.profiles, name) && ((process.platform === 'linux' && profileBackends(was, name).includes('claude-code') && !!o.busy?.(name)) || !!placeholderIn(was.profiles[name]!.cwd)); // asked now, under the lock: what runs, for Claude Code on Linux; an empty file, for all
           try {
             pl = planProfile(now, name, opts);
-            if (pl.conflicts.length) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
+            if (pl.conflicts.length && !(busy && pl.conflicts.every((c) => c.startsWith(EMPTY_FILE)))) throw new ReloadError(`the files of profile ${name} cannot be compiled (${pl.conflicts.length} conflict${pl.conflicts.length > 1 ? 's' : ''}; angelia compile ${name} on the host lists them)`, pl.conflicts.join('; '), 'the files of a profile cannot be compiled');
           } catch (e) {
             if (!takes) throw e;
             const why = e instanceof ReloadError ? e.detail! : (e as Error).message;
@@ -304,10 +312,13 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
           }
           const real = pl.changes.filter((c) => !pl.stateOnly.includes(c));
           if (!real.length && !launchCheck(now, name, state, home).length) continue;
-          plans.push(pl);
+          // Busy (OldSessions.end's question, or an empty file a sandboxed command keeps): it waits (LaunchGuard.waits), closed if its own change takes.
+          const own = busy && (relaunch.get(name) === 'hard' || real.some((c) => !GIVES.test(c)));
           // Files behind the table (an edit accepted earlier, never compiled): the session has the old ones.
           // Only a deny that is gone (another profile was removed) takes nothing away.
-          if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, real.every((c) => /^- (deny|sandbox denyRead) /.test(c)) ? 'soft' : 'hard');
+          if (real.length && Object.hasOwn(was.profiles, name) && !relaunch.has(name)) relaunch.set(name, real.every((c) => GIVES.test(c)) ? 'soft' : 'hard');
+          if (busy) { undo.push({ name, back: keepCompiled(now, name, state) }); closeGuard(state, name, now.profiles[name]!.cwd, own ? WAITS : undefined, true); waiting.push(name); continue; }
+          plans.push(pl);
         }
         for (const pl of plans) {
           const back = keepCompiled(now, pl.profile, state);
@@ -326,7 +337,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
         // A new profile's folder is closed to every other one, whose rules name it (onboard.ts does the same).
         // One whose files cannot take it is no reason to stop: its next start tries again, and is refused without it (launch-guard.ts).
         if (added.length || compiled.length) for (const name of Object.keys(now.profiles)) {
-          if (compiled.includes(name) || closed.includes(name)) continue;
+          if (compiled.includes(name) || closed.includes(name) || waiting.includes(name)) continue;
           try { const r = refreshFloor(now, name, state, home); undo.push({ name, back: () => { r.undo(); return []; } }); }
           catch (e) { problems.push(`${name}: its deny rules could not be brought up to date, so it may not start: ${(e as Error).message}`); }
         }
@@ -346,7 +357,7 @@ export function applyReload(o: ReloadOpts, fingerprint: string): Applied {
     if (now.onboard) o.cfg.onboard = now.onboard; else delete o.cfg.onboard;
     const ws = workspaceDir(state), before = safely(() => configWarnings(was, ws)) ?? [];
     problems.push(...(safely(() => configWarnings(o.cfg, ws)) ?? []).filter((w) => !before.includes(w)).map((w) => `config warning: ${w}`));
-    return { was, changes: live.map((c) => c.line), added, removed, compiled, closed, relaunch, notes, problems };
+    return { was, changes: live.map((c) => c.line), added, removed, compiled, closed, waiting, relaunch, notes, problems };
   });
 }
 

@@ -1,11 +1,11 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMap, isSeq, parseDocument, YAMLMap } from 'yaml';
 import { loadConfig, loadConfigText } from './config/load.js';
 import { overRole } from './config/roles.js';
 import type { Config, Route } from './config/schema.js';
 import { backupConfig, DAEMON_LOCK_WAIT_MS, withTableLock, writeTable } from './init.js';
-import { customerGrants, customerLock, planProfile, readRecord, userLoginKeys, userLoginLine } from '../capabilities/compile.js';
+import { customerGrants, customerLock, noFile, planProfile, readRecord, userLoginKeys, userLoginLine } from '../capabilities/compile.js';
 import { readJobs } from '../jobs/jobs.js';
 import { INSTANCE_DIR } from './instance.js';
 import { effectivePluginConfig } from '../plugin/config.js';
@@ -127,7 +127,7 @@ function folderGrants(live: Config, name: string, state: string): void {
   const as: Config = { ...live, profiles: { ...live.profiles, [name]: { ...live.profiles[name], role: 'customer', isolated: true, capabilities: [], unsafe_ok: false } } };
   for (const f of ['settings.json', 'settings.local.json']) {
     const file = join(live.profiles[name].cwd, '.claude', f);
-    if (!existsSync(file)) continue;
+    if (noFile(file, live.profiles[name].cwd)) continue; // an empty settings.local.json is a running sandbox's (compile.ts)
     let s: unknown;
     try { s = JSON.parse(readPlainText(file)); } catch { /* named below */ }
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new RoleError(`the profile folder's .claude/${f} cannot be read; mend or remove it first`);

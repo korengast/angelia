@@ -2925,6 +2925,10 @@
                       "description": "`applied`: how many.",
                       "type": "number"
                     },
+                    "waiting": {
+                      "description": "`applied`: how many profiles take it only once nothing of theirs runs (a turn, a job, a command): the asking agent's own too, when it reaches it.",
+                      "type": "number"
+                    },
                     "where": {
                       "description": "`asked`: in the asking chat, or in an owner's own.",
                       "type": "string",
