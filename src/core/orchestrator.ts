@@ -51,7 +51,7 @@ import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_R
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, pluginDenyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -3825,7 +3825,8 @@ export class Orchestrator {
       }
       // Joined by equal digests (joinDuplicate); held to it here too, where the yes is given.
       if (j.meta.whole.digest === undefined || j.meta.whole.digest !== first?.whole.digest) { void this.askAlone(key, j); continue; }
-      const ok = b?.answerPermission(j.id, allow, !allow && reason ? { message: denyMessage(reason) } : {}) ?? false;
+      const message = allow ? undefined : by === 'plugin' && sender !== undefined ? pluginDenyMessage(sender) : reason ? denyMessage(reason) : undefined;
+      const ok = b?.answerPermission(j.id, allow, message ? { message } : {}) ?? false;
       this.log(`permission joined key=${key} id=${shortId(j.id)} ${ok ? (allow ? 'allowed' : 'denied') : 'not answered (no longer waiting)'} with ${shortId(id)}`);
       if (!ok) continue;
       n++;
@@ -3913,7 +3914,7 @@ export class Orchestrator {
   answerPermission(key: string, id: string, allow: boolean, o: { digest?: string; plugin?: string } = {}): boolean {
     const full = o.digest === undefined ? this.askId(key, id) : id, ask = this.asks.get(key)?.get(full ?? '');
     if (full === undefined || !ask || (o.digest !== undefined && ask.digest !== o.digest)) return false;
-    if (!this.brains.get(key)?.answerPermission(full, allow)) return false;
+    if (!this.brains.get(key)?.answerPermission(full, allow, !allow && o.plugin !== undefined ? { message: pluginDenyMessage(o.plugin) } : {})) return false;
     const by = o.plugin === undefined ? 'app' : 'plugin';
     this.answered(key, full, allow, by, undefined, o.plugin);
     const i = this.running.get(key), line = this.lineTable(key).permAnswered(allow, by, o.plugin);

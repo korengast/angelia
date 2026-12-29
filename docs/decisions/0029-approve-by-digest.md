@@ -64,7 +64,8 @@ left to go to.
      nothing, and the chat is asked.
    - **In tmux mode the session itself must show the timeout's no.** The pane's dialog is open until the hook hands that no over, a
      quarter of a second or so, and an answer there in that time ends the hook without a trace. So as the turn starts the transcript is read:
-     the last call of exactly this request must have ended with the hook's words. Else the grant is not used and the chat is asked.
+     the last call of exactly this request must have ended with the words of the timeout's no. A no through a plugin has other
+     words, which name the plugin. Else the grant is not used and the chat is asked.
      A subagent's call is in a file of its own, so it never has one.
    - **Only on Claude Code**, print and tmux: only it tells what background work is open (`grantBlock`). Elsewhere it is refused.
    - **Only for the tools the profile names in `late_yes`** (exact names, none by default; the owner accepts a change to it, as to

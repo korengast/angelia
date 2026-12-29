@@ -116,3 +116,18 @@ test('tmux mode: the pane answered in the moment the timeout\'s no was on its wa
   assert.ok(c.log.some((l) => /^permission grant of plugin phone not used .*it may have been answered in the pane$/.test(l)), c.log.join('\n'));
   assert.ok(!c.log.some((l) => l.startsWith('permission auto-approved')));
 });
+
+test('tmux mode: the owner\'s no through a plugin reaches the hook in words of its own', { timeout: 60_000 }, async (t) => {
+  const c = await rig(t);
+  let out = '';
+  c.onEnter((n, p) => {
+    p.rows(p.prompt(), call(`toolu_${n}`));
+    void (async () => { out = await (await ask(p)).done; p.rows(ROW.text('Done.')); p.stop('Done.'); })();
+  });
+  const turn = c.say('read the page');
+  await until(() => c.asked() === 1);
+  const { id } = c.o.waitingPermissions().find((w: { key: string }) => w.key === c.key)!;
+  assert.equal(c.rt.answerPermission(c.key, id, false, { digest: grant.digest }), true);
+  await turn;
+  assert.deepEqual(JSON.parse(out).hookSpecificOutput.decision, { behavior: 'deny', message: 'Denied by the owner through the plugin phone, not in the chat' });
+});

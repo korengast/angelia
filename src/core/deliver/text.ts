@@ -55,8 +55,8 @@ export function heldLine(answers: string[], dropped: number): string {
 }
 export const UNMATCHED_LINE = '[Angelia] This chat is not routed to a profile.';
 /** What the agent hears when a `permission_prompts: deny` profile refuses a request without asking.
- *  A chat "no", the app and a timeout keep the CLI's plain "Denied from chat": after those the owner
- *  may well say "run it again", and a tool result that says "do not retry" would stand in the way. */
+ *  A chat "no", the app and a timeout keep the CLI's plain "Denied from chat", and a plugin's no has
+ *  words of its own (pluginDenyMessage): after those the owner may well say "run it again", and a tool result that says "do not retry" would stand in the way. */
 export const AUTO_DENY_MESSAGE = 'Not permitted. Do not retry it; tell the user it is not permitted.';
 
 // Ids are not all hex: Grok Build's are `call-…`, and the chat is shown their first eight characters.
@@ -92,6 +92,12 @@ export function parseDenyReason(text: string): { id?: string; reason: string } |
 /** What the agent hears with a refusal the owner gave a reason for. */
 export function denyMessage(reason: string): string {
   return `Denied by the owner, who said: "${reason.replace(/\s+/g, ' ').trim()}"`;
+}
+
+/** What the agent hears when the owner's no came through a plugin (DaemonRuntime.answerPermission). `plugin`: its id, from the
+ *  registry. Never the words of a timeout's no, "Denied from chat": a grant looks for those (LastCall, tui-permissions.ts). */
+export function pluginDenyMessage(plugin: string): string {
+  return `Denied by the owner through the plugin ${plugin}, not in the chat`;
 }
 
 /**

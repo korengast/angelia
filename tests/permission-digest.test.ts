@@ -15,6 +15,7 @@ import type { BrainEvent, Inbound } from '../src/core/types.js';
 import type { ChatEvent } from '../src/core/events.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
 import { apiErrorReason } from '../src/brain/api-error.js';
+import { pluginDenyMessage } from '../src/core/deliver/text.js';
 import { PermissionBook, permissionPreview, WORK_OPEN, type BackendName } from '../src/brain/brain.js';
 import { ClaudeBrain } from '../src/brain/claude.js';
 import { relayedPermission } from '../src/brain/tui-permissions.js';
@@ -83,7 +84,7 @@ async function rig(t: T, permissions: unknown = 'ask', profile: Record<string, u
   const brainIn = (key: string) => {
     const waits = new Map<string, () => void>(), died = new Set<string>(), book = new PermissionBook(3600_000, () => {});
     const b = {
-      name: 'fake', alive: true, lastUsedAt: 0, version: '', profile: { backend: 'claude-code' }, answers: [] as [string, boolean][], openTasks: 0,
+      name: 'fake', alive: true, lastUsedAt: 0, version: '', profile: { backend: 'claude-code' }, answers: [] as [string, boolean][], told: [] as (string | undefined)[], openTasks: 0,
       /** Ends of the next turns that ask nothing: a try that failed before it did. */
       failed: [] as object[], turns: 0,
       /** One more request the reader still gets from a turn that was stopped. */
@@ -98,9 +99,9 @@ async function rig(t: T, permissions: unknown = 'ask', profile: Record<string, u
       async release() { b.end(); }, async stop() { b.end(); },
       end() { b.alive = false; book.clear(); for (const f of waits.values()) f(); waits.clear(); },
       hasPendingPermission: (id: string) => book.has(id),
-      answerPermission(id: string, allow: boolean) {
+      answerPermission(id: string, allow: boolean, how: { message?: string } = {}) {
         if (book.take(id) === null) return false;
-        b.answers.push([id, allow]); waits.get(id)?.(); waits.delete(id);
+        b.answers.push([id, allow]); b.told.push(how.message); waits.get(id)?.(); waits.delete(id);
         return true;
       },
       async *turn(text: string): AsyncGenerator<BrainEvent> {
@@ -580,6 +581,37 @@ test('a plugin\'s answer is the plugin\'s in the log, the chat, the event and th
   assert.ok(!('plugin' in r.events.filter((x) => x.type === 'permission-answered').at(-1)!));
 });
 
+test('a plugin\'s no tells the agent which plugin it came through, joined requests too; a client\'s no, a plugin\'s yes and the clock add no words', async (t) => {
+  const r = await rig(t);
+  const NO = 'Denied by the owner through the plugin phone, not in the chat';
+  await r.between('s1', named(cmd('a')));
+  await r.between('s2', named(cmd('a')));
+  assert.equal(r.rt.answerPermission(KEY, 's1', false, { digest: digestOf('a') }), true);
+  assert.deepEqual([r.b.answers, r.b.told], [[['s1', false], ['s2', false]], [NO, NO]]);
+  await r.between('s3', named(cmd('b')), 2);
+  await r.between('s4', named(cmd('b')), 2);
+  r.o.answerPermission(KEY, 's3', false, { digest: digestOf('b') });
+  await r.between('s5', named(cmd('c')), 3);
+  await r.between('s6', named(cmd('c')), 3);
+  r.rt.answerPermission(KEY, 's5', true, { digest: digestOf('c') });
+  await r.between('s7', named(cmd('d')), 4);
+  await r.between('s8', named(cmd('d')), 4);
+  r.b.answerPermission('s7', false); r.oo.answered(KEY, 's7', false, 'timeout');
+  assert.equal(r.b.answers.length, 8);
+  assert.deepEqual(r.b.told.slice(2), Array(6).fill(undefined));
+});
+
+test('a plugin\'s no in a real print-mode session: the agent reads that it was not in the chat', async (t) => {
+  const r = await rig(t, 'ask', {}, {}, { real: true });
+  r.oo.brains.delete(KEY);
+  const turn = r.o.handle(dm('PERMWHY do it'));
+  await until(() => r.open().length === 1);
+  const { id, digest } = r.open()[0];
+  assert.equal(r.rt.answerPermission(KEY, id, false, { digest: digest! }), true);
+  await turn;
+  assert.equal(r.sent.at(-1), 'tool denyed: Denied by the owner through the plugin phone, not in the chat');
+});
+
 // ---- 4. a one-use grant
 
 test('grant: the turn it came with is allowed that one request, once, with no line in the chat, and the log names the plugin', async (t) => {
@@ -906,6 +938,7 @@ test('tmux mode: a grant only when the session shows the timeout\'s no as the en
     ['no such call', other], ['no result yet', [call]], ['allowed in the pane: it ran', [call, end({ is_error: false, content: 'the page' })]],
     ['allowed in the pane, and failed', [call, end({ content: '404' })]], ['its page says the words', [call, end({ is_error: false })]],
     ['refused in the pane', [call, end({ content: "The user doesn't want to proceed with this tool use." }, { toolUseResult: 'User rejected tool use' })]],
+    ['the owner\'s no through a plugin', [call, end({ content: pluginDenyMessage('phone') }, { toolUseResult: `Error: ${pluginDenyMessage('phone')}` })]],
     ['asked again later, and allowed', [call, no, { ...call, message: { role: 'assistant', content: [{ ...call.message.content[0], id: 'toolu_4' }] } }, end({ tool_use_id: 'toolu_4', is_error: false, content: 'the page' })]],
   ] as [string, object[]][]) assert.match((await block(jsonl(rows)))!, /may have been answered in the pane/, what);
   // 48 MB: the daemon's other work goes on meanwhile.
