@@ -89,7 +89,17 @@ left to go to.
    - The plugin's name comes from the registry, never from what the plugin passes, and it must be on for the chat when the grant is
      given and when it is used. A chat that moved to another profile meanwhile is asked.
 6. **`permission`, `answerPermission` and `grant` work only where the plugin is on**, as its turn hooks do.
-7. **The chat hears of an answer from a client between turns too**, when the request's line had gone to the chat.
+7. **An answer says how many it is for.** Identical requests of one turn are joined to one question, up to four in all, and one
+   answer goes to all of them. The chat was told how many; a client was not, so its card showed one. Now `count` (1 or more) is in
+   `runtime.permission`, on `GET /permissions` and on the `permission` event, and the event `permission-count` tells each change,
+   also when a joined one ends by itself. An answer by digest can carry the count its client showed, a yes and a no alike. When it
+   covers more by now, nothing is answered: a plugin gets `{ ok: false, reason: 'count', count }`, a client of the API a `409` with
+   `count`. When it covers fewer, it is taken: no more runs than was shown. The count is read in the same step that answers the
+   request and those joined to it, so none can join in between; a copy that comes after it is a request of its own.
+   **An older caller that gives no count works as before:** its answer goes to all of them, however many, and `answerPermission`
+   gives it true or false. The feature is `permission-count`. A late yes (5) is for one: the grant is used by the first copy, and
+   the next one is asked.
+8. **The chat hears of an answer from a client between turns too**, when the request's line had gone to the chat.
 
 A client checks for `permission-digest` first, in `features` of `/healthz` or of the plugin API. An older daemon ignores
 the `digest` field and would answer by the id alone.

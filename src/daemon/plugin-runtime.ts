@@ -12,7 +12,7 @@ export function pluginRuntimeOf(orch: Orchestrator, own: Omit<SharedRuntime, 'ro
     replyChat: (key) => orch.replyChat(key),
     pluginOn: (key, plugin) => orch.pluginOn(key, plugin),
     permission: (key, id) => orch.openPermission(key, id),
-    answerPermission: (key, id, allow, o) => orch.answerPermission(key, id, allow, o),
+    answerPermission: (key, id, allow, o) => orch.takeAnswer(key, id, allow, o),
     turn: (key, text, o) => orch.injectTurn(key, text, o?.fromAgent, o?.fromKey, 'plugin', o?.surface, o?.turnId, o?.media, false, o?.source === 'owner', undefined, undefined, {
       midturn: o?.midturn === true,
       ...(o?.answerTo && typeof o.answerTo.key === 'string' ? { answerTo: { key: o.answerTo.key, ...(typeof o.answerTo.line === 'string' ? { line: o.answerTo.line } : {}) } } : {}),

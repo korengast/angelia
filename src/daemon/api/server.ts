@@ -9,7 +9,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extractMediaTags, MediaError, type MediaRequest } from '../../core/deliver/media.js';
 import { HandoffError } from '../../core/handoff.js';
-import type { AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core/orchestrator.js';
+import type { AnswerTaken, AttachFile, HandoffRequest, HandoffResult, Sent } from '../../core/orchestrator.js';
 import { worstStatus, type DeliveryStatus } from '../../core/session/notes.js';
 import { APP_COMMANDS, type AppCommand } from '../../core/commands.js';
 import type { ChatListener } from '../../core/events.js';
@@ -60,7 +60,7 @@ export interface ApiDeps {
   /** The owner's reads, for a client on this machine (a desktop app). Each is optional: a route
    *  whose dep is absent answers 404. */
   events?(fn: ChatListener): () => void;
-  answerPermission?(key: string, id: string, allow: boolean, o?: { digest?: string }): boolean;
+  answerPermission?(key: string, id: string, allow: boolean, o?: { digest?: string; count?: number }): AnswerTaken;
   status?(): unknown;
   /** `angelia restart` from a chat's agent: hold the restart until that chat's turn ends
    *  (daemon/deferred-restart.ts). False when the chat has no turn running. */
@@ -244,7 +244,11 @@ export class ApiServer {
       if (!key || !id || typeof body.allow !== 'boolean') return json(res, { error: 'key, id and allow (true or false) required' }, 400);
       const digest = body.digest;
       if (digest !== undefined && typeof digest !== 'string') return json(res, { error: 'digest must be a string' }, 400);
-      if (!this.d.answerPermission(key, id, body.allow, { digest })) return json(res, { error: digest === undefined ? 'nothing with that id is waiting (answered already, or timed out)' : 'no request with that whole id and that digest is waiting; nothing was answered' }, 409);
+      const count = body.count;
+      if (count !== undefined && (digest === undefined || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1)) return json(res, { error: 'count must be a whole number, 1 or more, and needs a digest' }, 400);
+      const r = this.d.answerPermission(key, id, body.allow, { digest, count });
+      if (!r.ok && r.reason === 'count') return json(res, { error: `one answer covers ${r.count} identical requests now, more than the ${count} it was given for; nothing was answered`, count: r.count }, 409);
+      if (!r.ok) return json(res, { error: digest === undefined ? 'nothing with that id is waiting (answered already, or timed out)' : 'no request with that whole id and that digest is waiting; nothing was answered' }, 409);
       return json(res, { ok: true });
     }
     if (route === '/command') {

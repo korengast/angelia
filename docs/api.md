@@ -145,8 +145,8 @@ group. `angelia profiles --json` lists the keys of your chats.
 | `GET /profiles` | Profiles, their chats and their sessions. |
 | `GET /sessions` | One chat's sessions. |
 | `GET /history` | One chat's conversation, read from the CLI's own session files. Newest page first, items oldest first in a page; `before=<cursor>` for older. |
-| `GET /permissions` | Permission requests that wait for an answer now, in every chat (each has its `key`, and a `digest` of its tool and whole input when the CLI gave the whole input, with no number that cannot be read exactly). |
-| `POST /permission` | Answer one: `{ "key", "id", "allow": true }`. `id` may be the start of one request's id; a whole id names its own request also when another id begins with it. With `"digest"`, only when `id` is the whole id of a request with that digest; else `409` and nothing is answered (feature `permission-digest`: an older daemon ignores the field). |
+| `GET /permissions` | Permission requests that wait for an answer now, in every chat (each has its `key`, and a `digest` of its tool and whole input when the CLI gave the whole input, with no number that cannot be read exactly; and a `count`, how many identical requests of one turn one answer covers: feature `permission-count`). |
+| `POST /permission` | Answer one: `{ "key", "id", "allow": true }`. `id` may be the start of one request's id; a whole id names its own request also when another id begins with it. With `"digest"`, only when `id` is the whole id of a request with that digest; else `409` and nothing is answered (feature `permission-digest`: an older daemon ignores the field). With `"count"` too, the number the client showed: when the answer covers more by now, `409` with the number now as `count`, and nothing is answered; without it the answer goes to all of them. |
 | `GET /jobs` | A profile's scheduled jobs and their last runs. |
 
 Errors come back as `{ "error": "…" }` with an HTTP status. The text is safe to show to a person.
@@ -178,7 +178,8 @@ To stay compatible:
 - `turn`: a turn started (`turn` id, `text`, `sender`, `surface`: `chat` or `app`, `queued`). In tmux mode a chat message typed into the running turn comes as a `turn` with `into`: the id of the turn it went into; its `turn-end` comes when that turn ends. One the turn did not take is answered by the next turn Claude Code runs for it, which comes as a `turn` of the same id.
 - `progress`: a line the agent said along the way.
 - `out`: a line the chat got.
-- `permission`: the agent waits for a yes or a no (`id`, `tool`, `preview`, and `digest` as in `GET /permissions`). The `input` object itself is in no event and no answer here. `preview` is a text rendering of the request (for Codex with its reason, for a dialog read off the screen what the screen shows), cut in the middle when it is long; then `detail` holds up to 3,500 characters of it, after a heading and with a note of how much was cut. So what the agent is about to write or run can be read in them.
+- `permission`: the agent waits for a yes or a no (`id`, `tool`, `preview`, and `digest` and `count` as in `GET /permissions`). The `input` object itself is in no event and no answer here. `preview` is a text rendering of the request (for Codex with its reason, for a dialog read off the screen what the screen shows), cut in the middle when it is long; then `detail` holds up to 3,500 characters of it, after a heading and with a note of how much was cut. So what the agent is about to write or run can be read in them.
+- `permission-count`: the open request `id` stands for another number of identical requests now (`count`).
 - `permission-answered`: someone answered it (`by`: `chat`, `app`, `timeout` or `terminal`; with `app`, `plugin` is the id of the plugin that gave the answer, when one did).
 - `turn-end`: the turn finished (`turn` id, `ok`, `reason` when it failed, `queued`: turns still waiting).
 
