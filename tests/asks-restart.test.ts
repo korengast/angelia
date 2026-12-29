@@ -58,7 +58,7 @@ function rig(requests: { id: string; cmd: string; tool?: string }[], stateDir = 
       return true;
     },
     async *turn() {
-      if (turns++ === 0) for (const r of requests) { pending.add(r.id); yield { kind: 'permission', id: r.id, tool: r.tool ?? 'Bash', preview: r.cmd, request: { tool: r.tool ?? 'Bash', input: { command: r.cmd } } }; }
+      if (turns++ === 0) for (const r of requests) { pending.add(r.id); yield { kind: 'permission', id: r.id, tool: r.tool ?? 'Bash', preview: r.cmd, request: { tool: r.tool ?? 'Bash', input: { command: r.cmd } }, input: { command: r.cmd } }; }
       while (pending.size) await new Promise((res) => setTimeout(res, 20));
       yield { kind: 'result', text: 'done', isError: false };
     },
@@ -100,6 +100,7 @@ test('a reason from someone who is not an owner answers nothing', async (t) => {
   (o as unknown as { brains: Map<string, unknown> }).brains.set('whatsapp:g@g.us', {
     alive: true, hasPendingPermission: () => true, answerPermission: () => { answered = true; return true; }, on() { return this; }, async stop() {}, async release() {},
   });
+  (o as any).asks.set('whatsapp:g@g.us', new Map([[ID(1), { id: ID(1), tool: 'Bash', preview: 'ls', at: new Date().toISOString() }]]));
   await o.handle({ platform: 'whatsapp', chat: 'g@g.us', sender: 'x', text: 'no abcdef01 because I say so', isGroup: true, mentioned: true, media: [] });
   assert.equal(answered, false);
   assert.equal(sent.at(-1), 'Only an owner of this chat can do that.');

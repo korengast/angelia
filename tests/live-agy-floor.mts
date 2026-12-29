@@ -17,7 +17,7 @@ process.on('exit', () => { brains.forEach((b) => b.kill()); rmSync(root, { recur
 async function run(b: AgyBrain, text: string, allow: boolean): Promise<void> {
   const t = Date.now(); console.log('>>', text);
   for await (const e of b.turn(text)) {
-    if (e.kind === 'permission') { console.log('  PERMISSION', e.tool, JSON.stringify(e.preview).slice(0, 120), allow ? '-> allow' : '-> refuse'); b.answerPermission(e.id.slice(0, 8), allow); }
+    if (e.kind === 'permission') { console.log('  PERMISSION', e.tool, JSON.stringify(e.preview).slice(0, 120), allow ? '-> allow' : '-> refuse'); b.answerPermission(e.id, allow); }
     else console.log(' ', e.kind, JSON.stringify(e.text ?? '').slice(0, 200), (e as any).reason ?? '', Date.now() - t, 'ms');
   }
 }

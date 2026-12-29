@@ -20,7 +20,7 @@ const check = (ok: boolean, what: string) => { console.log(ok ? 'PASS' : 'FAIL',
 const run = async (b: PiBrain, text: string, allow = true) => {
   const t = Date.now(); const asked: string[] = []; let answer = '';
   for await (const e of b.turn(text)) {
-    if (e.kind === 'permission') { asked.push(`${e.tool}: ${e.preview}`); console.log('  PERMISSION', e.tool, JSON.stringify(e.preview).slice(0, 100), allow ? '-> allow' : '-> deny'); b.answerPermission(e.id.slice(0, 8), allow); }
+    if (e.kind === 'permission') { asked.push(`${e.tool}: ${e.preview}`); console.log('  PERMISSION', e.tool, JSON.stringify(e.preview).slice(0, 100), allow ? '-> allow' : '-> deny'); b.answerPermission(e.id, allow); }
     else { console.log(' ', e.kind, JSON.stringify(e.text).slice(0, 160), (e as any).reason ?? '', Date.now() - t, 'ms'); if (e.kind === 'result') answer = e.text; }
   }
   return { asked, answer };

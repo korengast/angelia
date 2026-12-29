@@ -16,10 +16,12 @@ export type ChatEvent = { key: string; at: string } & (
   | { type: 'progress'; text: string }
   /** A line the chat got (or, for an app turn, would have got): answers, notices, command replies. */
   | { type: 'out'; text: string }
-  | { type: 'permission'; id: string; tool: string; preview: string; detail?: string }
+  /** `digest`: over the tool and its whole input (core/permission-digest.ts). `preview` and `detail` are text
+   *  renderings of that input, which may be cut; the input object itself is in no event. */
+  | { type: 'permission'; id: string; tool: string; preview: string; detail?: string; digest?: string }
   /** `timeout`: nobody answered in time, so it was denied. `terminal`: answered in the CLI's own
-   *  dialog (a tmux pane, or the CLI's app attached to it). */
-  | { type: 'permission-answered'; id: string; allow: boolean; by: 'chat' | 'app' | 'timeout' | 'terminal' }
+   *  dialog (a tmux pane, or the CLI's app attached to it). `plugin`: with `app`, the plugin that gave the answer. */
+  | { type: 'permission-answered'; id: string; allow: boolean; by: 'chat' | 'app' | 'timeout' | 'terminal'; plugin?: string }
   /** `answerMoved`: the turn's answer went to another chat (a plugin's answerTo, `movedTo`), not this one.
    *  For a message typed into a turn, its answer is that turn's. `answerNotMoved`: asked to move, and why not. */
   | { type: 'turn-end'; turn: string; ok: boolean; reason?: string; queued: number; answerMoved?: boolean; movedTo?: string; answerNotMoved?: 'send-failed' | 'refused' | 'shared' | 'limit' | 'no-answer' | 'not-sent' }

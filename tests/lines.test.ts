@@ -57,7 +57,7 @@ const chat = (l: typeof LINES.en): Record<string, string> => ({
   resumeCrossedCustomer: l.resumeCrossed('ab12cd34', true), resumeCrossed: l.resumeCrossed('ab12cd34', false),
   commandFailed: l.commandFailed(), pluginReplyFailed: l.pluginReplyFailed(), stall: l.stall(5, 10), scheduledRefused: l.scheduledRefused('job digest', 'Bash'), scheduledFailed: l.scheduledFailed('job digest', 'boom'),
   permission: l.permission('d640cc6a', 'Bash', 'touch x'),
-  permAllowedPane: l.permAnswered(true, 'pane'), permDeniedPane: l.permAnswered(false, 'pane'), permAllowedApp: l.permAnswered(true, 'app'), permDeniedApp: l.permAnswered(false, 'app'),
+  permAllowedPane: l.permAnswered(true, 'pane'), permDeniedPane: l.permAnswered(false, 'pane'), permAllowedApp: l.permAnswered(true, 'app'), permDeniedApp: l.permAnswered(false, 'app'), permAllowedPlugin: l.permAnswered(true, 'plugin', 'phone'), permDeniedPlugin: l.permAnswered(false, 'plugin', 'phone'),
   deniedNoReason: l.deniedNoReason('Codex'), permJoined: l.permJoined('d640cc6a', 2),
   joinAllowed1: l.joinReceipt(true, 'ab12cd34', 1), joinDenied2: l.joinReceipt(false, 'ab12cd34', 2),
   selfAsk: l.selfAsk(false), selfAskUntied: l.selfAsk(true), stillWaiting: l.stillWaiting(),

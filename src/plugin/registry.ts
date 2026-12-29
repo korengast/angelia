@@ -38,6 +38,7 @@ import type {
   VirtualPlatform,
 } from './types.js';
 import type { Sender } from '../core/orchestrator.js';
+import type { BrainEvent } from '../core/types.js';
 import type { Config, Route } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
 import { redactLog } from '../daemon/redact.js';
@@ -62,6 +63,14 @@ export const REPLY_HANDLER_MAX_TIMEOUT_MS = 30_000;
 export const REPLY_RUNS_MAX = 3;
 const CHAT_CMD_FAILED = Symbol('chatCommandFailed');
 const REPLY_FAILED = Symbol('replyFailed');
+
+/** An event as the hooks get it, one copy for all: a permission request without `input` (a plugin asks for it: DaemonRuntime.permission),
+ *  and with a copy of `request`, as the levels read the original and an allow may run it. */
+function hookEvent(e: BrainEvent): BrainEvent {
+  if (e.kind !== 'permission') return e;
+  const { input: _whole, ...shown } = e;
+  return structuredClone(shown);
+}
 
 function errorText(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -481,7 +490,7 @@ export class PluginRegistry {
 
   /** The runtime of one plugin: what it sends with `trackReplies` is kept as its own. */
   private runtimeFor(pluginId: string, shared: SharedRuntime): DaemonRuntime {
-    const { replyChat, ...own } = shared;
+    const { replyChat, pluginOn, ...own } = shared;
     const send = async (key: string, text: string, opts: PluginSendOptions = {}): Promise<{ ids: string[] } | void> => {
       if (opts.trackReplies !== true) return shared.send(key, text, opts);
       const ids: string[] = [];
@@ -505,7 +514,25 @@ export class PluginRegistry {
       tracked.done(true);
       return { ids };
     };
-    return { ...own, send: send as DaemonRuntime['send'] };
+    // A request's whole input, an answer in the owner's place and a grant: only where this plugin is on.
+    const turn: DaemonRuntime['turn'] = async (key, text, opts) => {
+      // Read once: what is checked here is what goes on.
+      const { grant, ...rest } = opts ?? {};
+      if (grant === undefined) return shared.turn(key, text, rest);
+      const { digest, tool } = grant ?? {};
+      if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof tool !== 'string' || !tool) throw new Error('grant: a request\'s digest and its tool are needed; no turn was started');
+      if (!pluginOn(key, pluginId)) throw new Error(`grant: plugin ${pluginId} is not on for ${key}; no turn was started`);
+      return shared.turn(key, text, { ...rest, grant: { digest, tool, plugin: pluginId } });
+    };
+    return {
+      ...own, send: send as DaemonRuntime['send'], turn,
+      permission: (key, id) => (pluginOn(key, pluginId) ? shared.permission(key, id) : undefined),
+      answerPermission: (key, id, allow, o) => {
+        const digest = o?.digest;
+        if (typeof digest !== 'string' || typeof allow !== 'boolean') throw new Error('answerPermission: allow (true or false) and the digest of the request are needed; nothing was answered');
+        return pluginOn(key, pluginId) && shared.answerPermission(key, id, allow, { digest, plugin: pluginId });
+      },
+    };
   }
 
   async startAll(runtime: SharedRuntime): Promise<void> {
@@ -937,12 +964,19 @@ export class PluginRegistry {
   }
 
   async dispatchBrainEvent(cfg: Config, ctx: Omit<BrainEventContext, 'config'>): Promise<void> {
+    let event: BrainEvent | undefined;
     for (const h of this.brainHooks) {
       if (!this.isActive(h.pluginId) || !h.value.onBrainEvent) continue;
       const pluginCfg = this.hookConfig(cfg, ctx.profileName, h.pluginId, ctx.route);
       if (!pluginCfg) continue;
-      await this.runAsync(h.pluginId, 'onBrainEvent', () => h.value.onBrainEvent!({ ...ctx, config: pluginCfg }), undefined);
+      const shown = event ??= hookEvent(ctx.event);
+      await this.runAsync(h.pluginId, 'onBrainEvent', () => h.value.onBrainEvent!({ ...ctx, event: shown, config: pluginCfg }), undefined);
     }
+  }
+
+  /** Is the plugin loaded, and on for this profile and route? */
+  isOn(cfg: Config, pluginId: string, profileName: string, route?: Pick<Route, 'plugins'>): boolean {
+    return this.isActive(pluginId) && this.hookConfig(cfg, profileName, pluginId, route) !== undefined;
   }
 
   /** Config a turn or brain hook of `pluginId` sees on `(profileName, route)`, or undefined when disabled. */

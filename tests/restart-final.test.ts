@@ -144,6 +144,8 @@ test('a permission answer that comes as the daemon stops is not carried as a cha
   o.asks.set(KEY, new Map([['1a2b3c4d-0000', { id: '1a2b3c4d-0000', tool: 'Bash', preview: 'ls', at: new Date().toISOString() }]]));
   (b as any).hasPendingPermission = (id: string) => id === '1a2b3c4d-0000';
   o.cutTurns();
+  // Let go of at the cut, the pane's reader forgets its requests (TuiBrain.release).
+  (b as any).hasPendingPermission = () => false;
   await o.handle(msg('yes 1a2b3c4d'));
   await o.handle(msg('no'));
   await o.handle(msg('a real message'));

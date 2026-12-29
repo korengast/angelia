@@ -62,6 +62,18 @@ export function agyRequest(toolCall: Msg, servers: string[] = []): ToolRequest |
   return mcp ? { tool: mcp, input: raw } : undefined;
 }
 
+/** What a yes to an agy request would run, for its digest: only of the tools whose fields are known to say it (ADR
+ *  0017 B). Without `toolSummary`, the model's words about the call, which differ when it asks the same again; in an
+ *  `mcp_*` call the fields are the tool's own arguments, so there it stays. */
+export function agyInput(toolCall: Msg): Msg | undefined {
+  const raw = toolCall.rawInput as Msg | undefined, name = String(toolCall.name ?? '');
+  if (!raw || typeof raw !== 'object' || !Object.keys(raw).length) return undefined;
+  const { toolSummary: _words, ...call } = raw;
+  if (name === 'run_command') return typeof raw.CommandLine === 'string' ? call : undefined;
+  const needs = { write_file: ['Path', 'Content'], edit_file: ['Path', 'Target', 'Replacement'], call_mcp_tool: ['ServerName', 'ToolName'] }[name];
+  return needs ? (needs.every((k) => typeof raw[k] === 'string') ? call : undefined) : name.startsWith('mcp_') ? raw : undefined;
+}
+
 /** Every reading of agy's `mcp_<server>_<tool>` in Claude Code's naming that the profile's servers
  *  leave open. One known server fits: that one. Two or more fit (servers `a` and `a_b`, tool
  *  `mcp_a_b_c`), or none: the name cannot tell which server holds the tool, so every split at a `_` is

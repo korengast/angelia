@@ -109,6 +109,7 @@ test('a chat answer that reaches nobody any more is told so, not dropped in sile
     on() { return this; }, start() {}, kill() {}, async release() {}, async stop() {},
     hasPendingPermission: () => true, answerPermission: () => false,
   });
+  (o as any).asks.set('telegram:1', new Map([['abcdef12-0000', { id: 'abcdef12-0000', tool: 'Bash', preview: 'ls', at: new Date().toISOString() }]]));
   await o.handle(dm('1', 'yes abcdef12'));
   assert.deepEqual(sent.map((s) => s.text), [LINES.en.lateAnswer()]);
 });

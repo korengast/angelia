@@ -15,7 +15,7 @@ const profile = { cwd, permission_mode: 'acceptEdits' as const, add_dirs: [], un
 const run = async (b: CodexBrain, text: string, allow = false) => {
   const t = Date.now();
   for await (const e of b.turn(text)) {
-    if (e.kind === 'permission') { console.log('PERMISSION', e.tool, '|', e.preview.slice(0, 200), allow ? '-> allow' : '-> deny'); b.answerPermission(e.id.slice(0, 8), allow); }
+    if (e.kind === 'permission') { console.log('PERMISSION', e.tool, '|', e.preview.slice(0, 200), allow ? '-> allow' : '-> deny'); b.answerPermission(e.id, allow); }
     else console.log(e.kind, JSON.stringify(e.text).slice(0, 220), (e as any).reason ?? '', Date.now() - t, 'ms');
   }
 };

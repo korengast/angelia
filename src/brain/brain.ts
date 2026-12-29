@@ -129,6 +129,9 @@ export interface BrainSession {
  *  (print-mode Claude; the request's own input when absent). `message`: the refusal the agent hears. */
 export interface PermissionAnswer { input?: unknown; message?: string }
 
+/** Why a session takes no grant now (Brain.grantBlock). */
+export const WORK_OPEN = 'background work is open in the session';
+
 export interface Brain extends EventEmitter {
   readonly profile: Profile;
   readonly session: BrainSession;
@@ -169,6 +172,8 @@ export interface Brain extends EventEmitter {
   answerPermission(id: string, allow: boolean, how?: PermissionAnswer): boolean;
   readonly pendingPermissionCount: number;
   hasPendingPermission(id: string): boolean;
+  /** Print-mode Claude Code: did the CLI end with this request waiting? Then nobody can have answered it, nor can now. */
+  diedAsking?(id: string): boolean;
   stop(graceMs?: number): Promise<void>;
   /** The daemon stops: no message is typed into a running turn from now on, and the promise settles
    *  once none is between its Enter and Claude Code's word that it took it (a tui pane). */
@@ -218,6 +223,9 @@ export interface Brain extends EventEmitter {
   /** The background tasks (shell commands, subagents, teammates) still running in the session. A
    *  session with one is not reaped: reaping would end it (print mode) or stop reading for its end. */
   openTaskCount?(): number;
+  /** Claude Code: why the next turn may not have a plugin's grant for this timed-out request, or undefined. Any such task
+   *  is open, however old; in tmux mode also when the transcript, read whole, does not show the timeout's denial. */
+  grantBlock?(r: { tool: string; digest: string }): Promise<string | undefined>;
   /** Print mode: does the CLI run a turn nobody here typed (it woke on the end of background work), or is it about
    *  to? A tmux session shows that on its screen. */
   busyAlone?(): boolean;
@@ -248,7 +256,8 @@ export interface Brain extends EventEmitter {
 
 export class BrainExited extends Error {}
 
-/** Permission-prompt bookkeeping shared by every backend: pending ids, prefix lookup, timeouts. */
+/** Permission-prompt bookkeeping shared by every backend: pending ids and timeouts. By the whole id only: what a
+ *  person typed the start of, the orchestrator finds (askId). */
 export class PermissionBook {
   private pending = new Map<string, NodeJS.Timeout>();
 
@@ -259,27 +268,20 @@ export class PermissionBook {
     this.pending.set(id, setTimeout(() => this.onTimeout(id), Math.min(ms, this.timeoutMs)));
   }
 
-  /** Clears and returns the full id for a prefix, or null when it matches none or several. */
-  take(prefix: string): string | null {
-    const full = this.resolve(prefix);
-    if (!full) return null;
-    clearTimeout(this.pending.get(full));
-    this.pending.delete(full);
-    return full;
+  /** Clears it and returns its id, or null when it does not wait. */
+  take(id: string): string | null {
+    if (!this.pending.has(id)) return null;
+    clearTimeout(this.pending.get(id));
+    this.pending.delete(id);
+    return id;
   }
 
-  has(prefix: string): boolean { return this.resolve(prefix) !== null; }
+  has(id: string): boolean { return this.pending.has(id); }
   get size(): number { return this.pending.size; }
 
   clear(): void {
     for (const t of this.pending.values()) clearTimeout(t);
     this.pending.clear();
-  }
-
-  private resolve(prefix: string): string | null {
-    const p = prefix.toLowerCase();
-    const hits = [...this.pending.keys()].filter((k) => k.toLowerCase().startsWith(p));
-    return hits.length === 1 ? hits[0] : null;
   }
 }
 

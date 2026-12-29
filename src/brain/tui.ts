@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isSilent } from '../core/deliver/silent.js';
 import { EventEmitter } from 'node:events';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Profile } from '../instance/config/schema.js';
@@ -10,9 +10,9 @@ import { isLimitText, NOT_RUN, TMUX_STALLED } from '../core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorRow } from './api-error.js';
 import { childEnv, CLAUDE_ENV, claudeTuiArgv, remoteControlName, STRIP_ENV, tuiSettings } from './argv.js';
 import { resolveClaudeRouter } from './native-router.js';
-import { blockedShort, deniedConnectorCount, PermissionBook, type Brain, type BrainOptions, type BrainSession, type OwnWork, type PermissionAnswer, type TurnFlags } from './brain.js';
+import { blockedShort, deniedConnectorCount, PermissionBook, WORK_OPEN, type Brain, type BrainOptions, type BrainSession, type OwnWork, type PermissionAnswer, type TurnFlags } from './brain.js';
 import { addDirAccepted, addDirDialog, boxHoldsOnly, boxText, boxTyped, exact, importsAccepted, INVISIBLE_CLASS, importsDialogOpen, loadBuffer, paneAboveFoot, paneBusy, paneHasBox, paneIdle, paneMidTurn, pasteLanded, permissionDialog, resumeDialog, submitPasted, tmux, TMUX_SOCKET, trustAccepted, trustDialogOpen } from './tmux.js';
-import { HOOK_GIVE_UP_MS, originOf, paneVerdict, PermissionRelay, REJECTED, RELAY_BEAT_MS, relayedPermission, ScreenDialogs, type RelayedRequest, type RequestOrigin } from './tui-permissions.js';
+import { HOOK_GIVE_UP_MS, LastCall, originOf, paneVerdict, PermissionRelay, REJECTED, RELAY_BEAT_MS, relayedPermission, ScreenDialogs, type RelayedRequest, type RequestOrigin } from './tui-permissions.js';
 import { LOST_SESSION_LINE, placeTranscript, transcriptPath } from './transcripts.js';
 import { mcpLaunch, readRecord } from '../capabilities/compile.js';
 import { readPlainText } from '../core/paths.js';
@@ -462,25 +462,48 @@ export function openTasksInTranscript(path: string, now = Date.now()): number | 
   if (!seen || seen.size !== st.size || seen.mtime !== st.mtimeMs) {
     let text: string;
     try { text = tailOf(path, st.size, OPEN_TASKS_BYTES); } catch { return null; }
-    const calls = new Map<string, 'bash' | 'agent'>(), open = new Map<string, number>();
-    const cut = st.size > OPEN_TASKS_BYTES, started = new Set<string>(), orphans = new Map<string, number>();
-    for (const line of text.split('\n')) {
-      if (!line.includes('tool_result') && !line.includes('tool_use') && !line.includes('task-notification')) continue;
-      const { starts, ends } = backgroundRows(line, calls);
-      // A row with no time of its own counts as started now: kept, rather than guessed old.
-      const at = Date.parse(/"timestamp"\s*:\s*"([^"]+)"/.exec(line)?.[1] ?? '');
-      for (const t of starts) { started.add(t.id); open.set(t.id, Number.isNaN(at) ? now : at); }
-      for (const id of ends) {
-        open.delete(id);
-        if (cut && !started.has(id)) orphans.set(id, Number.isNaN(at) ? now : at);
-      }
-    }
-    // Under a key of their own, so a second row naming the same end does not take it away.
-    for (const [id, at] of orphans) open.set(`before:${id}`, at);
-    openTasksRead.set(path, seen = { size: st.size, mtime: st.mtimeMs, open });
+    const tasks = new OpenTasks(st.size > OPEN_TASKS_BYTES, now);
+    for (const line of text.split('\n')) tasks.line(line);
+    openTasksRead.set(path, seen = { size: st.size, mtime: st.mtimeMs, open: tasks.open() });
     if (openTasksRead.size > 200) openTasksRead.delete(openTasksRead.keys().next().value!);
   }
   return [...seen.open.values()].filter((at) => now - at < TEAMMATE_MAX_MS).length;
+}
+
+/** The tasks the transcript rows given to `line` leave open, and since when. `cut`: they are only the file's end. */
+class OpenTasks {
+  private calls = new Map<string, 'bash' | 'agent'>();
+  private tasks = new Map<string, number>();
+  private started = new Set<string>();
+  private orphans = new Map<string, number>();
+  constructor(private readonly cut: boolean, private readonly now: number) {}
+
+  line(line: string): void {
+    if (!line.includes('tool_result') && !line.includes('tool_use') && !line.includes('task-notification')) return;
+    const { starts, ends } = backgroundRows(line, this.calls);
+    // A row with no time of its own counts as started now: kept, rather than guessed old.
+    const t = Date.parse(/"timestamp"\s*:\s*"([^"]+)"/.exec(line)?.[1] ?? ''), at = Number.isNaN(t) ? this.now : t;
+    for (const s of starts) { this.started.add(s.id); this.tasks.set(s.id, at); }
+    for (const id of ends) {
+      this.tasks.delete(id);
+      if (this.cut && !this.started.has(id)) this.orphans.set(id, at);
+    }
+  }
+
+  /** The orphans under a key of their own, so a second row naming the same end does not take one away. */
+  open(): Map<string, number> { return new Map([...this.tasks, ...[...this.orphans].map(([id, at]) => [`before:${id}`, at] as const)]); }
+}
+
+/** A whole file, line by line, read in parts of 256 KB: the daemon does its other work between them. Rejects when it cannot be read. */
+async function eachLine(path: string, line: (text: string) => void): Promise<void> {
+  let rest: Buffer[] = [];
+  const out = (): void => { line(Buffer.concat(rest).toString('utf8')); rest = []; };
+  for await (const part of createReadStream(path, { highWaterMark: 256 * 1024 }) as AsyncIterable<Buffer>) {
+    let from = 0;
+    for (let at = part.indexOf(10); at !== -1; at = part.indexOf(10, from)) { rest.push(part.subarray(from, at)); out(); from = at + 1; }
+    rest.push(part.subarray(from));
+  }
+  out();
 }
 
 /** At most this much of a transcript's unread end is peeked by unreadJoins. */
@@ -3306,6 +3329,16 @@ export class TuiBrain extends EventEmitter implements Brain {
     if (this.up && this.turnSentAt === undefined && this.openTasks.size) this.readTranscript();
     for (const [id, at] of this.openTasks) if (Date.now() - at >= TEAMMATE_MAX_MS) this.openTasks.delete(id);
     return this.openTasks.size;
+  }
+
+  /** The whole transcript has also the tasks from before a daemon restart, and those openTaskCount let go of; and it
+   *  alone says who answered the request: the pane's own dialog is open until the hook hands over the timeout's no. */
+  async grantBlock(r: { tool: string; digest: string }): Promise<string | undefined> {
+    if (this.openTaskCount() > 0) return WORK_OPEN;
+    const tasks = new OpenTasks(false, 0), last = new LastCall(r.tool, r.digest);
+    try { await eachLine(this.transcript, (l) => { tasks.line(l); last.line(l); }); } catch { return 'the session\'s transcript cannot be read'; }
+    if (tasks.open().size) return WORK_OPEN;
+    return last.denied ? undefined : 'the session does not show that the timeout answered the request: it may have been answered in the pane';
   }
 
   /** A prompt row's key is one Angelia typed for this chat: of the turn read now (ownKeys), or a message

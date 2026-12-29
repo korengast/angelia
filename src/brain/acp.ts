@@ -64,6 +64,8 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
   protected abstract toolName(toolCall: Msg): string;
   /** The request in Claude Code's naming, for the profile's permission rules; undefined when it cannot be named. */
   protected toolRequest(_toolCall: Msg): ToolRequest | undefined { return undefined; }
+  /** All that says what a yes would run (the request's digest is over it); undefined unless the request is known to carry it. */
+  protected wholeInput(_toolCall: Msg): unknown { return undefined; }
   /** Work before the child is spawned (folders, files it reads at start). */
   protected beforeSpawn(): void {}
   /** Each tool_call update, in a turn and between turns: for a backend that watches what never asks. */
@@ -258,7 +260,8 @@ export abstract class AcpBrain extends EventEmitter implements Brain {
           }
           this.permissionRequests.set(id, { rpcId: m.id, allow: allow?.optionId, deny: deny?.optionId, tool });
           this.permissions.add(id);
-          yield { kind: 'permission', id, tool, ...shown, ...(request ? { request } : {}) };
+          const input = this.wholeInput(tc);
+          yield { kind: 'permission', id, tool, ...shown, ...(request ? { request } : {}), ...(input !== undefined ? { input } : {}) };
           continue;
         }
         if (item.__kind === 'done') {

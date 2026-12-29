@@ -54,6 +54,24 @@ export function describeGrant(g: Msg | null | undefined): string {
   return parts.join('; ');
 }
 
+const itemKey = (thread: unknown, id: unknown): string => JSON.stringify([thread, id]);
+
+/** All an approval asks for, for its digest: Codex's own params (the command, the access on top) without the ids,
+ *  the times and the model's `reason`, which differ when the same thing is asked again, and from the item of that id the folder a command
+ *  runs in, when the params have none, and a file change's diffs. Undefined unless these show what a yes would
+ *  run: terminal input, an approval that names no command or no folder, a change with no diff. */
+function codexInput(method: string, p: Msg, item: Msg | undefined): Msg | undefined {
+  const { threadId: _t, turnId: _u, itemId: _i, approvalId: _a, startedAtMs: _s, reason: _r, ...asked } = p;
+  const text = (v: unknown): boolean => typeof v === 'string' && v !== '';
+  if (method === 'item/commandExecution/requestApproval') {
+    const c = p.command, cwd = p.cwd ?? item?.cwd;
+    const named = text(c) || (Array.isArray(c) && c.length > 0 && c.every((w) => typeof w === 'string'));
+    return (p.kind === undefined || p.kind === 'command') && named && text(cwd) ? { ...asked, cwd } : undefined;
+  }
+  const changes = method === 'item/fileChange/requestApproval' ? item?.changes : undefined;
+  return Array.isArray(changes) && changes.length && changes.every((c: Msg) => text(c?.path) && typeof c.diff === 'string') ? { ...asked, changes } : undefined;
+}
+
 /**
  * One long-lived `codex app-server` child (JSON-RPC over stdio, one JSON object per line) per session
  * key. Measured 2026-09-25 against codex-cli 0.157.0: `initialize` + `initialized`, then
@@ -77,8 +95,8 @@ export class CodexBrain extends EventEmitter implements Brain {
   private permissions: PermissionBook;
   /** Chat-facing permission id -> the JSON-RPC request waiting for the answer. */
   private pending = new Map<string, Pending>();
-  /** What each file-change item is about to change, for the permission line (the request itself carries none). */
-  private changes = new Map<string, string>();
+  /** This turn's command and file-change items as last told, by thread and id (itemKey): what an approval is about, where the request itself does not say. */
+  private items = new Map<string, Msg>();
   private notice: string | null = null;
   /** Why this profile must not start, found before the child was asked anything. */
   private refused?: string;
@@ -305,21 +323,28 @@ export class CodexBrain extends EventEmitter implements Brain {
             continue;
           }
           const edit = a.method.includes('ileChange') || a.method === 'applyPatchApproval';
-          const what = edit ? (this.changes.get(String(p.itemId)) ?? 'a file change') : String(Array.isArray(p.command) ? p.command.join(' ') : p.command ?? '');
+          const item = this.items.get(itemKey(p.threadId, p.itemId)), changes: Msg[] | undefined = Array.isArray(item?.changes) ? item.changes : undefined;
+          // Whole: permissionPreview cuts a long request and says how much, a quiet cut here could hide the harm.
+          const what = edit ? (changes?.map((c) => `${c.path}: ${String(c.diff ?? '')}`).join('\n') ?? 'a file change') : String(Array.isArray(p.command) ? p.command.join(' ') : p.command ?? '');
           // A yes does not lift the sandbox (its deny rules cannot be escalated, measured on 0.157.0): the
           // line names the access the command asks for on top, if any, and the lasting way.
           const more = describeGrant(p.additionalPermissions);
           const why = [more && `asks ${more}`, p.reason, p.grantRoot ? `write access to ${p.grantRoot}` : ''].filter(Boolean).join('; ');
           const request = codexRequest(String(a.method), p);
-          yield { kind: 'permission', id, tool: edit ? 'edit' : 'command', ...permissionPreview(`${what}${why ? ` (${why})` : ''}. Or add the folder to add_dirs instead.`), ...(request ? { request } : {}) };
+          // Another thread's or turn's (a subagent of an earlier turn): not what this turn asks, so no digest.
+          const input = p.threadId === threadId && this.turnId && p.turnId === this.turnId ? codexInput(String(a.method), p, item) : undefined;
+          yield { kind: 'permission', id, tool: edit ? 'edit' : 'command', ...permissionPreview(`${what}${why ? ` (${why})` : ''}. Or add the folder to add_dirs instead.`), ...(request ? { request } : {}), ...(input ? { input } : {}) };
           continue;
         }
         const params: Msg = m.params ?? {};
         if (params.threadId && params.threadId !== threadId) continue;
+        // The item as it is now, at each word of it; an approval reads the last. Only one that says it is this thread's.
+        if (params.threadId === threadId) {
+          const it: Msg | undefined = params.item ?? (String(m.method).startsWith('item/fileChange/') && Array.isArray(params.changes) ? { ...this.items.get(itemKey(threadId, params.itemId)), id: params.itemId, type: 'fileChange', changes: params.changes } : undefined);
+          if (it?.type === 'commandExecution' || it?.type === 'fileChange') this.items.set(itemKey(threadId, it.id), it);
+        }
         if (m.method === 'item/started' && params.item) {
           const it: Msg = params.item;
-          // Whole: permissionPreview cuts a long request and says how much, a quiet cut here could hide the harm.
-          if (it.type === 'fileChange' && Array.isArray(it.changes)) this.changes.set(String(it.id), it.changes.map((c: Msg) => `${c.path}: ${String(c.diff ?? '')}`).join('\n'));
           if (ACTIONS.has(it.type) && pendingText && pendingText !== lastProgress) { lastProgress = pendingText; yield { kind: 'progress', text: pendingText }; pendingText = ''; }
           else if (ACTIONS.has(it.type)) pendingText = '';
           continue;
@@ -356,7 +381,7 @@ export class CodexBrain extends EventEmitter implements Brain {
       }
     } finally {
       this.turnId = undefined;
-      this.changes.clear();
+      this.items.clear();
       this.lines.off('note', onNote);
       this.lines.off('approval', onApproval);
       this.lines.off('exit', onExit);

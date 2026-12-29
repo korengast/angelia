@@ -35,7 +35,7 @@ function make(o: { started?: boolean; id?: string; env?: NodeJS.ProcessEnv; mode
 }
 async function collect(b: Brain, text: string, allow = true): Promise<BrainEvent[]> {
   const out: BrainEvent[] = [];
-  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id.slice(0, 8), allow); }
+  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id, allow); }
   return out;
 }
 const logged = (file: string) => readFileSync(file, 'utf8').trim().split('\n');
@@ -176,7 +176,7 @@ test('agy: handshake sets the model; a turn ignores thoughts and usage; progress
 test('agy: a permission request is relayed; allowed runs; refused ends with a fixed line, not an empty answer', async () => {
   const b = make();
   const ev = await collect(b, 'PERM', true);
-  assert.deepEqual(ev, [{ kind: 'permission', id: 'call_8204146495325518175', tool: 'run_command', preview: 'rm -rf /tmp/x', request: { tool: 'Bash', input: { command: 'rm -rf /tmp/x' } } }, { kind: 'result', text: 'tool allowed', isError: false }]);
+  assert.deepEqual(ev, [{ kind: 'permission', id: 'call_8204146495325518175', tool: 'run_command', preview: 'rm -rf /tmp/x', request: { tool: 'Bash', input: { command: 'rm -rf /tmp/x' } }, input: { CommandLine: 'rm -rf /tmp/x', WaitMsBeforeAsync: 5000 } }, { kind: 'result', text: 'tool allowed', isError: false }]);
   const no = await collect(b, 'PERM', false);
   assert.deepEqual(no[1], { kind: 'result', text: 'agy stopped after a refused action (run_command): it did not run.', isError: false });
   // Never answered: the timeout refuses it, and the chat still hears why the turn ended.

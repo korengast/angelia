@@ -45,6 +45,7 @@ test('a pane sent to the background: its dialog is seen once, nobody answers it,
   const asked = (await bg.next()).value;
   assert.equal(asked?.kind, 'permission');
   assert.equal(asked?.kind === 'permission' && asked.tool, 'Bash command');
+  assert.ok(asked && !('input' in asked), 'read off the screen: no whole input, so no digest');
   assert.equal(brain.pendingPermissionCount, 0, 'no chat answers it, and no timeout denies it');
   assert.equal(brain.alive, false, 'not the chat\'s brain while in the background');
   const relaying = join(state, 'tui', brain.name, 'permissions', 'relay.json');

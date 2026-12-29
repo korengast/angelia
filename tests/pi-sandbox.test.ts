@@ -214,7 +214,7 @@ process.on('exit', () => made.forEach((b) => b.kill()));
 PiBrain.noRunCheckMs = 100;
 async function answer(b: Brain, text: string): Promise<string> {
   const out: BrainEvent[] = [];
-  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id.slice(0, 8), true); }
+  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id, true); }
   return (out.at(-1) as any).text;
 }
 

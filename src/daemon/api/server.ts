@@ -60,7 +60,7 @@ export interface ApiDeps {
   /** The owner's reads, for a client on this machine (a desktop app). Each is optional: a route
    *  whose dep is absent answers 404. */
   events?(fn: ChatListener): () => void;
-  answerPermission?(key: string, id: string, allow: boolean): boolean;
+  answerPermission?(key: string, id: string, allow: boolean, o?: { digest?: string }): boolean;
   status?(): unknown;
   /** `angelia restart` from a chat's agent: hold the restart until that chat's turn ends
    *  (daemon/deferred-restart.ts). False when the chat has no turn running. */
@@ -242,7 +242,9 @@ export class ApiServer {
       if (!this.d.answerPermission) return json(res, { error: 'not found' }, 404);
       const key = String(body.key ?? ''), id = String(body.id ?? '');
       if (!key || !id || typeof body.allow !== 'boolean') return json(res, { error: 'key, id and allow (true or false) required' }, 400);
-      if (!this.d.answerPermission(key, id, body.allow)) return json(res, { error: 'nothing with that id is waiting (answered already, or timed out)' }, 409);
+      const digest = body.digest;
+      if (digest !== undefined && typeof digest !== 'string') return json(res, { error: 'digest must be a string' }, 400);
+      if (!this.d.answerPermission(key, id, body.allow, { digest })) return json(res, { error: digest === undefined ? 'nothing with that id is waiting (answered already, or timed out)' : 'no request with that whole id and that digest is waiting; nothing was answered' }, 409);
       return json(res, { ok: true });
     }
     if (route === '/command') {

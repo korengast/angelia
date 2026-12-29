@@ -18,8 +18,10 @@ const MAX_BYTES = 256 * 1024;
 const WHAT_MAX = 160;
 const REASON_MAX = 200;
 
-/** `approved` and `refused`: by the profile's levels (`rule`, or none for the default). `allowed`,
- *  `denied` and `timed out`: an asked request's end, `by` the chat, the app, the pane or the clock.
+/** `approved` and `refused`: by the profile's levels (`rule`, or none for the default), or approved by a
+ *  plugin's one-use grant (`by`: `plugin <id>, ...`). `allowed`,
+ *  `denied` and `timed out`: an asked request's end, `by` the chat, the app, the pane, the clock or
+ *  `plugin <id>`.
  *  `capped`: asked, as the daily cap on approvals was reached. `offered`: the owner was offered an
  *  approve rule for `kind` (always.ts). */
 export type DecisionKind = 'approved' | 'refused' | 'allowed' | 'denied' | 'timed out' | 'capped' | 'offered' | 'carried';
@@ -114,7 +116,7 @@ export class DecisionLog {
       ...(e.owner ? { owner: true as const } : {}),
       ...(e.n !== undefined ? { n: e.n } : {}),
     };
-    if (e.decision === 'approved') {
+    if (unasked(e)) {
       const c = this.counted(profile, at);
       c.n++;
     }
@@ -177,7 +179,7 @@ export class DecisionLog {
     return this.read(profile).filter((e) => e.key === key && e.decision !== 'offered' && e.decision !== 'carried').slice(-n);
   }
 
-  /** How many requests the profile's levels approved today (this host's day). */
+  /** How many requests were approved today with no answer of the owner's that the daemon saw (this host's day). */
   approvedToday(profile: string): number { return this.counted(profile, this.now()).n; }
 
   private counted(profile: string, at: number): { day: string; n: number } {
@@ -190,12 +192,17 @@ export class DecisionLog {
       for (const e of this.read(profile)) {
         if (Date.parse(e.at) < from.getTime()) continue;
         if (e.decision === 'carried' && typeof e.n === 'number') n = e.n;
-        else if (e.decision === 'approved') n++;
+        else if (unasked(e)) n++;
       }
       this.today.set(profile, c = { day, n });
     }
     return c;
   }
+}
+
+/** Counts against the daily cap: approved by the levels or a grant, or allowed by a plugin. */
+function unasked(e: Pick<DecisionEntry, 'decision' | 'by'>): boolean {
+  return e.decision === 'approved' || (e.decision === 'allowed' && e.by?.startsWith('plugin ') === true);
 }
 
 /** One entry as /log shows it: "14:02 approved (rule Bash(git status *)) · Bash: git status". */
@@ -205,7 +212,7 @@ export function logLine(e: DecisionEntry, now = Date.now()): string {
   const hm = `${pad(t.getHours())}:${pad(t.getMinutes())}`;
   const when = localDay(t.getTime()) === localDay(n.getTime()) ? hm : `${t.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hm}`;
   const how = e.decision === 'approved' || e.decision === 'refused'
-    ? (e.rule ? `by ${e.rule.replace(/^(approve|refuse): /, 'rule ')}` : 'by the default level')
+    ? (e.rule ? `by ${e.rule.replace(/^(approve|refuse): /, 'rule ')}` : e.by?.startsWith('plugin ') ? `by ${e.by}` : 'by the default level')
     : e.decision === 'capped' ? 'asked: daily cap reached'
     : e.by ? `by ${e.by}` : '';
   const what = [e.tool, e.what].filter(Boolean).join(': ');

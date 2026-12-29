@@ -18,7 +18,7 @@ const profile = { cwd, permission_mode: 'default' as const, add_dirs: [], unsafe
 const brains: AgyBrain[] = [];
 process.on('exit', () => brains.forEach((b) => b.kill()));
 const run = async (b: AgyBrain, text: string, allow: boolean) => { const t = Date.now(); console.log('>>', text.split('\n').at(-1)); for await (const e of b.turn(text)) {
-  if (e.kind === 'permission') { console.log('  PERMISSION', e.tool, JSON.stringify(e.preview), e.request ? JSON.stringify(e.request) : '', allow ? '-> allow' : '-> refuse'); b.answerPermission(e.id.slice(0, 8), allow); }
+  if (e.kind === 'permission') { console.log('  PERMISSION', e.tool, JSON.stringify(e.preview), e.request ? JSON.stringify(e.request) : '', allow ? '-> allow' : '-> refuse'); b.answerPermission(e.id, allow); }
   else console.log(' ', e.kind, JSON.stringify(e.text).slice(0, 300), (e as any).reason ?? '', Date.now() - t, 'ms'); } };
 console.log('gemini dir', geminiDir, 'cwd', cwd, 'deny', deny);
 const g = new AgyBrain(profile, { id: 'unused', started: false }, { geminiDir, deny }); brains.push(g);

@@ -5,6 +5,7 @@
 //   text contains "SILENTLINE" -> a text block whose last line is [SILENT], then a tool call, before the rest
 //   text contains "TAILTEXT" -> an assistant text block immediately followed by the result (must not be emitted as progress)
 //   text contains "PERM"     -> a can_use_tool control_request; result reports allow/deny
+//                               with "PERMWEB" it is a WebFetch of https://x.example/, not a command
 //                               with "PERMQUIET" the result after the answer is empty (Grok Build ends a denied turn so)
 //   text contains "CRASH"    -> exit 1 mid-turn
 //   text contains "NOLOGIN"  -> the CLI's own row for a lost login, and an error result with its words;
@@ -87,7 +88,7 @@ rl.on('line', (line) => {
     }
     tries = 0;
     // The CLI runs the tool with updatedInput, so an allow must carry the request's own input back.
-    const ran = msg.response?.response?.updatedInput?.command;
+    const ran = msg.response?.response?.updatedInput?.command ?? msg.response?.response?.updatedInput?.url;
     const said = `tool ${behavior}ed${behavior === 'allow' ? `: ${ran ?? 'no command'}` : why ? `: ${msg.response?.response?.message}` : ''}`;
     if (!quiet) out({ type: 'assistant', message: { content: [{ type: 'text', text: said }] } });
     out({ type: 'result', subtype: 'success', is_error: false, result: quiet ? '' : said, session_id: sid });
@@ -163,8 +164,9 @@ rl.on('line', (line) => {
     quiet = text.includes('PERMQUIET');
     why = text.includes('PERMWHY');
     tries = text.includes('PERMLOOP') ? 1 : 0;
-    out({ type: 'control_request', request_id: pending, request: { subtype: 'can_use_tool', tool_name: 'Bash',
-          input: { command: 'rm -rf /tmp/x' }, description: 'remove x' } });
+    out({ type: 'control_request', request_id: pending, request: { subtype: 'can_use_tool', ...(text.includes('PERMWEB')
+          ? { tool_name: 'WebFetch', input: { url: 'https://x.example/', prompt: 'read' } }
+          : { tool_name: 'Bash', input: { command: 'rm -rf /tmp/x' }, description: 'remove x' }) } });
     return;
   }
   if (text.includes('SEPARATOR')) {

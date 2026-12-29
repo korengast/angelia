@@ -32,7 +32,7 @@ function make(mode: Mode = 'acceptEdits', started = false, env: NodeJS.ProcessEn
 }
 async function collect(b: Brain, text: string, allow = true): Promise<BrainEvent[]> {
   const out: BrainEvent[] = [];
-  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id.slice(0, 8), allow); }
+  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id, allow); }
   return out;
 }
 
