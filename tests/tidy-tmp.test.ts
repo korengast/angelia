@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-test('a test process removes the temp folders it made when it exits, and no other folder', () => {
+test('a test process removes the temp folders it made when it exits, and no other folder', (t) => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-tidy-')));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const other = join(tmp, 'other');
   mkdirSync(other);
   const code = `import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
@@ -21,6 +22,39 @@ test('a test process removes the temp folders it made when it exits, and no othe
   assert.deepEqual(readdirSync(tmp), ['other'], 'its folder in the temp directory is gone');
   assert.equal(readdirSync(other).length, 1, 'a folder elsewhere stays');
   assert.ok(existsSync(other));
+});
+
+test('under the test runner: a pass and a failure keep their results, a writing child and a locked folder leave nothing', (t) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'angelia-tidy-')));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const src = join(tmp, 'src'); const own = join(tmp, 'own');
+  mkdirSync(src); mkdirSync(own);
+  const head = `import { test } from 'node:test'; import { chmodSync, mkdirSync, mkdtempSync, promises, mkdtemp } from 'node:fs';
+    import { spawn } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join } from 'node:path';`;
+  // The child writes all the time, and is stopped only by an exit handler added after the hook's.
+  const writer = "const fs = require('fs'); let n = 0; setInterval(() => { try { fs.mkdirSync(process.argv[1], { recursive: true }); fs.writeFileSync(process.argv[1] + '/' + n++, 'x'); } catch {} }, 1);";
+  writeFileSync(join(src, 'pass.test.mjs'), `${head}
+    test('passes', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'p-'));
+      const child = spawn(process.execPath, ['-e', ${JSON.stringify(writer)}, join(dir, 'w')], { stdio: 'ignore' });
+      process.on('exit', () => child.kill('SIGKILL'));
+      const locked = join(await promises.mkdtemp(join(tmpdir(), 'q-')), 'locked');
+      mkdirSync(join(locked, 'in'), { recursive: true }); chmodSync(locked, 0o000);
+      await new Promise((done) => mkdtemp(join(tmpdir(), 'r-'), done));
+      await new Promise((r) => setTimeout(r, 300));
+    });`);
+  writeFileSync(join(src, 'fail.test.mjs'), `${head}
+    test('fails', () => { mkdtempSync(join(tmpdir(), 'f-')); throw new Error('the reason'); });`);
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: own };
+  delete env.NODE_TEST_CONTEXT;
+  const run = (name: string) => spawnSync(process.execPath, ['--test', '--test-force-exit', '--import', pathToFileURL(join(here, 'tidy-tmp.mjs')).href, join(src, name)], { env, encoding: 'utf8' });
+  const pass = run('pass.test.mjs');
+  assert.equal(pass.status, 0, pass.stdout + pass.stderr);
+  assert.deepEqual(readdirSync(own), []);
+  const fail = run('fail.test.mjs');
+  assert.equal(fail.status, 1);
+  assert.match(fail.stdout, /the reason/);
+  assert.deepEqual(readdirSync(own), []);
 });
 
 test('npm test loads it in both groups', () => {
