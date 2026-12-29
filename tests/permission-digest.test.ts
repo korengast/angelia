@@ -1179,13 +1179,20 @@ test('count: told as a request is asked, at each change, by runtime.permission a
   assert.deepEqual(counts(r), [['permission', 'c1', 1], ['permission-count', 'c1', 2], ['permission-count', 'c1', 3], ['permission-count', 'c1', 4], ['permission', 'c5', 1]]);
   assert.equal(r.rt.permission(KEY, 'c1')?.count, 4);
   assert.deepEqual(r.open().map((x) => [x.id, x.count]), [['c1', 4], ['c5', 1]]);
-  // One of them ends in its own dialog, and one by its own clock: the answer covers fewer.
+  // The CLI lets go of one without a word: no event, and the count is right when it is read.
   r.b.answerPermission('c2', false);
-  assert.equal(r.rt.permission(KEY, 'c1')?.count, 3);
-  r.oo.joinedOver(KEY, 'c2');
-  r.b.answerPermission('c3', false);
-  r.oo.answered(KEY, 'c3', false, 'timeout');
-  assert.deepEqual(counts(r).slice(-2), [['permission-count', 'c1', 3], ['permission-count', 'c1', 2]]);
+  assert.deepEqual([r.rt.permission(KEY, 'c1')?.count, counts(r).length], [3, 5]);
+});
+
+test('count: a joined request that ends by its own clock is told as a change, from the brain\'s own timeout', async (t) => {
+  const r = await rig(t, 'ask', {}, {}, { real: true });
+  r.oo.brains.delete(KEY);
+  await r.o.handle(dm('hello'));
+  const real = r.oo.brains.get(KEY), ask = (id: string, ms?: number) => { real.permissions.add(id, ms); return r.oo.selfPermission(KEY, real, { kind: 'permission', id, preview: 'p', turn: 1, work: 'chat', ...named(cmd('pay')) }) as Promise<void>; };
+  await ask('c1'); await ask('c2'); await ask('c3', 100);
+  await until(() => counts(r).length === 4);
+  assert.deepEqual(counts(r), [['permission', 'c1', 1], ['permission-count', 'c1', 2], ['permission-count', 'c1', 3], ['permission-count', 'c1', 2]]);
+  assert.deepEqual(r.open().map((x) => [x.id, x.count]), [['c1', 2]]);
 });
 
 test('count: a joined request answered in the pane during a turn is told as a change', async (t) => {
@@ -1197,11 +1204,16 @@ test('count: a joined request answered in the pane during a turn is told as a ch
   assert.deepEqual(counts(r), [['permission-count', 'c1', 1]]);
 });
 
-test('count: an answer for fewer than wait answers nothing and says why; for as many or more it is taken; with none, as before', async (t) => {
+test('count: a yes for fewer than wait answers nothing and says why; for as many or more it is taken; a no is for all of them; with none, as before', async (t) => {
   const digest = digestOf('pay');
   for (const allow of [true, false]) {
     const r = await rig(t);
     await copies(r, 3);
+    if (!allow) {
+      assert.deepEqual(r.rt.answerPermission(KEY, 'c1', false, { digest, count: 1 }), { ok: true }, 'a growing number does not hold a no back');
+      assert.deepEqual([r.b.answers, r.open()], [[['c1', false], ['c2', false], ['c3', false]], []]);
+      continue;
+    }
     assert.deepEqual(r.rt.answerPermission(KEY, 'c1', allow, { digest, count: 2 }), { ok: false, reason: 'count', count: 3 });
     assert.deepEqual([r.b.answers, r.open().length, r.events.some((e) => e.type === 'permission-answered')], [[], 1, false]);
     assert.deepEqual(r.rt.answerPermission(KEY, 'c1', allow, { digest: digestOf('x'), count: 3 }), { ok: false, reason: 'gone' });

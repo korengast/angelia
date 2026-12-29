@@ -3936,13 +3936,13 @@ export class Orchestrator {
   answerPermission(key: string, id: string, allow: boolean, o: { digest?: string; count?: number; plugin?: string } = {}): boolean { return this.takeAnswer(key, id, allow, o).ok; }
 
   /** answerPermission, with the reason when nothing was answered. `count`: how many identical requests the client said this
-   *  answer covers; when it covers more by now, none is answered. From that check to the answer of the joined ones
+   *  yes covers; when it covers more by now, none is answered. A no is for all of them, however many. From that check to the answer of the joined ones
    *  (answerJoined) nothing waits, so none can join in between. */
   takeAnswer(key: string, id: string, allow: boolean, o: { digest?: string; count?: number; plugin?: string } = {}): AnswerTaken {
     const full = o.digest === undefined ? this.askId(key, id) : id, ask = this.asks.get(key)?.get(full ?? '');
     if (full === undefined || !ask || (o.digest !== undefined && ask.digest !== o.digest)) return { ok: false, reason: 'gone' };
     const count = this.covers(key, ask);
-    if (o.count !== undefined && count > o.count) {
+    if (allow && o.count !== undefined && count > o.count) {
       this.log(`permission not answered key=${key} id=${shortId(full)}: the answer was for ${o.count}, and ${count} identical requests wait`);
       return { ok: false, reason: 'count', count };
     }

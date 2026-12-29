@@ -501,8 +501,8 @@ export interface DaemonRuntime {
   /** Answer that request: the owner must have said so. The log and the chat name the plugin, not the owner; an
    *  allow counts against the daily cap, and is no yes toward an "always" rule. False, and nothing answered, unless `id` is whole, the request waits with this digest, and this plugin is on there.
    *  `count` (feature `permission-count`): the number the owner was shown. Then the answer is an object, `{ ok: true }` or
-   *  `{ ok: false, reason }`: when it covers more by now, nothing is answered, the reason is `count`, and `count` is the number
-   *  now. Without it the answer goes to all of them, however many. */
+   *  `{ ok: false, reason }`: when a yes covers more by now, nothing is answered, the reason is `count`, and `count` is the number
+   *  now. Without it, and for a no, the answer goes to all of them, however many. */
   answerPermission<O extends { digest: string; count?: number }>(key: string, id: string, allow: boolean, opts: O): PermissionAnswerResult<O>;
   command(key: string, name: string): Promise<string>;
 }
