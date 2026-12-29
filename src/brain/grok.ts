@@ -41,6 +41,9 @@ export class GrokBrain extends AcpBrain {
 
   protected override toolRequest(tc: Msg): ToolRequest | undefined { return grokRequest(tc); }
 
+  /** Only a shell request carries what runs: another's rawInput may be no more than `{ variant }`, the same for every file. */
+  protected override wholeInput(tc: Msg): unknown { return grokRequest(tc) ? tc.rawInput : undefined; }
+
   protected async openSession(): Promise<string> {
     const base = { cwd: this.profile.cwd, mcpServers: [] };
     if (this.session.started) {

@@ -136,7 +136,8 @@ export type BrainEvent =
   /** A line from Angelia about the session itself, delivered to the chat as is (not agent text). */
   | { kind: 'notice'; text: string }
   | { kind: 'permission'; id: string; tool: string; preview: string; /** The whole request, when the preview had to cut it. */ detail?: string;
-      /** The request in Claude Code's naming, for the profile's permission rules; none when the backend cannot name it. */ request?: { tool: string; input?: unknown } }
+      /** The request in Claude Code's naming, for the profile's permission rules; none when the backend cannot name it. */ request?: { tool: string; input?: unknown };
+      /** The tool's WHOLE input, for the digest (core/permission-digest.ts); none when the brain has only a part or a description of it. */ input?: unknown }
   /** A request given to the chat was answered outside Angelia: in the CLI's own dialog (its pane or app). */
   | { kind: 'permission-answered'; id: string; allow: boolean }
   /** An answer of the session that this turn did not ask for, found as the turn was typed: told to the

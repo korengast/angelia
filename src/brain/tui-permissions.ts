@@ -1,6 +1,7 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEvent } from '../core/types.js';
+import { canonicalJson, wholeRequest } from '../core/permission-digest.js';
 import { permissionPreview } from './brain.js';
 
 /**
@@ -198,7 +199,7 @@ export const REJECTED = 'User rejected tool use';
  * moment this means it was allowed. Undefined: no such call in the slice.
  */
 export function paneVerdict(chunk: string, tool: string, input: unknown): boolean | 'running' | undefined {
-  const want = canonical(input);
+  const want = canonicalJson(input);
   let call: string | undefined;
   let verdict: boolean | undefined;
   for (const line of chunk.split('\n')) {
@@ -207,7 +208,7 @@ export function paneVerdict(chunk: string, tool: string, input: unknown): boolea
     const content = row?.message?.content;
     if (!Array.isArray(content)) continue;
     for (const b of content as { type?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; is_error?: boolean; content?: unknown }[]) {
-      if (row.type === 'assistant' && b?.type === 'tool_use' && b.name === tool && canonical(b.input) === want) { call = b.id; verdict = undefined; }
+      if (row.type === 'assistant' && b?.type === 'tool_use' && b.name === tool && canonicalJson(b.input) === want) { call = b.id; verdict = undefined; }
       else if (row.type === 'user' && b?.type === 'tool_result' && call && b.tool_use_id === call) {
         verdict = !(row.toolUseResult === REJECTED || (b.is_error === true && (typeof b.content === 'string' ? b.content : JSON.stringify(b.content ?? '')).startsWith("The user doesn't want to proceed")));
       }
@@ -217,16 +218,32 @@ export function paneVerdict(chunk: string, tool: string, input: unknown): boolea
   return verdict ?? 'running';
 }
 
-/** JSON with keys in order, so two spellings of one input compare equal. */
-function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(',')}}`;
-  return JSON.stringify(v ?? null);
+/** What the hook says for a no with no words, the timeout's too (scripts/tui-permission-hook.mjs). Print mode wrote it to the
+ *  session as the call's result, `is_error`, with nothing around it (seen on 2.1.329); assumed the same for the hook's. */
+const DENIED = 'Denied from chat';
+
+/** Given a transcript's lines in order: was the last call of exactly this request (`tool`, `digest`) `denied` by the hook?
+ *  Not when its dialog in the pane answered it, nor when the transcript has no such call or no result of it. */
+export class LastCall {
+  denied = false;
+  private id?: string;
+  constructor(private readonly tool: string, private readonly digest: string) {}
+
+  line(line: string): void {
+    if (!line.includes('tool_use')) return; // a result has it too, in tool_use_id
+    let row: { type?: string; toolUseResult?: unknown; message?: { content?: unknown } } | null;
+    try { row = JSON.parse(line); } catch { return; }
+    if (!Array.isArray(row?.message?.content)) return;
+    for (const b of row.message.content as { type?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; is_error?: boolean; content?: unknown }[]) {
+      if (row.type === 'assistant' && b?.type === 'tool_use' && b.name === this.tool && wholeRequest({ tool: this.tool, input: b.input }).digest === this.digest) { this.id = b.id; this.denied = false; }
+      else if (row.type === 'user' && b?.type === 'tool_result' && this.id !== undefined && b.tool_use_id === this.id) this.denied = b.is_error === true && row.toolUseResult !== REJECTED && JSON.stringify(b.content ?? '').includes(DENIED);
+    }
+  }
 }
 
 /** The chat's view of a request: its tool and its whole input, cut the way print mode cuts it. */
 export function relayedPermission(r: RelayedRequest): Extract<BrainEvent, { kind: 'permission' }> {
-  return { kind: 'permission', id: r.id, tool: r.tool, ...permissionPreview(r.input), request: { tool: r.tool, input: r.input } };
+  return { kind: 'permission', id: r.id, tool: r.tool, ...permissionPreview(r.input), request: { tool: r.tool, input: r.input }, input: r.input };
 }
 
 /**

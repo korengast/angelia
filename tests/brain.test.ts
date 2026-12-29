@@ -14,7 +14,7 @@ async function collect(b: Brain, text: string): Promise<BrainEvent[]> {
   const out: BrainEvent[] = [];
   for await (const e of b.turn(text)) {
     out.push(e);
-    if (e.kind === 'permission') b.answerPermission(e.id.slice(0, 3), text.includes('DENY') ? false : true);
+    if (e.kind === 'permission') b.answerPermission(e.id, text.includes('DENY') ? false : true);
   }
   return out;
 }

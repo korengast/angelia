@@ -19,7 +19,7 @@ import { matchRoute } from '../core/router/match.js';
  */
 
 /** Profile fields the daemon itself reads at each use: a change needs no new CLI process. */
-const DAEMON_PROFILE = new Set(['permissions', 'permission_prompts', 'max_in_per_hour', 'max_auto_approvals_per_day', 'shell', 'shell_timeout_seconds', 'media_tags',
+const DAEMON_PROFILE = new Set(['permissions', 'permission_prompts', 'late_yes', 'max_in_per_hour', 'max_auto_approvals_per_day', 'shell', 'shell_timeout_seconds', 'media_tags',
   'self_per_hour', 'woken_line', 'idle_new_hours', 'memory', 'language', 'notify', 'new_profiles', 'progress_lines', 'agent_commands', 'answer_from', 'accept_from', 'jobs']);
 /** Profile fields the CLI process holds from its launch: the session opens again. `plugins`: only of a
  *  plugin whose code is loaded (pluginProblem). */

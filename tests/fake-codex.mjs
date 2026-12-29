@@ -4,6 +4,13 @@
 //   text contains "PERM"      -> item/commandExecution/requestApproval; answer says whether it was accepted
 //   text contains "EDIT"      -> a fileChange item, then item/fileChange/requestApproval
 //   text contains "PERM" and "MORE" -> the approval also carries additionalPermissions (a folder)
+//   with "PERM", as words: CWD -> the approval names its folder; ITEMCWD -> only its item does; NOCMD -> no command;
+//                     STDIN -> kind writeStdin; OLDTURN / OTHERTHREAD -> the ids of another turn or thread;
+//                     REWORDED -> another reason
+//   with "EDIT", as words: NOITEM -> no fileChange item before it; NOCHANGES -> an item with none; NODIFF -> one with no diff;
+//                     UPDATED / PATCHED -> the item's diff changes before it asks (item/completed, patchUpdated);
+//                     OTHERITEM / NOTHREAD -> an item of the same id with other changes, of another thread or of none named
+//   each PERM has its own itemId, approvalId and startedAtMs
 //   text contains "ESCALATE"  -> item/permissions/requestApproval for a folder; answer echoes what was granted
 //   text contains "ASKUSER"   -> item/tool/requestUserInput; answer echoes the reply
 //   text contains "FAIL"      -> turn/completed with status failed
@@ -64,13 +71,21 @@ async function turn(text) {
     msg('all done'); return done();
   }
   if (text.includes('PERM')) {
-    note('item/started', { threadId, item: { type: 'commandExecution', id: 'c2', command: 'touch /elsewhere/x', status: 'inProgress' } });
+    const has = (w) => text.split(' ').includes(w);
+    note('item/started', { threadId, item: { type: 'commandExecution', id: `c2-${turnNo}`, command: 'touch /elsewhere/x', status: 'inProgress', ...(has('ITEMCWD') ? { cwd: '/item' } : {}) } });
     const more = text.includes('MORE') ? { additionalPermissions: { network: null, fileSystem: { read: null, write: ['/elsewhere'], entries: [{ path: { type: 'path', path: '/elsewhere' }, access: 'write' }] } } } : {};
-    const r = await ask('item/commandExecution/requestApproval', { kind: 'command', threadId, turnId: tid, itemId: 'c2', startedAtMs: 0, environmentId: null, command: 'touch /elsewhere/x', reason: 'write outside the workspace', ...more });
+    const r = await ask('item/commandExecution/requestApproval', { kind: has('STDIN') ? 'writeStdin' : 'command', threadId: has('OTHERTHREAD') ? 'thr-other' : threadId, turnId: has('OLDTURN') ? 't-old' : tid, itemId: `c2-${turnNo}`, approvalId: `a-${turnNo}`, startedAtMs: turnNo, environmentId: null, ...(has('NOCMD') ? {} : { command: 'touch /elsewhere/x' }), ...(has('CWD') ? { cwd: '/params' } : {}), reason: has('REWORDED') ? 'the folder is outside' : 'write outside the workspace', ...more });
     msg(r.decision === 'accept' ? 'tool allowed' : 'tool denied'); return done();
   }
   if (text.includes('EDIT')) {
-    note('item/started', { threadId, item: { type: 'fileChange', id: 'f1', changes: [{ path: '/elsewhere/a.txt', kind: { type: 'add' }, diff: '+hi' }], status: 'inProgress' } });
+    const has = (w) => text.split(' ').includes(w);
+    const changes = has('NOCHANGES') ? [] : [{ path: '/elsewhere/a.txt', kind: { type: 'add' }, ...(has('NODIFF') ? {} : { diff: '+hi' }) }];
+    if (!has('NOITEM')) note('item/started', { threadId, item: { type: 'fileChange', id: 'f1', changes, status: 'inProgress' } });
+    const item = (diff) => ({ type: 'fileChange', id: 'f1', changes: [{ path: '/elsewhere/a.txt', kind: { type: 'add' }, diff }], status: 'inProgress' });
+    if (has('UPDATED')) note('item/completed', { threadId, item: item('+later') });
+    if (has('PATCHED')) note('item/fileChange/patchUpdated', { threadId, turnId: tid, itemId: 'f1', changes: item('+patched').changes });
+    if (has('OTHERITEM')) note('item/started', { threadId: 'thr-other', item: item('+other') });
+    if (has('NOTHREAD')) note('item/started', { item: item('+other') });
     const r = await ask('item/fileChange/requestApproval', { threadId, turnId: tid, itemId: 'f1', startedAtMs: 0, reason: null });
     msg(r.decision === 'accept' ? 'edit allowed' : 'edit denied'); return done();
   }

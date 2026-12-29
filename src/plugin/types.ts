@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { Catalog } from '../brain/catalog.js';
 import type { BrainSession } from '../brain/brain.js';
 import type { ChatEvent, ChatListener } from '../core/events.js';
-import type { Sender, SendOptions, Sent } from '../core/orchestrator.js';
+import type { OpenPermission, Sender, SendOptions, Sent } from '../core/orchestrator.js';
 import type { RecentItem } from '../core/session/recent.js';
 import type { BrainEvent, Inbound } from '../core/types.js';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
@@ -12,7 +12,7 @@ import type { Config, Profile, Route } from '../instance/config/schema.js';
 export const PLUGIN_API_VERSION = 1 as const;
 
 /** Core capability flags exposed on `PluginApi.features` so plugins can check runtime support cleanly. */
-export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler'] as const);
+export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler', 'permission-digest'] as const);
 export type CoreFeature = (typeof CORE_FEATURES)[number];
 
 export type PluginMode = 'daemon' | 'cli' | 'check';
@@ -388,6 +388,7 @@ export interface BrainEventContext {
 export interface BrainHook {
   beforeLaunch?(ctx: BrainLaunchContext): BrainLaunchPatch | void | Promise<BrainLaunchPatch | void>;
   onStreamRow?(ctx: StreamRowContext): StreamRowResult | void;
+  /** A permission request comes as a copy, one for all hooks, without its whole `input`: a change to it changes nothing. */
   onBrainEvent?(ctx: BrainEventContext): void | Promise<void>;
 }
 
@@ -429,12 +430,19 @@ export type PluginSendResult<O extends PluginSendOptions> = O extends { trackRep
   : 'trackReplies' extends keyof O ? (O['trackReplies'] extends false | undefined ? void : { ids: string[] } | void) : void;
 
 /** What the daemon gives the registry, which makes each plugin its own DaemonRuntime from it (startAll). */
-export type SharedRuntime = Omit<DaemonRuntime, 'send'> & {
+export type SharedRuntime = Omit<DaemonRuntime, 'send' | 'turn' | 'answerPermission'> & {
   /** `onSent`: each message as soon as it is out; `last`: the text is all out with it. */
   send(key: string, text: string, opts?: PluginSendOptions, onSent?: (s: Sent, last: boolean) => void): Promise<void>;
   /** The key messages from chat `key` arrive under, and its route; undefined when no route takes it. Not given to plugins. */
   replyChat(key: string): { key: string; route: ResolvedRoute } | undefined;
+  /** Is this plugin on for the chat now? Not given to plugins. */
+  pluginOn(key: string, plugin: string): boolean;
+  /** `plugin`, and `grant.plugin` below: set by the registry, never by the plugin. */
+  answerPermission(key: string, id: string, allow: boolean, opts: { digest: string; plugin: string }): boolean;
+  turn(key: string, text: string, opts?: Omit<PluginTurnOptions, 'grant'> & { grant?: { digest: string; tool: string; plugin: string } }): Promise<TurnFate | void>;
 };
+
+export interface PluginTurnOptions { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string; midturn?: boolean; answerTo?: { key: string; line?: string }; owner?: boolean; grant?: { digest: string; tool: string } }
 
 /** Runtime handles passed to `onStart(runtime)` once the daemon's orchestrator and API are ready. */
 export interface DaemonRuntime {
@@ -468,8 +476,26 @@ export interface DaemonRuntime {
    * Resolves with what became of it: 'into' (typed into the running turn, answered by it), 'unasked'
    * (the turn ended as it was taken; its answer comes as an unasked one), 'ran' (a turn of its own
    * ran), 'dropped' (not run: unrouted, queue full, stopped or shutting down).
+   * `grant`: the owner said yes to one request (its `digest` and `tool`, from `permission`) that no longer
+   * waits. The first request of THIS turn with that digest is then allowed with no line in the chat, where
+   * the profile's levels would ask. A level that refuses still refuses, and the daily cap counts; else it is
+   * asked as usual, also while background work is open in the session. The grant is gone once used, at the turn's end, when
+   * the turn is tried again, when a message is typed into it, on /stop, /new and a restart. A turn with one is never
+   * `midturn`. Rejects, with no turn started, for a grant that is not whole or where this plugin is off; with `fromAgent` or
+   * `fromKey`; on a CLI other than Claude Code; for a tool the profile's `late_yes` does not name, one that runs commands, or
+   * a file by a path that is not absolute; and unless a request with that digest and tool timed out in this chat (or died
+   * with a print-mode CLI) in the last 24 hours, in the same session, profile, folder and permission levels, none of which
+   * changed since, and since then none was answered or let through by a grant.
    */
-  turn(key: string, text: string, opts?: { fromAgent?: boolean; fromKey?: string; surface?: 'app'; turnId?: string; media?: string[]; source?: string; midturn?: boolean; answerTo?: { key: string; line?: string }; owner?: boolean }): Promise<TurnFate | void>;
+  turn(key: string, text: string, opts?: PluginTurnOptions): Promise<TurnFate | void>;
+  /** The open request `id` (whole, as the `permission` event gave it) of chat `key`, with its digest and a copy of
+   *  its whole input. Events and API answers have no such field, only `preview` and `detail`: a text rendering, which may be
+   *  cut. `inputTooLarge`: over 256 KB, so no `input`. Neither digest nor input: the CLI gave no whole input, or one
+   *  with a number that cannot be read exactly. Undefined when it does not wait, or this plugin is off there. */
+  permission(key: string, id: string): OpenPermission | undefined;
+  /** Answer that request: the owner must have said so. The log and the chat name the plugin, not the owner; an
+   *  allow counts against the daily cap, and is no yes toward an "always" rule. False, and nothing answered, unless `id` is whole, the request waits with this digest, and this plugin is on there. */
+  answerPermission(key: string, id: string, allow: boolean, opts: { digest: string }): boolean;
   command(key: string, name: string): Promise<string>;
 }
 

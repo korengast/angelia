@@ -118,6 +118,8 @@ By hand:
    default or a rule) in a group where others talk to the agent, unless the profile sets
    unsafe_ok (a sandbox does not count). A turn another profile started is never auto-approved.
    The older permission_prompts: chat | deny is ask | refuse.
+   late_yes: [Write, mcp__mail__send]: tools whose timed-out request a plugin may let through once when
+   the owner's yes comes later. Exact names, none by default, never a tool that runs commands.
    A route may also override \`backend\`, \`model\`, \`effort\`, \`router\`, \`tui\` and \`bin\` for its own chat
    (\`angelia guide routing\`).
 3. Route a chat to it (\`angelia guide routing\`).

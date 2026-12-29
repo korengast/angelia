@@ -18,7 +18,7 @@ const profile = { cwd, permission_mode: 'bypassPermissions' as const, add_dirs: 
 const brain = () => { const b = new AgyBrain(profile, { id: 'unused', started: false }, { geminiDir: g, deny: credentialRules(profile), stateDir: join(root, 'state') }); brains.push(b); b.on('log', (l: string) => console.log('  log:', l.slice(0, 200))); return b; };
 async function run(b: AgyBrain, text: string): Promise<void> {
   console.log('>>', text.slice(0, 120));
-  for await (const e of b.turn(text)) { if (e.kind === 'permission') b.answerPermission(e.id.slice(0, 8), true); else console.log(' ', e.kind, JSON.stringify(e.text ?? '').slice(0, 500), (e as any).reason ?? ''); }
+  for await (const e of b.turn(text)) { if (e.kind === 'permission') b.answerPermission(e.id, true); else console.log(' ', e.kind, JSON.stringify(e.text ?? '').slice(0, 500), (e as any).reason ?? ''); }
 }
 const hook = JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `echo ran >> ${join(cwd, 'hook-ran.txt')}` }] }] } });
 let b = brain(); b.start();

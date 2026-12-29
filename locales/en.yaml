@@ -274,9 +274,11 @@ perm:
     allowed:
       pane: "Permission allowed in the Claude app or the pane."
       app: "Permission allowed from the desk app."
+      plugin: "Permission allowed by plugin {id}."
     denied:
       pane: "Permission denied in the Claude app or the pane."
       app: "Permission denied from the desk app."
+      plugin: "Permission denied by plugin {id}."
   deniedNoReason: "Denied. The reason was not passed on: {backend} takes no words with a no, so the agent heard a plain denial."
   joined: "The agent asked the same again: request {id} now stands for {count} identical requests, and one answer answers all of them."
   joinAllowed:

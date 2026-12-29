@@ -41,6 +41,7 @@ export type {
   PluginStatus,
   PluginSendOptions,
   PluginSendResult,
+  PluginTurnOptions,
   ReplyContext,
   ReplyHandler,
   ResolvedRoute,

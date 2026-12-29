@@ -143,6 +143,10 @@ export const Profile = z.object({
   permission_prompts: z.enum(['chat', 'deny']).optional(),
   /** Per request the CLI asks about: refuse it, ask the chat, or approve it, by rules and a default. */
   permissions: Permissions.optional(),
+  /** Claude Code only: the tools whose request, timed out in the chat, a plugin may still let through once in a turn of its
+   *  own when the owner's yes comes later (ADR 0029). Exact names (`Write`, `mcp__mail__send`), no wildcards. None by
+   *  default: name only a tool that does the same whenever it runs. Never one that runs commands, and a file only by its absolute path. */
+  late_yes: z.array(z.string().regex(/^(?!mcp__)[A-Za-z0-9_-]+$|^mcp__[A-Za-z0-9_-]+?__[A-Za-z0-9_-]+$/, 'late_yes: the exact name of one tool, like Write or mcp__server__tool, with no wildcard')).default([]),
   /** Replaces defaults.max_in_per_hour for this profile. */
   max_in_per_hour: z.number().int().nonnegative().optional(),
   /** Replaces defaults.max_auto_approvals_per_day for this profile. */

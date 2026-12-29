@@ -6,6 +6,7 @@ import { connectorMode, droppedConnectorNote, droppedConnectors } from '../../ca
 import type { z } from 'zod';
 import { Config, Profile, effectiveProfile, hasBackend, permissionPolicy } from './schema.js';
 import { checkable } from '../../core/permission-rules.js';
+import { runsCommands } from '../../core/permission-digest.js';
 import { expandHome, isInside, openNoFollow } from '../../core/paths.js';
 import { isGroupChat } from '../../core/types.js';
 import { EVERYONE } from '../../core/router/gate.js';
@@ -131,6 +132,8 @@ export function configWarnings(cfg: Config, workspace?: string): string[] {
     const rules = [...pol.refuse, ...pol.ask, ...pol.approve];
     if (p.permission_mode === 'bypassPermissions' && !p.permissions && p.permission_prompts === 'deny') out.push(`profiles.${name}: permission_prompts: deny with bypassPermissions refuses nothing: that mode never asks. Pick a mode that asks (default or acceptEdits) for deny to refuse those requests`);
     else if (p.permission_mode === 'bypassPermissions' && (pol.default !== 'ask' || rules.length)) out.push(`profiles.${name}: permissions with bypassPermissions decides nothing: that mode never asks, so no request reaches the default or the rules. Pick a mode that asks (default or acceptEdits) for them to decide`);
+    const commands = p.late_yes.filter(runsCommands);
+    if (commands.length) out.push(`profiles.${name}: late_yes names ${commands.join(', ')}, but a tool that runs commands never has a late yes: what it does depends on the folder the shell is in by then`);
     // A rule the backend's requests do not carry enough to check never matches there: it neither
     // refuses nor approves; the default decides (and approve all asks instead, when refuse or ask rules exist).
     const blind = rules.filter((r) => !checkable(p.backend, r));

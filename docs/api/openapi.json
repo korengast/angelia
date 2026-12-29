@@ -15,7 +15,8 @@
       "views",
       "openapi",
       "tool-calls",
-      "turn-origin"
+      "turn-origin",
+      "permission-digest"
     ]
   },
   "servers": [
@@ -767,6 +768,10 @@
                         },
                         "detail": {
                           "type": "string"
+                        },
+                        "digest": {
+                          "type": "string",
+                          "description": "SHA-256, hex, of `{\"input\":…,\"tool\":…}` as JSON with sorted keys and no spaces, over the tool's whole input, not the preview. Absent when the CLI gave no whole input, or one with a number that cannot be read exactly (feature `permission-digest`)."
                         }
                       },
                       "required": [
@@ -806,6 +811,10 @@
                             "timeout",
                             "terminal"
                           ]
+                        },
+                        "plugin": {
+                          "description": "With `by: app`: the id of the plugin that gave the answer, in the place of a client of the owner (feature `permission-digest`).",
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -1386,6 +1395,10 @@
                           },
                           "detail": {
                             "type": "string"
+                          },
+                          "digest": {
+                            "type": "string",
+                            "description": "SHA-256, hex, of `{\"input\":…,\"tool\":…}` as JSON with sorted keys and no spaces, over the tool's whole input, not the preview. Absent when the CLI gave no whole input, or one with a number that cannot be read exactly (feature `permission-digest`)."
                           }
                         },
                         "required": [
@@ -1425,7 +1438,7 @@
     "/permission": {
       "post": {
         "summary": "Answer a permission request",
-        "description": "The first answer wins (chat, client or the CLI's own dialog). 409: nothing with that id waits.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
+        "description": "The first answer wins (chat, client or the CLI's own dialog). Without `digest`, `id` may be the start of one request's id; a whole id names its own request also when another id begins with it. With `digest`, the request is answered only when `id` is its whole id and it has that digest: a client that shows the owner a request sends the digest it showed (check for the feature `permission-digest` first: an older daemon ignores the field). 409: nothing with that id, or with that id and digest, waits; nothing was answered.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
         "operationId": "postPermission",
         "tags": [
           "stable"
@@ -1449,6 +1462,9 @@
                   },
                   "allow": {
                     "type": "boolean"
+                  },
+                  "digest": {
+                    "type": "string"
                   },
                   "token": {
                     "deprecated": true,

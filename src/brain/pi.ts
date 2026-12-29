@@ -250,11 +250,11 @@ export class PiBrain extends EventEmitter implements Brain {
           if (m.method === 'confirm' && String(m.title ?? '').startsWith(PERMISSION_TITLE)) {
             const id = String(m.id);
             const tool = String(m.title).slice(PERMISSION_TITLE.length).trim() || '?';
-            let input: Msg = {};
-            try { input = JSON.parse(String(m.message ?? '{}')); } catch { /* shown as empty */ }
+            let input: Msg = {}, whole: Msg | undefined;
+            try { input = whole = JSON.parse(String(m.message)); } catch { /* shown as empty */ }
             this.permissions.add(id);
             const request = piRequest(tool, input);
-            yield { kind: 'permission', id, tool, ...permissionPreview(previewInput(input)), ...(request ? { request } : {}) };
+            yield { kind: 'permission', id, tool, ...permissionPreview(previewInput(input)), ...(request ? { request } : {}), ...(whole ? { input: whole } : {}) };
           } else if (dialog) {
             // Another extension asking for a screen the chat does not have: dismissed, never left waiting.
             this.write({ type: 'extension_ui_response', id: m.id, cancelled: true });

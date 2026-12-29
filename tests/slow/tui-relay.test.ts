@@ -57,7 +57,7 @@ test('a turn read from the chat: the hook\'s request is relayed whole, the answe
   await new Promise((r) => setTimeout(r, 2500));
   assert.ok(beat() > before, 'the heartbeat goes on while the reader waits');
   const screen = tmux('capture-pane', '-p', '-t', brain.name);
-  assert.equal(brain.answerPermission(asked.id.slice(0, 8), true), true);
+  assert.equal(brain.answerPermission(asked.id, true), true);
   await closed;
   assert.deepEqual(JSON.parse(out).hookSpecificOutput.decision, { behavior: 'allow' });
   assert.equal(tmux('capture-pane', '-p', '-t', brain.name), screen, 'no key reached the pane');

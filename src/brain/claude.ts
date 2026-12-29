@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import type { Profile } from '../instance/config/schema.js';
 import type { BrainEvent } from '../core/types.js';
 import { claudeArgv, childEnv, versionAtLeast, CLAUDE_ENV, MIN_CLAUDE_VERSION } from './argv.js';
-import { BrainExited, PermissionBook, blockedConnectorNames, blockedShort, deniedConnectorCount, exitReason, jsonLine, permissionPreview, stopChild, wireChild, type Brain, type BrainOptions, type BrainSession, type PermissionAnswer, CHILD_GROUP, signalGroup } from './brain.js';
+import { BrainExited, PermissionBook, WORK_OPEN, blockedConnectorNames, blockedShort, deniedConnectorCount, exitReason, jsonLine, permissionPreview, stopChild, wireChild, type Brain, type BrainOptions, type BrainSession, type PermissionAnswer, CHILD_GROUP, signalGroup } from './brain.js';
 import { LOST_SESSION_LINE, placeTranscript } from './transcripts.js';
 import { apiErrorReason, apiErrorText } from './api-error.js';
 import { backgroundOfRows, TEAMMATE_MAX_MS } from './tui.js';
@@ -28,6 +28,8 @@ type Line = Record<string, any>;
 export class ClaudeBrain extends EventEmitter implements Brain {
   /** Background tasks open in the child (a shell command, a subagent), by tool_use id, and when. */
   private tasks = new Map<string, number>();
+  /** One was open for longer than openTaskCount counts it: nobody can say it ended, while the child lives. */
+  private agedTask = false;
   private calls = new Map<string, 'bash' | 'agent'>();
   /** Tasks a call blocks on (task_started with is_backgrounded false: a shell call that runs for some
    *  seconds), task id to tool_use id. Their end is that call's own result, not an input of the turn. */
@@ -134,6 +136,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
       this.cleanupStopFiles();
       this.permissions.clear();
       this.tasks.clear(); // the child's tasks go with it
+      this.agedTask = false;
       this.foreground.clear();
       this.openTools.clear();
       this.lines.emit('exit', { code, signal });
@@ -227,9 +230,11 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   openToolCount(): number { return this.openTools.size; }
 
   openTaskCount(): number {
-    for (const [id, at] of this.tasks) if (Date.now() - at >= TEAMMATE_MAX_MS) this.tasks.delete(id);
+    for (const [id, at] of this.tasks) if (Date.now() - at >= TEAMMATE_MAX_MS) { this.tasks.delete(id); this.agedTask = true; }
     return this.tasks.size;
   }
+
+  async grantBlock(): Promise<string | undefined> { return this.openTaskCount() > 0 || this.agedTask || this.busyAlone() ? WORK_OPEN : undefined; }
 
   /** Once per start, while the child runs: a start that named fewer connectors as blocked than it
    *  drops says so in the log and as `connectors-short`, with the names it blocked. */
@@ -305,8 +310,10 @@ export class ClaudeBrain extends EventEmitter implements Brain {
         } else if (l.type === 'control_request' && l.request?.subtype === 'can_use_tool') {
           const id = String(l.request_id);
           this.permissions.add(id);
-          this.requested.set(id, l.request.input);
-          yield { kind: 'permission', id, tool: String(l.request.tool_name ?? '?'), ...permissionPreview(l.request.input), request: { tool: String(l.request.tool_name ?? '?'), input: l.request.input } };
+          // Copied once: a plugin's row hook holds the row, and an allow runs this very object.
+          const tool = String(l.request.tool_name ?? '?'), input: unknown = structuredClone(l.request.input);
+          this.requested.set(id, input);
+          yield { kind: 'permission', id, tool, ...permissionPreview(input), request: { tool, input }, input };
         } else if (l.type === 'result') {
           this.lastUsedAt = Date.now();
           const text = String(l.result ?? '').trim();
@@ -322,7 +329,6 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     }
   }
 
-  /** `id` may be a prefix of a pending request id (the chat sees the first 8 chars). */
   answerPermission(id: string, allow: boolean, how: PermissionAnswer = {}): boolean {
     const full = this.permissions.take(id);
     if (!full) return false;
@@ -340,6 +346,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   get pendingPermissionCount(): number { return this.permissions.size; }
 
   hasPendingPermission(id: string): boolean { return this.permissions.has(id); }
+  diedAsking(id: string): boolean { return this.exited && this.requested.has(id); }
 
   private cleanupStopFiles(): void {
     if (this.stopChecksFile) { rmSync(this.stopChecksFile, { force: true }); this.stopChecksFile = undefined; }

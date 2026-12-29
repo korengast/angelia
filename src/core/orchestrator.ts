@@ -4,6 +4,7 @@ import { basename, extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { effectiveProfile, permissionPolicy, type Config, type Profile, type Route } from '../instance/config/schema.js';
 import { decide, type Decision, type ToolRequest } from './permission-rules.js';
+import { canonicalJson, neverLate, wholeRequest, type WholeRequest } from './permission-digest.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
 import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
 import { Bursts, BURST_MAX_FILES, burstable } from './burst.js';
@@ -282,9 +283,12 @@ export interface OrchestratorOptions {
  *  notes, so a retry carries them again. */
 /** `midturnFollow`: the turn is the one Claude Code runs by itself for chat messages typed into the turn
  *  before it, which that turn did not take (followAbsorbed): no no-answer line, nothing said when none ran. */
+/** One permission a plugin's turn may use once (DaemonRuntime.turn, `grant`). It lives in the options of that
+ *  turn alone, and the first try takes it out of them (runTurn): no other turn, and no other try, has it. */
+interface TurnGrant { digest: string; tool: string; plugin: string; used?: true; /** Why the session could not have it as the turn began (Brain.grantBlock). */ held?: string }
 /** `apiRetries`: the tries after an API error made so far (defaults.api_retry_minutes); `retried`: the one under a fresh id. */
 /** `brief`: the brief of a new session this turn starts with (takeBrief), kept so a retry carries it again. */
-type TurnOptions = { bare?: boolean; sentItems?: Pick<OriginItem, 'kind' | 'sender' | 'own_lines'>[]; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void };
+type TurnOptions = { bare?: boolean; sentItems?: Pick<OriginItem, 'kind' | 'sender' | 'own_lines'>[]; preface?: string; brief?: string; retried?: boolean; resending?: boolean; apiRetries?: number; mcpRelaunched?: boolean; mcpFirstAnswer?: string; follow?: AsyncGenerator<BrainEvent>; midturnFollow?: boolean; items?: Inbound[]; sent?: string; given?: () => void; grant?: TurnGrant };
 
 /** A chat's id with no server part: the person's, in a direct chat. */
 const bareId = (chat: string): string => chat.replace(/@.*$/, '');
@@ -565,7 +569,7 @@ export class Orchestrator {
   private posted = new WeakMap<WaitingPermission, { local: number; platform?: number; noBare?: true }>();
   /** The requests whose line was handed to the chat's adapter (it may carry buttons there): only for
    *  these is the adapter told when the request is over. An app turn's request never touches the chat. */
-  private shown = new WeakSet<WaitingPermission>();
+  private shown = new WeakMap<WaitingPermission, Promise<void>>();
   /** Per chat: the message id of every request line sent there (and of a long request's full text, sent
    *  just before its line), and the request it is the line of. Kept after the request is over, so a
    *  reply to its line is told it is too late; LINES_MAX a chat. Empty after a restart, as the requests are. */
@@ -585,6 +589,9 @@ export class Orchestrator {
   /** What the decision log needs of an asked request when it ends: its profile, and whether the
    *  profile's default level asked it (no rule), with the kind of approve rule it falls under. */
   private askMeta = new WeakMap<WaitingPermission, AskMeta>();
+  /** Per chat, the requests that ended with no answer (timed out, or died with the CLI), by digest, newest last: what
+   *  a plugin's grant can be for (lateAsks). `under`: askedUnder then. In memory only: a restart forgets them. */
+  private unanswered = new Map<string, LateAsk[]>();
   /** Open requests on disk (session/asks-file.ts), and the ones read back at the start that no session
    *  has offered again yet, per chat and id. */
   private readonly asksFile: AsksFile;
@@ -785,7 +792,8 @@ export class Orchestrator {
       now: () => this.now(),
     });
     this.map.onLeave = (k, row) => memory.sessionLeft(k, row);
-    this.map.onEnter = (k, id) => memory.sessionBack(k, id);
+    // Another session, or back in an old one: a yes that comes now was for what the other one asked.
+    this.map.onEnter = (k, id) => { this.unanswered.delete(k); memory.sessionBack(k, id); };
     this.memoryTick = setInterval(() => { void memory.tick(this.now()); }, 60_000);
     this.memoryTick.unref();
     this.decisions = new DecisionLog(dir, { log: (line) => this.log(line), now: this.now });
@@ -975,11 +983,10 @@ export class Orchestrator {
     else if (notice) return this.noticeHandled(i, key, notice);
     const perm = replayed ? null : parsePermissionReply(i.text);
     if (perm) {
-      const b = this.brains.get(key);
-      if (b?.hasPendingPermission(perm.id)) {
+      const b = this.brains.get(key), full = this.askId(key, perm.id);
+      if (b && full !== undefined) {
         if (!isOwner(i, route)) { this.log(`permission reply ignored key=${key} sender=${i.sender} reason=not-owner`); return this.reply(i, this.lineTable(key).notOwner()); }
-        const full = this.askId(key, perm.id);
-        if (b.answerPermission(perm.id, perm.allow)) this.answered(key, full ?? perm.id, perm.allow, 'chat', undefined, i.sender);
+        if (b.answerPermission(full, perm.allow)) this.answered(key, full, perm.allow, 'chat', undefined, i.sender);
         else return this.reply(i, this.lineTable(key).lateAnswer());
         return;
       }
@@ -1104,7 +1111,7 @@ export class Orchestrator {
     if (parseCommand(i.text)?.name === 'stop') return true;
     const id = parsePermissionReply(i.text)?.id ?? parseDenyReason(i.text)?.id;
     if (id === undefined) return false;
-    return !!this.brains.get(key)?.hasPendingPermission(id) || this.notices.waitingIn(key)?.id === id.toLowerCase() || !!this.notices.sendingIn(key, id.toLowerCase());
+    return this.askId(key, id) !== undefined || this.notices.waitingIn(key)?.id === id.toLowerCase() || !!this.notices.sendingIn(key, id.toLowerCase());
   }
 
   private async command(i: Inbound, key: string, profileName: string, cmd: NonNullable<ReturnType<typeof parseCommand>>, owner: boolean): Promise<void> {
@@ -1664,8 +1671,8 @@ export class Orchestrator {
     const b = this.brains.get(key);
     let id: string | undefined;
     if (why.id !== undefined) {
-      if (!b?.hasPendingPermission(why.id)) return false;
-      id = why.id;
+      id = this.askId(key, why.id);
+      if (id === undefined) return false;
     } else {
       // No id: only as a reply to a request's own line.
       if (!i.reply?.ours || i.reply.id === undefined) return false;
@@ -1678,10 +1685,9 @@ export class Orchestrator {
       await this.reply(i, this.lineTable(key).notOwner());
       return true;
     }
-    const full = this.askId(key, id) ?? id;
-    if (b?.hasPendingPermission(id) && b.answerPermission(id, false, { message: denyMessage(why.reason) })) {
-      this.log(`permission denied with a reason key=${key} id=${shortId(full)} chars=${why.reason.length}`);
-      this.answered(key, full, false, 'chat', why.reason, i.sender);
+    if (b?.answerPermission(id, false, { message: denyMessage(why.reason) })) {
+      this.log(`permission denied with a reason key=${key} id=${shortId(id)} chars=${why.reason.length}`);
+      this.answered(key, id, false, 'chat', why.reason, i.sender);
       // pi, grok and agy take no words with a no: the agent hears a plain denial.
       const backend = this.map.getActive(key)?.backend ?? this.profileFor(key)?.backend ?? this.cfg.profiles[route.profile]?.backend;
       if (backend && backend !== 'claude-code' && backend !== 'codex') await this.reply(i, this.lineTable(key).deniedNoReason(LABELS[backend as BackendName] ?? backend)).catch(() => {});
@@ -2239,28 +2245,44 @@ export class Orchestrator {
       else this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead (between turns)`);
     }
     if (e.work === 'chat' || d.level === 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
-    const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `self ${e.turn}`, request: e.request };
+    const whole = wholeRequest(e);
+    const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `self ${e.turn}`, request: e.request, whole, under: this.askedUnder(key) };
     if (await this.joinDuplicate(key, e, meta, chat)) return;
     let open = this.asks.get(key);
     if (!open) this.asks.set(key, open = new Map());
-    const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
+    const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(whole.digest ? { digest: whole.digest } : {}) };
     open.set(e.id, ask);
     this.askMeta.set(ask, meta);
-    this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
+    const out = this.showing(ask);
+    this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(whole.digest ? { digest: whole.digest } : {}) });
     const was = this.takeRestored(key, e);
-    try {
-      this.shown.add(ask);
-      const detail = e.detail && !was ? await this.post(chat, e.detail) : [];
-      const cap = capped ? this.capLine(key, name, profile) : undefined;
-      const L = this.lineTable(key);
-      const lead = was ? L.stillWaiting() : `${cap ? `${cap}\n` : ''}${L.selfAsk(e.work === 'none')}`;
-      const line = await this.post(chat, `${lead}\n${L.permission(shortId(e.id), e.tool, e.preview)}`, false, false, e.id);
-      const platform = line.at(-1)?.at;
-      this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
-      this.warmMembers(key);
-      this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
-    } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
+    const cap = capped && !was ? this.capLine(key, name, profile) : undefined, L = this.lineTable(key);
+    await this.postAsk(key, chat, ask, was ? L.stillWaiting() : `${cap ? `${cap}\n` : ''}${L.selfAsk(e.work === 'none')}`, was);
+    out();
     this.saveAsks();
+  }
+
+  /** The request's line, with its whole text before it when the line cut that. The answer can come at any moment, a
+   *  plugin's as soon as the event is out: a line sent after it has no buttons, and one it overtook loses them. */
+  private async postAsk(key: string, to: Inbound, ask: WaitingPermission, lead?: string, was?: StoredAsk): Promise<void> {
+    const over = () => this.asks.get(key)?.get(ask.id) !== ask;
+    try {
+      const detail = ask.detail && !was ? await this.post(to, ask.detail) : [];
+      const line = await this.post(to, `${lead ? `${lead}\n` : ''}${this.lineTable(key).permission(shortId(ask.id), ask.tool, ask.preview)}`, false, false, over() ? undefined : ask.id);
+      const platform = line.at(-1)?.at;
+      this.posted.set(ask, { ...(was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}) }), ...(was?.noBare || this.justClosed(key) ? { noBare: true as const } : {}) });
+      this.warmMembers(key);
+      this.keepLines(key, ask.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
+      // As for one answered elsewhere after its line (answered): a bare word typed for it may be on its way.
+      if (over()) { this.askOver(key, ask); this.closed.set(key, Date.now()); }
+    } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
+  }
+
+  /** The request's line is on its way to the chat; the caller says when it is out, so what is told of its answer comes after. */
+  private showing(ask: WaitingPermission): () => void {
+    let out!: () => void;
+    this.shown.set(ask, new Promise<void>((r) => { out = r; }));
+    return out;
   }
 
   /** The chat itself, as a line posted into it is addressed (notify): no message is being answered. */
@@ -2420,6 +2442,9 @@ export class Orchestrator {
           open!.delete(id);
           this.joins.get(key)?.delete(id);
           this.askOver(key, ask);
+          // Only one that died with its CLI: what the CLI let go of, or a tmux pane still asks, may be answered in its own dialog.
+          // Nor one a /stop or /new cut: the owner ended that work. (A failed turn moves the era itself, as its CLI is let go of.)
+          if (rec?.i === i && rec.brain?.diedAsking?.(id) && (failed === undefined ? (this.era.get(key) ?? 0) === era : failed !== 'stopped')) this.keepLate(key, ask);
           if (this.posted.has(ask)) this.closed.set(key, Date.now());
         }
         if (!open?.size) this.asks.delete(key);
@@ -2480,7 +2505,9 @@ export class Orchestrator {
 
   /** One turn; returns why it failed, or undefined when the agent answered. */
   private async runTurn(i: Inbound, key: string, name: string, o: TurnOptions = {}): Promise<string | undefined> {
-    const { bare = false, preface, retried = false, follow } = o;
+    const { bare = false, preface, retried = false, follow, grant } = o;
+    // A grant is for this try alone: each way the turn is run again (a retry, a relaunch, a new session) passes `o` on.
+    o = { ...o, grant: undefined };
     const app = i.surface === 'app';
     // A try again of a turn whose chat a live table gave to another profile, or took off: not in that one's session.
     if (this.tableMoved && !follow && this.profileName(key) !== name) { this.log(`turn dropped key=${key} reason=route-changed profile=${name}`); return 'stopped'; }
@@ -2598,6 +2625,11 @@ export class Orchestrator {
     // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).
     const cold = !this.brains.get(key)?.alive;
     const b = await this.brainFor(key, name);
+    // Work of an earlier turn still open in the session may ask while this turn is read: a grant is not for it.
+    if (grant) {
+      grant.held = b.grantBlock ? await b.grantBlock(grant) : 'its CLI does not tell its background work';
+      if ((this.era.get(key) ?? 0) !== era || this.stopping) return 'stopped';
+    }
     // The role changed meanwhile (/role customer in another topic): the turn starts over, in the new session.
     if (!follow && this.map.crossed(key, row)) return this.runTurn(i, key, name, o);
     // What was posted into the chat past its agent since its last turn: told before the envelope, as
@@ -2731,7 +2763,12 @@ export class Orchestrator {
           // The profile's levels (permissions, or the older permission_prompts): refuse, approve, or ask.
           // A chat's session never holds a job's grants (ADR 0021): only jobSession's own does.
           const p = this.levelsNow(key, name, profile), d = this.gateDecision(p, e.request);
-          const by = d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
+          // Over the whole input, which can be megabytes: only for a request that is asked, or that a grant may be for.
+          let read: WholeRequest | undefined;
+          const whole = (): WholeRequest => read ??= wholeRequest(e);
+          // A one-use grant stands in for the owner's yes, so only where the level would ask.
+          const granted = grant && d.level === 'ask' ? this.takeGrant(grant, key, era, e.tool, () => whole().digest, !!b.openTaskCount?.() || b.busyAlone?.() === true) : undefined, level = granted ? 'approve' : d.level;
+          const by = granted ? `by=a one-use grant of plugin ${granted}` : d.rule ? `by=${d.rule}` : `by=default ${d.level}${d.unchecked ? ', rules not checkable on this request' : ''}`;
           let capped = false;
           if (d.level === 'refuse') {
             // Each refusal is a sign of life to the stall clock, so an agent that keeps trying would run
@@ -2756,8 +2793,8 @@ export class Orchestrator {
           }
           // A turn another profile asked for (accept_from, `angelia turn` with its token) is never
           // approved by the levels: an agent in another chat may have been talked into it. Asked instead.
-          if (d.level === 'approve' && i.sender === 'profile') this.log(`permission asked key=${key} tool=${e.tool} ${by}: a peer's turn is never auto-approved`);
-          else if (d.level === 'approve') {
+          if (level === 'approve' && i.sender === 'profile') this.log(`permission asked key=${key} tool=${e.tool} ${by}: a peer's turn is never auto-approved`);
+          else if (level === 'approve') {
             // Approved at once, nothing posted. Past the cap in one turn the rest are asked: an agent in a
             // loop of approved requests is worth a look from the owner.
             if (++autoApproved > AUTO_APPROVE_MAX) {
@@ -2766,36 +2803,30 @@ export class Orchestrator {
               // Asked below, with a line saying why.
             } else if (b.answerPermission(e.id, true)) {
               this.log(`permission auto-approved key=${key} tool=${e.tool} ${by}`);
-              this.decisions.add(name, { key, decision: 'approved', tool: e.tool, what: e.preview, ...(d.rule ? { rule: d.rule } : {}) });
+              this.decisions.add(name, { key, decision: 'approved', tool: e.tool, what: e.preview, ...(granted ? { by: `plugin ${granted}, a one-use grant` } : d.rule ? { rule: d.rule } : {}) });
               continue;
             } else {
               // No hook waits for it (tmux mode), or a dialog read off the screen: asked as before.
               this.log(`permission auto-approve failed key=${key} tool=${e.tool}: asked instead`);
             }
           } else if (d.rule) this.log(`permission asked key=${key} tool=${e.tool} ${by}`);
-          const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `chat ${this.turnIds.get(key) ?? ''}`, request: e.request };
+          const { digest } = whole();
+          const meta: AskMeta = { name, plain: !d.rule && d.level === 'ask', sig: sigOf(e), kind: alwaysKind(e.request), turn: `chat ${this.turnIds.get(key) ?? ''}`, request: e.request, whole: whole(), under: this.askedUnder(key) };
           // The same request as one open in this turn: answered with that one, no line of its own.
           if (await this.joinDuplicate(key, e, meta, app ? undefined : i)) continue;
           let open = this.asks.get(key);
           if (!open) this.asks.set(key, open = new Map());
-          const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) };
+          const ask: WaitingPermission = { key, at: new Date().toISOString(), id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(digest ? { digest } : {}) };
           open.set(e.id, ask);
           this.askMeta.set(ask, meta);
-          this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}) });
-          if (app) continue;
+          const out = app ? undefined : this.showing(ask);
+          this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(digest ? { digest } : {}) });
+          if (!out) continue;
           // Asked before a restart, and offered again by the pane: its first line still answers it.
           const was = this.takeRestored(key, e);
-          try {
-            this.shown.add(ask);
-            const detail = e.detail && !was ? await this.post(i, e.detail) : [];
-            const cap = capped ? this.capLine(key, name, profile) : undefined;
-            const lead = was ? this.lineTable(key).stillWaiting() : cap;
-            const line = await this.post(i, `${lead ? `${lead}\n` : ''}${this.lineTable(key).permission(shortId(e.id), e.tool, e.preview)}`, false, false, e.id);
-            const platform = line.at(-1)?.at;
-            this.posted.set(ask, was ? { local: was.local, ...(was.platform !== undefined ? { platform: was.platform } : {}), ...(was.noBare || this.justClosed(key) ? { noBare: true as const } : {}) } : { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
-            this.warmMembers(key);
-            this.keepLines(key, e.id, [...(was?.lines.map((id) => ({ id })) ?? []), ...detail, ...line]);
-          } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
+          const lead = was ? this.lineTable(key).stillWaiting() : capped ? this.capLine(key, name, profile) : undefined;
+          await this.postAsk(key, i, ask, lead, was);
+          out();
           this.saveAsks();
         }
         else if (e.kind === 'permission-answered') {
@@ -3281,11 +3312,12 @@ export class Orchestrator {
     return () => { this.listeners.delete(fn); };
   }
 
-  /** The full id of an open request of this chat that `prefix` names, as the brains match it. */
+  /** The whole id of the request this chat was asked, still waiting, that `prefix` names: the one id it starts, or is (also
+   *  when it starts another: call_1, call_10). The brains take nothing else, so what is recorded is what was answered. */
   private askId(key: string, prefix: string): string | undefined {
-    const p = prefix.toLowerCase();
-    const hits = [...(this.asks.get(key)?.keys() ?? [])].filter((id) => id.toLowerCase().startsWith(p));
-    return hits.length === 1 ? hits[0] : undefined;
+    const b = this.brains.get(key), ids = [...(this.asks.get(key)?.keys() ?? [])], p = prefix.toLowerCase();
+    const hits = ids.includes(prefix) ? [prefix] : ids.filter((id) => id.toLowerCase().startsWith(p) && b?.hasPendingPermission(id));
+    return hits.length === 1 && b?.hasPendingPermission(hits[0]) ? hits[0] : undefined;
   }
 
   /** Did a request shown in this chat end with no answer from the chat within BARE_AFTER_CLOSE_MS? */
@@ -3340,8 +3372,8 @@ export class Orchestrator {
     return { text: this.lineTable(key).pressed(allow, ask), over: true };
   }
 
-  /** `sender`: who answered in the chat; the desk app is the owner's own. */
-  private answered(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string, sender?: string): void {
+  /** `sender`: who answered in the chat, or the plugin's id; the desk app is the owner's own. */
+  private answered(key: string, id: string, allow: boolean, by: AnsweredBy, reason?: string, sender?: string): void {
     const ask = this.asks.get(key)?.get(id);
     this.asks.get(key)?.delete(id);
     const meta = ask && this.askMeta.get(ask);
@@ -3349,15 +3381,18 @@ export class Orchestrator {
     // An answer steers the session too: from anyone not in turn_origin.owners (a route owner, the app or
     // the owner's token, the pane), it is an input of the turn (L7).
     if (by !== 'timeout' && !(by === 'chat' && sender !== undefined && listedOwner(this.cfg.turn_origin?.owners, parseSessionKey(key).platform, sender))) {
-      this.addOrigin(key, { kind: by === 'app' ? 'app' : by === 'chat' ? 'member' : 'turn', sender: by === 'chat' ? sender ?? '?' : by === 'app' ? 'owner (app)' : 'a permission answered in the pane', chat: key, at: new Date().toISOString() });
+      this.addOrigin(key, { kind: by === 'app' ? 'app' : by === 'chat' ? 'member' : 'turn', sender: by === 'chat' ? sender ?? '?' : by === 'app' ? 'owner (app)' : by === 'plugin' ? `a permission answered by ${byText(by, sender)}` : 'a permission answered in the pane', chat: key, at: new Date().toISOString() });
     }
     if (ask && meta) {
       this.decisions.add(meta.name, {
-        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview, by: byText(by),
+        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview, by: byText(by, sender),
         ...(reason ? { reason } : {}), ...(meta.kind ? { kind: meta.kind } : {}), ...(meta.plain ? { plain: true as const } : {}), ...(owner ? { owner: true as const } : {}),
       });
     }
     this.askOver(key, ask);
+    // Timed out: a yes may still come. With a reason the levels refused it, and any answer settles what it asks.
+    if (by === 'timeout' && !reason) this.keepLate(key, ask);
+    else this.dropLate(key, ask?.digest);
     // Ended with no answer from the chat: a bare word typed for it may still be on its way.
     if (by !== 'chat' && ask && this.posted.has(ask)) {
       this.closed.set(key, Date.now());
@@ -3365,10 +3400,10 @@ export class Orchestrator {
       for (const other of this.asks.get(key)?.values() ?? []) { const at = this.posted.get(other); if (at) at.noBare = true; }
     }
     if (!allow) this.denied.add(key);
-    this.emit(key, { type: 'permission-answered', id, allow, by });
-    const joined = this.answerJoined(key, id, allow, by, reason, meta || undefined);
+    this.emit(key, { type: 'permission-answered', id, allow, ...(by === 'plugin' ? { by: 'app', plugin: sender } : { by }) });
+    const joined = this.answerJoined(key, id, allow, by, reason, meta || undefined, sender);
     // The receipt says how many requests the one answer answered.
-    if (joined && (by === 'chat' || by === 'app')) void this.notify(key, this.lineTable(key).joinReceipt(allow, shortId(id), joined), undefined, { source: null }).catch((e) => this.log(`join receipt failed key=${key} ${(e as Error).message}`));
+    if (joined && (by === 'chat' || by === 'app' || by === 'plugin')) void this.notify(key, this.lineTable(key).joinReceipt(allow, shortId(id), joined), undefined, { source: null }).catch((e) => this.log(`join receipt failed key=${key} ${(e as Error).message}`));
     if (allow && owner && meta?.kind && meta.plain) this.offerAlways(key, meta.name, meta.kind);
   }
 
@@ -3495,9 +3530,14 @@ export class Orchestrator {
    * it is asked on its own, so one yes never runs an open-ended number of commands. The chat is told
    * each time how many the open request now stands for (`to`: the chat, or none for an app turn).
    */
-  private async joinDuplicate(key: string, e: { id: string; tool: string; preview: string; request?: { tool: string; input?: unknown } }, meta: AskMeta, to?: Inbound): Promise<boolean> {
-    const sig = sigOf(e), b = this.brains.get(key);
-    const first = [...(this.asks.get(key)?.values() ?? [])].find((a) => a.id !== e.id && this.askMeta.get(a)?.sig === sig && this.askMeta.get(a)?.turn === meta.turn && b?.hasPendingPermission(a.id));
+  private async joinDuplicate(key: string, e: { id: string; tool: string; preview: string }, meta: AskMeta, to?: Inbound): Promise<boolean> {
+    const b = this.brains.get(key), digest = meta.whole.digest;
+    const first = [...(this.asks.get(key)?.values() ?? [])].find((a) => {
+      const m = this.askMeta.get(a);
+      // The rules' reading can leave out what differs (agy's file content, Codex's folder): the digests must be equal
+      // too. With none, the CLI gave no whole input, or one not read exactly: nothing says it asks the same.
+      return digest !== undefined && a.id !== e.id && m?.sig === meta.sig && m.turn === meta.turn && a.digest === digest && b?.hasPendingPermission(a.id);
+    });
     if (!first) return false;
     let m = this.joins.get(key);
     const list = m?.get(first.id) ?? [];
@@ -3702,6 +3742,7 @@ export class Orchestrator {
     }
     this.syncEpochs();
     this.refuseNow(a);
+    for (const key of this.unanswered.keys()) this.lateAsks(key);
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       Promise.allSettled(waits.map((w) => this.oldSessions.soon(w.key).then((r) => { w.state = r; }))),
@@ -3769,7 +3810,7 @@ export class Orchestrator {
   /** The requests joined to one that ended get its answer: the owner's (chat, app) or the clock's no.
    *  One answered in the pane or the app's own dialog answered only itself: the others are asked. */
   /** Returns how many joined requests the answer reached. Each gets its own line in the decision log. */
-  private answerJoined(key: string, id: string, allow: boolean, by: 'chat' | 'app' | 'timeout' | 'terminal', reason?: string, first?: AskMeta): number {
+  private answerJoined(key: string, id: string, allow: boolean, by: AnsweredBy, reason?: string, first?: AskMeta, sender?: string): number {
     const list = this.joins.get(key)?.get(id);
     if (!list) return 0;
     this.joins.get(key)!.delete(id);
@@ -3782,11 +3823,13 @@ export class Orchestrator {
         void this.askAlone(key, j);
         continue;
       }
+      // Joined by equal digests (joinDuplicate); held to it here too, where the yes is given.
+      if (j.meta.whole.digest === undefined || j.meta.whole.digest !== first?.whole.digest) { void this.askAlone(key, j); continue; }
       const ok = b?.answerPermission(j.id, allow, !allow && reason ? { message: denyMessage(reason) } : {}) ?? false;
       this.log(`permission joined key=${key} id=${shortId(j.id)} ${ok ? (allow ? 'allowed' : 'denied') : 'not answered (no longer waiting)'} with ${shortId(id)}`);
       if (!ok) continue;
       n++;
-      this.decisions.add((first ?? j.meta).name, { key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: j.tool, what: j.preview, by: `${byText(by)}, joined to request ${shortId(id)}`, ...(reason ? { reason } : {}) });
+      this.decisions.add((first ?? j.meta).name, { key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: j.tool, what: j.preview, by: `${byText(by, sender)}, joined to request ${shortId(id)}`, ...(reason ? { reason } : {}) });
     }
     return n;
   }
@@ -3797,18 +3840,13 @@ export class Orchestrator {
     if (!this.brains.get(key)?.hasPendingPermission(j.id)) return;
     let open = this.asks.get(key);
     if (!open) this.asks.set(key, open = new Map());
-    const ask: WaitingPermission = { key, at: new Date().toISOString(), id: j.id, tool: j.tool, preview: j.preview };
+    const ask: WaitingPermission = { key, at: new Date().toISOString(), id: j.id, tool: j.tool, preview: j.preview, ...(j.meta.whole.digest ? { digest: j.meta.whole.digest } : {}) };
     open.set(j.id, ask);
     this.askMeta.set(ask, j.meta);
-    this.emit(key, { type: 'permission', id: j.id, tool: j.tool, preview: j.preview });
-    try {
-      this.shown.add(ask);
-      const line = await this.post(this.chatOf(key), this.lineTable(key).permission(shortId(j.id), j.tool, j.preview), false, false, j.id);
-      const platform = line.at(-1)?.at;
-      this.posted.set(ask, { local: Date.now(), ...(platform !== undefined ? { platform } : {}), ...(this.justClosed(key) ? { noBare: true as const } : {}) });
-      this.warmMembers(key);
-      this.keepLines(key, j.id, line);
-    } catch (err) { this.log(`permission line failed key=${key} ${(err as Error).message}`); }
+    const out = this.showing(ask);
+    this.emit(key, { type: 'permission', id: j.id, tool: j.tool, preview: j.preview, ...(j.meta.whole.digest ? { digest: j.meta.whole.digest } : {}) });
+    await this.postAsk(key, this.chatOf(key), ask);
+    out();
     this.saveAsks();
   }
 
@@ -3869,16 +3907,88 @@ export class Orchestrator {
 
   /** A permission request answered from a client on this machine (the owner). The first answer wins,
    *  from here or from the chat; a chat whose turn it was is told it was answered elsewhere. False when
-   *  nothing with that id is waiting. */
-  answerPermission(key: string, id: string, allow: boolean): boolean {
-    const b = this.brains.get(key);
-    if (!b?.hasPendingPermission(id)) return false;
-    const full = this.askId(key, id);
-    if (!b.answerPermission(id, allow)) return false;
-    this.answered(key, full ?? id, allow, 'app');
-    const i = this.running.get(key);
-    if (i && i.surface !== 'app') void this.reply(i, this.lineTable(key).permAnswered(allow, 'app')).catch((e) => this.log(`permission note failed key=${key} ${(e as Error).message}`));
+   *  nothing with that id is waiting. `digest`: what the client showed the owner; then the id must be whole
+   *  and the open request must have that digest, or nothing is answered. `plugin`: the answer is that plugin's
+   *  (DaemonRuntime.answerPermission), and is told and logged as its own. */
+  answerPermission(key: string, id: string, allow: boolean, o: { digest?: string; plugin?: string } = {}): boolean {
+    const full = o.digest === undefined ? this.askId(key, id) : id, ask = this.asks.get(key)?.get(full ?? '');
+    if (full === undefined || !ask || (o.digest !== undefined && ask.digest !== o.digest)) return false;
+    if (!this.brains.get(key)?.answerPermission(full, allow)) return false;
+    const by = o.plugin === undefined ? 'app' : 'plugin';
+    this.answered(key, full, allow, by, undefined, o.plugin);
+    const i = this.running.get(key), line = this.lineTable(key).permAnswered(allow, by, o.plugin);
+    // Between turns (or beside an app turn) the chat is told only of a request whose line it was given.
+    // Never before that line, which may still be on its way.
+    const out = this.shown.get(ask);
+    const tell = i && i.surface !== 'app' ? () => this.reply(i, line) : out ? () => this.notify(key, line, undefined, { source: null }) : undefined;
+    if (tell) void (out && !this.posted.has(ask) ? out.then(tell) : tell()).catch((e) => this.log(`permission note failed key=${key} ${(e as Error).message}`));
     return true;
+  }
+
+  /** One open request by its whole id, with its whole input, for a plugin in this process (DaemonRuntime.permission). */
+  openPermission(key: string, id: string): OpenPermission | undefined {
+    const ask = this.asks.get(key)?.get(id), whole = ask && this.askMeta.get(ask)?.whole;
+    if (!ask || !this.brains.get(key)?.hasPendingPermission(id)) return undefined;
+    // A copy: the levels read the request again when a table goes live (refuseNow).
+    return { ...ask, ...(whole?.input !== undefined ? { input: structuredClone(whole.input) } : {}), ...(whole?.inputTooLarge ? { inputTooLarge: true as const } : {}) };
+  }
+
+  /** Is this plugin on for the chat now, as for its turn hooks? */
+  pluginOn(key: string, plugin: string): boolean {
+    const route = this.resolveRoute(key);
+    return !!route && this.opts.plugins?.isOn(this.cfg, plugin, route.profile, route) === true;
+  }
+
+  /** What a request was asked under, to compare: the chat's profile, its role, folder and levels, and the session. */
+  private askedUnder(key: string): string {
+    const p = this.profileFor(key);
+    return JSON.stringify([this.profileName(key), p?.role, p?.cwd, p && permissionPolicy(p), p?.late_yes, this.map.getActive(key)?.id]);
+  }
+
+  /** The chat's requests that ended unanswered and can still get a grant: not a day old, and asked under what holds now. */
+  private lateAsks(key: string): LateAsk[] {
+    const under = this.askedUnder(key), list = (this.unanswered.get(key) ?? []).filter((x) => x.under === under && Date.now() - x.at < LATE_MS);
+    if (list.length) this.unanswered.set(key, list); else this.unanswered.delete(key);
+    return list;
+  }
+
+  private keepLate(key: string, ask: WaitingPermission | undefined): void {
+    const meta = ask && this.askMeta.get(ask);
+    if (!ask?.digest || !meta) return;
+    this.dropLate(key, ask.digest);
+    this.unanswered.set(key, [...this.lateAsks(key), { digest: ask.digest, under: meta.under, at: Date.now(), tool: ask.tool, never: neverLate(ask.tool, meta.request?.input, this.profileFor(key)?.late_yes ?? []) }].slice(-LATE_MAX));
+  }
+
+  private dropLate(key: string, digest: string | undefined): void {
+    const list = this.unanswered.get(key);
+    if (list && digest) this.unanswered.set(key, list.filter((x) => x.digest !== digest));
+  }
+
+  /** Why a plugin's turn may not have this grant; undefined when it may. */
+  private noGrant(key: string, { digest, tool }: { digest: string; tool: string }): string | undefined {
+    // Only Claude Code says what background work is open (Brain.grantBlock), whose request could pass for this turn's.
+    const backend = this.profileFor(key)?.backend;
+    if (backend !== 'claude-code') return `${backend ?? 'this chat\'s CLI'} does not tell its background work, so a request cannot be tied to one turn`;
+    const late = this.lateAsks(key).find((x) => x.digest === digest);
+    if (!late) return 'no such request of this chat ended unanswered in the last 24 hours, or it was settled since';
+    return late.tool !== tool ? `that request was for ${late.tool}, not ${tool}` : late.never;
+  }
+
+  /** The plugin whose grant covers this request of its turn, or none. The first request that matches uses it
+   *  up, whatever is then decided. `era` moves with /stop, /new and a restart; `busy`: background
+   *  work is open now, so the request may not be this turn's (`held`: as the turn began). */
+  private takeGrant(g: TurnGrant, key: string, era: number, tool: string, digest: () => string | undefined, busy: boolean): string | undefined {
+    if (g.used || g.tool !== tool || g.digest !== digest()) return undefined;
+    g.used = true;
+    // Asked again since it was given: the record may be gone (denied, another grant), or the chat's profile another.
+    const gone = this.noGrant(key, g);
+    this.dropLate(key, g.digest);
+    // Typed into its turn, or about to be: the turn is somebody else's too from then on.
+    const typed = this.intoTurnChain.has(key) || !!this.intoTurnTaken.get(key)?.length;
+    const no = g.held ?? (busy ? 'background work is open in the session' : typed ? 'a message was typed into its turn' : this.closingDown || this.stopping || (this.era.get(key) ?? 0) !== era ? 'the turn was stopped'
+      : gone ?? (!this.pluginOn(key, g.plugin) ? 'the plugin is off here' : undefined));
+    if (no) this.log(`permission grant of plugin ${g.plugin} not used key=${key} tool=${tool}: ${no}`);
+    return no ? undefined : g.plugin;
   }
 
   /**
@@ -4413,7 +4523,7 @@ export class Orchestrator {
     if (!w || !i.sender || !w.requester || i.surface === 'app' || i.heldAt !== undefined || i.botMentions?.length) return undefined;
     if (!this.samePerson(i.platform)(i.sender, w.requester) || /^\s*\//.test(i.text)) return undefined;
     const id = parsePermissionReply(i.text)?.id.toLowerCase();
-    if (id && (this.notices.waitingIn(key)?.id === id || this.notices.sendingIn(key, id) || this.brains.get(key)?.hasPendingPermission(id))) return undefined;
+    if (id && (this.notices.waitingIn(key)?.id === id || this.notices.sendingIn(key, id) || this.askId(key, id) !== undefined)) return undefined;
     return w;
   }
 
@@ -4603,8 +4713,12 @@ export class Orchestrator {
 
   /** `jobTurn`: what a job's timer adds to its turn, from the owner's token only (POST /turn): its grants,
    *  and `session: 'new'` to run it in a session of its own (jobSession), with `timeoutMs`. */
-  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }, pl: { midturn?: boolean; answerTo?: { key: string; line?: string }; via?: { plugin: string; owner: boolean } } = {}): Promise<TurnFate> {
-    const midturn = pl.midturn === true;
+  async injectTurn(key: string, text: string, fromAgent = false, fromKey?: string, label = 'scheduled', surface?: 'app', turnId?: string, media: string[] = [], madeHere = false, byOwner = false, source?: string, jobTurn?: { grants?: string[]; session?: 'new'; timeoutMs?: number }, pl: { midturn?: boolean; answerTo?: { key: string; line?: string }; via?: { plugin: string; owner: boolean }; grant?: { digest: string; tool: string; plugin: string } } = {}): Promise<TurnFate> {
+    // The plugin says the owner said yes; a turn an agent or another profile asked for is not the owner's.
+    const no = pl.grant && (fromAgent || fromKey ? 'not for a turn an agent or another profile asked for (fromAgent, fromKey)' : this.noGrant(key, pl.grant));
+    if (no) throw new Error(`grant: ${no}; no turn was started`);
+    // A grant is for one turn of its own, never one the text would be typed into.
+    const midturn = pl.midturn === true && !pl.grant;
     // Photos still gathering came first: they take their place in the queue before this turn.
     this.bursts.cut(key);
     const k = parseSessionKey(key);
@@ -4635,7 +4749,7 @@ export class Orchestrator {
     const bare = !fromAgent && isAgentCommand(i);
     // `started`: the queue ran it. A /stop, /new or restart that takes it back first makes it 'dropped' (L3).
     let started = false;
-    const run = () => this.queue.enqueue(key, () => { started = true; return this.turn(i, key, route.profile, { bare, ...(madeHere ? { sent: '' } : {}) }); });
+    const run = () => this.queue.enqueue(key, () => { started = true; return this.turn(i, key, route.profile, { bare, ...(madeHere ? { sent: '' } : {}), ...(pl.grant ? { grant: { ...pl.grant } } : {}) }); });
     // `midturn` (a plugin's DaemonRuntime.turn): typed into the chat's running turn as a chat message
     // is (intoTurn), under the same checks; when it cannot go in, queued as below. Never cuts the turn.
     if (midturn && !this.stopping && !this.closingDown) {
@@ -5460,7 +5574,9 @@ export class Orchestrator {
 /** A file for `attach`: its path, and where the person picked it when the path is the app's copy. */
 export interface AttachFile { path: string; from?: string }
 
-export interface WaitingPermission { key: string; at: string; id: string; tool: string; preview: string; detail?: string }
+export interface WaitingPermission { key: string; at: string; id: string; tool: string; preview: string; detail?: string; /** Over the tool and its whole input (permission-digest.ts); none when the brain has no whole input. */ digest?: string }
+/** One open request as a plugin gets it (DaemonRuntime.permission). `inputTooLarge`: over INPUT_MAX, so no `input`; the digest is there. */
+export type OpenPermission = WaitingPermission & { input?: unknown; inputTooLarge?: true };
 
 export interface HandoffRequest {
   /** The terminal's folder: it decides the profile (core/handoff.ts). */
@@ -5492,22 +5608,25 @@ export function freshRetry(reason: string | undefined): boolean {
  *  Emptied on first use in a process, so a daemon that died mid-question leaves nothing behind. */
 /** At most this many requests join one open request (joinDuplicate). */
 const JOIN_MAX = 3;
+/** How long after a request ended unanswered a plugin's grant can still be for it, and how many a chat keeps. */
+const LATE_MS = 24 * 3600_000, LATE_MAX = 20;
 /** What the decision log and the joins need of an asked request: its profile, whether the default level
  *  asked it (no rule), the approve rule it falls under, its identity, and the turn that asked it. */
-interface AskMeta { name: string; plain: boolean; kind?: string; sig: string; turn: string; request?: ToolRequest }
+interface AskMeta { name: string; plain: boolean; kind?: string; sig: string; turn: string; request?: ToolRequest; whole: WholeRequest; under: string }
+/** A request that ended with no answer (Orchestrator.unanswered). */
+interface LateAsk { digest: string; tool: string; under: string; at: number; /** Why it can have no late yes (neverLate). */ never?: string }
+/** Who answered an asked request; `timeout`: nobody. In events `plugin` is `app` with the plugin's id. */
+type AnsweredBy = 'chat' | 'app' | 'timeout' | 'terminal' | 'plugin';
 interface Joined { id: string; tool: string; preview: string; meta: AskMeta }
-function byText(by: 'chat' | 'app' | 'timeout' | 'terminal'): string {
-  return by === 'chat' ? 'the owner in the chat' : by === 'app' ? 'the owner in the desk app' : by === 'terminal' ? 'the Claude app or the pane' : 'the clock';
+function byText(by: AnsweredBy, plugin?: string): string {
+  return by === 'plugin' ? `plugin ${plugin}` : by === 'chat' ? 'the owner in the chat' : by === 'app' ? 'the owner in the desk app' : by === 'terminal' ? 'the Claude app or the pane' : 'the clock';
 }
 
-/** A request's identity for joining duplicates (Orchestrator.joinDuplicate): its tool and exact input,
- *  keys in order. A request with no input is never joined. */
+/** A request's identity for joining duplicates (Orchestrator.joinDuplicate), as the rules read it: its tool
+ *  and exact input, keys in order. A request with no input is never joined. */
 function sigOf(e: { id: string; tool: string; preview: string; request?: { tool: string; input?: unknown } }): string {
-  const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon).join(',')}]`
-    : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`).join(',')}}`
-    : JSON.stringify(v ?? null);
   // No input: the preview is cut and may hide a difference, so the request is its own (its id) and joins nothing.
-  return e.request && e.request.input !== undefined ? `${e.request.tool}\u0000${canon(e.request.input)}` : `${e.tool}\u0000${e.preview}\u0000${e.id}`;
+  return e.request && e.request.input !== undefined ? `${e.request.tool}\u0000${canonicalJson(e.request.input)}` : `${e.tool}\u0000${e.preview}\u0000${e.id}`;
 }
 
 /** Where /resends the owner said yes to are kept through a restart (Orchestrator.saveResends). */

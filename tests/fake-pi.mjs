@@ -4,6 +4,7 @@
 //   text contains "PROGRESS" -> text before a tool call, the call, then the answer
 //   text contains "PERM"     -> a bash call `rm -rf /tmp/x`, gated; answer says whether it ran
 //   text contains "READ:<p>" -> a read call of <p>, gated
+//   text contains "BADJSON"  -> a permission request whose input is not JSON
 //   text contains "DIALOG"   -> a select dialog from some other extension; expects a cancel
 //   text contains "ERROR"    -> an assistant message that ended in a provider error
 //   text contains "CRASH"    -> exit 1 mid-turn
@@ -75,6 +76,7 @@ async function prompt(m) {
     out(assistant([{ type: 'text', text: 'all done' }]));
     return settle();
   }
+  if (text.includes('BADJSON')) { await ui.confirm('angelia-permission bash', '{"command": "rm'); out(assistant([{ type: 'text', text: 'asked' }])); return settle(); }
   if (text.includes('PERM')) { const r = await tool('bash', { command: 'rm -rf /tmp/x' }); out(assistant([{ type: 'text', text: r === 'ran' ? 'tool allowed' : 'tool denied' }])); return settle(); }
   const read = /READ:(\S+)/.exec(text);
   if (read) { const r = await tool('read', { path: read[1] }); out(assistant([{ type: 'text', text: r === 'ran' ? 'read ok' : `read refused: ${r}` }])); return settle(); }

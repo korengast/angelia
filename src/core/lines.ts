@@ -261,7 +261,8 @@ const permLines = (lang: Lang) => {
   const pressed = (allow: boolean, ask: Pick<Asked, 'tool' | 'preview'>): string => p(allow ? 'pressedAllowed' : 'pressedDenied', { tool: inIsolate(lang, ask.tool), what: inIsolate(lang, start(ask.preview)) });
   return {
     permission: (shortId: string, tool: string, preview: string): string => p('request', { id: shortId, tool, preview }),
-    permAnswered: (allow: boolean, where: 'pane' | 'app'): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where}`),
+    /** `id`: the plugin's, for `plugin`. */
+    permAnswered: (allow: boolean, where: 'pane' | 'app' | 'plugin', id = ''): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where}`, where === 'plugin' ? { id } : {}),
     deniedNoReason: (backend: string): string => p('deniedNoReason', { backend }),
     permJoined: (shortId: string, count: number): string => p('joined', { id: shortId, count }),
     /** `joined` identical requests answered with the first: `joined + 1` in all. */

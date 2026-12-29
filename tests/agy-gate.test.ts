@@ -339,7 +339,7 @@ function brain(dir: string, mode: Profile['permission_mode'], o: { deny?: string
 }
 async function turn(b: AgyBrain, text: string, allow = true): Promise<BrainEvent[]> {
   const out: BrainEvent[] = [];
-  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id.slice(0, 8), allow); }
+  for await (const e of b.turn(text)) { out.push(e); if (e.kind === 'permission') b.answerPermission(e.id, allow); }
   return out;
 }
 const ask = (name: string, raw: Record<string, unknown>) => `ASK ${name} ${JSON.stringify(raw)}`;

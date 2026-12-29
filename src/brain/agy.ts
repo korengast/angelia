@@ -14,7 +14,7 @@ import type { BrainOptions, BrainSession } from './brain.js';
 import { AcpBrain, type GateBlock, type GateDecision, type Msg } from './acp.js';
 import { agyGeminiDir, cacheEnv, profileCacheDir } from './cache.js';
 import { agyMcpServers, prepareAgyStart, type AcpMcpServer } from './agy-config.js';
-import { agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
+import { agyInput, agyMcpName, agyMcpNames, agyRequest } from './tool-request.js';
 import { AGY_CONFIG_DEFAULT, AGY_MIGRATED, agyBuiltinCheck, agyBuiltinExtras, agyBuiltinForget, agyLive, agyGeminiInputs, agyHold } from './agy-instructions.js';
 
 export { agyMcpName };
@@ -524,6 +524,8 @@ export class AgyBrain extends AcpBrain {
   protected toolName(tc: Msg): string { return String(tc.name ?? tc.title ?? tc.kind ?? '?'); }
 
   protected override toolRequest(tc: Msg): ToolRequest | undefined { return agyRequest(tc, this.mcpServers().map((s) => s.name)); }
+
+  protected override wholeInput(tc: Msg): unknown { return agyInput(tc); }
 
   protected override gate(tc: Msg, _request?: ToolRequest): GateDecision | GateBlock {
     if (!this.policy) return 'ask';
