@@ -143,8 +143,8 @@ export interface PaneStub {
   slowTake(ms: number): void;
   /** From now on an Enter on a message typed into a turn empties the box but Claude Code does not queue it (a relaunch, the owner cleared the box). */
   loseTake(): void;
-  /** From now on the transcript row that says Claude Code queued a message comes `ms` after its Enter. */
-  slowRow(ms: number): void;
+  /** From now on the transcript row that says Claude Code queued a message comes `ms` after its Enter, or after the next log line with `after` in it. */
+  slowRow(ms: number, after?: string): void;
   /** Every paste-buffer, as loaded (a turn's message or one typed into a turn). */
   buffers: string[];
 }
@@ -194,11 +194,11 @@ export function stubPane(brain: unknown, cwd: string, keep = false): PaneStub {
     failLaunch: () => { launchFails = true; },
     slowTake: (ms) => { takeMs = ms; },
     loseTake: () => { lost = true; },
-    slowRow: (ms) => { rowMs = ms; },
+    slowRow: (ms, after) => { rowMs = ms; rowAfter = after; },
   };
   // The screens with the last paste in the box, idle and busy: drawn for the text loaded.
   let landed = idleWith(drawnPaste('x')), busyLanded = busyBox.replace(/^❯\s*$/m, `❯ ${drawnPaste('x')}`);
-  let buffer = '', dead = false, takeMs = 0, taking = false, lost = false, rowMs = 0, launchFails = false;
+  let buffer = '', dead = false, takeMs = 0, taking = false, lost = false, rowMs = 0, rowAfter: string | undefined, launchFails = false;
   const paste = b.paste.bind(b);
   b.paste = (text: string, ...rest: unknown[]) => { stub.typed = cleanText(text); return paste(text, ...rest); };
   b.on('log', (l: string) => stub.logs.push(l));
@@ -222,7 +222,7 @@ export function stubPane(brain: unknown, cwd: string, keep = false): PaneStub {
       stub.lockedAtEnter.push(existsSync(join(b.dir, 'absorb.lock')));
       if (lost) { shown = busyBox; return { code: 0, out: '', err: '' }; }
       // Claude Code writes that it queued the message at once (measured on 2.1.332), whatever the screen shows.
-      if (!taking) { const row = jsonl([{ type: 'queue-operation', operation: 'enqueue', timestamp: new Date().toISOString(), content: buffer }]); if (rowMs) setTimeout(() => appendFileSync(b.transcript, row), rowMs); else appendFileSync(b.transcript, row); }
+      if (!taking) { const row = jsonl([{ type: 'queue-operation', operation: 'enqueue', timestamp: new Date().toISOString(), content: buffer }]); const write = () => appendFileSync(b.transcript, row); if (rowMs && rowAfter) { const on = (l: string) => { if (l.includes(rowAfter!)) { b.off('log', on); setTimeout(write, rowMs); } }; b.on('log', on); } else if (rowMs) setTimeout(write, rowMs); else appendFileSync(b.transcript, row); }
       // Claude Code took it; with slowTake the screen shows that only later (an Enter meanwhile does nothing).
       if (takeMs) { if (!taking) { taking = true; const m = buffer; setTimeout(() => { taking = false; shown = busyBox; stub.queued.push(m); }, takeMs); } }
       else { shown = busyBox; stub.queued.push(buffer); }
