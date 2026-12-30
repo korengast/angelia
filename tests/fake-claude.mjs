@@ -14,7 +14,8 @@
 //   text contains "WAKE"     -> the answer, then a turn of the CLI's own that asks for `ls woken` (a request between
 //                               the chat's turns): after a background task's end 50 ms later, or with "WAKEALONE"
 //                               no task explains it, or with "WAKENOW" in the same write as the answer. What the
-//                               request got is in the next answer ("woken: allow")
+//                               request got is in the next answer ("woken: allow").
+//                               "WAKELATE": the answer, the request, its turn's end and a task's end in one write
 //   text contains "FGSHELL"  -> a foreground shell call Claude Code tracks as a task (task_started with
 //                               is_backgrounded false); its task_notification and tool_result when the file
 //                               FAKE_CLAUDE_QUIET_GO names exists; then nothing more (the turn stays open)
@@ -113,6 +114,12 @@ rl.on('line', (line) => {
   if (text.includes('WAKE')) {
     const ask = JSON.stringify({ type: 'control_request', request_id: WOKEN_ID, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls woken' } } }) + '\n';
     const answer = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'started', session_id: sid }) + '\n';
+    if (text.includes('WAKELATE')) {
+      const row = (o) => JSON.stringify(o) + '\n';
+      process.stdout.write(answer + ask + row({ type: 'result', subtype: 'success', is_error: false, result: 'its own turn ended', session_id: sid })
+        + row({ type: 'system', subtype: 'task_notification', task_id: 'bw2', tool_use_id: 'toolu_w2', status: 'completed' }));
+      return;
+    }
     if (text.includes('WAKENOW')) { process.stdout.write(answer + ask); return; }
     const task = !text.includes('WAKEALONE');
     if (task) out({ type: 'system', subtype: 'task_started', task_id: 'bw1', tool_use_id: 'toolu_w1', is_backgrounded: true });

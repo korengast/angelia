@@ -44,12 +44,14 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private typed = false;
   private selfAt?: number;
   private taskEndAt = 0;
-  /** What a turn of the CLI's own is tied to (selfWork): a background task ended since the last such turn; a
+  /** What a turn of the CLI's own is tied to (selfWork): a background task ended since the last turn's end; a
    *  turn another profile asked for ran in this child, so some of its work can be that one's. */
   private woken = false;
   private peer = false;
   /** Counts them, for the caps of one turn (SelfPermission.turn). */
   private selfTurn = 0;
+  /** Both as each request came: a chat turn's reader may hand it on later (unread). */
+  private cameIn = new WeakMap<Line, Pick<SelfPermission, 'turn' | 'work'>>();
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;
@@ -159,6 +161,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
         this.noteSelfTurn(obj);
         this.noteUsage(obj);
         if (this.opts.onStreamRow?.(obj)?.retract) this.retracted.add(obj);
+        if (obj.type === 'control_request') this.cameIn.set(obj, { turn: this.selfTurn, work: this.selfWork() });
         if (!this.lines.emit('line', obj)) this.unread(obj);
       },
       benign: (line) => { this.blocked.push(...blockedConnectorNames(line)); },
@@ -227,7 +230,9 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private noteSelfTurn(l: Line): void {
     // A subagent's rows are its own work in the background, not a turn of the session.
     if (typeof l.parent_tool_use_id === 'string') return;
-    if (l.type === 'result') { if (!this.typed) { this.woken = false; this.selfTurn++; } this.typed = false; this.selfAt = undefined; }
+    // `woken` goes at a typed turn's end too: a task's end that turn did not take may still wake the CLI after it,
+    // and nothing in the stream tells that from a turn nothing explains. Then the chat is asked, the safe side.
+    if (l.type === 'result') { if (!this.typed) this.selfTurn++; this.woken = false; this.typed = false; this.selfAt = undefined; }
     else if (!this.typed && (l.type === 'assistant' || l.type === 'user' || l.type === 'control_request' || (l.type === 'system' && l.subtype === 'init'))) this.selfAt = Date.now();
   }
 
@@ -241,7 +246,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private unread(l: Line): void {
     if (l.type !== 'control_request' || l.request?.subtype !== 'can_use_tool') return;
     const e = this.permissionOf(l);
-    if (this.emit('self-permission', { ...e, turn: this.selfTurn, work: this.selfWork() } satisfies SelfPermission)) return;
+    if (this.emit('self-permission', { ...e, ...this.cameIn.get(l)! } satisfies SelfPermission)) return;
     this.answerPermission(e.id, false, { message: NO_READER });
     this.emit('log', `permission between turns denied tool=${e.tool}: nobody reads this session's requests now`);
   }

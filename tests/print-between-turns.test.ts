@@ -104,3 +104,24 @@ test('one nobody answers is refused when its time is up', async (t) => {
   await until(() => 'timed out', () => b.pendingPermissionCount === 0 && (b as T).selfTurn === 1);
   assert.match(await run('and then'), /woken: deny/);
 });
+
+test('a task that ended inside a typed turn does not tie a later turn nothing explains to the chat', async (t) => {
+  const { b, run } = brain(t);
+  const asked: SelfPermission[] = [];
+  b.on('self-permission', (e: SelfPermission) => asked.push(e));
+  await run('BGSTART');
+  await run('BGDONE');
+  assert.equal(b.openTaskCount(), 0);
+  await run('WAKEALONE');
+  await until(() => 'asked', () => asked.length === 1);
+  assert.equal(asked[0].work, 'none');
+});
+
+test('a request read late counts for the turn it came in, with what tied that turn to the chat then', async (t) => {
+  const { b } = brain(t);
+  const asked: SelfPermission[] = [];
+  b.on('self-permission', (e: SelfPermission) => asked.push(e));
+  const later = new Promise<void>((r) => b.once('task-ended', () => r()));
+  for await (const e of b.turn('WAKELATE')) if (e.kind === 'result') await later; // the chat takes its time with the answer
+  assert.deepEqual(asked.map((e) => [e.turn, e.work]), [[0, 'none']]);
+});
