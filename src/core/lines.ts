@@ -134,6 +134,7 @@ const newProfileLines = (lang: Lang) => {
     newProfileMade: (c: C, profile: string): string => q('made', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileInvited: (c: C, profile: string): string => q('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileNoLink: (c: C, profile: string): string => q('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
+    newProfileNoTmux: (profile: string): string => q('noTmux', { profile: inIsolate(lang, profile) }),
     newProfileInvite: (c: C, link: string): string => q('invite', { ...vars(c), link }),
   };
 };

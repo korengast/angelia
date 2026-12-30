@@ -303,7 +303,7 @@ export class NewProfiles {
   private async finish(c: Creation, tell: boolean, slot = this.slot(c.group!)): Promise<After> {
     const chat = c.group!;
     try {
-      let made: Pick<Onboarded, 'name' | 'prompt' | 'git'>;
+      let made: Pick<Onboarded, 'name' | 'prompt' | 'git' | 'noTmux'>;
       try {
         const name = this.h.routed(chat);
         made = name ? { name, prompt: this.h.prompt(name, chat, c.name) } : await this.h.make(chat, c.name, c.requester);
@@ -315,7 +315,7 @@ export class NewProfiles {
         made = { name, prompt: this.h.prompt(name, chat, c.name) };
       }
       if (c.step !== 'made') this.book.write(c, 'made');
-      this.h.log(`new profile ${c.id} made profile=${made.name} key=whatsapp:${chat}`);
+      this.h.log(`new profile ${c.id} made profile=${made.name} key=whatsapp:${chat}${made.noTmux ? ' tui=false: tmux is not installed' : ''}`);
       void made.git?.then((g) => this.h.log(`new profile git profile=${made.name} ${g}`));
       let looked!: (absent: boolean) => void;
       const absent = new Promise<boolean>((r) => { looked = r; });
@@ -333,7 +333,7 @@ export class NewProfiles {
       // Dropped unrun (a /stop there): the next start asks.
       void slot.over.then(() => looked(false));
       this.h.replay();
-      return async () => { const out = await absent; if (tell) await (out ? this.invite(c, made.name) : this.say(c, this.h.lines(c.chat).newProfileMade(c, made.name))); };
+      return async () => { const out = await absent; if (tell) await (out ? this.invite(c, made.name) : this.say(c, this.h.lines(c.chat).newProfileMade(c, made.name))); if (made.noTmux) await this.say(c, this.h.lines(c.chat).newProfileNoTmux(made.name)); };
     } finally { slot.give(); }
   }
 

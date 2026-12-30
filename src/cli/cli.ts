@@ -8,6 +8,7 @@ import { initCommand } from '../instance/init-terminal.js';
 import { selfOverrideWarning } from '../daemon/self.js';
 import { cliWarnings } from '../brain/index.js';
 import { tmuxWarnings, tuiHookWarnings } from '../brain/tui.js';
+import { locateBin } from '../brain/locate.js';
 import { agyWarnings, floorWarnings, nestingWarnings } from '../capabilities/compile.js';
 import { guideText } from '../instance/guide.js';
 import { profilesText, profilesJson, readSessions } from '../instance/profiles.js';
@@ -260,9 +261,15 @@ try {
       if (!cfg.onboard) throw new Error('profile add takes the new profile\'s settings from the onboard: block in the routing table; add one first (angelia guide onboard)');
       if (cfg.routes.some((r) => r.platform === platform && r.chat === id)) throw new Error(`${chat} is already routed`);
       const { onboardChat } = await import('../instance/onboard.js');
+      const { tmuxForNew, wantsTmux } = await import('../instance/new-tmux.js');
+      const { terminalAsk, terminalTmux } = await import('../instance/init-terminal.js');
       const { selfPrompt } = await import('../daemon/self.js');
-      const made = onboardChat({ table, cfg, platform, chat: id, chatName: words.join(' ') || undefined, instance: STATE_DIR, self: (p) => selfPrompt({ profile: p, table, instance: STATE_DIR }) });
-      console.log(`Made profile ${made.name} in ${made.folder}, routed to ${chat}.${made.git ? ` Workspace git: ${await made.git}.` : ''}\nIts starter instructions ask it to set itself up on the first message. Make it live with angelia reload; a restart does it too.`);
+      // At a terminal a missing tmux is offered; with nobody to answer the profile runs in print mode.
+      const has = () => !!locateBin('tmux'), offer = wantsTmux(cfg) && !has() ? terminalTmux() : undefined;
+      const tmux = offer ? await tmuxForNew(terminalAsk(), has, [words.join(' ') || chat!], offer) : has();
+      const made = onboardChat({ table, cfg, platform, chat: id, chatName: words.join(' ') || undefined, hasTmux: () => tmux, instance: STATE_DIR, self: (p) => selfPrompt({ profile: p, table, instance: STATE_DIR }) });
+      console.log(`Made profile ${made.name} in ${made.folder}, routed to ${chat}.${made.git ? ` Workspace git: ${await made.git}.` : ''}\nIts starter instructions ask it to set itself up on the first message. Make it live with angelia reload; a restart does it too.${made.noTmux && !offer ? `\n${made.noTmux}` : ''}`);
+      if (offer) process.exit(0); // the question left the terminal open
       break;
     }
     case 'guide':

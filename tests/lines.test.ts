@@ -43,7 +43,7 @@ const created = (l: typeof LINES.en): Record<string, string> => {
     npDm: l.newProfilePreview({ ...c, profile: 'trip', purpose: 'a\nb' }, 600_000, 'dm'), npGroup: l.newProfilePreview({ ...c, profile: 'trip' }, 600_000, 'group'), npTag: l.newProfilePreview({ ...c, profile: 'trip' }, 60_000, 'tag'),
     npTaken: l.newProfileTaken(n.id, false), npTakenBare: l.newProfileTaken(n.id, true), npExpired: l.expired(m), npCancel: l.cancel(m), npCancelBare: l.cancel(m, true), npDropped: l.dropped({ id: n.id, make: 'Trip' }),
     npReadFirst: l.readFirst(m), npNoTime: l.noTime(n.id, m), npAfterClose: l.afterClose(n.id, m), npSpokenAfter: l.spokenAfter(n.id, m),
-    npNoGroup: l.newProfileNoGroup(c), npUnknown: l.newProfileUnknown(c), npHalf: l.newProfileHalf(c), npLate: l.newProfileLate(c), npMade: l.newProfileMade(c, 'trip'), npInvited: l.newProfileInvited(c, 'trip'), npNoLink: l.newProfileNoLink(c, 'trip'), npInvite: l.newProfileInvite(c, 'https://chat.whatsapp.com/x'),
+    npNoGroup: l.newProfileNoGroup(c), npUnknown: l.newProfileUnknown(c), npHalf: l.newProfileHalf(c), npLate: l.newProfileLate(c), npMade: l.newProfileMade(c, 'trip'), npInvited: l.newProfileInvited(c, 'trip'), npNoLink: l.newProfileNoLink(c, 'trip'), npNoTmux: l.newProfileNoTmux('trip'), npInvite: l.newProfileInvite(c, 'https://chat.whatsapp.com/x'),
     ...Object.fromEntries(WHYS.map((w) => [`npRefused_${w}`, l.newProfileRefused(c, w)])),
   };
 };

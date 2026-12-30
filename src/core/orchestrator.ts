@@ -134,7 +134,7 @@ export interface Sender {
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
-export interface Onboarded { name: string; prompt: string; git?: Promise<string> }
+export interface Onboarded { name: string; prompt: string; git?: Promise<string>; /** Said once: tmux is missing, so it runs in print mode. */ noTmux?: string }
 /** `angelia profile new` (instance/onboard.ts, newProfileWiring). */
 export interface NewProfileOption {
   /** The profile name this group name gives. Throws a NewProfileError when it cannot be made now. */
@@ -1956,11 +1956,11 @@ export class Orchestrator {
       this.log(`onboard failed key=${key} ${(e as Error).message}`);
       return this.reply(i, ONBOARD_FAILED_LINE);
     }
-    this.log(`onboarded key=${key} profile=${made.name}`);
+    this.log(`onboarded key=${key} profile=${made.name}${made.noTmux ? ' tui=false: tmux is not installed' : ''}`);
     this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`onboard git key=${key} profile=${name} ${g}`));
-    await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.`);
+    await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.${made.noTmux ? `\n${made.noTmux}` : ''}`);
     return this.turn(i, key, made.name, { preface: made.prompt });
   }
 

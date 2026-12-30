@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
+import { anyTui, effectiveProfile, type Config, type Profile } from '../instance/config/schema.js';
 import type { BackendName } from './brain.js';
 
 /** Default executable per backend; a profile's `bin:` wins. */
@@ -98,6 +98,9 @@ export function pathWithBins(cfg: Config, env: NodeJS.ProcessEnv = process.env, 
     const d = dirname(found);
     if (!parts.includes(d) && !added.includes(d)) added.push(d);
   };
+  // tmux is run by its name, so its folder must be there too (tmux.ts).
+  const mux = anyTui(cfg) ? locateBin('tmux', env, home) : undefined;
+  if (mux && !parts.includes(dirname(mux))) added.push(dirname(mux));
   for (const p of Object.values(cfg.profiles)) addBin(p);
   for (const r of cfg.routes) {
     if (r.backend === undefined && r.bin === undefined) continue;

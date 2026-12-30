@@ -13,6 +13,8 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { INSTANCE_DIR, buildSkeleton, commitFlags, initRepo, isRepo, profilesDir, workspaceDir } from './instance.js';
 import { backupConfig, DAEMON_LOCK_WAIT_MS, instructionFile, withTableLock } from './init.js';
+import { printModeLine, wantsTmux } from './new-tmux.js';
+import { tmuxVersion } from '../brain/tui-launch.js';
 import { builtinVoiceTools } from '../voice/setup.js';
 import { planProfile, refreshFloors } from '../capabilities/compile.js';
 import type { Platform } from '../core/types.js';
@@ -74,6 +76,8 @@ export interface OnboardOpts {
   instance?: string;
   self?: (profile: string) => string;
   now?: Date;
+  /** Is tmux here? Default: run it, on the PATH the panes are started with. */
+  hasTmux?: () => boolean;
 }
 
 export interface Onboarded {
@@ -81,6 +85,8 @@ export interface Onboarded {
   /** What happened in git, in words. It settles after the new chat's first reply can go out: a push
    *  to a slow remote must not hold that reply, nor any other chat. Never rejects. */
   git?: Promise<string>;
+  /** Set when tmux is missing, so the profile runs in print mode: the line that says so. */
+  noTmux?: string;
 }
 
 export function onboardChat(o: OnboardOpts): Onboarded {
@@ -100,7 +106,7 @@ function firstPrompt(cfg: Config, name: string, folder: string, chat: string, ch
 }
 
 /** What the orchestrator's `newProfile` option is (`angelia profile new`): one object for the daemon and its tests. */
-export function newProfileWiring(o: { table: string; cfg: Config; instance: string; self?: (profile: string) => string; after?: (profile: string) => Promise<void> }): NewProfileOption {
+export function newProfileWiring(o: { table: string; cfg: Config; instance: string; self?: (profile: string) => string; after?: (profile: string) => Promise<void>; hasTmux?: () => boolean }): NewProfileOption {
   return {
     check(name) {
       if (!o.cfg.onboard) throw new NewProfileError(400, 'a new profile takes its settings from the onboard: block in the routing table, and there is none (angelia guide onboard)', 'onboard');
@@ -112,7 +118,7 @@ export function newProfileWiring(o: { table: string; cfg: Config; instance: stri
       return profile;
     },
     async make(chat, name, owner) {
-      const made = onboardChat({ table: o.table, cfg: o.cfg, platform: 'whatsapp', chat, chatName: name, owner, instance: o.instance, self: o.self });
+      const made = onboardChat({ table: o.table, cfg: o.cfg, platform: 'whatsapp', chat, chatName: name, owner, instance: o.instance, self: o.self, hasTmux: o.hasTmux });
       await o.after?.(made.name);
       return made;
     },
@@ -145,7 +151,11 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   const roles = rolesOn(o.cfg);
   // No anchors (&a1 / *a1) when two fields hold the same list: the table stays plain to read and edit.
   const plain = { aliasDuplicateObjects: false };
-  doc.setIn(['profiles', name], doc.createNode({ ...ob.profile, ...(roles ? { role: 'owner' } : {}), cwd: folder }, plain));
+  // Claude Code: in tmux, unless the owner chose print mode or tmux is not here. Written either way, so the
+  // table says which. The key means nothing to another CLI.
+  const { tui: _, ...fields } = ob.profile, want = wantsTmux(o.cfg);
+  const tui = want && (o.hasTmux ?? (() => tmuxVersion() !== null))();
+  doc.setIn(['profiles', name], doc.createNode({ ...fields, ...(roles ? { role: 'owner' } : {}), ...(want === undefined ? {} : { tui }), cwd: folder }, plain));
   const route: Record<string, unknown> = { platform: o.platform, chat: o.chat, profile: name };
   const mention = ob.mention ?? (o.owner ? 'any' : undefined);
   if (mention) route.mention = mention;
@@ -173,7 +183,7 @@ function onboardLocked(o: OnboardOpts): Onboarded {
   }
   o.cfg.profiles[name] = done.profile;
   o.cfg.routes.push(done.route);
-  return { name, folder, prompt, ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
+  return { name, folder, prompt, ...(want && !tui ? { noTmux: printModeLine([name]) } : {}), ...(ws ? { git: commitProfile(ws, name, `Onboard ${name}`) } : {}) };
 }
 
 /** A failed onboarding whose table could not be put back: the new profile is still in it. */

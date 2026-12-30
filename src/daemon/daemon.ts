@@ -241,20 +241,33 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     if (bin && await trustFolder(bin, p.cwd)) return undefined;
     return `grok did not confirm it trusts ${p.cwd}, and reads its CLAUDE.md only once it does: run grok --trust there once.`;
   };
+  // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
+  // older build still carries the bot token and hands it to every new pane: take the secrets out.
+  // Once: at the start, or before the first pane when a tmux profile comes in live.
+  let scrubbed = false;
+  const scrubPanes = async () => {
+    if (scrubbed || !anyTui(cfg)) return;
+    scrubbed = true;
+    const hidden = tableSecrets(cfg);
+    const removed = await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env);
+    if (removed.length) logLine(`tmux: took ${removed.join(', ')} out of the tmux server's environment; panes started before keep them until they relaunch`);
+  };
   const onboard = async (i: Inbound, chatName?: string) => {
     const made = onboardChat({ table, cfg, platform: i.platform, chat: i.chat, chatName, instance: STATE_DIR, self });
     const note = await grokTrust(made.name);
     if (note) logLine(`onboard profile=${made.name} ${note}`);
+    await scrubPanes();
     return made;
   };
   // `angelia profile new`: a new profile with its WhatsApp group, after an owner's yes (core/new-profile.ts).
-  const newProfile = newProfileWiring({ table, cfg, instance: STATE_DIR, self, after: async (profile) => { const note = await grokTrust(profile); if (note) logLine(`onboard profile=${profile} ${note}`); } });
+  const newProfile = newProfileWiring({ table, cfg, instance: STATE_DIR, self, after: async (profile) => { const note = await grokTrust(profile); if (note) logLine(`onboard profile=${profile} ${note}`); await scrubPanes(); } });
   // A profile armed with `angelia profile connect` takes an owner's first message in a new chat (connect.ts).
   const connect = connectWiring({ table, cfg, instance: STATE_DIR, self, log: logLine });
   const switchBackend = async (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => {
     const done = switchProfileBackend({ table, cfg, profile, backend, ...(route ? { route } : {}), instance: STATE_DIR, self });
     const matched = route ? cfg.routes.find((r) => r.profile === profile && r.platform === route.platform && r.chat === route.chat && (r.thread ?? undefined) === (route.thread ?? undefined)) : undefined;
     const note = await grokTrust(profile, matched ? effectiveProfile(cfg.profiles[profile], matched) : undefined);
+    await scrubPanes();
     return note ? { ...done, notes: [...done.notes, note] } : done;
   };
   // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
@@ -270,7 +283,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     if (bins.added.length) { process.env.PATH = bins.path; lines.push(`PATH: added ${bins.added.join(', ')}`); }
     lines.push(...cliWarnings(cfg).filter((w) => !missing.includes(w)).map((w) => `CLI MISSING: ${w}`));
     for (const name of a.compiled) { const note = await grokTrust(name); if (note) lines.push(note); }
-    if (!anyTui(a.was) && anyTui(cfg)) { const hidden = tableSecrets(cfg); await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env); }
+    await scrubPanes();
     const tg = (rs: Route[]) => rs.filter((r) => r.platform === 'telegram').map((r) => r.chat);
     const was = tg(a.was.routes), now = tg(cfg.routes);
     await telegram?.menusChanged(now.filter((c) => !was.includes(c)), was.filter((c) => !now.includes(c)));
@@ -292,13 +305,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }
-  // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
-  // older build still carries the bot token and hands it to every new pane: take the secrets out.
-  if (anyTui(cfg)) {
-    const hidden = tableSecrets(cfg);
-    const removed = await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env);
-    if (removed.length) logLine(`tmux: took ${removed.join(', ')} out of the tmux server's environment; panes started before keep them until they relaunch`);
-  }
+  await scrubPanes();
   // Where an adapter may put a file from a chat: the profile folder, and only for a message that would
   // pass routing and gating. Nothing is downloaded for anyone else.
   const inboxFor = (i: Omit<Inbound, 'media'>) => { const r = matchRoute(cfg, i); return r && routeGate(i, r).ok ? cfg.profiles[r.profile].cwd : undefined; };

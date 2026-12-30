@@ -124,6 +124,7 @@ profileNew:
   made: '🆕 The group "{name}" is open, and its new profile {profile} is live. Go on in the new group: it asks there what it needs to know.'
   invited: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you. I sent you an invite link in a direct message: join, then write in the group what it is for.'
   noLink: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you, and I could not send you an invite link. Add yourself from the phone of this bot''s number, then write in the group what it is for.'
+  noTmux: "🆕 tmux is not installed, so {profile} runs in print mode (tui: false): it answers in its chat, but is not in the Claude app. To change that later: install tmux, set tui: true on the profile in routing.yaml, then /reload."
   invite: "🆕 Join the new group \"{name}\": {link}"
 table:
   how:

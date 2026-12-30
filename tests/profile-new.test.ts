@@ -76,7 +76,7 @@ async function refused(p: Promise<unknown>, status: number, re: RegExp): Promise
   await assert.rejects(p, (e: unknown) => { assert.ok(e instanceof NoticeError, String(e)); assert.equal(e.status, status, e.message); assert.match(e.message, re); return true; });
 }
 
-interface Setup { dir?: string; groups?: Group[]; settings?: string; onboard?: boolean; owners?: string; cap?: number; unmatched?: string; whatsapp?: boolean; opts?: OrchestratorOptions; connected?: boolean; language?: string; lids?: Record<string, string>; before?: (o: Orchestrator) => void; after?: () => Promise<void>; hold?: number }
+interface Setup { dir?: string; groups?: Group[]; settings?: string; onboard?: boolean; owners?: string; cap?: number; unmatched?: string; whatsapp?: boolean; opts?: OrchestratorOptions; connected?: boolean; language?: string; lids?: Record<string, string>; before?: (o: Orchestrator) => void; after?: () => Promise<void>; hold?: number; tmux?: boolean }
 
 async function setup(t: { after(fn: () => unknown): void }, s: Setup = {}) {
   const dir = s.dir ?? mkdtempSync(join(tmpdir(), 'angelia-pnew-')), table = join(dir, 'routing.yaml'), instance = join(dir, 'instance');
@@ -106,7 +106,7 @@ ${s.onboard === false ? '' : `onboard:
   const senders: Record<string, WhatsAppAdapter> = {};
   const w = { table, cfg, instance, log: (l: string) => logs.push(l) };
   const o = new Orchestrator(cfg, senders, {
-    stateDir: instance, bareAnswerMinMs: 0, log: (l) => logs.push(l), newProfile: newProfileWiring({ ...w, after: s.after }), connect: connectWiring(w),
+    stateDir: instance, bareAnswerMinMs: 0, log: (l) => logs.push(l), newProfile: newProfileWiring({ ...w, after: s.after, hasTmux: () => s.tmux ?? true }), connect: connectWiring(w),
     onboard: () => { throw new Error('onboarded as an unknown chat'); }, newProfileMs: 300, ...s.opts,
   });
   const inbound: Promise<void>[] = [];
@@ -176,6 +176,20 @@ test('the whole flow: preview, yes, a group of the bot and the owner, a live pro
   r.sock.say(NEW, OWNER, 'hello there');
   await until(() => r.fresh.turns.length === 2, 'the next turn');
   assert.doesNotMatch(r.fresh.turns[1], /Your job now/);
+});
+
+test('tmux: the new profile runs in it; missing, the one who asked hears once that it runs in print mode', async (t) => {
+  for (const tmux of [true, false]) {
+    const r = await setup(t, { tmux });
+    await ask(r);
+    await r.o.handle(say('yes'));
+    await until(() => r.fresh.turns.length === 1 && r.dm().length === (tmux ? 3 : 4), 'the first turn and the report');
+    await sleep(30);
+    assert.equal(loadConfig(r.table).profiles['trip-2027'].tui, tmux);
+    assert.match(readFileSync(r.table, 'utf8'), new RegExp(`^    tui: ${tmux}$`, 'm'), 'said in the table either way');
+    assert.equal(r.dm().filter((l) => /tmux is not installed, so trip-2027 runs in print mode/.test(l)).length, tmux ? 0 : 1);
+    assert.ok(!r.to(NEW).some((l) => /tmux/.test(l)), 'not in the new group');
+  }
 });
 
 test('no, and no answer in time, create nothing', async (t) => {
