@@ -180,5 +180,10 @@ on macOS and Linux, customer profiles included.
   From 3.2 up to 3.7 it only warns, as before.
 - **Costs to know.** A tmux session stays for `pane_idle_hours` (12) where a print process ends after
   `idle_exit_minutes` (30), so more sessions hold memory at one time; on a small server lower
-  `defaults.pane_idle_hours`. A customer's chat shows in the owner's Claude app too, and what is typed there
-  becomes part of that customer's session.
+  `defaults.pane_idle_hours`.
+- **Customer profiles are not in the Claude app.** The owner's decision: a customer's chat runs in tmux and is
+  not linked to Remote Control, since what is typed in the app would become part of that customer's session.
+  With `role: customer` the pane starts without `--remote-control`, and its own settings hold
+  `disableRemoteControl: true`, so no setting of the machine and no `/remote-control` typed there links it. A pane
+  an older version linked is launched again before the chat's next turn, once it is idle; background work it still
+  has then ends. Every other profile in tmux mode is linked.

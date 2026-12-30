@@ -6,9 +6,9 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Profile } from '../instance/config/schema.js';
 import { cleanText, type BrainEvent, type SelfPermission, type SelfWork, type UnaskedAnswer } from '../core/types.js';
-import { isLimitText, NOT_RUN, TMUX_STALLED } from '../core/deliver/text.js';
+import { isLimitText, NOT_RUN, TMUX_STALLED, withoutApp } from '../core/deliver/text.js';
 import { apiErrorReason, apiErrorText, isApiErrorRow } from './api-error.js';
-import { childEnv, CLAUDE_ENV, claudeTuiArgv, remoteControlName, STRIP_ENV, tuiSettings } from './argv.js';
+import { childEnv, CLAUDE_ENV, claudeTuiArgv, inClaudeApp, remoteControlName, STRIP_ENV, tuiSettings } from './argv.js';
 import { resolveClaudeRouter } from './native-router.js';
 import { blockedShort, deniedConnectorCount, PermissionBook, WORK_OPEN, type Brain, type BrainOptions, type BrainSession, type OwnWork, type PermissionAnswer, type TurnFlags } from './brain.js';
 import { addDirAccepted, addDirDialog, boxHoldsOnly, boxText, boxTyped, exact, importsAccepted, INVISIBLE_CLASS, importsDialogOpen, loadBuffer, paneAboveFoot, paneBusy, paneHasBox, paneIdle, paneMidTurn, pasteLanded, permissionDialog, resumeDialog, submitPasted, tmux, TMUX_SOCKET, trustAccepted, trustDialogOpen } from './tmux.js';
@@ -1172,7 +1172,7 @@ export class TuiBrain extends EventEmitter implements Brain {
    *  0.4.10): launched again as start() does, resuming the conversation when it has one, so the message
    *  is typed into the new pane instead of failing the turn. Never after an Enter: the message may have
    *  run. True once the new pane is at its prompt. */
-  private async relaunch(): Promise<boolean> {
+  private async relaunch(what = 'is gone before the message was typed'): Promise<boolean> {
     // The dead process's work died with it, as a fresh launch starts: no request of its waits for an
     // answer, no task or teammate of its can end, and what it spawned between turns is nobody's.
     this.permissions.clear();
@@ -1183,8 +1183,18 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.calls.clear();
     const resume = this.session.started || fileSize(this.transcript) > 0;
     const why = await this.ensure(resume);
-    this.emit('log', `tmux: the session of pane ${this.name} is gone before the message was typed; ${why === null ? `launched again${resume ? ' (resume)' : ''}` : `the launch failed: ${why}`}`);
+    this.emit('log', `tmux: the session of pane ${this.name} ${what}; ${why === null ? `launched again${resume ? ' (resume)' : ''}` : `the launch failed: ${why}`}`);
     return why === null;
+  }
+
+  /** A line for the chat: it names the Claude app only where the session is in it. */
+  private said(line: string): string { return inClaudeApp(this.profile) ? line : withoutApp(line); }
+
+  /** Is this customer pane one that an older Angelia linked to the Claude app? Its settings file, written at
+   *  its launch, says so. */
+  private get linked(): boolean {
+    if (inClaudeApp(this.profile)) return false;
+    try { return JSON.parse(readFileSync(this.settingsPath, 'utf8')).disableRemoteControl !== true; } catch { return true; }
   }
 
   /** A has-session killed at its time limit says nothing of the session (a loaded machine, as watch()
@@ -1223,7 +1233,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     const tries = noTries();
     // Nothing of this message is submitted before its Enter, so a session found gone in the wait is
     // launched again, once (relaunch).
-    let relaunched = false;
+    let relaunched = false, unlinked = false;
     for (let attempt = 1; ; attempt++) {
       let pane = await this.capture(30);
       while (!paneIdle(pane)) {
@@ -1242,6 +1252,20 @@ export class TuiBrain extends EventEmitter implements Brain {
         const now = await this.capture(30);
         if (now !== pane) moved = true;
         pane = now;
+      }
+      // Idle, and its last rows had time to land: launched again with no link before this turn. ensure() did it
+      // at the reattach, but for a pane that was busy then or has background work, which ends here.
+      if (!unlinked && this.linked && gen === this.gen) {
+        await sleep(this.opts.relaunchSettleMs ?? 1500);
+        if (gen !== this.gen) return { ok: false, why: 'released', keep: true };
+        if (!paneIdle(await this.capture(30))) { attempt--; continue; }
+        await this.tm(['kill-session', '-t', exact(this.name)]);
+        this.up = false;
+        unlinked = true;
+        if (!(await this.relaunch('was still linked to the Claude app, which a customer profile is not'))) return { ok: false, why: 'exit', keep: false };
+        moved = true;
+        attempt--;
+        continue;
       }
       // Text already in the box would go with ours: a message half cleared by an earlier failure, a
       // paste a restart cut before its Enter, something typed in the app and not sent, a prompt called
@@ -1319,8 +1343,8 @@ export class TuiBrain extends EventEmitter implements Brain {
     this.emit('log', `tmux: no prompt for ${wait}; the message goes back to the chat and the pane is kept (screen ${moved ? 'moving' : 'still'}, ${dialog ? 'a dialog open' : 'no dialog'}, ${tasks} background task(s) started by this chat) pane=${this.name}`);
     return {
       ok: false, keep: true,
-      why: dialog ? 'a dialog is open in the session and waits for an answer in the Claude app or its pane'
-        : `the session stayed busy for ${wait} with work of its own (a background task's report, or a turn typed in the Claude app)`,
+      why: this.said(dialog ? 'a dialog is open in the session and waits for an answer in the Claude app or its pane'
+        : `the session stayed busy for ${wait} with work of its own (a background task's report, or a turn typed in the Claude app)`),
     };
   }
 
@@ -1360,7 +1384,7 @@ export class TuiBrain extends EventEmitter implements Brain {
     // chat is told why nothing happens yet. Not when it is busy with a message of the chat's own that
     // was typed into the last turn and runs as a turn of its own now.
     // An empty capture is a pane that is gone, which paste() reports; a dialog is not a turn.
-    if (!this.absorbed.some((a) => !a.seen) && paneBusy(await this.capture(30))) yield { kind: 'notice', text: BUSY_PANE_LINE };
+    if (!this.absorbed.some((a) => !a.seen) && paneBusy(await this.capture(30))) yield { kind: 'notice', text: this.said(BUSY_PANE_LINE) };
     let sentAt = Date.now();
     // The key of what this turn typed, made at its Enter: its reader holds the marker to it (watch).
     let mine: Typed = { key: '', by: 'turn', form: '' };
@@ -2310,7 +2334,7 @@ export class TuiBrain extends EventEmitter implements Brain {
           const seen = dialogs.see(open, () => true);
           if (seen.announce && open) yield { kind: 'permission', id: seen.announce, tool: open.tool, preview: open.preview };
         } else if (screen.see(open ? `${open.tool}\n${open.preview}` : null, this.permissions.size > 0 || this.selfBook.size > 0 || Date.now() - this.relayedAt < REASK_MS)) {
-          yield { kind: 'notice', text: screenOnlyLine(this.name, this.socket, open ?? undefined), dialog: true };
+          yield { kind: 'notice', text: this.said(screenOnlyLine(this.name, this.socket, open ?? undefined)), dialog: true };
         }
         // A tmux that did not answer in time is not a pane that is gone: the next poll looks again, up
         // to TMUX_STALLS calls in a row. Then the reader gives up with a clear line; the pane is kept,

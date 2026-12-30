@@ -254,6 +254,7 @@ chat:
   stall: "Nothing new from the agent for {minutes}. It may be stuck; Angelia stops it at {max}, or send /stop now."
   stallStop: "The agent gave no output for {max}, so Angelia stopped it. Send your message again, or /new for a fresh session."
   bgPermission: "The background turn of session {id} is waiting for a permission. Answer it in the Claude app or in its pane; the chat cannot, since only the screen says what it asks."
+  bgPermissionPane: "The background turn of session {id} is waiting for a permission. Answer it in its pane; the chat cannot, since only the screen says what it asks."
   scheduledRefused: "Scheduled {source}: {tool} was refused (not in its tools, and nobody to ask in its own session)."
   scheduledFailed: "Scheduled {source} did not finish: {reason}"
   scheduledWhy:
@@ -275,10 +276,12 @@ perm:
   answered:
     allowed:
       pane: "Permission allowed in the Claude app or the pane."
+      paneOnly: "Permission allowed in the pane."
       app: "Permission allowed from the desk app."
       plugin: "Permission allowed by plugin {id}."
     denied:
       pane: "Permission denied in the Claude app or the pane."
+      paneOnly: "Permission denied in the pane."
       app: "Permission denied from the desk app."
       plugin: "Permission denied by plugin {id}."
   deniedNoReason: "Denied. The reason was not passed on: {backend} takes no words with a no, so the agent heard a plain denial."
@@ -291,14 +294,17 @@ perm:
     other: "Denied with request {id}: {joined} identical requests joined to it ({total} in all)."
   selfAsk: "The agent woke up by itself (a background task ended, or a message came) and asks:"
   selfAskUntied: "A turn Angelia did not type in this session asks (the agent woke by itself, or someone typed in the Claude app):"
+  selfAskUntiedPane: "A turn Angelia did not type in this session asks (the agent woke by itself, or someone typed in its pane):"
   stillWaiting: "Angelia restarted while this request waited. It still waits; a reply to its first message works too:"
   timeout: "No answer to the permission request in time, so it was denied. ({id})"
   denied: "Denied; the agent stopped."
   lateAnswer: "Too late: that request is no longer waiting for the chat. If Claude still asks, answer it in the Claude app or in its pane."
+  lateAnswerPane: "Too late: that request is no longer waiting for the chat. If Claude still asks, answer it in its pane."
   readFirst: "That request only just arrived, so your answer was not taken for it. Read the request, then answer again."
   buttonGone: "That request is no longer waiting."
   customerDialog: "The agent waits for a permission that cannot be given in this chat. The owner has to answer it."
   autoDenyFailed: "Claude asked for a permission this profile refuses, but the refusal could not reach it. Answer it in the Claude app or in its pane."
+  autoDenyFailedPane: "Claude asked for a permission this profile refuses, but the refusal could not reach it. Answer it in its pane."
   autoDenyCap: "The agent asked for {max} things this profile does not permit, so Angelia stopped it."
   dailyCap: "Profile {profile} has had {max} requests approved by its rules today, its daily limit, so the rest of today's are asked here. /log shows them."
   whichOne: "Which one? {count} requests are waiting:\n{list}\nAnswer \"yes <id>\" or \"no <id>\", or reply to the request's own message."

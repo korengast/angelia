@@ -217,7 +217,7 @@ const jobsLines = (lang: Lang) => {
 };
 
 /** The lines a chat user reads from commands and from the plumbing (stop, resume, stall, scheduled turns). */
-const chatUserLines = (lang: Lang) => {
+const chatUserLines = (lang: Lang, app: boolean) => {
   const c = scope(lang, 'chat');
   return {
     stopDone: (): string => c('stopDone'),
@@ -240,7 +240,7 @@ const chatUserLines = (lang: Lang) => {
       c('resumeRow', { n, id, star: active ? ' *' : '', turns: c('resumeTurns', { count: turns }), diff, label: inIsolate(lang, label) || c('noLabel') }),
     stallStop: (max: number): string => c('stallStop', { max: c('minutes', { count: max }) }),
     /** A background turn waits for a permission only the screen shows: `id` is the session's short id. */
-    bgPermission: (id: string): string => c('bgPermission', { id }),
+    bgPermission: (id: string): string => c(app ? 'bgPermission' : 'bgPermissionPane', { id }),
     scheduledRefused: (source: string, tool: string): string => c('scheduledRefused', { source, tool }),
     scheduledWhy: (why: ScheduledWhy): string => c('scheduledWhy.' + why.kind, { ...why }),
     /** `reason`: Angelia's own, or the text the CLI or the system gave, which stays as it came (but for the bare words our CLI readers put for one). */
@@ -257,18 +257,18 @@ const start = (preview: string, max = 60): string => { const what = preview.repl
 export type Asked = { id: string; tool: string; preview: string };
 
 /** The permission lines a chat user reads. Ids and tool names are not held left to right: they hold no `+<digits>` from the daemon. */
-const permLines = (lang: Lang) => {
+const permLines = (lang: Lang, app: boolean) => {
   const p = scope(lang, 'perm');
   const pressed = (allow: boolean, ask: Pick<Asked, 'tool' | 'preview'>): string => p(allow ? 'pressedAllowed' : 'pressedDenied', { tool: inIsolate(lang, ask.tool), what: inIsolate(lang, start(ask.preview)) });
   return {
     permission: (shortId: string, tool: string, preview: string): string => p('request', { id: shortId, tool, preview }),
     /** `id`: the plugin's, for `plugin`. */
-    permAnswered: (allow: boolean, where: 'pane' | 'app' | 'plugin', id = ''): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where}`, where === 'plugin' ? { id } : {}),
+    permAnswered: (allow: boolean, where: 'pane' | 'app' | 'plugin', id = ''): string => p(`answered.${allow ? 'allowed' : 'denied'}.${where === 'pane' && !app ? 'paneOnly' : where}`, where === 'plugin' ? { id } : {}),
     deniedNoReason: (backend: string): string => p('deniedNoReason', { backend }),
     permJoined: (shortId: string, count: number): string => p('joined', { id: shortId, count }),
     /** `joined` identical requests answered with the first: `joined + 1` in all. */
     joinReceipt: (allow: boolean, shortId: string, joined: number): string => p(allow ? 'joinAllowed' : 'joinDenied', { id: shortId, joined, total: joined + 1, count: joined }),
-    selfAsk: (untied: boolean): string => p(untied ? 'selfAskUntied' : 'selfAsk'),
+    selfAsk: (untied: boolean): string => p(untied ? (app ? 'selfAskUntied' : 'selfAskUntiedPane') : 'selfAsk'),
     stillWaiting: (): string => p('stillWaiting'),
     /** `shortId`: the request that timed out. */
     keptNotAgain: (): string => p('keptNotAgain'),
@@ -277,14 +277,14 @@ const permLines = (lang: Lang) => {
     /** A turn that ended well with nothing new for the chat after a denial (Grok Build ends its turn so; Claude Code, Codex and pi can too): one line, so the chat knows the turn is over. */
     denied: (): string => p('denied'),
     /** A chat answer to a request no hook waits for any more: Claude asks in its own dialog instead. */
-    lateAnswer: (): string => p('lateAnswer'),
+    lateAnswer: (): string => p(app ? 'lateAnswer' : 'lateAnswerPane'),
     /** A bare answer, or a press, on a request posted a moment ago (or a bare answer whose platform gave it no time). */
     permReadFirst: (): string => p('readFirst'),
     /** A press on a button of a request that is over: answered, timed out, or from before a restart. */
     buttonGone: (): string => p('buttonGone'),
     /** A customer's chat: a dialog on the pane that only the owner can see and answer. */
     customerDialog: (): string => p('customerDialog'),
-    autoDenyFailed: (): string => p('autoDenyFailed'),
+    autoDenyFailed: (): string => p(app ? 'autoDenyFailed' : 'autoDenyFailedPane'),
     /** permission_prompts: deny, past the cap in one turn: the agent kept asking, so the turn was stopped. */
     autoDenyCap: (max: number): string => p('autoDenyCap', { max }),
     /** The first request asked on a day the profile's approvals are used up (max_auto_approvals_per_day). */
@@ -307,10 +307,16 @@ const permLines = (lang: Lang) => {
 };
 
 export type LineTable = ReturnType<typeof notifyLines> & ReturnType<typeof newProfileLines> & ReturnType<typeof tableLines> & ReturnType<typeof jobsLines> & ReturnType<typeof chatUserLines> & ReturnType<typeof permLines>;
-const table = (lang: Lang): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...tableLines(lang), ...jobsLines(lang), ...chatUserLines(lang), ...permLines(lang) });
+/** `app`: the chat's tmux session is in the Claude app, so a line may send the owner there. */
+const table = (lang: Lang, app = true): LineTable => ({ ...notifyLines(lang), ...newProfileLines(lang), ...tableLines(lang), ...jobsLines(lang), ...chatUserLines(lang, app), ...permLines(lang, app) });
 export const LINES: Record<Lang, LineTable> = { en: table('en'), he: table('he') };
+/** The same for a customer profile's chat, which is not in the Claude app (brain/argv.ts, inClaudeApp). */
+const PANE_LINES: Record<Lang, LineTable> = { en: table('en', false), he: table('he', false) };
+/** The lines of a profile's chats. */
+export const linesOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): LineTable =>
+  (profile && cfg.profiles[profile]?.role === 'customer' ? PANE_LINES : LINES)[langOf(cfg, profile)];
 /** The language of a chat's lines: its route's profile's, else defaults.language, else English. */
 export const langOf = (cfg: Pick<Config, 'profiles' | 'defaults'>, profile: string | undefined): Lang =>
   (profile ? cfg.profiles[profile]?.language : undefined) ?? cfg.defaults.language ?? 'en';
 /** The lines of a chat by its key, from the routing table alone (a process with no daemon: jobs). */
-export const chatLines = (cfg: Config, key: string): LineTable => LINES[langOf(cfg, matchRoute(cfg, parseSessionKey(key))?.profile)];
+export const chatLines = (cfg: Config, key: string): LineTable => linesOf(cfg, matchRoute(cfg, parseSessionKey(key))?.profile);

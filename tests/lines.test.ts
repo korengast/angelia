@@ -320,3 +320,18 @@ test('the desk app knows a resumed session by the start of the line, in each lan
     assert.match(LINES.he.resumed('ab12cd34', 'x', running), /^הסשן \S+ · /);
   }
 });
+
+test('a customer\'s chat is not in the Claude app, and no line for it says so', async () => {
+  const { linesOf } = await import('../src/core/lines.js'), { withoutApp, WOKEN_LINE } = await import('../src/core/deliver/text.js');
+  const { BUSY_PANE_LINE, screenOnlyLine } = await import('../src/brain/tui.js'), { screenAlarmLine } = await import('../src/core/screen-asks.js');
+  for (const language of ['en', 'he'] as const) {
+    const cfg = { profiles: { c: { role: 'customer', language }, o: { role: 'owner', language } }, defaults: {} } as never;
+    const said = (n: string) => { const l = linesOf(cfg, n); return [l.bgPermission('x'), l.permAnswered(true, 'pane'), l.permAnswered(false, 'pane'), l.selfAsk(true), l.lateAnswer(), l.autoDenyFailed(), l.customerDialog()]; };
+    assert.deepEqual(said('c').filter((x) => /Claude app|באפליקציית/.test(x)), []);
+    assert.equal(said('o').filter((x) => /Claude app|באפליקציית/.test(x)).length, 6);
+  }
+  assert.equal(withoutApp(BUSY_PANE_LINE), 'The session is busy with another turn (in its pane); your message waits for it.');
+  assert.equal(withoutApp(WOKEN_LINE), "Background work ended; the agent's answer is in the session, not posted here.");
+  assert.match(withoutApp(screenAlarmLine({ name: 'n', tool: 'Bash', preview: 'p' })), /answer it in the pane \(tmux/);
+  assert.match(withoutApp(screenOnlyLine('n')), /Answer it in the pane \(tmux/);
+});

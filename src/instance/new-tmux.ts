@@ -42,7 +42,7 @@ export async function tmuxForNew(ask: Pick<Ask, 'say' | 'confirm'>, state: () =>
   let now = state();
   if (now === 'ok') return true;
   if (offer) {
-    ask.say(`${lack(now)}. With it a Claude Code chat also shows in the Claude app, and goes on through a restart of Angelia.`);
+    ask.say(`${lack(now)}. With it a Claude Code chat also shows in the Claude app (a customer profile's does not), and goes on through a restart of Angelia.`);
     if (offer.install) {
       if (await ask.confirm(`Install it now (${offer.command})?`, true)) {
         try { offer.install(); } catch (e) { ask.say(`tmux was not installed: ${(e as Error).message.split('\n')[0]}`); }

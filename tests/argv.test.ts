@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteControlName, claudeArgv, claudeTerminalLine, childEnv, versionAtLeast } from '../src/brain/argv.js';
+import { remoteControlName, claudeArgv, claudeTerminalLine, claudeTuiArgv, tuiSettings, childEnv, versionAtLeast } from '../src/brain/argv.js';
 
 const p = { cwd: '/x', permission_mode: 'acceptEdits' as const, add_dirs: ['/y'], unsafe_ok: false, model: 'sonnet', effort: 'low' as const };
 
@@ -78,4 +78,17 @@ test('the terminal line resumes the chat\'s session with its folder and stance, 
   const bare = claudeTerminalLine({ ...p, permission_mode: 'default', model: undefined, effort: undefined, add_dirs: [] }, 'u2', '/h/me');
   assert.equal(bare, 'cd /x && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude --resume u2');
   assert.match(claudeTerminalLine({ ...p, permission_mode: 'bypassPermissions' }, 'u3', '/h/me'), / claude --dangerously-skip-permissions --resume u3 /);
+});
+
+test('a customer pane is not linked to the Claude app, and nothing else can link it; an owner\'s is', async () => {
+  const { Profile } = await import('../src/instance/config/schema.js');
+  const s = { id: 'abcdef12-0000-0000-0000-000000000000', started: true };
+  for (const role of ['customer', 'owner', undefined] as const) {
+    const p = Profile.parse({ cwd: '/x/shop', tui: true, ...(role ? { role } : {}) }), off = role === 'customer';
+    assert.equal(claudeTuiArgv(p, s, 'claude', '/s.json', 'n').includes('--remote-control'), !off, String(role));
+    // A plugin's settings cannot turn it on again.
+    assert.equal(tuiSettings(p, { hooks: {} }, { args: [], settings: {} } as never, { disableRemoteControl: false }).disableRemoteControl, off, String(role));
+    // The line /status gives, for the same session at a terminal.
+    assert.equal(claudeTerminalLine(p, s.id, '/h', { mcp: { args: [], settings: {} } as never }).includes('{"disableRemoteControl":true}'), off, String(role));
+  }
 });

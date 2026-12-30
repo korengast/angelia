@@ -54,6 +54,43 @@ test('a pane that outlived a restart is relaunched only when its launch changed 
   const pid3 = panePid(first.name);
   assert.notEqual(pid3, pid2);
 
+  // A customer pane an older version linked to the Claude app (its settings file has no word against it), at
+  // work as the daemon came back: not cut, and launched again without the link before the next turn, though
+  // background work is open there. The fake CLI takes no paste, so the turn itself fails after that.
+  const customer = Config.parse({ profiles: { x: { cwd, tui: true, role: 'customer' } }, routes: [] }).profiles.x;
+  const c = new TuiBrain(customer, { id: '99999999-2222-3333-4444-555555555555', started: true }, { bin: FAKE, relaunchSettleMs: 50, promptTimeoutMs: 1500, landMs: 300 });
+  const logs: string[] = [], file = join(mkdtempSync(join(tmpdir(), 'angelia-tuirl-p-')), 't.jsonl');
+  c.on('log', (l: string) => logs.push(l));
+  const command = () => tmux('list-panes', '-t', c.name, '-F', '#{pane_start_command}');
+  const born = async (frame: string) => {
+    tmux('new-session', '-d', '-s', c.name, '-x', '220', '-y', '50', 'env', `FAKE_TUI_FRAME=${frame}`, FAKE, '--remote-control', c.name);
+    md(join(state, 'tui', c.name), { recursive: true });
+    wf(join(state, 'tui', c.name, 'settings.json'), '{"hooks":{}}');
+    await new Promise((r) => setTimeout(r, 300));
+  };
+  const run = async () => { for await (const e of c.turn('hello')) if (e.kind === 'result') return; };
+  await born('pane-busy.txt');
+  assert.equal(await ready(c), null);
+  await run();
+  assert.match(command(), /--remote-control/, 'never in the middle of a turn');
+  tmux('kill-session', '-t', c.name);
+  await born('pane-idle.txt');
+  (c as any).up = true;
+  (c as any).transcript = file;
+  const at = new Date().toISOString();
+  wf(file, [
+    { type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'sleep 9', run_in_background: true } }] } },
+    { type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Command running in background with ID: b1' }] }, toolUseResult: { backgroundTaskId: 'b1' } },
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  await run();
+  assert.doesNotMatch(command(), /--remote-control/);
+  assert.match(command(), /--resume 99999999/);
+  assert.equal(JSON.parse(readFileSync(join(state, 'tui', c.name, 'settings.json'), 'utf8')).disableRemoteControl, true);
+  assert.equal(logs.filter((l) => /was still linked to the Claude app/.test(l)).length, 1, logs.join('\n'));
+  const pid = panePid(c.name);
+  await run();
+  assert.equal(panePid(c.name), pid, 'once');
+
   // A pane from before fingerprints, in the middle of a turn: left alone.
   tmux('kill-session', '-t', first.name);
   tmux('new-session', '-d', '-s', first.name, '-x', '220', '-y', '50', 'env', 'FAKE_TUI_FRAME=pane-busy.txt', FAKE);
