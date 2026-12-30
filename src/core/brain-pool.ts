@@ -83,7 +83,9 @@ export class BrainPool {
     const row = this.h.map.ensureActive(key, '', backend);
     const prepared = await this.h.prepareBrain?.(key, name, row);
     // What was prepared is for this row: a brain of it would answer in the chat's new session.
-    if (cut() || this.h.map.getActive(key)?.id !== row.id) return undefined;
+    // The same when the backend changed (/backend): this row is the old one's.
+    const now = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name]?.backend;
+    if (cut() || this.h.map.getActive(key)?.id !== row.id || now !== backend) return undefined;
     const again = this.brains.get(key);
     if (again?.alive) return again;
     const next = this.h.makeBrain(key, name, row, prepared);

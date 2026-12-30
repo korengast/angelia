@@ -47,7 +47,9 @@ function rig(t: TestContext) {
     return b;
   };
   const until = async (what: string, ok: () => boolean) => { for (const end = Date.now() + 5000; !ok();) { assert.ok(Date.now() < end, `${what}: ${logs.join('\n')}`); await new Promise((r) => setTimeout(r, 5)); } };
-  return { inner, sent, logs, turns, resets, until, holdHook: (key: string) => { holdHook = key; },
+  /** Holds the chat's next CLI start in its preparation. */
+  const holdStart = (key: string) => { const was = inner.pool.h.prepareBrain; inner.pool.h.prepareBrain = async (k: string, ...a: T[]) => { if (k === key) { inner.pool.h.prepareBrain = was; await new Promise<void>((r) => gates.set(`start ${k}`, r)); } return was(k, ...a); }; };
+  return { inner, holdStart, sent, logs, turns, resets, until, holdHook: (key: string) => { holdHook = key; },
     say: (chat: string, text: string) => o.handle(dm(chat, text)),
     go: (k: string) => { const g = gates.get(k); assert.ok(g, k); gates.delete(k); g(); }, held: (k: string) => gates.has(k),
     row: (chat: string) => inner.map.getActive(`telegram:${chat}`) as SessionRow };
@@ -137,4 +139,46 @@ test('the command\'s own chat is moved at once, as before: its running turn is c
   assert.equal(r.sent.length, 1, r.sent.join(' | '));
   await r.say('1', 'next');
   assert.equal(r.turns.at(-1)!.backend, 'codex');
+});
+
+for (const [at, parked] of [['hook', false], ['start', false], ['hook', true]] as const) test(`a turn another chat prepares with no CLI running (${at}${parked ? ', its old one parked' : ''}): it runs in the new session, with the brief, once`, async (t) => {
+  const r = rig(t);
+  await r.say('2', 'before');
+  const old = r.row('2').id, cli = r.inner.brains.get('telegram:2');
+  if (parked) { r.inner.brains.delete('telegram:2'); r.inner.pool.parked.set('telegram:2', cli); } else await r.say('2', '/stop');
+  if (at === 'hook') r.holdHook('telegram:2'); else r.holdStart('telegram:2');
+  const p = r.say('2', 'question');
+  await r.until('it waits', () => r.held(`${at} telegram:2`));
+  await r.say('1', '/backend codex');
+  r.go(`${at} telegram:2`); await p;
+  await r.say('2', 'next');
+  const [ran, next, ...more] = r.turns.filter((x) => x.key === 'telegram:2').slice(1);
+  assert.equal(more.length, 0);
+  assert.equal(ran.backend, 'codex');
+  assert.notEqual(ran.row, old);
+  assert.match(ran.text, /moved from Claude Code to Codex[^]*before[^]*question/);
+  assert.equal(next.row, ran.row);
+  assert.doesNotMatch(next.text, /moved from/);
+  assert.equal(cli.alive, false, 'the old CLI is ended');
+  assert.deepEqual([r.inner.pool.leaving.size, r.inner.briefs.has('telegram:2')], [0, false]);
+});
+
+test('a chat that moved and answered while the command still works gets no second brief', async (t) => {
+  const r = rig(t);
+  await r.say('2', 'before');
+  const p = r.say('2', 'HOLD this');
+  await r.until('the turn runs', () => r.held('telegram:2'));
+  // The command waits in its plugin hooks, after the marks.
+  const on = r.inner.chatCommands.h;
+  const was = on.onBackendSwitch;
+  let go!: () => void;
+  on.onBackendSwitch = async (...a: T[]) => { await new Promise<void>((f) => { go = f; }); return was(...a); };
+  const cmd = r.say('1', '/backend codex');
+  await r.until('the command waits', () => !!go);
+  r.go('telegram:2'); await p;
+  await r.say('2', 'second');
+  assert.match(r.turns.at(-1)!.text, /moved from/);
+  go(); await cmd;
+  await r.say('2', 'third');
+  assert.doesNotMatch(r.turns.at(-1)!.text, /moved from/);
 });
