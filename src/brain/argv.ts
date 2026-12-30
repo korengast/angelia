@@ -91,7 +91,10 @@ export function tuiSettings(
   extraSettings?: Record<string, unknown>,
 ): Record<string, unknown> {
   const { advisor } = claudeEffective(p);
-  return { ...mcp.settings, ...(advisor !== undefined ? { advisorModel: advisor } : {}), ...extraSettings, ...(hooks as Record<string, unknown>) };
+  // In a terminal Claude Code asks once per machine to accept this mode, with "No, exit" chosen, and a chat
+  // cannot answer; print mode never asks. The owner chose the mode in the table. Measured on 2.1.358.
+  const accepted = p.permission_mode === 'bypassPermissions' ? { skipDangerousModePermissionPrompt: true } : {};
+  return { ...accepted, ...mcp.settings, ...(advisor !== undefined ? { advisorModel: advisor } : {}), ...extraSettings, ...(hooks as Record<string, unknown>) };
 }
 
 /** `mcp`: the MCP launch the daemon took from the profile's guard (guardMcpLaunch); unset, it is read
