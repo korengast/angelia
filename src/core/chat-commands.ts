@@ -478,9 +478,14 @@ export class ChatCommands {
       if (!mr || mr.profile !== profileName) return false;
       return routeScoped ? sameRoute(mr) : mr.backend === undefined;
     };
-    for (const k of new Set([...this.h.pool.brains.keys(), ...this.h.pool.parked.keys()])) {
-      if (affected(k)) await this.h.pool.dropBrain(k);
-    }
+    const pool = this.h.pool, why = `the ${routeScoped ? 'chat' : 'profile'} moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`;
+    // The other chats' CLIs are of the old backend. All marked before the first wait: a turn that begins
+    // meanwhile starts with a new one (moveBackend). A chat with a turn, or one waiting, moves after it.
+    const held = [...new Set([...pool.brains.keys(), ...pool.parked.keys(), ...this.h.map.keys()])].filter((k) => k !== key && affected(k) && (pool.brains.has(k) || pool.parked.has(k) || pool.inTurn(k)));
+    for (const k of held) pool.leaving.set(k, why);
+    pool.leaving.delete(key); // this chat moves now, its turn with it
+    if (affected(key) && (pool.brains.has(key) || pool.parked.has(key))) await pool.dropBrain(key);
+    for (const k of held) if (!pool.inTurn(k) && pool.leaving.delete(k)) await pool.dropBrain(k);
     for (const k of this.h.map.keys()) {
       if (affected(k) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null, router: null });
     }
@@ -489,8 +494,9 @@ export class ChatCommands {
     const hookNotes = (await this.h.onBackendSwitch?.(resetKeys, from, b, i.sender, key)) ?? [];
     if (this.h.cfg.defaults.session_brief) {
       for (const k of this.h.recent.keys()) {
-        if (!affected(k)) continue;
-        if (this.h.recent.of(k).length) this.h.briefs.set(k, `the ${routeScoped ? 'chat' : 'profile'} moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
+        // One still in its turn gets it as it moves: that turn, on the old backend, would take it.
+        if (!affected(k) || pool.leaving.has(k)) continue;
+        if (this.h.recent.of(k).length) this.h.briefs.set(k, why);
       }
     }
     const scopeLabel = routeScoped ? `this chat's route` : 'the profile';

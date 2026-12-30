@@ -60,20 +60,30 @@ export class BrainPool {
    *  by /stop, /new or a model change, whose own reply already tells the chat. */
   readonly handoffEra = new Map<string, number>();
 
+  /** Chats that another chat's /backend moved, with a CLI of the old backend or a turn: why, for the brief of the
+   *  new session. A turn is never cut for it: the CLI goes once the turn is over (Orchestrator.moveBackend). */
+  readonly leaving = new Map<string, string>();
+
   constructor(private readonly h: PoolHost) {}
 
-  async brainFor(key: string, name: string): Promise<Brain> {
+  /** Does the chat run a turn, or have one waiting? */
+  inTurn(key: string): boolean { return this.h.running.has(key) || this.h.queue.queued(key) > 0; }
+
+  /** `cut`: was the turn it is for taken back (/stop, /new)? Undefined, with nothing started: it was, or the chat
+   *  moved to another session meanwhile (its role or its backend changed), which has a launch check of its own. */
+  async brainFor(key: string, name: string, cut: () => boolean = () => false): Promise<Brain | undefined> {
     // Started before the profile became a customer one, or stopped being one: it has the old rights.
     const role = (x?: Brain) => (x as { profile?: Profile } | undefined)?.profile?.role;
     const customer = this.h.cfg.profiles[name]?.role === 'customer';
     for (const x of [this.brains.get(key), this.parked.get(key)]) if (role(x) !== undefined && (role(x) === 'customer') !== customer) { await this.forget(key); break; }
+    if (cut()) return undefined;
     const b = this.brains.get(key);
     if (b?.alive) return b;
     const backend = this.h.profileFor(key)?.backend ?? this.h.cfg.profiles[name].backend;
     const row = this.h.map.ensureActive(key, '', backend);
     const prepared = await this.h.prepareBrain?.(key, name, row);
-    // The role changed while a plugin prepared: that session is closed now, and so is what was prepared for it.
-    if (this.h.map.crossed(key, row)) return this.brainFor(key, name);
+    // What was prepared is for this row: a brain of it would answer in the chat's new session.
+    if (cut() || this.h.map.getActive(key)?.id !== row.id) return undefined;
     const again = this.brains.get(key);
     if (again?.alive) return again;
     const next = this.h.makeBrain(key, name, row, prepared);
