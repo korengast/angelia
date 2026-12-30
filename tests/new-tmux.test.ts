@@ -38,7 +38,7 @@ async function init(o: { clis?: string[]; tmux?: boolean; offer?: (got: () => vo
     },
     confirm: async (q, def) => {
       if (TMUX_Q.test(q)) { asked.push(q); return o.yes ?? def!; }
-      if (q.startsWith('Pair') || /Pair it\?$/.test(q)) return true;
+      if (q.endsWith('Pair it?')) return true;
       if (q === 'Add another profile?') { const m = more; more = false; return m; }
       return false;
     },
