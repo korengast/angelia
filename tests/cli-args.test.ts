@@ -51,6 +51,24 @@ test('every flag a command reads in its own parser is in the table', () => {
   }
 });
 
+test('every flag cli.ts reads for a command passes checkArgs (export --relay was refused before it could work)', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'cli', 'cli.ts'), 'utf8');
+  // Each `case` of the command switch, up to the next one, and the flags it names as whole words.
+  const parts = src.split(/^ {4}(?=case '|default:)/m).slice(1);
+  let seen = 0;
+  for (const part of parts) {
+    const head = part.split('\n')[0];
+    const cmds = [...head.matchAll(/case '([a-z-]+)'/g)].map((m) => m[1]).filter((c) => c in COMMANDS && !COMMANDS[c].text);
+    const flags = new Set([...part.replace(/^(case '[^']+':\s*)+/, '').matchAll(/'(--?[a-z][a-z-]*)'/g)].map((m) => m[1]));
+    for (const cmd of cmds) for (const f of flags) {
+      seen++;
+      assert.deepEqual(checkArgs(cmd, COMMANDS[cmd].flags?.[f] ? [f, 'x'] : [f]), { ok: true }, `${cmd} reads ${f}`);
+    }
+  }
+  assert.ok(seen >= 10, `only ${seen} flags found: the test reads cli.ts wrongly`);
+  assert.deepEqual(checkArgs('export', ['whatsapp:1', '--relay']), { ok: true });
+});
+
 test('the top-level help lists each line once', () => {
   const lines = usageLines();
   assert.equal(new Set(lines).size, lines.length);
