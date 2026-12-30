@@ -22,7 +22,7 @@ curl -fsSL https://useangelia.com/install | sh
 
 It works with your files, your tools and the subscription you already pay for. Give each part of your life its own chat and its own folder, and each one gets its own instructions and memory.
 
-Angelia runs no model of its own. It carries messages, files and approvals between your chats and your agent, and nothing else. Bring the CLI you use, keep its skills and MCP servers, and switch any time: see [Backends](#backends).
+Angelia runs no model of its own. It carries messages, files and approvals between your chats and your agent. Around that it sets up scheduled jobs, can keep notes in a profile's memory folder (off by default), and loads the plugins you accept. Bring the CLI you use, keep its skills and MCP servers, and switch any time: see [Backends](#backends).
 
 > In Greek myth Hermes carried the words of the gods. His daughter **Angelia** (Ἀγγελία, *message, tidings*) inherited only the message itself: not the wisdom in it, not the decision behind it, just the promise that what was said in one place would arrive whole in another. That is the entire ambition of this project.
 
@@ -35,7 +35,7 @@ Angelia runs no model of its own. It carries messages, files and approvals betwe
 <tr><td><b>Scheduled check-ins</b></td><td>A morning summary, a weekly report. Your operating system runs the timer; the answer lands in the chat.</td></tr>
 <tr><td><b>Safe by default</b></td><td>Every profile is compiled with deny rules for your credentials and the other profiles' folders, and one whose rules were loosened is not started. Releases are signed, and the installer checks them.</td></tr>
 <tr><td><b>Nothing lost when a platform is down</b></td><td>An answer that cannot go out while WhatsApp or Telegram is down is kept, also through a restart, and sent when the platform is back. With <code>hold_unmatched_minutes</code> on, a message from a chat with no route yet is held and replayed once you route it.</td></tr>
-<tr><td><b>Plugins, if you want them</b></td><td>Experimental. Small in-process extensions that run only after you accept them, such as a reply-language guard. Off unless you turn one on.</td></tr>
+<tr><td><b>Plugins, if you want them</b></td><td>Experimental. Small in-process extensions that run only after you accept them, such as a reply-language guard. Off unless you turn one on. A plugin is daemon code. It can read every chat, secret and file the daemon can.</td></tr>
 <tr><td><b>No new bill</b></td><td>No second model, no Angelia server, no telemetry. API keys are kept out of the agent's environment, so no chat can move you to per-token billing.</td></tr>
 </table>
 
@@ -78,7 +78,7 @@ angelia service install   # keep it running: starts at login, comes back after a
 
 Then send *"what is in this folder?"* to your bot. The agent answers from the profile's folder.
 
-> **Linux is experimental:** `angelia service install` writes a systemd user unit. On Ubuntu 26.04 with systemd 259 the service, a reboot with linger and `/restart` were measured; `angelia update`, a `$` in the config path and the `.inbox` link are not yet (the [runbook checks](docs/runbook.md#linux-server-over-tailscale)). `angelia init` offers the service on macOS only, so on Linux run `angelia service install` yourself. Sandboxed profiles work on Linux only with the extra bwrap step in the server guide, and not in `bypassPermissions`. Still macOS only until their sub-projects land: `angelia jobs`, voice replies and the pi backend. [Angelia on a Linux server](docs/linux-server.md) walks a VPS from empty to running. **Windows:** not yet.
+> **Linux is experimental:** `angelia service install` writes a systemd user unit. On Ubuntu 26.04 with systemd 259 the service, a reboot with linger and `/restart` were measured; `angelia update`, a `$` in the config path and the `.inbox` link are not yet (the [runbook checks](docs/runbook.md#linux-server-over-tailscale)). `angelia init` offers the service on macOS only, so on Linux run `angelia service install` yourself. Sandboxed profiles work on Linux only with the extra bwrap step in the server guide, and not in `bypassPermissions`. `angelia jobs` works on Linux with systemd user timers, but a `run:` job of a sandboxed profile is refused there. Still macOS only until their sub-projects land: voice replies and the pi and agy backends. [Angelia on a Linux server](docs/linux-server.md) walks a VPS from empty to running. **Windows:** not yet.
 
 ---
 
@@ -210,7 +210,7 @@ Found a hole? Report it privately: [SECURITY.md](SECURITY.md).
 | Antigravity CLI | `agy` | supported | 1.5.14 or newer (Gemini models), macOS, a Google sign-in (run `agy` once) |
 | OpenCode | | coming soon | |
 
-Each chat keeps one warm process, so a message never waits for a CLI to start. Permission prompts reach the chat on all five. Codex runs inside its own sandbox, which the operating system enforces: Angelia hands it the profile's rules, so it writes only in its folders and cannot read your credentials or the other profiles, shell commands included. pi has no sandbox of its own, so Angelia puts every pi shell command and every file read and write inside macOS's sandbox, made from the same rules. agy runs whole inside macOS's sandbox the same way, and Angelia's gate answers each of its permission requests from the rules; tmux mode and `chrome: true` stay Claude Code only, and subagents are partial on agy ([what works on each backend](docs/reference.md#what-works-on-each-backend)). agy reads a `GEMINI.md` that Angelia writes from `CLAUDE.md` before each start, and a model change can apply in place, in the same session. A sandboxed agent (pi, agy) gets a git worktree from `angelia worktree add <branch>`: the daemon runs git outside the sandbox, and `.git` stays closed inside it. A route can override its profile's backend. Every CLI plugs into the same small interface in `src/brain/`, and nothing else in Angelia knows which one is running.
+Each chat keeps one warm process, so a message never waits for a CLI to start. Permission prompts reach the chat on all five. Codex runs inside its own sandbox, which the operating system enforces: Angelia hands it the profile's rules, so it writes only in its folders and cannot read your credentials or the other profiles, shell commands included. pi has no sandbox of its own, so Angelia puts every pi shell command and every file read and write inside macOS's sandbox, made from the same rules. agy runs whole inside macOS's sandbox the same way, and Angelia's gate answers each of its permission requests from the rules; tmux mode and `chrome: true` stay Claude Code only, and subagents are partial on agy ([what works on each backend](docs/reference.md#what-works-on-each-backend)). agy reads a `GEMINI.md` that Angelia writes from `CLAUDE.md` before each start, and a model change can apply in place, in the same session. A sandboxed agent (pi, agy) gets a git worktree from `angelia worktree add <branch>`: the daemon runs git outside the sandbox, and `.git` stays closed inside it. A route can override its profile's backend. Every CLI plugs into the same small interface in `src/brain/`. The rest of Angelia works through that interface, and asks which CLI is running only where the CLIs differ, such as their settings files, model lists and tmux mode.
 
 ---
 
@@ -251,7 +251,7 @@ Each chat keeps one warm process, so a message never waits for a CLI to start. P
 
 ## Non-goals
 
-Angelia is not an agent and will not become one. No second model, no skills system, no memory framework, no scheduler in the daemon, no plugin marketplace. Knowledge belongs in the profile's instruction file; scheduled work belongs to the operating system, which `angelia jobs` only sets up. No payments: the agent sends you a checkout link and you pay on your phone.
+Angelia is not an agent and will not become one. No second model, no skills system, no memory database, no job scheduler in the daemon, no plugin marketplace. Knowledge belongs in plain files in the profile's folder. If you turn [memory](docs/reference.md#features-in-detail) on, the daemon has your own CLI write session notes there and merge them once a day. Scheduled jobs belong to the operating system; `angelia jobs` only sets them up. No payments: the agent sends you a checkout link and you pay on your phone.
 
 **Next:** an OpenCode backend. `/profile` to switch which assistant answers a chat.
 

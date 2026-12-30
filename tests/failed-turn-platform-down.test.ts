@@ -62,7 +62,7 @@ for (const [name, end] of Object.entries(ways)) test(`the agent's held-back word
   await r.say('do it');
   assert.deepEqual(r.sent, []);
   assert.equal(r.o.owedCount(), 1, r.logs.join('\n'));
-  assert.ok(r.logs.some((l) => /deliver failed key=telegram:1 network is down$/.test(l)), r.logs.join('\n'));
+  assert.ok(r.logs.some((l) => l.endsWith('deliver failed key=telegram:1 network is down')), r.logs.join('\n'));
   assert.ok(r.logs.some((l) => /a status line of Angelia: dropped, not kept for later/.test(l)), r.logs.join('\n'));
   r.net.down = false;
   await r.say('and now');
