@@ -344,8 +344,10 @@ the chat's `key=`:
 compiled": run `angelia compile <profile> --write` once. "N of its protections were changed outside
 Angelia": a deny rule the last compile wrote is gone from `.claude/settings.json`, or the sandbox
 was turned off; `angelia compile <profile> --write` restores them, and `git diff` in the workspace
-shows who took them out. A settings file that no longer parses is named too: fix it by hand, then
-compile.
+shows who took them out. A `.claude/settings.json` that no longer parses is named in the daemon log: fix
+it by hand, then compile. "Its .claude/settings.local.json cannot be read": that file is there, but it
+is not valid JSON (a byte order mark at its start counts) or not a plain file; correct or remove it.
+No compile is needed.
 
 **WhatsApp: `logged out`.** The phone removed the linked device. `angelia unpair` (forgets the
 credentials), then `angelia pair` and scan the QR again.

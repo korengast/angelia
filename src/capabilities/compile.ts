@@ -405,13 +405,17 @@ export function compileHeld(cfg: Config, name: string, opts: PlanOptions & { sta
   }, 200);
 }
 
+/** How each refusal over a settings.local.json that is there and cannot be read starts (launchCheck). */
+export const LOCAL_BROKEN = '.claude/settings.local.json cannot be read';
+
 /** The owner heard it (LaunchGuard.told); not written when the lock is held, so told again at the next failure. */
 export function markTold(stateDir: string, name: string): void { try { withCompileLock(stateDir, () => { const g = readGuard(stateDir, name); if (g?.waits) writeGuard(stateDir, name, { ...g, told: true }); }, 200); } catch { /* as said */ } }
 
 /**
  * What stops a profile's agent from starting: empty means go. Fails closed: a profile never compiled,
  * a guard compiled for another folder, a settings file that cannot be read, a deny rule the last
- * compile wrote that is gone, the sandbox turned off. A rule the table added since the last compile
+ * compile wrote that is gone, the sandbox turned off. A settings.local.json that is there must be a JSON
+ * object too: the CLI may still read what Angelia cannot. A rule the table added since the last compile
  * (an update that grew the floor) is not a refusal; floorWarnings names it.
  */
 export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
@@ -433,7 +437,8 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
     try { return JSON.parse(readPlainText(join(p.cwd, '.claude', f))); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {}; return undefined; }
   };
-  const settings = read('settings.json'), localRead = read('settings.local.json'), local = localRead ?? {};
+  const settings = read('settings.json'), localAny: unknown = read('settings.local.json');
+  const localRead = localAny && typeof localAny === 'object' && !Array.isArray(localAny) ? localAny as Record<string, any> : undefined, local = localRead ?? {};
   if (!settings) return ['.claude/settings.json cannot be read, so the CLI would drop every deny rule in it'];
   const deny: string[] = settings.permissions?.deny ?? [];
   const out = g.deny.filter((r) => !deny.includes(r)).map((r) => `deny ${r}`);
@@ -448,7 +453,6 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
       const grants = customerGrants(cfg, name, x, stateDir);
       if (grants.length) out.push(`.claude/${f} grants rights of its own (${grants.join(', ')}), which a customer profile may not have; remove them`);
     }
-    if (localRead === undefined) out.push('.claude/settings.local.json cannot be read');
     if (g.sandboxMust && settings.sandbox?.autoAllowBashIfSandboxed !== false) out.push('sandbox.autoAllowBashIfSandboxed is not off, so commands could run with no request to refuse');
   }
   if (g.sandbox) {
@@ -485,6 +489,7 @@ export function launchCheck(cfg: Config, name: string, stateDir = INSTANCE_DIR, 
   }
   const agy = agyFloorProblem(cfg, name, g, stateDir, home);
   if (agy) out.push(agy);
+  if (localRead === undefined && !out.some((r) => r.startsWith(LOCAL_BROKEN))) out.push(`${LOCAL_BROKEN} (not valid JSON, or not a plain file), so Angelia cannot see what it changes; fix or remove it`);
   return out;
 }
 
@@ -550,7 +555,7 @@ function mcpLaunchProblems(cwd: string, want: LaunchGuard['mcp'], settings: Reco
   }
   if ((want.connectors ?? []).length && !all) {
     // An unreadable settings.local.json may still be read by Claude Code, list and all (review M3).
-    if (localBroken) out.push('.claude/settings.local.json cannot be read, so Angelia cannot see whether it adds to the connectors this profile was granted; fix or remove it');
+    if (localBroken) out.push(LOCAL_BROKEN + ', so Angelia cannot see whether it adds to the connectors this profile was granted; fix or remove it');
     for (const [f, s] of [['settings.json', settings], ['settings.local.json', local]] as const) {
       if (s && typeof s === 'object' && 'allowedMcpServers' in s) out.push(`.claude/${f} lists allowedMcpServers, which Claude Code adds to the connectors this profile was granted; remove it`);
     }

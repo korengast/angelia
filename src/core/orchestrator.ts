@@ -64,7 +64,7 @@ import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, Resolved
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
-import { guardMcpLaunch, markTold, originOverlapRefusal, launchSettingsFile, readGuard, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
+import { LOCAL_BROKEN, guardMcpLaunch, markTold, originOverlapRefusal, launchSettingsFile, readGuard, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
@@ -2615,11 +2615,12 @@ export class Orchestrator {
       if (refused[0] === WAITS && held === 'busy') { await this.toldOwn(i, this.lineTable(key).tableStartLater()); return 'launch refused'; }
       // Only a fixed line reaches the chat (groups too): a refusal can carry a deny rule with a home
       // path, a raw file error or a lock holder's pid, so the detail stays in the log (review fix M1).
-      const why = refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
+      const local = refused.some((r) => r.startsWith(LOCAL_BROKEN));
+      const why = local ? `its ${LOCAL_BROKEN}` : refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
         : refused[0] === WAITS ? 'its files could not be compiled for the new settings (the daemon log says why)'
         : refused.every((r) => r.startsWith('deny ') || r.startsWith('sandbox off')) ? `${refused.length} of its protections were changed outside Angelia`
         : 'its protections could not be checked (the daemon log says why)';
-      await this.toldOwn(i, `This chat's agent was not started: ${why}. Nothing was sent to it. The owner can fix it with: angelia compile --write ${name}`);
+      await this.toldOwn(i, `This chat's agent was not started: ${why}. Nothing was sent to it. ${local ? 'The owner can fix it: correct or remove that file.' : `The owner can fix it with: angelia compile --write ${name}`}`);
       return 'launch refused';
     }
     // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).

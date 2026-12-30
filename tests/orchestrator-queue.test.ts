@@ -82,6 +82,16 @@ test('a refusal with a path, a raw error or a pid stays in the log; the chat get
   }
 });
 
+test('a settings.local.json that cannot be read: the chat hears which file to correct, not to compile', async (t) => {
+  const cfg = Config.parse({ profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }], defaults: { max_out_per_min: 1000 } });
+  const sent: string[] = [];
+  const o = new Orchestrator(cfg, { telegram: { send: async (_c: string, text: string) => { sent.push(text); } } },
+    { stateDir: mkdtempSync(join(tmpdir(), 'angelia-orch-')), bins: { 'claude-code': FAKE }, launchGuard: () => ['.claude/settings.local.json cannot be read (not valid JSON, or not a plain file)'] });
+  t.after(() => o.shutdown());
+  await o.handle(dm('1', 'hello'));
+  assert.equal(sent.at(-1), 'This chat\'s agent was not started: its .claude/settings.local.json cannot be read. Nothing was sent to it. The owner can fix it: correct or remove that file.');
+});
+
 test('a pane let go of by the idle reap is ended by /new, not left running with nobody to reach it', async (t) => {
   const { o } = setup(); t.after(() => o.shutdown());
   const events: string[] = [];
