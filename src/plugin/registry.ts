@@ -37,7 +37,7 @@ import type {
   TurnHook,
   VirtualPlatform,
 } from './types.js';
-import type { Sender } from '../core/orchestrator.js';
+import type { AnswerTaken, Sender } from '../core/orchestrator.js';
 import type { BrainEvent } from '../core/types.js';
 import type { Config, Route } from '../instance/config/schema.js';
 import { isInside } from '../core/paths.js';
@@ -527,11 +527,13 @@ export class PluginRegistry {
     return {
       ...own, send: send as DaemonRuntime['send'], turn,
       permission: (key, id) => (pluginOn(key, pluginId) ? shared.permission(key, id) : undefined),
-      answerPermission: (key, id, allow, o) => {
-        const digest = o?.digest;
+      answerPermission: ((key, id, allow, o) => {
+        const digest = o?.digest, count = o?.count;
         if (typeof digest !== 'string' || typeof allow !== 'boolean') throw new Error('answerPermission: allow (true or false) and the digest of the request are needed; nothing was answered');
-        return pluginOn(key, pluginId) && shared.answerPermission(key, id, allow, { digest, plugin: pluginId });
-      },
+        if (count !== undefined && !(Number.isSafeInteger(count) && count >= 1)) throw new Error('answerPermission: count is how many requests the owner was shown, 1 or more; nothing was answered');
+        const r: AnswerTaken = pluginOn(key, pluginId) ? shared.answerPermission(key, id, allow, { digest, ...(count !== undefined ? { count } : {}), plugin: pluginId }) : { ok: false, reason: 'gone' };
+        return count === undefined ? r.ok : r;
+      }) as DaemonRuntime['answerPermission'],
     };
   }
 

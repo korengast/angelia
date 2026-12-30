@@ -17,8 +17,12 @@ export type ChatEvent = { key: string; at: string } & (
   /** A line the chat got (or, for an app turn, would have got): answers, notices, command replies. */
   | { type: 'out'; text: string }
   /** `digest`: over the tool and its whole input (core/permission-digest.ts). `preview` and `detail` are text
-   *  renderings of that input, which may be cut; the input object itself is in no event. */
-  | { type: 'permission'; id: string; tool: string; preview: string; detail?: string; digest?: string }
+   *  renderings of that input, which may be cut; the input object itself is in no event. `count`: how many identical
+   *  requests one answer covers; 1 as it is asked. */
+  | { type: 'permission'; id: string; tool: string; preview: string; detail?: string; digest?: string; count: number }
+  /** The open request `id` stands for another number now: the agent asked exactly the same again in this turn and the new one
+   *  waits with it, or one of those ended by its own clock or was answered in its own dialog. One answer goes to all of them. */
+  | { type: 'permission-count'; id: string; count: number }
   /** `timeout`: nobody answered in time, so it was denied. `terminal`: answered in the CLI's own
    *  dialog (a tmux pane, or the CLI's app attached to it). `plugin`: with `app`, the plugin that gave the answer. */
   | { type: 'permission-answered'; id: string; allow: boolean; by: 'chat' | 'app' | 'timeout' | 'terminal'; plugin?: string }

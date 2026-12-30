@@ -15,6 +15,7 @@ import type { BrainEvent, Inbound } from '../src/core/types.js';
 import type { ChatEvent } from '../src/core/events.js';
 import { createBrain, type Brain } from '../src/brain/index.js';
 import { apiErrorReason } from '../src/brain/api-error.js';
+import { pluginDenyMessage } from '../src/core/deliver/text.js';
 import { PermissionBook, permissionPreview, WORK_OPEN, type BackendName } from '../src/brain/brain.js';
 import { ClaudeBrain } from '../src/brain/claude.js';
 import { relayedPermission } from '../src/brain/tui-permissions.js';
@@ -83,7 +84,7 @@ async function rig(t: T, permissions: unknown = 'ask', profile: Record<string, u
   const brainIn = (key: string) => {
     const waits = new Map<string, () => void>(), died = new Set<string>(), book = new PermissionBook(3600_000, () => {});
     const b = {
-      name: 'fake', alive: true, lastUsedAt: 0, version: '', profile: { backend: 'claude-code' }, answers: [] as [string, boolean][], openTasks: 0,
+      name: 'fake', alive: true, lastUsedAt: 0, version: '', profile: { backend: 'claude-code' }, answers: [] as [string, boolean][], told: [] as (string | undefined)[], openTasks: 0,
       /** Ends of the next turns that ask nothing: a try that failed before it did. */
       failed: [] as object[], turns: 0,
       /** One more request the reader still gets from a turn that was stopped. */
@@ -98,9 +99,9 @@ async function rig(t: T, permissions: unknown = 'ask', profile: Record<string, u
       async release() { b.end(); }, async stop() { b.end(); },
       end() { b.alive = false; book.clear(); for (const f of waits.values()) f(); waits.clear(); },
       hasPendingPermission: (id: string) => book.has(id),
-      answerPermission(id: string, allow: boolean) {
+      answerPermission(id: string, allow: boolean, how: { message?: string } = {}) {
         if (book.take(id) === null) return false;
-        b.answers.push([id, allow]); waits.get(id)?.(); waits.delete(id);
+        b.answers.push([id, allow]); b.told.push(how.message); waits.get(id)?.(); waits.delete(id);
         return true;
       },
       async *turn(text: string): AsyncGenerator<BrainEvent> {
@@ -580,6 +581,37 @@ test('a plugin\'s answer is the plugin\'s in the log, the chat, the event and th
   assert.ok(!('plugin' in r.events.filter((x) => x.type === 'permission-answered').at(-1)!));
 });
 
+test('a plugin\'s no tells the agent which plugin it came through, joined requests too; a client\'s no, a plugin\'s yes and the clock add no words', async (t) => {
+  const r = await rig(t);
+  const NO = 'Denied by the owner through the plugin phone, not in the chat';
+  await r.between('s1', named(cmd('a')));
+  await r.between('s2', named(cmd('a')));
+  assert.equal(r.rt.answerPermission(KEY, 's1', false, { digest: digestOf('a') }), true);
+  assert.deepEqual([r.b.answers, r.b.told], [[['s1', false], ['s2', false]], [NO, NO]]);
+  await r.between('s3', named(cmd('b')), 2);
+  await r.between('s4', named(cmd('b')), 2);
+  r.o.answerPermission(KEY, 's3', false, { digest: digestOf('b') });
+  await r.between('s5', named(cmd('c')), 3);
+  await r.between('s6', named(cmd('c')), 3);
+  r.rt.answerPermission(KEY, 's5', true, { digest: digestOf('c') });
+  await r.between('s7', named(cmd('d')), 4);
+  await r.between('s8', named(cmd('d')), 4);
+  r.b.answerPermission('s7', false); r.oo.answered(KEY, 's7', false, 'timeout');
+  assert.equal(r.b.answers.length, 8);
+  assert.deepEqual(r.b.told.slice(2), Array(6).fill(undefined));
+});
+
+test('a plugin\'s no in a real print-mode session: the agent reads that it was not in the chat', async (t) => {
+  const r = await rig(t, 'ask', {}, {}, { real: true });
+  r.oo.brains.delete(KEY);
+  const turn = r.o.handle(dm('PERMWHY do it'));
+  await until(() => r.open().length === 1);
+  const { id, digest } = r.open()[0];
+  assert.equal(r.rt.answerPermission(KEY, id, false, { digest: digest! }), true);
+  await turn;
+  assert.equal(r.sent.at(-1), 'tool denyed: Denied by the owner through the plugin phone, not in the chat');
+});
+
 // ---- 4. a one-use grant
 
 test('grant: the turn it came with is allowed that one request, once, with no line in the chat, and the log names the plugin', async (t) => {
@@ -906,6 +938,7 @@ test('tmux mode: a grant only when the session shows the timeout\'s no as the en
     ['no such call', other], ['no result yet', [call]], ['allowed in the pane: it ran', [call, end({ is_error: false, content: 'the page' })]],
     ['allowed in the pane, and failed', [call, end({ content: '404' })]], ['its page says the words', [call, end({ is_error: false })]],
     ['refused in the pane', [call, end({ content: "The user doesn't want to proceed with this tool use." }, { toolUseResult: 'User rejected tool use' })]],
+    ['the owner\'s no through a plugin', [call, end({ content: pluginDenyMessage('phone') }, { toolUseResult: `Error: ${pluginDenyMessage('phone')}` })]],
     ['asked again later, and allowed', [call, no, { ...call, message: { role: 'assistant', content: [{ ...call.message.content[0], id: 'toolu_4' }] } }, end({ tool_use_id: 'toolu_4', is_error: false, content: 'the page' })]],
   ] as [string, object[]][]) assert.match((await block(jsonl(rows)))!, /may have been answered in the pane/, what);
   // 48 MB: the daemon's other work goes on meanwhile.
@@ -1132,4 +1165,118 @@ test('a plugin that answers inside its event listener, or while the line is on i
   const r = await rig(t);
   await r.between('self-1', cmd('ls'));
   assert.deepEqual(r.buttons, ['self-1']);
+});
+
+// ---- how many identical requests one answer covers
+
+/** `n` identical requests between turns, the ids c1…cn: all but the first are joined to it. */
+const copies = async (r: Awaited<ReturnType<typeof rig>>, n: number, from = 1) => { for (let i = from; i < from + n; i++) await r.between(`c${i}`, named(cmd('pay'))); };
+const counts = (r: { events: ChatEvent[] }) => r.events.flatMap((e) => (e.type === 'permission' || e.type === 'permission-count' ? [[e.type, e.id, e.count]] : []));
+
+test('count: told as a request is asked, at each change, by runtime.permission and in the list; the copy beyond the most is its own', async (t) => {
+  const r = await rig(t);
+  await copies(r, 5);
+  assert.deepEqual(counts(r), [['permission', 'c1', 1], ['permission-count', 'c1', 2], ['permission-count', 'c1', 3], ['permission-count', 'c1', 4], ['permission', 'c5', 1]]);
+  assert.equal(r.rt.permission(KEY, 'c1')?.count, 4);
+  assert.deepEqual(r.open().map((x) => [x.id, x.count]), [['c1', 4], ['c5', 1]]);
+  // The CLI lets go of one without a word: no event, and the count is right when it is read.
+  r.b.answerPermission('c2', false);
+  assert.deepEqual([r.rt.permission(KEY, 'c1')?.count, counts(r).length], [3, 5]);
+});
+
+test('count: a joined request that ends by its own clock is told as a change, from the brain\'s own timeout', async (t) => {
+  const r = await rig(t, 'ask', {}, {}, { real: true });
+  r.oo.brains.delete(KEY);
+  await r.o.handle(dm('hello'));
+  const real = r.oo.brains.get(KEY), ask = (id: string, ms?: number) => { real.permissions.add(id, ms); return r.oo.selfPermission(KEY, real, { kind: 'permission', id, preview: 'p', turn: 1, work: 'chat', ...named(cmd('pay')) }) as Promise<void>; };
+  await ask('c1'); await ask('c2'); await ask('c3', 100);
+  await until(() => counts(r).length === 4);
+  assert.deepEqual(counts(r), [['permission', 'c1', 1], ['permission-count', 'c1', 2], ['permission-count', 'c1', 3], ['permission-count', 'c1', 2]]);
+  assert.deepEqual(r.open().map((x) => [x.id, x.count]), [['c1', 2]]);
+});
+
+test('count: a joined request answered in the pane during a turn is told as a change', async (t) => {
+  const r = await rig(t);
+  await copies(r, 2);
+  r.events.length = 0;
+  r.b.turn = async function* () { r.b.answerPermission('c2', true); yield { kind: 'permission-answered', id: 'c2', allow: true } as BrainEvent; yield { kind: 'result', text: 'done', isError: false }; };
+  await r.o.handle(dm('go on'));
+  assert.deepEqual(counts(r), [['permission-count', 'c1', 1]]);
+});
+
+test('count: a yes for fewer than wait answers nothing and says why; for as many or more it is taken; a no is for all of them; with none, as before', async (t) => {
+  const digest = digestOf('pay');
+  for (const allow of [true, false]) {
+    const r = await rig(t);
+    await copies(r, 3);
+    if (!allow) {
+      assert.deepEqual(r.rt.answerPermission(KEY, 'c1', false, { digest, count: 1 }), { ok: true }, 'a growing number does not hold a no back');
+      assert.deepEqual([r.b.answers, r.open()], [[['c1', false], ['c2', false], ['c3', false]], []]);
+      continue;
+    }
+    assert.deepEqual(r.rt.answerPermission(KEY, 'c1', allow, { digest, count: 2 }), { ok: false, reason: 'count', count: 3 });
+    assert.deepEqual([r.b.answers, r.open().length, r.events.some((e) => e.type === 'permission-answered')], [[], 1, false]);
+    assert.deepEqual(r.rt.answerPermission(KEY, 'c1', allow, { digest: digestOf('x'), count: 3 }), { ok: false, reason: 'gone' });
+    // The one that was let go of is not counted.
+    r.b.answerPermission('c3', false); r.b.answers.length = 0;
+    assert.deepEqual(r.rt.answerPermission(KEY, 'c1', allow, { digest, count: 2 }), { ok: true });
+    assert.deepEqual(r.b.answers, [['c1', allow], ['c2', allow]]);
+    assert.deepEqual(r.rt.answerPermission(KEY, 'c1', allow, { digest, count: 2 }), { ok: false, reason: 'gone' });
+  }
+  const old = await rig(t);
+  await copies(old, 3);
+  assert.equal(old.rt.answerPermission(KEY, 'c1', true, { digest }), true, 'an older caller: true or false, and all of them');
+  assert.equal(old.b.answers.length, 3);
+  assert.equal(old.rt.answerPermission(KEY, 'c1', true, { digest }), false);
+  for (const count of [0, 1.5, '2', NaN]) assert.throws(() => old.rt.answerPermission(KEY, 'c1', true, { digest, count: count as number }), /nothing was answered/);
+});
+
+test('count: a copy that comes in the tick of the answer is refused with it or asked on its own, never let through unseen', async (t) => {
+  const digest = digestOf('pay'), before = await rig(t);
+  await copies(before, 1);
+  const joining = before.between('c2', named(cmd('pay'))); // joined in this tick; its line to the chat is on its way
+  assert.deepEqual(before.rt.answerPermission(KEY, 'c1', true, { digest, count: 1 }), { ok: false, reason: 'count', count: 2 });
+  await joining;
+  assert.deepEqual(before.b.answers, []);
+  const after = await rig(t);
+  await copies(after, 1);
+  // The plugin's own listener is called inside the answer: a copy from there finds no open request to join.
+  let late: Promise<void> | undefined;
+  after.o.onEvent((e) => { if (e.type === 'permission-answered') late ??= after.between('c2', named(cmd('pay'))); });
+  assert.deepEqual(after.rt.answerPermission(KEY, 'c1', true, { digest, count: 1 }), { ok: true });
+  await late;
+  assert.deepEqual([after.b.answers, after.open().map((x) => x.id)], [[['c1', true]], ['c2']]);
+});
+
+test('count: over the API it is on the list, and a 409 says the number now; it needs a digest', async (t) => {
+  const r = await rig(t), api = new ApiServer(apiDeps(r.o, r.cfg, () => ({})), 'owner-token'), socket = join(r.stateDir, API_SOCKET), digest = digestOf('pay');
+  await claimSocket(socket); await api.listen(socket);
+  t.after(() => api.close());
+  const call = (path: string, body?: unknown) => new Promise<{ status: number; body: any }>((resolve, reject) => {
+    const req = request({ socketPath: socket, path, method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer owner-token', 'content-type': 'application/json' } }, (res) => {
+      let x = ''; res.on('data', (c) => { x += c; }); res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(x) }));
+    });
+    req.on('error', reject); req.end(body ? JSON.stringify(body) : undefined);
+  });
+  await copies(r, 2);
+  assert.equal((await call('/permissions')).body.permissions[0].count, 2);
+  const answer = (more: object) => call('/permission', { key: KEY, id: 'c1', allow: true, ...more });
+  for (const bad of [{ count: 2 }, { digest, count: 0 }, { digest, count: '2' }]) assert.equal((await answer(bad)).status, 400);
+  const no = await answer({ digest, count: 1 });
+  assert.deepEqual([no.status, no.body.count, /nothing was answered/.test(no.body.error)], [409, 2, true]);
+  assert.deepEqual(r.b.answers, []);
+  assert.equal((await answer({ digest, count: 2 })).status, 200);
+  assert.deepEqual(r.b.answers, [['c1', true], ['c2', true]]);
+});
+
+test('a late yes is for one: the grant lets the first copy through, and the next identical one is asked', async (t) => {
+  const r = await rig(t);
+  await r.lapse('pay');
+  const turn = r.granted('pay', ['pay', 'pay']);
+  await until(() => r.open().length === 1);
+  assert.deepEqual(r.b.answers.map(([, allow]) => allow), [true]);
+  assert.equal(r.open()[0].count, 1);
+  r.o.answerPermission(KEY, r.open()[0].id, false);
+  await turn;
+  assert.deepEqual(r.b.answers.map(([, allow]) => allow), [true, false]);
 });

@@ -16,7 +16,8 @@
       "openapi",
       "tool-calls",
       "turn-origin",
-      "permission-digest"
+      "permission-digest",
+      "permission-count"
     ]
   },
   "servers": [
@@ -772,6 +773,12 @@
                         "digest": {
                           "type": "string",
                           "description": "SHA-256, hex, of `{\"input\":…,\"tool\":…}` as JSON with sorted keys and no spaces, over the tool's whole input, not the preview. Absent when the CLI gave no whole input, or one with a number that cannot be read exactly (feature `permission-digest`)."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "How many identical requests of one turn one answer covers, this one among them (feature `permission-count`)."
                         }
                       },
                       "required": [
@@ -780,9 +787,42 @@
                         "type",
                         "id",
                         "tool",
-                        "preview"
+                        "preview",
+                        "count"
                       ],
                       "description": "The agent waits for a yes or no; answer it with POST /permission."
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "at": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "permission-count"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991,
+                          "description": "How many identical requests of one turn one answer covers, this one among them (feature `permission-count`)."
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "at",
+                        "type",
+                        "id",
+                        "count"
+                      ],
+                      "description": "The open request `id` stands for another number of identical requests now: the agent asked the same again in this turn, or one of them ended by itself."
                     },
                     {
                       "type": "object",
@@ -1399,6 +1439,12 @@
                           "digest": {
                             "type": "string",
                             "description": "SHA-256, hex, of `{\"input\":…,\"tool\":…}` as JSON with sorted keys and no spaces, over the tool's whole input, not the preview. Absent when the CLI gave no whole input, or one with a number that cannot be read exactly (feature `permission-digest`)."
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991,
+                            "description": "How many identical requests of one turn one answer covers, this one among them (feature `permission-count`)."
                           }
                         },
                         "required": [
@@ -1406,7 +1452,8 @@
                           "at",
                           "id",
                           "tool",
-                          "preview"
+                          "preview",
+                          "count"
                         ]
                       }
                     }
@@ -1422,7 +1469,8 @@
                       "at": "2026-10-10T09:20:00.000Z",
                       "id": "k3v9q",
                       "tool": "Bash",
-                      "preview": "git push origin main"
+                      "preview": "git push origin main",
+                      "count": 1
                     }
                   ]
                 }
@@ -1438,7 +1486,7 @@
     "/permission": {
       "post": {
         "summary": "Answer a permission request",
-        "description": "The first answer wins (chat, client or the CLI's own dialog). Without `digest`, `id` may be the start of one request's id; a whole id names its own request also when another id begins with it. With `digest`, the request is answered only when `id` is its whole id and it has that digest: a client that shows the owner a request sends the digest it showed (check for the feature `permission-digest` first: an older daemon ignores the field). 409: nothing with that id, or with that id and digest, waits; nothing was answered.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
+        "description": "The first answer wins (chat, client or the CLI's own dialog). Without `digest`, `id` may be the start of one request's id; a whole id names its own request also when another id begins with it. With `digest`, the request is answered only when `id` is its whole id and it has that digest: a client that shows the owner a request sends the digest it showed (check for the feature `permission-digest` first: an older daemon ignores the field). 409: nothing with that id, or with that id and digest, waits; nothing was answered. `count` (with `digest`; feature `permission-count`): how many identical requests the client showed that this yes covers; when it covers more by now, 409 with the number now as `count`, and nothing was answered. Without it, and for a no, the answer goes to all of them, however many.\n\nToken: The owner's token (`~/.angelia/api.token`) only.",
         "operationId": "postPermission",
         "tags": [
           "stable"
@@ -1465,6 +1513,11 @@
                   },
                   "digest": {
                     "type": "string"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
                   },
                   "token": {
                     "deprecated": true,

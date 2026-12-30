@@ -64,7 +64,8 @@ left to go to.
      nothing, and the chat is asked.
    - **In tmux mode the session itself must show the timeout's no.** The pane's dialog is open until the hook hands that no over, a
      quarter of a second or so, and an answer there in that time ends the hook without a trace. So as the turn starts the transcript is read:
-     the last call of exactly this request must have ended with the hook's words. Else the grant is not used and the chat is asked.
+     the last call of exactly this request must have ended with the words of the timeout's no. A no through a plugin has other
+     words, which name the plugin. Else the grant is not used and the chat is asked.
      A subagent's call is in a file of its own, so it never has one.
    - **Only on Claude Code**, print and tmux: only it tells what background work is open (`grantBlock`). Elsewhere it is refused.
    - **Only for the tools the profile names in `late_yes`** (exact names, none by default; the owner accepts a change to it, as to
@@ -88,7 +89,20 @@ left to go to.
    - The plugin's name comes from the registry, never from what the plugin passes, and it must be on for the chat when the grant is
      given and when it is used. A chat that moved to another profile meanwhile is asked.
 6. **`permission`, `answerPermission` and `grant` work only where the plugin is on**, as its turn hooks do.
-7. **The chat hears of an answer from a client between turns too**, when the request's line had gone to the chat.
+7. **An answer says how many it is for.** Identical requests of one turn are joined to one question, up to four in all, and one
+   answer goes to all of them. The chat was told how many; a client was not, so its card showed one. Now `count` (1 or more) is in
+   `runtime.permission`, on `GET /permissions` and on the `permission` event, and the event `permission-count` tells a change: one
+   more was joined, or a joined one ended by its own clock or, in a turn, in its own dialog. One that the CLI lets go of without a
+   word, or that its dialog answers between turns, sends no event; the count is right all the same whenever it is read. A yes by
+   digest can carry the count its client showed. When it covers more by now, nothing is answered: a plugin gets
+   `{ ok: false, reason: 'count', count }`, a client of the API a `409` with `count`. When it covers fewer, it is taken: no more
+   runs than was shown. **A no is for all of them, however many**, and a count given with it is not looked at: nothing runs by a no,
+   and an agent that asks again must not be able to hold it back. The count is read in the same step that answers the
+   request and those joined to it, so none can join in between; a copy that comes after it is a request of its own.
+   **An older caller that gives no count works as before:** its answer goes to all of them, however many, and `answerPermission`
+   gives it true or false. The feature is `permission-count`. A late yes (5) is for one: the grant is used by the first copy, and
+   the next one is asked.
+8. **The chat hears of an answer from a client between turns too**, when the request's line had gone to the chat.
 
 A client checks for `permission-digest` first, in `features` of `/healthz` or of the plugin API. An older daemon ignores
 the `digest` field and would answer by the id alone.

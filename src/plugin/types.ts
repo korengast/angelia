@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { Catalog } from '../brain/catalog.js';
 import type { BrainSession } from '../brain/brain.js';
 import type { ChatEvent, ChatListener } from '../core/events.js';
-import type { OpenPermission, Sender, SendOptions, Sent } from '../core/orchestrator.js';
+import type { AnswerTaken, OpenPermission, Sender, SendOptions, Sent } from '../core/orchestrator.js';
 import type { RecentItem } from '../core/session/recent.js';
 import type { BrainEvent, Inbound } from '../core/types.js';
 import type { Config, Profile, Route } from '../instance/config/schema.js';
@@ -12,7 +12,7 @@ import type { Config, Profile, Route } from '../instance/config/schema.js';
 export const PLUGIN_API_VERSION = 1 as const;
 
 /** Core capability flags exposed on `PluginApi.features` so plugins can check runtime support cleanly. */
-export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler', 'permission-digest'] as const);
+export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler', 'permission-digest', 'permission-count'] as const);
 export type CoreFeature = (typeof CORE_FEATURES)[number];
 
 export type PluginMode = 'daemon' | 'cli' | 'check';
@@ -429,6 +429,9 @@ export type PluginSendOptions = SendOptions & {
 export type PluginSendResult<O extends PluginSendOptions> = O extends { trackReplies: true } ? { ids: string[] }
   : 'trackReplies' extends keyof O ? (O['trackReplies'] extends false | undefined ? void : { ids: string[] } | void) : void;
 
+/** With `count`, what became of the answer; without it, true or false as before `permission-count`. */
+export type PermissionAnswerResult<O> = O extends { count: number } ? AnswerTaken : 'count' extends keyof O ? AnswerTaken | boolean : boolean;
+
 /** What the daemon gives the registry, which makes each plugin its own DaemonRuntime from it (startAll). */
 export type SharedRuntime = Omit<DaemonRuntime, 'send' | 'turn' | 'answerPermission'> & {
   /** `onSent`: each message as soon as it is out; `last`: the text is all out with it. */
@@ -438,7 +441,7 @@ export type SharedRuntime = Omit<DaemonRuntime, 'send' | 'turn' | 'answerPermiss
   /** Is this plugin on for the chat now? Not given to plugins. */
   pluginOn(key: string, plugin: string): boolean;
   /** `plugin`, and `grant.plugin` below: set by the registry, never by the plugin. */
-  answerPermission(key: string, id: string, allow: boolean, opts: { digest: string; plugin: string }): boolean;
+  answerPermission(key: string, id: string, allow: boolean, opts: { digest: string; count?: number; plugin: string }): AnswerTaken;
   turn(key: string, text: string, opts?: Omit<PluginTurnOptions, 'grant'> & { grant?: { digest: string; tool: string; plugin: string } }): Promise<TurnFate | void>;
 };
 
@@ -491,11 +494,16 @@ export interface DaemonRuntime {
   /** The open request `id` (whole, as the `permission` event gave it) of chat `key`, with its digest and a copy of
    *  its whole input. Events and API answers have no such field, only `preview` and `detail`: a text rendering, which may be
    *  cut. `inputTooLarge`: over 256 KB, so no `input`. Neither digest nor input: the CLI gave no whole input, or one
-   *  with a number that cannot be read exactly. Undefined when it does not wait, or this plugin is off there. */
+   *  with a number that cannot be read exactly. `count` (feature `permission-count`): how many identical requests one answer
+   *  covers, this one among them; the event `permission-count` says when it changed. Undefined when it does not wait, or this
+   *  plugin is off there. */
   permission(key: string, id: string): OpenPermission | undefined;
   /** Answer that request: the owner must have said so. The log and the chat name the plugin, not the owner; an
-   *  allow counts against the daily cap, and is no yes toward an "always" rule. False, and nothing answered, unless `id` is whole, the request waits with this digest, and this plugin is on there. */
-  answerPermission(key: string, id: string, allow: boolean, opts: { digest: string }): boolean;
+   *  allow counts against the daily cap, and is no yes toward an "always" rule. False, and nothing answered, unless `id` is whole, the request waits with this digest, and this plugin is on there.
+   *  `count` (feature `permission-count`): the number the owner was shown. Then the answer is an object, `{ ok: true }` or
+   *  `{ ok: false, reason }`: when a yes covers more by now, nothing is answered, the reason is `count`, and `count` is the number
+   *  now. Without it, and for a no, the answer goes to all of them, however many. */
+  answerPermission<O extends { digest: string; count?: number }>(key: string, id: string, allow: boolean, opts: O): PermissionAnswerResult<O>;
   command(key: string, name: string): Promise<string>;
 }
 

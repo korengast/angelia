@@ -51,7 +51,7 @@ import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_R
 import { claudeTerminalLine } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, pluginDenyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -2254,7 +2254,7 @@ export class Orchestrator {
     open.set(e.id, ask);
     this.askMeta.set(ask, meta);
     const out = this.showing(ask);
-    this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(whole.digest ? { digest: whole.digest } : {}) });
+    this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(whole.digest ? { digest: whole.digest } : {}), count: 1 });
     const was = this.takeRestored(key, e);
     const cap = capped && !was ? this.capLine(key, name, profile) : undefined, L = this.lineTable(key);
     await this.postAsk(key, chat, ask, was ? L.stillWaiting() : `${cap ? `${cap}\n` : ''}${L.selfAsk(e.work === 'none')}`, was);
@@ -2820,7 +2820,7 @@ export class Orchestrator {
           open.set(e.id, ask);
           this.askMeta.set(ask, meta);
           const out = app ? undefined : this.showing(ask);
-          this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(digest ? { digest } : {}) });
+          this.emit(key, { type: 'permission', id: e.id, tool: e.tool, preview: e.preview, ...(e.detail ? { detail: e.detail } : {}), ...(digest ? { digest } : {}), count: 1 });
           if (!out) continue;
           // Asked before a restart, and offered again by the pane: its first line still answers it.
           const was = this.takeRestored(key, e);
@@ -2830,7 +2830,7 @@ export class Orchestrator {
           this.saveAsks();
         }
         else if (e.kind === 'permission-answered') {
-          if (!this.asks.get(key)?.has(e.id)) continue;
+          if (!this.asks.get(key)?.has(e.id)) { this.joinedOver(key, e.id); continue; }
           this.answered(key, e.id, e.allow, 'terminal');
           if (!app) await this.reply(i, this.lineTable(key).permAnswered(e.allow, 'pane')).catch(() => {});
         }
@@ -3402,6 +3402,7 @@ export class Orchestrator {
     if (!allow) this.denied.add(key);
     this.emit(key, { type: 'permission-answered', id, allow, ...(by === 'plugin' ? { by: 'app', plugin: sender } : { by }) });
     const joined = this.answerJoined(key, id, allow, by, reason, meta || undefined, sender);
+    if (!ask) this.joinedOver(key, id);
     // The receipt says how many requests the one answer answered.
     if (joined && (by === 'chat' || by === 'app' || by === 'plugin')) void this.notify(key, this.lineTable(key).joinReceipt(allow, shortId(id), joined), undefined, { source: null }).catch((e) => this.log(`join receipt failed key=${key} ${(e as Error).message}`));
     if (allow && owner && meta?.kind && meta.plain) this.offerAlways(key, meta.name, meta.kind);
@@ -3546,8 +3547,29 @@ export class Orchestrator {
     list.push({ id: e.id, tool: e.tool, preview: e.preview, meta });
     m.set(first.id, list);
     this.log(`permission joined key=${key} id=${shortId(e.id)} to=${shortId(first.id)}: the same request is open`);
+    this.tellCount(key, first.id);
     if (to) await this.post(to, this.lineTable(key).permJoined(shortId(first.id), list.length + 1)).catch((err) => this.log(`join line failed key=${key} ${(err as Error).message}`));
     return true;
+  }
+
+  /** The requests joined to `first` that its answer reaches now: they still wait, and ask the same by their digests. */
+  private joinedTo(key: string, first: WaitingPermission): Joined[] {
+    const b = this.brains.get(key), digest = this.askMeta.get(first)?.whole.digest;
+    return digest === undefined ? [] : (this.joins.get(key)?.get(first.id) ?? []).filter((j) => j.meta.whole.digest === digest && b?.hasPendingPermission(j.id));
+  }
+
+  /** How many identical requests one answer to `ask` covers now: itself and those joined to it. */
+  private covers(key: string, ask: WaitingPermission): number { return 1 + this.joinedTo(key, ask).length; }
+
+  /** A client that shows the open request `id` hears that an answer now covers another number of them. */
+  private tellCount(key: string, id: string): void {
+    const ask = this.asks.get(key)?.get(id);
+    if (ask) this.emit(key, { type: 'permission-count', id, count: this.covers(key, ask) });
+  }
+
+  /** A joined request ended by itself (its own clock, its own dialog): the open one stands for one less. */
+  private joinedOver(key: string, id: string): void {
+    for (const [first, list] of this.joins.get(key) ?? []) if (list.some((j) => j.id === id)) this.tellCount(key, first);
   }
 
   // ---- a table taken with no restart (ADR 0028) ----
@@ -3825,7 +3847,8 @@ export class Orchestrator {
       }
       // Joined by equal digests (joinDuplicate); held to it here too, where the yes is given.
       if (j.meta.whole.digest === undefined || j.meta.whole.digest !== first?.whole.digest) { void this.askAlone(key, j); continue; }
-      const ok = b?.answerPermission(j.id, allow, !allow && reason ? { message: denyMessage(reason) } : {}) ?? false;
+      const message = allow ? undefined : by === 'plugin' && sender !== undefined ? pluginDenyMessage(sender) : reason ? denyMessage(reason) : undefined;
+      const ok = b?.answerPermission(j.id, allow, message ? { message } : {}) ?? false;
       this.log(`permission joined key=${key} id=${shortId(j.id)} ${ok ? (allow ? 'allowed' : 'denied') : 'not answered (no longer waiting)'} with ${shortId(id)}`);
       if (!ok) continue;
       n++;
@@ -3844,7 +3867,7 @@ export class Orchestrator {
     open.set(j.id, ask);
     this.askMeta.set(ask, j.meta);
     const out = this.showing(ask);
-    this.emit(key, { type: 'permission', id: j.id, tool: j.tool, preview: j.preview, ...(j.meta.whole.digest ? { digest: j.meta.whole.digest } : {}) });
+    this.emit(key, { type: 'permission', id: j.id, tool: j.tool, preview: j.preview, ...(j.meta.whole.digest ? { digest: j.meta.whole.digest } : {}), count: 1 });
     await this.postAsk(key, this.chatOf(key), ask);
     out();
     this.saveAsks();
@@ -3910,10 +3933,20 @@ export class Orchestrator {
    *  nothing with that id is waiting. `digest`: what the client showed the owner; then the id must be whole
    *  and the open request must have that digest, or nothing is answered. `plugin`: the answer is that plugin's
    *  (DaemonRuntime.answerPermission), and is told and logged as its own. */
-  answerPermission(key: string, id: string, allow: boolean, o: { digest?: string; plugin?: string } = {}): boolean {
+  answerPermission(key: string, id: string, allow: boolean, o: { digest?: string; count?: number; plugin?: string } = {}): boolean { return this.takeAnswer(key, id, allow, o).ok; }
+
+  /** answerPermission, with the reason when nothing was answered. `count`: how many identical requests the client said this
+   *  yes covers; when it covers more by now, none is answered. A no is for all of them, however many. From that check to the answer of the joined ones
+   *  (answerJoined) nothing waits, so none can join in between. */
+  takeAnswer(key: string, id: string, allow: boolean, o: { digest?: string; count?: number; plugin?: string } = {}): AnswerTaken {
     const full = o.digest === undefined ? this.askId(key, id) : id, ask = this.asks.get(key)?.get(full ?? '');
-    if (full === undefined || !ask || (o.digest !== undefined && ask.digest !== o.digest)) return false;
-    if (!this.brains.get(key)?.answerPermission(full, allow)) return false;
+    if (full === undefined || !ask || (o.digest !== undefined && ask.digest !== o.digest)) return { ok: false, reason: 'gone' };
+    const count = this.covers(key, ask);
+    if (allow && o.count !== undefined && count > o.count) {
+      this.log(`permission not answered key=${key} id=${shortId(full)}: the answer was for ${o.count}, and ${count} identical requests wait`);
+      return { ok: false, reason: 'count', count };
+    }
+    if (!this.brains.get(key)?.answerPermission(full, allow, !allow && o.plugin !== undefined ? { message: pluginDenyMessage(o.plugin) } : {})) return { ok: false, reason: 'gone' };
     const by = o.plugin === undefined ? 'app' : 'plugin';
     this.answered(key, full, allow, by, undefined, o.plugin);
     const i = this.running.get(key), line = this.lineTable(key).permAnswered(allow, by, o.plugin);
@@ -3922,7 +3955,7 @@ export class Orchestrator {
     const out = this.shown.get(ask);
     const tell = i && i.surface !== 'app' ? () => this.reply(i, line) : out ? () => this.notify(key, line, undefined, { source: null }) : undefined;
     if (tell) void (out && !this.posted.has(ask) ? out.then(tell) : tell()).catch((e) => this.log(`permission note failed key=${key} ${(e as Error).message}`));
-    return true;
+    return { ok: true };
   }
 
   /** One open request by its whole id, with its whole input, for a plugin in this process (DaemonRuntime.permission). */
@@ -3930,7 +3963,7 @@ export class Orchestrator {
     const ask = this.asks.get(key)?.get(id), whole = ask && this.askMeta.get(ask)?.whole;
     if (!ask || !this.brains.get(key)?.hasPendingPermission(id)) return undefined;
     // A copy: the levels read the request again when a table goes live (refuseNow).
-    return { ...ask, ...(whole?.input !== undefined ? { input: structuredClone(whole.input) } : {}), ...(whole?.inputTooLarge ? { inputTooLarge: true as const } : {}) };
+    return { ...ask, count: this.covers(key, ask), ...(whole?.input !== undefined ? { input: structuredClone(whole.input) } : {}), ...(whole?.inputTooLarge ? { inputTooLarge: true as const } : {}) };
   }
 
   /** Is this plugin on for the chat now, as for its turn hooks? */
@@ -5217,8 +5250,8 @@ export class Orchestrator {
   }
 
   /** The permission requests waiting for an answer now, every chat, oldest first. */
-  waitingPermissions(): WaitingPermission[] {
-    return [...this.asks.values()].flatMap((m) => [...m.values()]).sort((a, b) => a.at.localeCompare(b.at));
+  waitingPermissions(): ListedPermission[] {
+    return [...this.asks].flatMap(([key, m]) => [...m.values()].map((a) => ({ ...a, count: this.covers(key, a) }))).sort((a, b) => a.at.localeCompare(b.at));
   }
 
   /** The chats whose turn is running now, for the next daemon to tell (cut-turns.ts). The daemon calls
@@ -5575,8 +5608,13 @@ export class Orchestrator {
 export interface AttachFile { path: string; from?: string }
 
 export interface WaitingPermission { key: string; at: string; id: string; tool: string; preview: string; detail?: string; /** Over the tool and its whole input (permission-digest.ts); none when the brain has no whole input. */ digest?: string }
+/** One of them as a client gets it. `count`: how many identical requests of one turn an answer covers now, this one among them: 1 or more. */
+export type ListedPermission = WaitingPermission & { count: number };
 /** One open request as a plugin gets it (DaemonRuntime.permission). `inputTooLarge`: over INPUT_MAX, so no `input`; the digest is there. */
-export type OpenPermission = WaitingPermission & { input?: unknown; inputTooLarge?: true };
+export type OpenPermission = ListedPermission & { input?: unknown; inputTooLarge?: true };
+/** What became of an answer that carried the count its client showed. `gone`: no request with that whole id and digest waits.
+ *  `count`: it covers more by now, so nothing was answered; `count` is the number now. */
+export type AnswerTaken = { ok: true } | { ok: false; reason: 'gone' } | { ok: false; reason: 'count'; count: number };
 
 export interface HandoffRequest {
   /** The terminal's folder: it decides the profile (core/handoff.ts). */

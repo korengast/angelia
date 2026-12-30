@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { APP_COMMANDS } from '../../core/commands.js';
 import type { ChatEvent } from '../../core/events.js';
-import type { ChatHistory, HandoffResult, WaitingPermission } from '../../core/orchestrator.js';
+import type { ChatHistory, HandoffResult, ListedPermission } from '../../core/orchestrator.js';
 import type { SessionRow } from '../../core/types.js';
 import type { ProfileJson } from '../../instance/profiles.js';
 import type { JobsView } from '../../jobs/jobs-view.js';
@@ -24,7 +24,7 @@ import { NOTICE_STATUSES, NOTICE_TEXT_MAX, type LedgerRow } from '../../core/not
 export const DESK_API_VERSION = 1;
 /** What this daemon adds to version 1, so a client can offer it or say to update. An old daemon
  *  ignores a field it does not know (files sent to it would be dropped without a word). */
-export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls', 'turn-origin', 'permission-digest'] as const;
+export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls', 'turn-origin', 'permission-digest', 'permission-count'] as const;
 
 export interface Route {
   method: 'GET' | 'POST';
@@ -97,8 +97,9 @@ export const ChatHistorySchema = z.object({
 });
 
 const digest = z.string().describe('SHA-256, hex, of `{"input":…,"tool":…}` as JSON with sorted keys and no spaces, over the tool\'s whole input, not the preview. Absent when the CLI gave no whole input, or one with a number that cannot be read exactly (feature `permission-digest`).');
+const count = z.number().int().min(1).describe('How many identical requests of one turn one answer covers, this one among them (feature `permission-count`).');
 export const WaitingPermissionSchema = z.object({
-  key: z.string(), at: z.string(), id: z.string(), tool: z.string(), preview: z.string(), detail: z.string().optional(), digest: digest.optional(),
+  key: z.string(), at: z.string(), id: z.string(), tool: z.string(), preview: z.string(), detail: z.string().optional(), digest: digest.optional(), count,
 });
 
 export const OriginItemSchema = z.object({
@@ -125,8 +126,10 @@ export const ChatEventSchema = z.discriminatedUnion('type', [
     .describe('A turn began. `surface: app`: the owner typed it in a client, and the answer goes back to that client only.'),
   z.object({ ...turnEnvelope, type: z.literal('progress'), text: z.string() }).describe('A line the agent said along the way.'),
   z.object({ ...turnEnvelope, type: z.literal('out'), text: z.string() }).describe('A line the chat got (or, for an app turn, would have got).'),
-  z.object({ ...turnEnvelope, type: z.literal('permission'), id: z.string(), tool: z.string(), preview: z.string(), detail: z.string().optional(), digest: digest.optional() })
+  z.object({ ...turnEnvelope, type: z.literal('permission'), id: z.string(), tool: z.string(), preview: z.string(), detail: z.string().optional(), digest: digest.optional(), count })
     .describe('The agent waits for a yes or no; answer it with POST /permission.'),
+  z.object({ ...turnEnvelope, type: z.literal('permission-count'), id: z.string(), count })
+    .describe('The open request `id` stands for another number of identical requests now: the agent asked the same again in this turn, or one of them ended by itself.'),
   z.object({ ...turnEnvelope, type: z.literal('permission-answered'), id: z.string(), allow: z.boolean(), by: z.enum(['chat', 'app', 'timeout', 'terminal']), plugin: z.string().optional().describe('With `by: app`: the id of the plugin that gave the answer, in the place of a client of the owner (feature `permission-digest`).') }),
   z.object({ ...turnEnvelope, type: z.literal('turn-end'), turn: z.string(), ok: z.boolean(), reason: z.string().optional(), queued: z.number() }),
 ]);
@@ -330,12 +333,12 @@ export const ROUTES: Route[] = [
   {
     method: 'GET', path: '/permissions', summary: 'Permission requests waiting now, every chat, oldest first', token: 'owner', stability: 'stable',
     response: z.object({ permissions: z.array(WaitingPermissionSchema) }), errors: [], example: {},
-    answer: { permissions: [{ key: 'telegram:123456', at: '2026-10-10T09:20:00.000Z', id: 'k3v9q', tool: 'Bash', preview: 'git push origin main' }] },
+    answer: { permissions: [{ key: 'telegram:123456', at: '2026-10-10T09:20:00.000Z', id: 'k3v9q', tool: 'Bash', preview: 'git push origin main', count: 1 }] },
   },
   {
     method: 'POST', path: '/permission', summary: 'Answer a permission request', token: 'owner', stability: 'stable',
-    description: 'The first answer wins (chat, client or the CLI\'s own dialog). Without `digest`, `id` may be the start of one request\'s id; a whole id names its own request also when another id begins with it. With `digest`, the request is answered only when `id` is its whole id and it has that digest: a client that shows the owner a request sends the digest it showed (check for the feature `permission-digest` first: an older daemon ignores the field). 409: nothing with that id, or with that id and digest, waits; nothing was answered.',
-    body: z.object({ key, id: z.string().min(1), allow: z.boolean(), digest: z.string().optional(), token: legacyToken }), response: ok, errors: [400, 404, 409], answer: { ok: true },
+    description: 'The first answer wins (chat, client or the CLI\'s own dialog). Without `digest`, `id` may be the start of one request\'s id; a whole id names its own request also when another id begins with it. With `digest`, the request is answered only when `id` is its whole id and it has that digest: a client that shows the owner a request sends the digest it showed (check for the feature `permission-digest` first: an older daemon ignores the field). 409: nothing with that id, or with that id and digest, waits; nothing was answered. `count` (with `digest`; feature `permission-count`): how many identical requests the client showed that this yes covers; when it covers more by now, 409 with the number now as `count`, and nothing was answered. Without it, and for a no, the answer goes to all of them, however many.',
+    body: z.object({ key, id: z.string().min(1), allow: z.boolean(), digest: z.string().optional(), count: z.number().int().min(1).optional(), token: legacyToken }), response: ok, errors: [400, 404, 409], answer: { ok: true },
   },
   {
     method: 'GET', path: '/jobs', summary: 'A profile\'s scheduled jobs and their last runs', token: 'owner', stability: 'stable',
@@ -471,7 +474,7 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 function same<T extends true>(): T | void { /* compile-time only */ }
 same<Same<z.infer<typeof SessionRowSchema>, SessionRow>>();
 same<Same<z.infer<typeof ChatHistorySchema>, ChatHistory>>();
-same<Same<z.infer<typeof WaitingPermissionSchema>, WaitingPermission>>();
+same<Same<z.infer<typeof WaitingPermissionSchema>, ListedPermission>>();
 same<Same<z.infer<typeof ChatEventSchema>, ChatEvent>>();
 same<Same<Omit<z.infer<typeof ProfileSchema>, 'settings'>, ProfileJson>>();
 same<Same<z.infer<typeof JobsSchema>, JobsView>>();
