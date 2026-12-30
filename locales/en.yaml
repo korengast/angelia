@@ -124,7 +124,8 @@ profileNew:
   made: '🆕 The group "{name}" is open, and its new profile {profile} is live. Go on in the new group: it asks there what it needs to know.'
   invited: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you. I sent you an invite link in a direct message: join, then write in the group what it is for.'
   noLink: '🆕 The group "{name}" and its new profile {profile} are ready, but WhatsApp did not let me add you, and I could not send you an invite link. Add yourself from the phone of this bot''s number, then write in the group what it is for.'
-  noTmux: "🆕 tmux is not installed, so {profile} runs in print mode (tui: false): it answers in its chat, but is not in the Claude app. To change that later: install tmux, set tui: true on the profile in routing.yaml, then /reload."
+  noTmux: "🆕 tmux is not installed, so {profile} runs in print mode (tui: false): it answers in its chat, but is not in the Claude app. To change that later: install tmux 3.2 or newer, set tui: true on the profile in routing.yaml, then /reload."
+  oldTmux: "🆕 tmux is too old (3.2 or newer is needed), so {profile} runs in print mode (tui: false): it answers in its chat, but is not in the Claude app. To change that later: install tmux 3.2 or newer, set tui: true on the profile in routing.yaml, then /reload."
   invite: "🆕 Join the new group \"{name}\": {link}"
 table:
   how:
@@ -296,6 +297,7 @@ perm:
   lateAnswer: "Too late: that request is no longer waiting for the chat. If Claude still asks, answer it in the Claude app or in its pane."
   readFirst: "That request only just arrived, so your answer was not taken for it. Read the request, then answer again."
   buttonGone: "That request is no longer waiting."
+  customerDialog: "The agent waits for a permission that cannot be given in this chat. The owner has to answer it."
   autoDenyFailed: "Claude asked for a permission this profile refuses, but the refusal could not reach it. Answer it in the Claude app or in its pane."
   autoDenyCap: "The agent asked for {max} things this profile does not permit, so Angelia stopped it."
   dailyCap: "Profile {profile} has had {max} requests approved by its rules today, its daily limit, so the rest of today's are asked here. /log shows them."

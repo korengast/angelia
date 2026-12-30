@@ -11,9 +11,11 @@ import { pathWithBins } from '../src/brain/locate.js';
 import { tableChanges, writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { Profile } from '../src/instance/config/schema.js';
+import { tmuxStateOf, scrubTmuxServer, tmuxWarnings } from '../src/brain/tui-launch.js';
+import { paneSetup } from '../src/daemon/pane-setup.js';
 import { runInit, type Ask, type InitDeps } from '../src/instance/init.js';
 import { tmuxOffer, wantsTmux, type TmuxOffer } from '../src/instance/new-tmux.js';
-import { onboardChat } from '../src/instance/onboard.js';
+import { newProfileWiring, onboardChat } from '../src/instance/onboard.js';
 import { makeCustomer } from '../src/instance/set-role.js';
 import { switchBackend } from '../src/instance/switch-backend.js';
 
@@ -23,7 +25,7 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'angelia-newtmux-'));
 const TMUX_Q = /tmux/;
 
 /** The wizard for one profile (or two with `two`), answers by question; every question asked is kept. */
-async function init(o: { clis?: string[]; tmux?: boolean; offer?: (got: () => void) => TmuxOffer; yes?: boolean; mode?: string; two?: boolean }) {
+async function init(o: { clis?: string[]; tmux?: boolean; old?: boolean; offer?: (got: () => void) => TmuxOffer; yes?: boolean; mode?: string; two?: boolean }) {
   const dir = tmp(), said: string[] = [], asked: string[] = [];
   let here = !!o.tmux, more = !!o.two;
   const names = ['one', 'two'];
@@ -37,7 +39,7 @@ async function init(o: { clis?: string[]; tmux?: boolean; offer?: (got: () => vo
       return (def ?? options[0].key) as never;
     },
     confirm: async (q, def) => {
-      if (TMUX_Q.test(q)) { asked.push(q); return o.yes ?? def!; }
+      if (TMUX_Q.test(q) || q === 'Is it installed now?') { asked.push(q); return o.yes ?? def!; }
       if (q.endsWith('Pair it?')) return true;
       if (q === 'Add another profile?') { const m = more; more = false; return m; }
       return false;
@@ -46,7 +48,7 @@ async function init(o: { clis?: string[]; tmux?: boolean; offer?: (got: () => vo
   const deps: InitDeps = {
     ask, stateDir: dir, verifyToken: async () => 'mybot', waitForChat: async () => ({ id: '1', title: 'me', isGroup: false }),
     hasBin: (b) => (b === 'tmux' ? here : (o.clis ?? ['claude']).includes(b)), linkWhatsApp: async () => {}, waitForWhatsAppChat: async () => { throw new Error('no'); },
-    trustGrok: async () => true, cloneAngelia: () => '', ghReady: () => false, ...(o.offer ? { tmux: o.offer(() => { here = true; }) } : {}),
+    trustGrok: async () => true, cloneAngelia: () => '', ghReady: () => false, ...(o.old ? { tmuxState: () => (here ? 'ok' as const : 'old' as const) } : {}), ...(o.offer ? { tmux: o.offer(() => { here = true; }) } : {}),
   };
   const r = await runInit(deps);
   return { said, asked, raw: parse(readFileSync(r.configPath, 'utf8')) as { profiles: Record<string, { tui?: boolean }> }, cfg: loadConfig(r.configPath) };
@@ -118,7 +120,7 @@ function table(profile = '{permission_mode: acceptEdits}', defaults = '') {
   writeAccepted(cfg, instance);
   return { dir, path, instance, cfg };
 }
-const make = (t: ReturnType<typeof table>, tmux?: boolean) => onboardChat({ table: t.path, cfg: t.cfg, platform: 'whatsapp', chat: '120363000000000005@g.us', chatName: 'Shop', instance: t.instance, ...(tmux === undefined ? {} : { hasTmux: () => tmux }) });
+const make = (t: ReturnType<typeof table>, tmux?: boolean) => onboardChat({ table: t.path, cfg: t.cfg, platform: 'whatsapp', chat: '120363000000000005@g.us', chatName: 'Shop', instance: t.instance, ...(tmux === undefined ? {} : { tmux: () => (tmux ? 'ok' as const : 'missing' as const) }) });
 const written = (t: ReturnType<typeof table>) => (parse(readFileSync(t.path, 'utf8')) as { profiles: Record<string, Record<string, unknown>> }).profiles;
 
 test('onboarding: tui: true with tmux, tui: false and one line without; the old profile is as it was, and its mode is still print', () => {
@@ -150,17 +152,70 @@ test('onboarding: what the owner wrote in the table stands, and another CLI gets
   assert.equal(make(chosen, false).noTmux, undefined, 'print mode was the choice: nothing to say');
 });
 
-test('onboarding asks the tmux on the daemon\'s own PATH', (t) => {
+test('a tmux below 3.2 cannot start a pane: it counts as missing, and the line says it is too old', async (t) => {
+  for (const [v, want] of [['tmux 3.1c', 'old'], ['tmux 2.9a', 'old'], ['tmux 3.2', 'ok'], ['tmux 3.4', 'ok'], ['tmux 3.10', 'ok'], ['tmux next-3.7', 'ok'], ['tmux master', 'ok'], [null, 'missing']] as const) assert.equal(tmuxStateOf(v), want, String(v));
+  assert.match(tmuxWarnings({ a: Profile.parse({ cwd: '/x', tui: true }) }, 'tmux 3.0', 'linux')[0]!, /older than 3\.2: those chats cannot start/);
+  const r = await init({ old: true });
+  assert.equal(r.raw.profiles.main.tui, false);
+  assert.match(printed(r.said)[0]!, /^tmux is too old \(3\.2 or newer is needed\), so main runs/);
+  const up = await init({ old: true, offer: (got) => ({ command: 'brew install tmux', install: got }), yes: true });
+  assert.equal(up.raw.profiles.main.tui, true);
+
+  // Onboarding looks for tmux as the command line does, and asks it.
   const bin = tmp(), was = process.env.PATH;
   t.after(() => { process.env.PATH = was; });
-  process.env.PATH = bin;
-  const none = table();
-  make(none);
-  assert.equal(written(none).shop.tui, false);
-  writeFileSync(join(bin, 'tmux'), '#!/bin/sh\necho "tmux 3.4"\n'); chmodSync(join(bin, 'tmux'), 0o755);
-  const old = table();
-  make(old);
-  assert.equal(written(old).shop.tui, true, 'an old tmux only warns');
+  process.env.PATH = `${bin}:${was}`;
+  for (const [v, tui, lack] of [['3.1c', false, 'old'], ['3.4', true, undefined]] as const) {
+    writeFileSync(join(bin, 'tmux'), `#!/bin/sh\necho "tmux ${v}"\n`); chmodSync(join(bin, 'tmux'), 0o755);
+    const x = table(), made = make(x);
+    assert.deepEqual([written(x).shop.tui, made.noTmux], [tui, lack], v);
+  }
+});
+
+test('before the first pane: tmux\'s folder is on the PATH, and one clean-up is waited for by every caller', async () => {
+  const home = tmp(), bin = join(home, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\n'); chmodSync(join(bin, 'claude'), 0o755);
+  const t = table(), env: NodeJS.ProcessEnv = { PATH: '/nonexistent' }, logs: string[] = [];
+  let runs = 0, go!: (r: string[]) => void, fail!: (e: Error) => void;
+  const ready = paneSetup({ cfg: t.cfg, env, log: (l) => logs.push(l), scrub: () => { runs++; return new Promise((a, b) => { go = a; fail = b; }); } });
+  await ready();
+  assert.equal(runs, 0, 'no tmux profile yet');
+  make(t, true);
+  t.cfg.profiles.shop.bin = join(bin, 'claude');
+  let done = 0;
+  const both = [ready(), ready()].map((p) => p.then(() => done++));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([runs, done], [1, 0], 'the second waits too');
+  assert.ok(env.PATH!.split(':').includes(bin));
+  fail(new Error('tmux did not answer in time'));
+  await Promise.all(both);
+  assert.equal(logs.filter((l) => /not checked for secrets \(tmux did not answer in time\)/.test(l)).length, 1);
+  const again = ready();
+  assert.equal(runs, 2, 'a failed one is tried again');
+  go(['BOT_TOKEN']); await again;
+  await ready();
+  assert.equal(runs, 2, 'a good one is not');
+  assert.ok(logs.some((l) => /took BOT_TOKEN out/.test(l)));
+});
+
+test('the clean-up says when tmux failed; no server running is nothing to clean', async () => {
+  const bin = tmp(), say = (body: string) => { writeFileSync(join(bin, 'tmux'), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, 'tmux'), 0o755); };
+  const env = { PATH: `${bin}:/usr/bin:/bin` };
+  say('echo "no server running on /tmp/x" >&2; exit 1');
+  assert.deepEqual(await scrubTmuxServer(['A'], env), []);
+  say('echo "server exited unexpectedly" >&2; exit 1');
+  await assert.rejects(scrubTmuxServer(['A'], env), /server exited unexpectedly/);
+  say('case "$*" in *show-environment*) echo A=1;; *) echo "no way" >&2; exit 1;; esac');
+  await assert.rejects(scrubTmuxServer(['A'], env), /no way/);
+});
+
+test('why a profile made before is in print mode: want of tmux, or no reason to name', () => {
+  const t = table(); make(t, false);
+  const why = (state: 'ok' | 'missing' | 'old') => newProfileWiring({ table: t.path, cfg: t.cfg, instance: t.instance, tmux: () => state }).noTmux!('shop');
+  assert.deepEqual([why('missing'), why('old'), why('ok')], ['missing', 'old', undefined]);
+  t.cfg.profiles.shop.tui = true;
+  assert.equal(why('missing'), undefined);
 });
 
 test('angelia profile add writes the key', () => {

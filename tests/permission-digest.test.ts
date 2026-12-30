@@ -1280,3 +1280,15 @@ test('a late yes is for one: the grant lets the first copy through, and the next
   await turn;
   assert.deepEqual(r.b.answers.map(([, allow]) => allow), [true, false]);
 });
+
+test('between turns, a request tied to no chat work: refused at once in a customer\'s chat, asked in any other', async (t) => {
+  for (const role of ['customer', undefined]) {
+    const r = await rig(t, 'refuse');
+    if (role) r.cfg.profiles.a.role = role as 'customer';
+    const answers: unknown[] = [], was = r.b.answerPermission.bind(r.b);
+    r.b.answerPermission = (...a: Parameters<typeof was>) => { answers.push(a[1]); return was(...a); };
+    await r.between('aaaaaaaa-0000-4000-8000-000000000001', { ...named(cmd('ls')), work: 'none' } as never);
+    assert.deepEqual([answers, r.asked().length], role ? [[false], 0] : [[], 1], String(role));
+    assert.equal(r.logs.some((l) => /permission auto-denied key=.*nothing ties to the chat's work/.test(l)), !!role);
+  }
+});

@@ -1,6 +1,7 @@
 import { LINES } from '../src/core/lines.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -287,6 +288,23 @@ test('a chat message "yes" or "no" never reaches a dialog only the screen shows'
   assert.equal((o as any).answerScreen, undefined, 'no answer path');
   assert.equal(typeof ScreenAsks.prototype.scan, 'function');
   assert.equal((ScreenAsks.prototype as any).answer, undefined, 'no key-press path');
+  await o.shutdown();
+});
+
+test('a dialog only the screen shows, in a customer\'s chat: a neutral line, the details in the log', async () => {
+  const { o, sent } = rig(false), oo = o as any, logs: string[] = [];
+  oo.cfg.profiles.a.role = 'customer';
+  oo.log = (l: string) => logs.push(l);
+  await oo.tellScreen({ key: KEY, name: 'pane-9', tool: 'Bash command', preview: 'cat secret-plan', at: Date.now() });
+  // The same from the reader of a turn.
+  const { screenOnlyLine } = await import('../src/brain/tui.js');
+  oo.makeBrain = () => { const b = Object.assign(new (EventEmitter as any)(), { alive: true, start() {}, whenReady: async () => null, async interrupt() {}, async end() {}, answerPermission: () => false,
+    async *turn() { yield { kind: 'notice', text: screenOnlyLine('pane-9', undefined, { tool: 'Bash command' }), dialog: true }; yield { kind: 'result', text: 'done', isError: false }; } }); return b; };
+  await o.handle(msg('boss', 'hello'));
+  const lines = sent.filter((l) => /waits for a permission/.test(l));
+  assert.deepEqual(lines, Array(2).fill('The agent waits for a permission that cannot be given in this chat. The owner has to answer it.'));
+  assert.ok(!sent.some((l) => /pane-9|tmux|Bash|secret-plan/.test(l)), sent.join('\n'));
+  assert.ok(logs.some((l) => /secret-plan/.test(l)) && logs.filter((l) => /pane-9/.test(l)).length === 2);
   await o.shutdown();
 });
 

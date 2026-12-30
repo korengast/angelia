@@ -62,7 +62,7 @@ test('onboarding writes the profile, the route and the folder, and adds them to 
   const t = table();
   const cfg = loadConfig(t.path);
   const before = readFileSync(t.path, 'utf8');
-  const made = onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'new@g.us', chatName: 'Home Reno', now: new Date('2026-09-21T10:00:00Z'), hasTmux: () => true, instance: join(t.dir, 'instance') });
+  const made = onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'new@g.us', chatName: 'Home Reno', now: new Date('2026-09-21T10:00:00Z'), tmux: () => 'ok', instance: join(t.dir, 'instance') });
   assert.equal(made.name, 'home-reno');
   assert.equal(made.folder, join(t.dir, 'agents', 'home-reno'));
   assert.match(readFileSync(join(made.folder, 'CLAUDE.md'), 'utf8'), /still being set up/);
@@ -227,7 +227,7 @@ test('the onboard block is checked when the table loads', () => {
   assert.equal(loadConfig(write('defaults: {unmatched: onboard}\nonboard: {owners: ["1"]}\n')).defaults.unmatched, 'onboard');
 });
 
-function orch(owners = ['u1'], skip: string[] = [], mention?: 'required' | 'any', noTmux?: string) {
+function orch(owners = ['u1'], skip: string[] = [], mention?: 'required' | 'any', noTmux?: 'missing' | 'old') {
   const cfg = Config.parse({
     profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }],
     defaults: { unmatched: 'onboard', max_out_per_min: 1000 }, onboard: { owners, skip, mention },
@@ -257,10 +257,10 @@ test('an owner in an unknown chat gets a new profile, whose first turn carries t
 });
 
 test('a profile made with no tmux: the chat hears it with the line about the new profile', async (t) => {
-  const { o, sent } = orch(['u1'], [], undefined, 'PRINT MODE LINE'); t.after(() => o.shutdown());
+  const { o, sent } = orch(['u1'], [], undefined, 'old'); t.after(() => o.shutdown());
   await o.handle(msg('u1', 'hello'));
-  assert.equal(sent.filter((s) => s.text.includes('PRINT MODE LINE')).length, 1);
-  assert.match(sent.find((s) => s.text.includes('PRINT MODE LINE'))!.text, /^New chat\. I made a profile for it/);
+  assert.equal(sent.filter((s) => /tmux is too old .*trip runs in print mode/.test(s.text)).length, 1);
+  assert.match(sent.find((s) => /tmux is too old .*trip runs in print mode/.test(s.text))!.text, /^New chat\. I made a profile for it/);
 });
 
 test('anyone else in an unknown chat is dropped without a word, and a command makes nothing', async (t) => {

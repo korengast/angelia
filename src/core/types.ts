@@ -134,7 +134,8 @@ export type SelfWork = 'chat' | 'peer' | 'none';
 export type BrainEvent =
   | { kind: 'progress'; text: string }
   /** A line from Angelia about the session itself, delivered to the chat as is (not agent text). */
-  | { kind: 'notice'; text: string }
+  /** `dialog`: it says what a dialog on the pane's screen asks (tui.ts, screenOnlyLine). */
+  | { kind: 'notice'; text: string; dialog?: true }
   | { kind: 'permission'; id: string; tool: string; preview: string; /** The whole request, when the preview had to cut it. */ detail?: string;
       /** The request in Claude Code's naming, for the profile's permission rules; none when the backend cannot name it. */ request?: { tool: string; input?: unknown };
       /** The tool's WHOLE input, for the digest (core/permission-digest.ts); none when the brain has only a part or a description of it. */ input?: unknown }

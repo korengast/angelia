@@ -16,7 +16,8 @@ No flag, setting or environment variable changes that. A print-mode session cann
 
 ## Decision
 
-Keep both, chosen per profile with `tui: true` (Claude Code only; print mode stays the default).
+Keep both, chosen per profile with `tui: true` (Claude Code only). A table with no `tui` means
+print mode; a new profile gets `tui: true` (the amendment at the end).
 
 - **Print mode (ADR 0001).** `claude -p` over stream-json. Permission prompts arrive as JSON and
   are relayed to the chat; nothing is read off a screen.
@@ -175,7 +176,8 @@ on macOS and Linux, customer profiles included.
 - **tmux missing.** At a terminal, setup offers it: Homebrew is run on macOS after a yes; on Linux the
   exact command is shown, and Angelia never runs `sudo`. On a no, or with nobody to answer (a profile made
   from a chat), the profile gets `tui: false` and one line says so.
-- **An old tmux** (below 3.7) only warns, as before.
+- **An old tmux.** Below 3.2 a pane cannot start (`new-session -e` came in 3.2), so it counts as missing.
+  From 3.2 up to 3.7 it only warns, as before.
 - **Costs to know.** A tmux session stays for `pane_idle_hours` (12) where a print process ends after
   `idle_exit_minutes` (30), so more sessions hold memory at one time; on a small server lower
   `defaults.pane_idle_hours`. A customer's chat shows in the owner's Claude app too, and what is typed there

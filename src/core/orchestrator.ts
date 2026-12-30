@@ -68,6 +68,7 @@ import { LOCAL_BROKEN, guardMcpLaunch, markTold, originOverlapRefusal, launchSet
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
+import { printModeLine, type NoTmux } from '../instance/new-tmux.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, personTurn, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
@@ -134,7 +135,7 @@ export interface Sender {
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
-export interface Onboarded { name: string; prompt: string; git?: Promise<string>; /** Said once: tmux is missing, so it runs in print mode. */ noTmux?: string }
+export interface Onboarded { name: string; prompt: string; git?: Promise<string>; /** tmux is missing or too old, so it runs in print mode: said once. */ noTmux?: NoTmux }
 /** `angelia profile new` (instance/onboard.ts, newProfileWiring). */
 export interface NewProfileOption {
   /** The profile name this group name gives. Throws a NewProfileError when it cannot be made now. */
@@ -142,6 +143,8 @@ export interface NewProfileOption {
   make(chat: string, name: string, owner: string): Promise<Onboarded>;
   /** The onboarding prompt of a profile made before a restart. */
   prompt(profile: string, chat: string, name: string): string;
+  /** Why a profile made before runs in print mode, when that is for want of tmux. */
+  noTmux?(profile: string): NoTmux | undefined;
 }
 export type { Switched } from '../instance/switch-backend.js';
 
@@ -702,6 +705,7 @@ export class Orchestrator {
       make: (chat, name, owner) => this.opts.newProfile!.make(chat, name, owner),
       replay: () => this.replayHeld(),
       prompt: (profile, chat, name) => this.opts.newProfile!.prompt(profile, chat, name),
+      noTmux: (profile) => this.opts.newProfile!.noTmux?.(profile),
       routed: (chat) => this.profileName(`whatsapp:${chat}`),
       queue: (chat, job) => this.queue.enqueue(`whatsapp:${chat}`, job).then(() => {}, (e: Error) => this.log(`first turn failed key=whatsapp:${chat}: ${e.message}`)),
       firstTurn: (chat, profile, preface, text) => {
@@ -1956,11 +1960,11 @@ export class Orchestrator {
       this.log(`onboard failed key=${key} ${(e as Error).message}`);
       return this.reply(i, ONBOARD_FAILED_LINE);
     }
-    this.log(`onboarded key=${key} profile=${made.name}${made.noTmux ? ' tui=false: tmux is not installed' : ''}`);
+    this.log(`onboarded key=${key} profile=${made.name}${made.noTmux ? ` tui=false tmux=${made.noTmux}` : ''}`);
     this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`onboard git key=${key} profile=${name} ${g}`));
-    await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.${made.noTmux ? `\n${made.noTmux}` : ''}`);
+    await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.${made.noTmux ? `\n${printModeLine([made.name], made.noTmux)}` : ''}`);
     return this.turn(i, key, made.name, { preface: made.prompt });
   }
 
@@ -2247,7 +2251,8 @@ export class Orchestrator {
     if (!n || n.turn !== e.turn) this.selfCounts.set(key, n = { turn: e.turn, approved: 0, denied: 0 });
     let capped = false;
     const chat = this.chatOf(key);
-    if (e.work === 'none') { if (d.level !== 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}: nothing ties it to the chat's work, so the levels do not ${d.level} it at once`); }
+    // Customers read a customer's chat, and only an owner may answer there: what the role refuses is refused, not asked.
+    if (e.work === 'none' && !(profile.role === 'customer' && d.level === 'refuse')) { if (d.level !== 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}: nothing ties it to the chat's work, so the levels do not ${d.level} it at once`); }
     else if (d.level === 'refuse') {
       if (++n.denied > AUTO_DENY_MAX) {
         this.log(`permission auto-denied ${AUTO_DENY_MAX} times key=${key} between turns: session stopped`);
@@ -2839,7 +2844,7 @@ export class Orchestrator {
         else if (e.kind === 'notice') {
           // A lost conversation: the chat hears whether its last messages went with this turn, or go
           // with the next (a backend that finds the loss only as the turn starts).
-          let text = e.text;
+          let text = e.dialog && this.profileFor(key)?.role === 'customer' ? this.customerDialog(key, e.text) : e.text;
           if (text === LOST_SESSION_LINE && this.cfg.defaults.session_brief) {
             const n = this.recent.of(key).length;
             if (brief) text += ' The new session got the last messages of this chat as a brief.';
@@ -5359,7 +5364,15 @@ export class Orchestrator {
 
   /** Such a dialog: one line in the chat that it waits and where to answer it. Never answered here. */
   private async tellScreen(a: ScreenAlarm): Promise<void> {
-    await this.notify(a.key, screenAlarmLine(a));
+    const line = screenAlarmLine(a);
+    if (this.profileFor(a.key)?.role !== 'customer') return this.notify(a.key, line);
+    await this.notify(a.key, this.customerDialog(a.key, line));
+  }
+
+  /** A dialog only the pane shows, in a customer's chat: a neutral line there, the whole one in the log. */
+  private customerDialog(key: string, line: string): string {
+    this.log(`permission dialog with no relay key=${key}, a customer's chat: ${line}`);
+    return this.lineTable(key).customerDialog();
   }
 
   /** The chats with a turn running now (a deferred restart waits for them, daemon/deferred-restart.ts). */

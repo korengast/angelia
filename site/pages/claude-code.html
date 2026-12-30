@@ -23,7 +23,7 @@
   <li>A Mac with Node 22.23.4+, 24.22.1+ or 26.12.1+ and git.</li>
   <li>Claude Code 2.1.270 or newer, signed in to claude.ai. Check with <code>claude --version</code>.</li>
   <li>A chat app on your phone. For Telegram, a bot token from <a href="https://t.me/BotFather">@BotFather</a> (<a href="/telegram/">more</a>). For WhatsApp, a second, established number, not your personal one (<a href="/whatsapp/">why</a>).</li>
-  <li><code>brew install tmux</code>, to see the chat in the Claude app (3.7 or newer recommended; older versions get a warning). Setup offers it.</li>
+  <li><code>brew install tmux</code>, to see the chat in the Claude app (3.2 or newer; 3.7 or newer recommended). Setup offers it.</li>
   <li>Optional: <code>brew install openai-whisper ffmpeg</code> for voice notes.</li>
 </ul>
 
@@ -59,7 +59,7 @@ Reply "yes 6b480a6f" or "no 6b480a6f".</code></pre>
   <li><strong>Terminal to chat:</strong> type <code>/angelia-handoff</code> in a Claude Code session at your desk. In a profile's own folder, the session itself moves to that chat. In any other folder, the chat starts a fresh session from a written brief.</li>
 </ul>
 <h3 id="claude-app">The Claude app, too</h3>
-<p>With tmux installed (3.7 or newer recommended; older versions get a warning), a new Claude Code profile gets <code>tui: true</code>; on a profile you already have, set it yourself. The profile then runs Claude Code as a real interactive session in tmux, so it shows up in the Claude app through Remote Control, and you can carry on there. What you type in the app stays in the app; it does not go back to the chat. Trade-offs in <a href="/docs/decisions/0008-tui-host-mode/">ADR 0008</a>.</p>
+<p>With tmux installed (3.2 or newer; 3.7 or newer recommended), a new Claude Code profile gets <code>tui: true</code>; on a profile you already have, set it yourself. The profile then runs Claude Code as a real interactive session in tmux, so it shows up in the Claude app through Remote Control, and you can carry on there. What you type in the app stays in the app; it does not go back to the chat. Trade-offs in <a href="/docs/decisions/0008-tui-host-mode/">ADR 0008</a>.</p>
 <h3 id="scheduled">Scheduled turns</h3>
 <p>A profile lists jobs in <code>angelia-jobs.yaml</code> in its folder: a schedule and a prompt, a message or a command. <code>angelia jobs install</code> turns each into a LaunchAgent, so macOS runs the timer and the answer lands in the chat. The <a href="/guides/claude-code-24-7/">24/7 guide</a> covers sleep settings and reboots.</p>
 

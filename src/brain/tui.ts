@@ -2310,7 +2310,7 @@ export class TuiBrain extends EventEmitter implements Brain {
           const seen = dialogs.see(open, () => true);
           if (seen.announce && open) yield { kind: 'permission', id: seen.announce, tool: open.tool, preview: open.preview };
         } else if (screen.see(open ? `${open.tool}\n${open.preview}` : null, this.permissions.size > 0 || this.selfBook.size > 0 || Date.now() - this.relayedAt < REASK_MS)) {
-          yield { kind: 'notice', text: screenOnlyLine(this.name, this.socket, open ?? undefined) };
+          yield { kind: 'notice', text: screenOnlyLine(this.name, this.socket, open ?? undefined), dialog: true };
         }
         // A tmux that did not answer in time is not a pane that is gone: the next poll looks again, up
         // to TMUX_STALLS calls in a row. Then the reader gives up with a clear line; the pane is kept,

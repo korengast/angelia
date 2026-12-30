@@ -1,6 +1,7 @@
 import { userInfo } from 'node:os';
 import type { Config } from './config/schema.js';
 import type { Ask } from './init.js';
+import { TMUX_MIN, type TmuxState } from '../brain/tui-launch.js';
 
 /**
  * tmux mode (`tui: true`) for a new Claude Code profile (ADR 0008, amended 2026-12-30). Every path that
@@ -28,25 +29,31 @@ export function tmuxOffer(find: (bin: string) => string | undefined, run: (bin: 
   return { command: how ? `${uid === 0 ? '' : 'sudo '}${how}` : 'install the package tmux with your package manager' };
 }
 
+/** Why a new profile did not get tmux mode. */
+export type NoTmux = Exclude<TmuxState, 'ok'>;
+const lack = (why: NoTmux): string => (why === 'old' ? `tmux is too old (${TMUX_MIN} or newer is needed)` : 'tmux is not installed');
+
 /** Said once where a profile was made without tmux. */
-export const printModeLine = (names: string[]): string =>
-  `tmux is not installed, so ${names.join(', ')} ${names.length > 1 ? 'run' : 'runs'} in print mode (tui: false): it answers here, but is not in the Claude app. To change that later: install tmux, set tui: true on the profile in routing.yaml, then /reload.`;
+export const printModeLine = (names: string[], why: NoTmux): string =>
+  `${lack(why)}, so ${names.join(', ')} ${names.length > 1 ? 'run' : 'runs'} in print mode (tui: false): it answers here, but is not in the Claude app. To change that later: install tmux ${TMUX_MIN} or newer, set tui: true on the profile in routing.yaml, then /reload.`;
 
 /** Is tmux here for these new profiles? Missing: offered once. `offer` undefined: nobody can answer, so it is not asked. */
-export async function tmuxForNew(ask: Pick<Ask, 'say' | 'confirm'>, has: () => boolean, names: string[], offer?: TmuxOffer): Promise<boolean> {
-  if (has()) return true;
+export async function tmuxForNew(ask: Pick<Ask, 'say' | 'confirm'>, state: () => TmuxState, names: string[], offer?: TmuxOffer): Promise<boolean> {
+  let now = state();
+  if (now === 'ok') return true;
   if (offer) {
-    ask.say('tmux is not installed. With it a Claude Code chat also shows in the Claude app, and goes on through a restart of Angelia.');
+    ask.say(`${lack(now)}. With it a Claude Code chat also shows in the Claude app, and goes on through a restart of Angelia.`);
     if (offer.install) {
       if (await ask.confirm(`Install it now (${offer.command})?`, true)) {
         try { offer.install(); } catch (e) { ask.say(`tmux was not installed: ${(e as Error).message.split('\n')[0]}`); }
       }
     } else {
       ask.say(`Run this in another terminal:  ${offer.command}`);
-      if (await ask.confirm('Is tmux installed now?', false) && !has()) ask.say('tmux is still not found.');
+      if (await ask.confirm('Is it installed now?', false) && state() !== 'ok') ask.say(`Still: ${lack(state() as NoTmux)}.`);
     }
-    if (has()) return true;
+    now = state();
+    if (now === 'ok') return true;
   }
-  ask.say(printModeLine(names));
+  ask.say(printModeLine(names, now));
   return false;
 }

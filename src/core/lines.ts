@@ -134,7 +134,7 @@ const newProfileLines = (lang: Lang) => {
     newProfileMade: (c: C, profile: string): string => q('made', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileInvited: (c: C, profile: string): string => q('invited', { ...vars(c), profile: inIsolate(lang, profile) }),
     newProfileNoLink: (c: C, profile: string): string => q('noLink', { ...vars(c), profile: inIsolate(lang, profile) }),
-    newProfileNoTmux: (profile: string): string => q('noTmux', { profile: inIsolate(lang, profile) }),
+    newProfileNoTmux: (profile: string, why: 'missing' | 'old'): string => q(why === 'old' ? 'oldTmux' : 'noTmux', { profile: inIsolate(lang, profile) }),
     newProfileInvite: (c: C, link: string): string => q('invite', { ...vars(c), link }),
   };
 };
@@ -282,6 +282,8 @@ const permLines = (lang: Lang) => {
     permReadFirst: (): string => p('readFirst'),
     /** A press on a button of a request that is over: answered, timed out, or from before a restart. */
     buttonGone: (): string => p('buttonGone'),
+    /** A customer's chat: a dialog on the pane that only the owner can see and answer. */
+    customerDialog: (): string => p('customerDialog'),
     autoDenyFailed: (): string => p('autoDenyFailed'),
     /** permission_prompts: deny, past the cap in one turn: the agent kept asking, so the turn was stopped. */
     autoDenyCap: (max: number): string => p('autoDenyCap', { max }),

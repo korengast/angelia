@@ -10,6 +10,7 @@ import { Bot } from 'grammy';
 import { banner } from '../cli/banner.js';
 import { packageRoot } from '../daemon/update.js';
 import { trustFolder } from '../brain/grok.js';
+import { tmuxState } from '../brain/tui-launch.js';
 import { tmuxOffer, type TmuxOffer } from './new-tmux.js';
 import { runInit, type Ask, type PairedChat } from './init.js';
 import { bareRepoWarning, oldGitWarning } from '../core/worktree.js';
@@ -88,6 +89,7 @@ export async function initCommand(): Promise<void> {
     agyLogin: async () => { const bin = locateBin('agy'); return bin ? agyLoginProblem(bin) : 'agy is not installed'; },
     cloneAngelia,
     tmux: terminalTmux(),
+    tmuxState: () => tmuxState(),
     safeGit: {
       warning: () => bareRepoWarning(),
       old: () => oldGitWarning(),

@@ -224,7 +224,7 @@ const DOCS = [
   const path = `/${d.file.replace(/\.md$/, '')}/`;
   const modified = lastCommit(d.file);
   if (!d.adr) return { ...d, md, path, modified, ogImage: card('docs') };
-  // An ADR's heading is long ("ADR 0008 — Host mode per profile: print mode by default, …"): the tab
+  // An ADR's heading is long ("ADR 0008 — Host mode per profile: print mode, or a tmux TUI …"): the tab
   // title keeps the part before its first colon or semicolon, the description says the whole.
   const heading = md.match(/^# (.+)$/m)[1];
   const what = heading.replace(/^ADR \d+ — /, '');
