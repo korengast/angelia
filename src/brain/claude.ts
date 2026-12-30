@@ -4,9 +4,9 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Profile } from '../instance/config/schema.js';
-import type { BrainEvent } from '../core/types.js';
+import type { BrainEvent, SelfPermission, SelfWork } from '../core/types.js';
 import { claudeArgv, childEnv, versionAtLeast, CLAUDE_ENV, MIN_CLAUDE_VERSION } from './argv.js';
-import { BrainExited, PermissionBook, WORK_OPEN, blockedConnectorNames, blockedShort, deniedConnectorCount, exitReason, jsonLine, permissionPreview, stopChild, wireChild, type Brain, type BrainOptions, type BrainSession, type PermissionAnswer, CHILD_GROUP, signalGroup } from './brain.js';
+import { BrainExited, PermissionBook, WORK_OPEN, blockedConnectorNames, blockedShort, deniedConnectorCount, exitReason, jsonLine, permissionPreview, stopChild, wireChild, type Brain, type BrainOptions, type BrainSession, type PermissionAnswer, type TurnFlags, CHILD_GROUP, signalGroup } from './brain.js';
 import { LOST_SESSION_LINE, placeTranscript } from './transcripts.js';
 import { apiErrorReason, apiErrorText } from './api-error.js';
 import { backgroundOfRows, TEAMMATE_MAX_MS } from './tui.js';
@@ -21,6 +21,8 @@ export const BLOCKED_CHECK_MS = 30_000;
 
 /** How long after a background task's end the CLI may still be about to start a turn on it. */
 const WAKE_MS = 3000;
+/** What the agent hears when a request comes and nothing can decide it (ClaudeBrain.unread). */
+const NO_READER = 'Refused: this session has no chat turn that could ask for it now.';
 
 type Line = Record<string, any>;
 
@@ -42,6 +44,12 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private typed = false;
   private selfAt?: number;
   private taskEndAt = 0;
+  /** What a turn of the CLI's own is tied to (selfWork): a background task ended since the last such turn; a
+   *  turn another profile asked for ran in this child, so some of its work can be that one's. */
+  private woken = false;
+  private peer = false;
+  /** Counts them, for the caps of one turn (SelfPermission.turn). */
+  private selfTurn = 0;
   private child?: ChildProcessWithoutNullStreams;
   private lines = new EventEmitter();
   private exited = false;
@@ -151,7 +159,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
         this.noteSelfTurn(obj);
         this.noteUsage(obj);
         if (this.opts.onStreamRow?.(obj)?.retract) this.retracted.add(obj);
-        this.lines.emit('line', obj);
+        if (!this.lines.emit('line', obj)) this.unread(obj);
       },
       benign: (line) => { this.blocked.push(...blockedConnectorNames(line)); },
     });
@@ -189,7 +197,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
         // its own). One not known as foreground, or that a row showed going to the background, counts.
         const fg = this.foreground.delete(task) && !this.tasks.has(l.tool_use_id);
         this.tasks.delete(l.tool_use_id);
-        if (!fg) { this.taskEndAt = Date.now(); this.emit('task-ended', l.tool_use_id); }
+        if (!fg) { this.taskEndAt = Date.now(); this.woken = true; this.emit('task-ended', l.tool_use_id); }
       }
     } else if (l.type === 'assistant' || l.type === 'user') {
       const { starts, ends } = backgroundOfRows([{ ...l, toolUseResult: l.toolUseResult ?? l.tool_use_result }], this.calls);
@@ -219,12 +227,39 @@ export class ClaudeBrain extends EventEmitter implements Brain {
   private noteSelfTurn(l: Line): void {
     // A subagent's rows are its own work in the background, not a turn of the session.
     if (typeof l.parent_tool_use_id === 'string') return;
-    if (l.type === 'result') { this.typed = false; this.selfAt = undefined; }
+    if (l.type === 'result') { if (!this.typed) { this.woken = false; this.selfTurn++; } this.typed = false; this.selfAt = undefined; }
     else if (!this.typed && (l.type === 'assistant' || l.type === 'user' || l.type === 'control_request' || (l.type === 'system' && l.subtype === 'init'))) this.selfAt = Date.now();
   }
 
   busyAlone(): boolean {
     return this.alive && !this.typed && (this.selfAt !== undefined || Date.now() - this.taskEndAt < WAKE_MS);
+  }
+
+  /** A line no turn reads: the CLI works by itself (a background task woke it, or a subagent goes on). Only a
+   *  permission request matters then, since the CLI waits for its answer. It goes the way of one between the
+   *  turns of a tmux session (SelfPermission). With nobody to decide it (a job's session), it is refused. */
+  private unread(l: Line): void {
+    if (l.type !== 'control_request' || l.request?.subtype !== 'can_use_tool') return;
+    const e = this.permissionOf(l);
+    if (this.emit('self-permission', { ...e, turn: this.selfTurn, work: this.selfWork() } satisfies SelfPermission)) return;
+    this.answerPermission(e.id, false, { message: NO_READER });
+    this.emit('log', `permission between turns denied tool=${e.tool}: nobody reads this session's requests now`);
+  }
+
+  /** Nobody else can type into this child, so its own turns come from work of its turns. `none` when no
+   *  background work explains one (a prompt it scheduled): the chat is asked, whatever the levels say. */
+  private selfWork(): SelfWork {
+    return this.peer ? 'peer' : this.woken || this.tasks.size > 0 || this.agedTask ? 'chat' : 'none';
+  }
+
+  /** The request in a can_use_tool row, noted as pending (its answer, its time limit). */
+  private permissionOf(l: Line): Extract<BrainEvent, { kind: 'permission' }> {
+    const id = String(l.request_id);
+    this.permissions.add(id);
+    // Copied once: a plugin's row hook holds the row, and an allow runs this very object.
+    const tool = String(l.request.tool_name ?? '?'), input: unknown = structuredClone(l.request.input);
+    this.requested.set(id, input);
+    return { kind: 'permission', id, tool, ...permissionPreview(input), request: { tool, input }, input };
   }
 
   openToolCount(): number { return this.openTools.size; }
@@ -263,7 +298,7 @@ export class ClaudeBrain extends EventEmitter implements Brain {
    * Run one turn. Yields progress (only for a text block that a later block follows),
    * permission requests, and exactly one result.
    */
-  async *turn(text: string): AsyncGenerator<BrainEvent> {
+  async *turn(text: string, flags: TurnFlags = {}): AsyncGenerator<BrainEvent> {
     if (!this.alive) throw new BrainExited('brain not running');
     this.lastUsedAt = Date.now();
     const queue: Line[] = [];
@@ -274,10 +309,12 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     this.lines.on('exit', onExit);
     this.typed = true;
     this.selfAt = undefined;
+    if (flags.peer) this.peer = true;
     this.send({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
     let pendingText: string | null = null;
     // The text of an API error row (api-error.ts): a result that only repeats it is no answer.
     let failed: string | null = null;
+    let over = false; // its result came: what is read after it is not of this turn
     try {
       if (this.notice) { yield { kind: 'notice', text: this.notice }; this.notice = null; }
       while (true) {
@@ -308,13 +345,9 @@ export class ClaudeBrain extends EventEmitter implements Brain {
             }
           }
         } else if (l.type === 'control_request' && l.request?.subtype === 'can_use_tool') {
-          const id = String(l.request_id);
-          this.permissions.add(id);
-          // Copied once: a plugin's row hook holds the row, and an allow runs this very object.
-          const tool = String(l.request.tool_name ?? '?'), input: unknown = structuredClone(l.request.input);
-          this.requested.set(id, input);
-          yield { kind: 'permission', id, tool, ...permissionPreview(input), request: { tool, input }, input };
+          yield this.permissionOf(l);
         } else if (l.type === 'result') {
+          over = true;
           this.lastUsedAt = Date.now();
           const text = String(l.result ?? '').trim();
           // An error result with words is the API's failure, said as the answer; a usage limit keeps its own path.
@@ -326,6 +359,8 @@ export class ClaudeBrain extends EventEmitter implements Brain {
     } finally {
       this.lines.off('line', push);
       this.lines.off('exit', onExit);
+      // Came after this turn's result, before its reader went: the CLI is in a turn of its own already.
+      if (over && this.alive) for (const l of queue) this.unread(l);
     }
   }
 

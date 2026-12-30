@@ -2215,8 +2215,8 @@ export class Orchestrator {
     b.on('unasked', (a: UnaskedAnswer) => { void this.unasked(key, a); });
     // Print mode: a background task ended; the CLI may start a turn of its own on it (M3).
     b.on('task-ended', () => this.addOrigin(key, { kind: 'turn', sender: 'the CLI: a background task\'s end', chat: key, at: new Date().toISOString() }));
-    // tmux mode, between turns: a permission of a turn the agent started by itself goes the profile's
-    // way, as one in a chat turn does (TuiBrain.betweenTurns).
+    // Between turns: a permission of a turn the agent started by itself goes the profile's way, as one in
+    // a chat turn does (TuiBrain.betweenTurns; print mode: ClaudeBrain.unread).
     b.on('self-permission', (e: SelfPermission) => { void this.selfPermission(key, b, e).catch((err) => this.log(`permission between turns failed key=${key} ${(err as Error).message}`)); });
     b.on('self-permission-answered', (e: { id: string; allow: boolean }) => {
       if (!this.asks.get(key)?.has(e.id)) return;
@@ -2227,8 +2227,8 @@ export class Orchestrator {
   }
 
   /**
-   * A permission request between the chat's turns of a turn nobody typed here (TuiBrain.betweenTurns),
-   * with what ties that turn to the chat (`e.work`). The pane is the chat's session, so the levels
+   * A permission request between the chat's turns of a turn nobody typed here (TuiBrain.betweenTurns,
+   * ClaudeBrain.unread), with what ties that turn to the chat (`e.work`). The pane is the chat's session, so the levels
    * decide a turn tied to the chat's own work as in a chat turn: refuse and approve at once (the same
    * caps per turn), ask in the chat, where only an owner answers (yes <id>, a bare word, a button). Work
    * a peer's turn started (sender `profile`, as in runTurn) is refused at once but never approved: it is
