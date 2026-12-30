@@ -171,8 +171,8 @@ export const Profile = z.object({
   bin: z.string().optional(),
   /** Claude Code only: run the agent as a real interactive session in tmux instead of print mode.
    *  Remote Control then reaches the Claude app, the session survives a daemon restart, MCP servers
-   *  stay warm and slash commands behave as they do in a terminal. Print mode stays the default:
-   *  it is the one with a clean permission channel. */
+   *  stay warm and slash commands behave as they do in a terminal. Unset is
+   *  print mode, so an old table keeps its mode; what makes a new profile writes true (new-tmux.ts, ADR 0008). */
   tui: z.boolean().default(false),
   /** tmux mode only: a chat message that comes while a turn runs is typed into that turn, as a person
    *  types into a busy Claude Code, and the agent reads it at its next tool call; the turn's one answer

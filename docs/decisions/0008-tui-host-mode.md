@@ -1,6 +1,7 @@
-# ADR 0008 — Host mode per profile: print mode by default, a tmux TUI when the chat must live in the Claude app
+# ADR 0008 — Host mode per profile: print mode, or a tmux TUI when the chat must live in the Claude app
 
-Status: accepted 2026-09-19. Amends ADR 0001, which rejected A3 (tmux TUI) on the grounds that
+Status: accepted 2026-09-19; amended 2026-12-30 (a new Claude Code profile runs in tmux mode, see the
+end). Amends ADR 0001, which rejected A3 (tmux TUI) on the grounds that
 "its only unique value (Claude-app mirror) is not a v1 requirement". It is a requirement now:
 every routed chat should be visible and continuable from the Claude app, the way the gateway
 Angelia replaces did it.
@@ -68,7 +69,10 @@ warm between turns, background tasks outlive a turn, and slash commands behave a
   task or teammate listed or open (after a restart, when no brain tracked the pane, the open tasks
   are read from the session's transcript, and a transcript that cannot be read keeps the pane), and the next message starts it again with `--resume`, so the conversation stays.
   The daemon log names each one and why.
-- **tmux becomes a dependency** for profiles that opt in. Print mode still needs nothing.
+- **tmux becomes a dependency** for profiles in this mode. Print mode still needs nothing.
+- **The bypassPermissions warning.** In a terminal Claude Code asks once per machine to accept that mode,
+  with "No, exit" chosen; print mode never asks (measured on 2.1.358). A chat cannot answer it, and the
+  owner chose the mode in the table, so the pane's settings carry `skipDangerousModePermissionPrompt`.
 
 - **Answers nobody is waiting for.** (Amended by [ADR 0018](0018-woken-turns-agent-posts.md), 0.4.17: the
   answer of a turn Claude Code started by itself is no longer sent; the agent posts it with `angelia
@@ -155,3 +159,24 @@ prompt the session scheduled names no task: the row that fires it was not seen t
 ties it to the turn that scheduled it, so its answer stays in the app. The text the agent writes in
 a turn the CLI started while one of Angelia's waited to be taken is read as that turn's progress;
 only its last text is held back.
+
+## Amendment, 2026-12-30: new Claude Code profiles run in tmux mode
+
+The owner's decision: what tmux mode gives (the chat in the Claude app, a session that goes on through a
+restart) should be there from the first day, with no key to find. So every path that makes a profile (`angelia
+init`, an onboarded chat, `angelia profile add`, `angelia profile new`) writes `tui: true` for Claude Code,
+on macOS and Linux, customer profiles included.
+
+- **New profiles only.** The schema's default stays `false`: a table made before keeps its mode on an
+  update, and so does a profile written by hand with no `tui`. A `tui: false` in `onboard.profile` (or in
+  `defaults`, for the default CLI) is the owner's choice and is kept.
+- **Claude Code only.** Another CLI's profile gets no key. `/backend` keeps the key aside on the way out
+  and puts it back on the way in; a profile made on another CLI gets none from the switch.
+- **tmux missing.** At a terminal, setup offers it: Homebrew is run on macOS after a yes; on Linux the
+  exact command is shown, and Angelia never runs `sudo`. On a no, or with nobody to answer (a profile made
+  from a chat), the profile gets `tui: false` and one line says so.
+- **An old tmux** (below 3.7) only warns, as before.
+- **Costs to know.** A tmux session stays for `pane_idle_hours` (12) where a print process ends after
+  `idle_exit_minutes` (30), so more sessions hold memory at one time; on a small server lower
+  `defaults.pane_idle_hours`. A customer's chat shows in the owner's Claude app too, and what is typed there
+  becomes part of that customer's session.
