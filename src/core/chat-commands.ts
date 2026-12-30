@@ -465,6 +465,8 @@ export class ChatCommands {
     const targetRoute = routeScoped && isCorePlatform
       ? { platform: route!.platform as Route['platform'], chat: route!.chat, ...(route!.thread !== undefined ? { thread: route!.thread } : {}) }
       : undefined;
+    // Chats whose session is of the new backend already (/backend there and back): they never left it.
+    const stayed = new Set([...this.h.map.keys()].filter((k) => { const x = this.h.map.getActive(k); return x?.started && x.backend === b; }));
     let done: Switched;
     try { done = await this.h.opts.switchBackend(profileName, b, targetRoute); }
     catch (e) {
@@ -487,7 +489,8 @@ export class ChatCommands {
     const brief = (k: string): void => { if (this.h.cfg.defaults.session_brief && this.h.recent.of(k).length) this.h.briefs.set(k, why); };
     const held = [...pool.brains.keys()].filter((k) => k !== key && affected(k) && onOld(k));
     for (const k of held) pool.leaving.set(k, why);
-    for (const k of this.h.recent.keys()) if (k !== key && affected(k) && !onOld(k) && !(pool.leaving.has(k) && pool.brains.get(k)?.alive)) brief(k);
+    for (const k of stayed) if (k !== key && affected(k) && this.h.briefs.get(k)?.endsWith('(/backend)')) this.h.briefs.delete(k);
+    for (const k of this.h.recent.keys()) if (k !== key && affected(k) && !stayed.has(k) && !onOld(k) && !(pool.leaving.has(k) && pool.brains.get(k)?.alive)) brief(k);
     const ended = [...pool.parked.keys()].filter((k) => k !== key && affected(k) && !pool.brains.get(k)?.alive).map((k) => pool.forget(k));
     pool.leaving.delete(key); // this chat moves now, its turn with it
     if (affected(key) && (pool.brains.has(key) || pool.parked.has(key))) await pool.dropBrain(key);

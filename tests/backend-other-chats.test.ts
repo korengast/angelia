@@ -182,3 +182,58 @@ test('a chat that moved and answered while the command still works gets no secon
   await r.say('2', 'third');
   assert.doesNotMatch(r.turns.at(-1)!.text, /moved from/);
 });
+
+for (const at of ['hook', 'start', 'idle'] as const) test(`/backend there and back, a chat with no CLI (${at}): it never left its session, so no brief`, async (t) => {
+  const r = rig(t);
+  await r.say('2', 'before');
+  const old = r.row('2').id;
+  await r.say('2', '/stop');
+  if (at === 'hook') r.holdHook('telegram:2'); else if (at === 'start') r.holdStart('telegram:2');
+  const p = at === 'idle' ? undefined : r.say('2', 'question');
+  if (p) await r.until('it waits', () => r.held(`${at} telegram:2`));
+  await r.say('1', '/backend codex');
+  await r.say('1', '/backend claude-code');
+  if (p) { r.go(`${at} telegram:2`); await p; } else await r.say('2', 'question');
+  const ran = r.turns.at(-1)!;
+  assert.deepEqual([ran.backend, ran.row], ['claude-code', old]);
+  assert.doesNotMatch(ran.text, /moved from/);
+  assert.equal(r.inner.briefs.has('telegram:2'), false);
+});
+
+test('/backend there and back keeps a brief that has another reason', async (t) => {
+  const r = rig(t);
+  await r.say('2', 'before');
+  await r.say('2', '/stop');
+  r.inner.map.setBrief('telegram:2', r.row('2').id, 'it was idle for 9 hours');
+  await r.say('1', '/backend codex');
+  await r.say('1', '/backend claude-code');
+  await r.say('2', 'question');
+  assert.match(r.turns.at(-1)!.text, /it was idle for 9 hours/);
+});
+
+test('a parked chat whose turn starts after the table changed, before the command\'s marks: its old pane is ended, its brief comes', async (t) => {
+  const r = rig(t);
+  await r.say('2', 'before');
+  const cli = r.inner.brains.get('telegram:2');
+  r.inner.brains.delete('telegram:2'); r.inner.pool.parked.set('telegram:2', cli);
+  const h = r.inner.chatCommands.h, was = h.opts.switchBackend;
+  let go!: () => void;
+  h.opts.switchBackend = async (...a: T[]) => { const done = await was(...a); await new Promise<void>((f) => { go = f; }); return done; };
+  const cmd = r.say('1', '/backend codex');
+  await r.until('the table changed', () => !!go);
+  await r.say('2', 'question');
+  assert.equal(r.turns.at(-1)!.backend, 'codex');
+  assert.equal(cli.alive, false, 'nothing else would reach it');
+  go(); await cmd;
+  await r.say('2', 'next');
+  assert.match(r.turns.at(-1)!.text, /moved from Claude Code to Codex/);
+});
+
+test('a parked pane of the same session is reattached, not ended', async (t) => {
+  const r = rig(t);
+  await r.say('2', 'before');
+  const cli = r.inner.brains.get('telegram:2');
+  r.inner.brains.delete('telegram:2'); r.inner.pool.parked.set('telegram:2', cli);
+  await r.say('2', 'question');
+  assert.deepEqual([cli.alive, r.inner.pool.parked.size], [true, 0]);
+});

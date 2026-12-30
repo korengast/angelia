@@ -91,7 +91,10 @@ export class BrainPool {
     const next = this.h.makeBrain(key, name, row, prepared);
     next.start();
     this.brains.set(key, next);
+    const parked = this.parked.get(key);
     this.parked.delete(key); // the same pane, reattached by name
+    // Of another session (the table moved the chat to another backend): nothing would reach it again.
+    if (parked && parked.session.id !== row.id) await this.end(key, parked);
     return next;
   }
 
