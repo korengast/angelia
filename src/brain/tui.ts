@@ -23,7 +23,8 @@ import { DeadMcpTracker } from './mcp-dead.js';
 import { HOOK, PERMISSION_HOOK, PRETOOL_HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, tuiLaunchProblem } from './tui-launch.js';
 
 export { transcriptPath } from './transcripts.js';
-export { buildIn, endPane, paneActivity, paneBuild, paneEndReason, paneState, reapPanes, sweepPanes, type IdlePane } from './tui-panes.js';
+import { linkedPane } from './tui-panes.js';
+export { buildIn, endPane, linkedPane, paneActivity, paneBuild, paneEndReason, paneState, reapPanes, sweepPanes, type IdlePane } from './tui-panes.js';
 export { claudeSettingsFiles, HOOK, hookSettings, launchFingerprint, otherPreToolUseHooks, otherStopHooks, PERMISSION_HOOK, PRETOOL_HOOK, scrubTmuxServer, tmuxVersion, tmuxWarnings, tuiHookWarnings, tuiLaunchProblem } from './tui-launch.js';
 /** own-work.json: at most this many bytes are read (500 ids of 100 characters fit). */
 const WORK_FILE_MAX = 128 * 1024;
@@ -1190,11 +1191,8 @@ export class TuiBrain extends EventEmitter implements Brain {
   /** A line for the chat: it names the Claude app only where the session is in it. */
   private said(line: string): string { return inClaudeApp(this.profile) ? line : withoutApp(line); }
 
-  /** Is this customer pane one that an older Angelia linked to the Claude app? Its settings file, written at
-   *  its launch, says so. */
   private get linked(): boolean {
-    if (inClaudeApp(this.profile)) return false;
-    try { return JSON.parse(readFileSync(this.settingsPath, 'utf8')).disableRemoteControl !== true; } catch { return true; }
+    return linkedPane(this.profile, this.settingsPath);
   }
 
   /** A has-session killed at its time limit says nothing of the session (a loaded machine, as watch()
@@ -1259,7 +1257,13 @@ export class TuiBrain extends EventEmitter implements Brain {
         await sleep(this.opts.relaunchSettleMs ?? 1500);
         if (gen !== this.gen) return { ok: false, why: 'released', keep: true };
         if (!paneIdle(await this.capture(30))) { attempt--; continue; }
-        await this.tm(['kill-session', '-t', exact(this.name)]);
+        const ended = await this.tm(['kill-session', '-t', exact(this.name)]);
+        if (ended.code !== 0) {
+          // Gone by itself: the loop launches it again. Still there: nothing is typed into it, and the chat sends again.
+          if (!(await this.sessionAlive())) { attempt--; continue; }
+          this.emit('log', `tmux: pane ${this.name} is still linked to the Claude app, which a customer profile is not, and could not be ended (${ended.timedOut ? 'tmux did not answer in time' : ended.err.trim() || `code ${ended.code}`}); the message was not typed`);
+          return { ok: false, why: 'its session could not be started again', keep: true };
+        }
         this.up = false;
         unlinked = true;
         if (!(await this.relaunch('was still linked to the Claude app, which a customer profile is not'))) return { ok: false, why: 'exit', keep: false };

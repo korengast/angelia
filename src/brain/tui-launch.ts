@@ -153,7 +153,7 @@ const why = (r: TmuxResult): string => (r.timedOut ? 'tmux did not answer in tim
 export async function scrubTmuxServer(names: string[], env?: NodeJS.ProcessEnv): Promise<string[]> {
   const r = await tmux(['show-environment', '-g'], { env });
   if (r.code !== 0) {
-    if (/no server running|error connecting to/.test(r.err)) return []; // nothing to clean
+    if (r.missing || /no server running|error connecting to/.test(r.err)) return []; // nothing to clean
     throw new Error(why(r));
   }
   const present = new Set(r.out.split('\n').map((l) => l.split('=')[0]));

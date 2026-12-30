@@ -82,6 +82,15 @@ test('a pane that outlived a restart is relaunched only when its launch changed 
     { type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'sleep 9', run_in_background: true } }] } },
     { type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Command running in background with ID: b1' }] }, toolUseResult: { backgroundTaskId: 'b1' } },
   ].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  // tmux does not end the old pane: nothing is typed into it, the chat is told, and the next message tries again.
+  const tm = (c as any).tm.bind(c), sentKeys: string[] = [], linkedPid = panePid(c.name);
+  (c as any).tm = async (a: string[], ...rest: unknown[]) => { if (/paste|send-keys/.test(a[0])) sentKeys.push(a[0]); return a[0] === 'kill-session' ? { code: 1, out: '', err: 'no way' } : tm(a, ...rest); };
+  const results: any[] = [];
+  for await (const e of c.turn('hello')) if (e.kind === 'result') results.push(e);
+  assert.deepEqual(results.map((e) => [e.isError, e.keep, e.reason]), [[true, true, 'not delivered: its session could not be started again']]);
+  assert.deepEqual([sentKeys, panePid(c.name)], [[], linkedPid]);
+  assert.ok(logs.some((l) => /could not be ended \(no way\); the message was not typed/.test(l)) && !logs.some((l) => /launched again/.test(l)), logs.join('\n'));
+  (c as any).tm = tm;
   await run();
   assert.doesNotMatch(command(), /--remote-control/);
   assert.match(command(), /--resume 99999999/);

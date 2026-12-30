@@ -185,5 +185,7 @@ on macOS and Linux, customer profiles included.
   not linked to Remote Control, since what is typed in the app would become part of that customer's session.
   With `role: customer` the pane starts without `--remote-control`, and its own settings hold
   `disableRemoteControl: true`, so no setting of the machine and no `/remote-control` typed there links it. A pane
-  an older version linked is launched again before the chat's next turn, once it is idle; background work it still
-  has then ends. Every other profile in tmux mode is linked.
+  an older version linked is ended by the daemon's reap once it is idle with no background work, and at the
+  latest launched again before the chat's next turn (background work it still has then ends); the conversation
+  goes on. The oldest Claude Code Angelia runs (2.1.270) already takes the key from `--settings`, and so does
+  2.1.222 (measured: `/remote-control` is refused there), so customer panes need no higher version. Every other profile in tmux mode is linked.

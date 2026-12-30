@@ -43,7 +43,8 @@ export function customerArgs(p: Profile): string[] {
  *  typed there would become part of that customer's session. */
 export const inClaudeApp = (p: Pick<Profile, 'role'>): boolean => p.role !== 'customer';
 /** Keeps it out whatever else would connect it: Claude Code then refuses the flag, a start setting of the
- *  user's and /remote-control in the session (docs: settings reference; measured on 2.1.358, from --settings). */
+ *  user's and /remote-control in the session (docs: settings reference; measured from --settings on 2.1.222,
+ *  2.1.270 (MIN_CLAUDE_VERSION) and 2.1.358, so customer panes need no higher version). */
 const noApp = (p: Profile): Record<string, unknown> => (inClaudeApp(p) ? {} : { disableRemoteControl: true });
 
 export const STOP_HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));

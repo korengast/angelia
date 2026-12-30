@@ -12,7 +12,7 @@ import { tableChanges, writeAccepted } from '../src/instance/accepted.js';
 import { loadConfig } from '../src/instance/config/load.js';
 import { Profile } from '../src/instance/config/schema.js';
 import { tmuxStateOf, scrubTmuxServer, tmuxWarnings } from '../src/brain/tui-launch.js';
-import { paneSetup } from '../src/daemon/pane-setup.js';
+import { paneReap, paneSetup } from '../src/daemon/pane-setup.js';
 import { runInit, type Ask, type InitDeps } from '../src/instance/init.js';
 import { tmuxOffer, wantsTmux, type TmuxOffer } from '../src/instance/new-tmux.js';
 import { newProfileWiring, onboardChat } from '../src/instance/onboard.js';
@@ -208,6 +208,17 @@ test('the clean-up says when tmux failed; no server running is nothing to clean'
   await assert.rejects(scrubTmuxServer(['A'], env), /server exited unexpectedly/);
   say('case "$*" in *show-environment*) echo A=1;; *) echo "no way" >&2; exit 1;; esac');
   await assert.rejects(scrubTmuxServer(['A'], env), /no way/);
+  assert.deepEqual(await scrubTmuxServer(['A'], { PATH: tmp() }), [], 'no tmux here: nothing to clean, and no line about it at each start');
+});
+
+test('the reap finds a tmux whose folder came on the PATH while the daemon ran', async () => {
+  const bin = tmp(), env: NodeJS.ProcessEnv = { PATH: '/usr/bin:/bin' }, logs: string[] = [];
+  writeFileSync(join(bin, 'tmux'), `#!/bin/sh\ncase "$*" in *list-sessions*) echo angelia-x-1;; *capture-pane*) cat ${join(import.meta.dirname, 'fixtures', 'pane-idle.txt')};; esac\n`); chmodSync(join(bin, 'tmux'), 0o755);
+  const orch = { tuiPanes: () => ({ keep: new Set<string>(), prefixes: ['angelia-x-'], end: new Set<string>() }), idlePanes: () => [], mayEndPane: () => true, paneEnded: () => {} };
+  const reap = paneReap({ orch, cfg: table().cfg, log: (l) => logs.push(l), env: () => ({ ...env, PATH: env.PATH }) });
+  env.PATH = `${bin}:${env.PATH}`;
+  await reap();
+  assert.deepEqual(logs, ['tmux: ended 1 pane(s) no chat uses any more: angelia-x-1']);
 });
 
 test('why a profile made before is in print mode: want of tmux, or no reason to name', () => {
