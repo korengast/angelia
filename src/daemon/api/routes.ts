@@ -155,6 +155,7 @@ const JobsSchema = z.object({
     name: z.string(), when: z.string(), kind: z.enum(['turn', 'send', 'run']), what: z.string(), chat: z.string().nullable(),
     enabled: z.boolean(), installed: z.boolean(), runs: z.array(z.object({ at: z.string(), result: z.string() })),
     state: z.enum(['done', 'passed']).optional().describe('A one-time (at) job after its moment: done when it ran since, passed when it did not.'),
+    chat_token: z.literal(true).optional().describe('A run that gets its chat\'s own token (`chat_token: true`); absent when it is off.'),
   })),
   error: z.string().optional(),
 });
@@ -183,7 +184,7 @@ export const JobEditBody = z.object({
     timeout_seconds: z.number().positive().optional(), enabled: z.boolean().optional(),
     tools: z.array(z.string().min(1)).max(50).optional().describe('A turn\'s permission rules it may use without being asked; replaces the list, [] clears it. Granted only with session: new (a job with tools and no session: new is refused). An agent\'s job never gets grants, whoever asked: one whose tools the profile does not already approve waits, off, for the owner\'s edit, which grants them.'),
     session: z.enum(['new', 'chat']).optional().describe('A turn: `new` runs it in a session of its own, `chat` (the default) in the chat\'s.'),
-    chat_token: z.boolean().optional().describe('A run: true gives the command its chat\'s own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat\'s agent; false takes it away. The owner\'s token only: 403 for an agent, as is its change or removal of a job that has it.'),
+    chat_token: z.boolean().optional().describe('A run: true gives the command its chat\'s own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat\'s agent; the job\'s `chat` is written with it (the profile\'s one chat when none is given). false takes it away. true is for the owner\'s token only: 403 for an agent, as is its change or removal of a job that has it. An edit without it takes out a `chat_token` that was written into the file by hand and no timer carries, with a line in `warnings`.'),
   }).strict().optional().describe('add: the job; edit: the fields to change (one action given replaces the other two).'),
   token: legacyToken,
 });
@@ -193,7 +194,7 @@ const JobEditSchema = ok.extend({
   timer: z.string().describe('installed, removed, or why there is none.'),
   told: z.array(z.string()).describe('The chats told of the change: the owner\'s, and the profile\'s.'),
   commit: z.string().describe('What happened in git.'),
-  warnings: z.array(z.string()).describe('What failed after the change was made (a chat not told, no commit); the change stands.'),
+  warnings: z.array(z.string()).describe('What the caller must see about a change that was made (a chat not told, no commit, a `chat_token` taken out or not covered by the timer\'s pin); the change stands.'),
 });
 
 /** What a job's timer adds to its turn (POST /turn `job`, ADR 0021). */

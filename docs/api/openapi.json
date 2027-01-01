@@ -1665,6 +1665,11 @@
                               "done",
                               "passed"
                             ]
+                          },
+                          "chat_token": {
+                            "description": "A run that gets its chat's own token (`chat_token: true`); absent when it is off.",
+                            "type": "boolean",
+                            "const": true
                           }
                         },
                         "required": [
@@ -1891,7 +1896,7 @@
                         ]
                       },
                       "chat_token": {
-                        "description": "A run: true gives the command its chat's own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat's agent; false takes it away. The owner's token only: 403 for an agent, as is its change or removal of a job that has it.",
+                        "description": "A run: true gives the command its chat's own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat's agent; the job's `chat` is written with it (the profile's one chat when none is given). false takes it away. true is for the owner's token only: 403 for an agent, as is its change or removal of a job that has it. An edit without it takes out a `chat_token` that was written into the file by hand and no timer carries, with a line in `warnings`.",
                         "type": "boolean"
                       }
                     }
@@ -1965,7 +1970,7 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "What failed after the change was made (a chat not told, no commit); the change stands."
+                      "description": "What the caller must see about a change that was made (a chat not told, no commit, a `chat_token` taken out or not covered by the timer's pin); the change stands."
                     }
                   },
                   "required": [

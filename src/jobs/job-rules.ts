@@ -274,7 +274,7 @@ const onceGone = (j: Job, now: Date): boolean => { try { return !!j.at && atDate
 
 const inside = (p: string, dir: string): boolean => { const rel = relative(dir, p); return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel); };
 
-/** Said to an agent for a job with chat_token: true, and at a run of one marked as its agent's. */
+/** Said to an agent for a job with chat_token: true. */
 export const CHAT_TOKEN_OWNER = 'chat_token is the owner\'s to set, and a job that has it is the owner\'s to change; ask the owner';
 
 /**
@@ -288,8 +288,6 @@ export function agentJobProblem(cfg: Config, profile: string, j: Job, name: stri
   const p = cfg.profiles[profile];
   const lim = jobLimits(p);
   const kind = kindOf(j);
-  // The daemon never writes the two together: someone edited the file by hand.
-  if (j.chat_token) return CHAT_TOKEN_OWNER;
   // Per profile, not per job: fifty jobs of three turns each would be 150 turns a day. The other jobs
   // its agent wrote, of this kind and enabled, count; the owner's do not, nor a one-time job whose
   // moment is gone (done or passed: it never runs again).

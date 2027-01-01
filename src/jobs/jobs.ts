@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { isSilent, silentNote } from '../core/deliver/silent.js';
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { KEPT_DIR } from '../core/session/kept-file.js';
 import { homedir } from 'node:os';
@@ -78,7 +78,8 @@ export const Job = z.object({
    *  most timeout_seconds); its answer is posted to the chat. Default: the chat's own session. */
   session: z.literal('new').optional(),
   /** For `run`: the command gets its chat's own API token, also outside a sandbox, and so acts as that
-   *  chat's agent. The owner's to set: an agent's change with it, or to a job that has it, is refused. */
+   *  chat's agent. The owner's to set: an agent's change with it, or to a job that has it, is refused.
+   *  Needs `chat` written, so the pin holds whose token it is when the routes change. */
   chat_token: z.boolean().optional(),
   /** Written by the daemon on an agent's change, never by hand: the chat it was asked in and the people
    *  of that turn (platform:id). Checked again at every run (jobs.ask_from, the route's owners). */
@@ -91,6 +92,7 @@ export const Job = z.object({
   if (j.schedule) { try { cronCalendar(j.schedule); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); } }
   if (!j.turn && (j.tools !== undefined || j.session)) ctx.addIssue({ code: 'custom', message: 'tools and session go with a turn: job only' });
   if (!j.run && j.chat_token !== undefined) ctx.addIssue({ code: 'custom', message: 'chat_token goes with a run: job only (a turn: or send: runs no command to give it to)' });
+  if (j.run && j.chat_token && !j.chat) ctx.addIssue({ code: 'custom', message: 'chat_token: true needs the job\'s chat written too (chat: <platform:chat>), so its timer holds whose token the command gets' });
   if ((j.asked_in === undefined) !== (j.asked_by === undefined)) ctx.addIssue({ code: 'custom', message: 'asked_in and asked_by go together' });
 });
 export type Job = z.infer<typeof Job>;
@@ -145,10 +147,13 @@ export function jobHash(j: Job): string {
  * is written with no prompt, while .claude/ and .mcp.json always ask). A job that runs one of them
  * would run whatever the agent was talked into writing, so the pin covers their content too.
  */
-export function jobScripts(j: Job, p: Profile, home = homedir()): string[] {
-  if (!j.run) return [];
+export const jobScripts = (j: Job, p: Profile, home = homedir()): string[] => jobFiles(j, p, home).pinned;
+
+/** The files a `run:` line names: `pinned`, in the profile's own folders, and `outside` them. */
+function jobFiles(j: Job, p: Profile, home: string): { pinned: string[]; outside: string[] } {
+  if (!j.run) return { pinned: [], outside: [] };
   const roots = [p.cwd, ...p.add_dirs].map((d) => resolve(d.startsWith('~/') ? join(home, d.slice(2)) : d));
-  const out = new Set<string>();
+  const pinned = new Set<string>(), outside = new Set<string>();
   const abs = (w: string, from: string) => resolve(from, w.startsWith('~/') ? join(home, w.slice(2)) : w);
   // `cd scripts && python3 card.py` is the common shape: a word is read from the last folder cd named.
   let at = p.cwd;
@@ -158,10 +163,21 @@ export function jobScripts(j: Job, p: Profile, home = homedir()): string[] {
     if (w === 'cd' && words[i + 1]) { at = abs(words[++i], at); continue; }
     if (!w || w.startsWith('-') || !(w.includes('/') || /\.(sh|py|mjs|cjs|js|ts|rb|pl)$/.test(w))) continue;
     const f = abs(w, at);
-    if (!roots.some((r) => { const rel = relative(r, f); return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel); })) continue;
-    try { if (statSync(f).isFile()) out.add(f); } catch { /* not a file here: nothing to pin */ }
+    const mine = roots.some((r) => { const rel = relative(r, f); return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel); });
+    try { if (statSync(f).isFile()) (mine ? pinned : outside).add(f); } catch { /* not a file here: nothing to pin */ }
   }
-  return [...out].sort();
+  return { pinned: [...pinned].sort(), outside: [...outside].sort() };
+}
+
+/** What the owner hears of a job with chat_token: true whose code the timer's pin does not hold: whoever
+ *  can write that code runs it with the chat's token. A file this user cannot write (/usr/bin/python3) is
+ *  not named. Undefined when the pin covers what the command names; what a script loads is never seen. */
+export function unpinnedToken(j: Job, p: Profile, name: string, home = homedir()): string | undefined {
+  if (!j.run || !j.chat_token) return undefined;
+  const { pinned, outside } = jobFiles(j, p, home);
+  const open = outside.filter((f) => { try { accessSync(f, constants.W_OK); return true; } catch { return false; } });
+  if (pinned.length && !open.length) return undefined;
+  return `job ${name} has chat_token: true, and its timer's pin does not cover ${open.length ? open.join(', ') : 'any file its command runs'}: whoever can change that code runs it with the token of ${j.chat}; keep the script in the profile's folder and name it in run:`;
 }
 
 /** What a timer is installed with and checked against: the job's definition, and the content of
@@ -173,6 +189,9 @@ export function jobPin(j: Job, p: Profile, home = homedir()): string {
   for (const f of scripts) h.update(f).update('\0').update(readFileSync(f)).update('\0');
   return `${jobHash(j)}.${h.digest('hex').slice(0, 16)}`;
 }
+
+/** A pin (or the hash alone) was made from this definition, whatever its scripts held then. */
+export const pinOfJob = (pin: string | undefined, j: Job): boolean => pin?.split('.')[0] === jobHash(j);
 
 // ---- one-time jobs ----------------------------------------------------------------------------
 
@@ -358,7 +377,9 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   // the pin passes.
   const pin = jobPin(j, cfg.profiles[profile]);
   if (opts.hash && opts.hash !== pin && (j.by === 'agent' || j.chat_token || opts.hash !== jobHash(j))) {
-    throw new Error(`job ${profile}/${name}, or a script it runs, changed since it was installed; if that change was yours, run angelia jobs install ${profile}`);
+    // Said when the definition changed, not only its script: an install is then what turns the token on.
+    const token = j.chat_token && j.by !== 'agent' && !pinOfJob(opts.hash, j) ? ': the file now asks for its chat\'s token (chat_token: true), and an install gives it to the command' : '';
+    throw new Error(`job ${profile}/${name}, or a script it runs, changed since it was installed${token}; if that change was yours, run angelia jobs install ${profile}`);
   }
   if (j.at) {
     const late = (opts.now ?? new Date()).getTime() - atDate(j.at).getTime();
@@ -369,6 +390,8 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   // The table's limits hold at every run, not only when the agent wrote the job: the owner may have
   // lowered one, or taken the profile's run: jobs away, since.
   const mine = j.by === 'agent';
+  // The daemon never writes the two together: someone edited the file by hand.
+  if (mine && j.chat_token) throw new Error(`job ${name} does not run: the file has chat_token: true on a job marked by: agent; the owner takes the field out, or runs angelia jobs edit ${name} --profile ${profile} --chat-token`);
   if (mine) {
     // The owner switched agent jobs off (or the profile now keeps the instance): what the agent wrote stops.
     const p = cfg.profiles[profile];
@@ -401,6 +424,10 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   // whose owner asked for it (chat_token: true): these two variables, and nothing else changes for it.
   if ((sandbox || mine || j.chat_token) && opts.chatToken) Object.assign(env, { ANGELIA_API_TOKEN: opts.chatToken(chat), ANGELIA_SESSION_KEY: chat });
   const r = await runCommand(j.run!, cfg.profiles[profile].cwd, j.timeout_seconds * 1000, env, sandbox);
+  // A script that prints its environment (env, set -x, a crash) would post the token it was given. The
+  // exact text only: one it encodes or splits goes through.
+  const given = env.ANGELIA_API_TOKEN;
+  if (given) { r.out = r.out.replaceAll(given, '[chat token]'); r.err = r.err.replaceAll(given, '[chat token]'); }
   if (r.code !== 0) {
     const why = r.timedOut ? `stopped after ${j.timeout_seconds} s` : `exit ${r.code}`;
     const last = r.err.trim().split('\n').pop()?.slice(0, 300) ?? '';

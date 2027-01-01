@@ -12,7 +12,7 @@ import { sessionKey } from '../core/types.js';
 import { chatLines } from '../core/lines.js';
 import {
   jobChat, jobLabel, logJob,
-  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, pinOfJob, unpinnedToken, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
 import { NO_TIMERS, osTimers, type JobTimers } from './timers.js';
@@ -154,6 +154,13 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
       // A timer written anew starts with a clean slate: its next failure is said again.
       setJobFailing(at.stateDir, label, undefined);
       out.push(`installed ${label}: ${jobWhen(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${jobWhat(w.j, profileJobSandboxed(cfg, profile))}`);
+      // The timer before did not carry it: this install is what turns the token on.
+      const was = have.get(label);
+      if (w.j.chat_token && w.j.by !== 'agent' && !pinOfJob(was && t.pin(was), w.j)) {
+        out.push(`chat token: ${profile}/${w.name} now gets the token of ${w.j.chat} and acts as its agent (chat_token: true); if you did not ask for that, angelia jobs edit ${w.name} --profile ${profile} --no-chat-token`);
+        const loose = unpinnedToken(w.j, cfg.profiles[profile], w.name);
+        if (loose) out.push(`warning: ${loose}`);
+      }
     }
   }
   out.push('Timers match the job files.');

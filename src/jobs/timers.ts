@@ -26,6 +26,8 @@ export interface JobTimers {
   /** Unload it and delete its files. A one-time job's own run calls this on itself. */
   drop(label: string): void;
   loaded(label: string): boolean;
+  /** The pin a timer was installed with (`--hash`), read from its text. */
+  pin(text: string): string | undefined;
   /** Two timers that do the same, apart from what is read off the installer's shell (PATH, the node
    *  and angelia paths). */
   same(a: string, b: string): boolean;
@@ -53,6 +55,7 @@ export function launchdTimers(stateDir: string, home = homedir(), ctl: Launchctl
     },
     drop: (label) => ctl.unload(label),
     loaded: (label) => ctl.loaded(label),
+    pin: (text) => /<string>--hash<\/string>\s*<string>([0-9a-f.]+)<\/string>/.exec(text)?.[1],
     same: sameJob,
   };
 }
@@ -159,6 +162,7 @@ export function systemdTimers(stateDir: string, home = homedir(), run: Run = sys
       run(['daemon-reload']);
     },
     loaded: (label) => run(['is-active', '--quiet', `${label}.timer`]).code === 0,
+    pin: (text) => /^ExecStart=.* "--hash" "([0-9a-f.]+)"/m.exec(text)?.[1],
     same: (a, b) => stripShell(a) === stripShell(b),
   };
 }

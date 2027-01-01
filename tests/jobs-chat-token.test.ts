@@ -10,6 +10,9 @@ import { sessionToken, loadOrMintToken } from '../src/daemon/api/server.js';
 import { Config } from '../src/instance/config/schema.js';
 import { installTimers, jobsState, showJob } from '../src/jobs/jobs-cli.js';
 import { jobHash, jobLabel, jobPin, jobWhat, readJobs, runJob, JOBS_FILE, type Job } from '../src/jobs/jobs.js';
+import { jobEditor } from '../src/jobs/jobs-edit.js';
+import { jobsView } from '../src/jobs/jobs-view.js';
+import { launchdTimers, systemdTimers } from '../src/jobs/timers.js';
 import { fakeTimers } from './jobs-rig.js';
 import { DM, GROUP, here, OWNER_CHAT, rig, turnOf } from './jobs-tools-rig.js';
 
@@ -17,7 +20,9 @@ import { DM, GROUP, here, OWNER_CHAT, rig, turnOf } from './jobs-tools-rig.js';
 
 const run = promisify(execFile);
 const RUN = 'sh scripts/card.sh';
-const DUMP = 'node -e "console.log(JSON.stringify(process.env))"';
+// Encoded: the token's own text is taken out of what a job prints.
+const DUMP = 'node -e "console.log(Buffer.from(JSON.stringify(process.env)).toString(`base64`))"'.replaceAll('`', "'");
+const CHAT = 'telegram:1';
 const TWO = ['ANGELIA_API_TOKEN', 'ANGELIA_SESSION_KEY'];
 
 /** One unsandboxed profile p with one chat, and its job file. */
@@ -35,7 +40,7 @@ function single(jobs: Record<string, unknown>, profile: Record<string, unknown> 
 async function envOf(cfg: Config, name: string): Promise<Record<string, string>> {
   let out = '';
   await runJob(cfg, 'p', name, async (_k, _c, text) => { out = text; }, { env: { PATH: process.env.PATH, ANGELIA_API_TOKEN: 'owner-token', ANGELIA_SESSION_KEY: 'telegram:other', ANGELIA_TURN_SECRET: 's' }, chatToken: (k) => `token-for-${k}` });
-  return JSON.parse(out) as Record<string, string>;
+  return JSON.parse(Buffer.from(out, 'base64').toString('utf8')) as Record<string, string>;
 }
 
 /** The daemon with a profile that has a shell and runs every command unasked, so its agent may write a run: job. */
@@ -52,7 +57,7 @@ async function daemon(t: { after(fn: () => unknown): void }) {
 }
 
 test('chat_token: the command gets the two variables of its own chat, and nothing else changes; without it neither', async () => {
-  const s = single({ on: { every: '1d', run: DUMP, chat_token: true }, off: { every: '1d', run: DUMP }, no: { every: '1d', run: DUMP, chat_token: false } });
+  const s = single({ on: { every: '1d', run: DUMP, chat: CHAT, chat_token: true }, off: { every: '1d', run: DUMP }, no: { every: '1d', run: DUMP, chat_token: false } });
   const on = await envOf(s.cfg, 'on'), off = await envOf(s.cfg, 'off');
   assert.equal(on.ANGELIA_API_TOKEN, 'token-for-telegram:1');
   assert.equal(on.ANGELIA_SESSION_KEY, 'telegram:1');
@@ -66,17 +71,28 @@ test('chat_token: goes with run: only, and is true or false', () => {
   assert.throws(() => single({ a: { every: '1d', run: RUN, chat_token: 'yes' } }).job('a'), /chat_token/);
 });
 
+test('chat_token: needs the chat written in the file, so the pin holds whose token it is', () => {
+  assert.throws(() => single({ a: { every: '1d', run: RUN, chat_token: true } }).job('a'), /chat_token: true needs the job's chat written too/);
+  assert.equal(single({ a: { every: '1d', run: RUN, chat_token: false } }).job('a').chat, undefined, 'off, it needs none');
+  const s = single({ a: { every: '1d', run: RUN, chat: CHAT, chat_token: true } });
+  assert.notEqual(jobHash(s.job('a')), jobHash({ ...s.job('a'), chat: 'telegram:2' }));
+});
+
 test('chat_token: in the pin when it is on, so turning it on needs an install; a job without it keeps its old hash', async () => {
   const s = single({ a: { every: '1d', run: RUN } });
-  // The hash 0.4.56 gave this job: an update must not make its timer "changed since it was installed".
+  // Computed by the code of the v0.4.56 tag for this very job: an update must not make its timer "changed since it was installed".
   assert.equal(jobHash(s.job('a')), '5461ac8a70b0d450');
   const before = jobPin(s.job('a'), s.cfg.profiles.p), deliver = async () => {};
   s.write({ a: { every: '1d', run: RUN, chat_token: false } });
   assert.equal(jobPin(s.job('a'), s.cfg.profiles.p), before, 'off and not written are the same job');
-  s.write({ a: { every: '1d', run: RUN, chat_token: true } });
-  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver, { hash: before }), /changed since it was installed/);
+  s.write({ a: { every: '1d', run: RUN, chat: CHAT, chat_token: true } });
+  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver, { hash: before }), /changed since it was installed: the file now asks for its chat's token \(chat_token: true\), and an install gives it to the command; if that change was yours, run angelia jobs install p/);
   const pin = jobPin(s.job('a'), s.cfg.profiles.p);
   assert.match(await runJob(s.cfg, 'p', 'a', deliver, { hash: pin }), /^ran/);
+  // Only its script changed: the token is not news then.
+  writeFileSync(join(s.cwd, 'scripts', 'card.sh'), 'echo other\n');
+  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver, { hash: pin }), /changed since it was installed; if/);
+  writeFileSync(join(s.cwd, 'scripts', 'card.sh'), 'echo card\n');
   // The definition's hash alone (timers from before scripts were pinned) does not cover the script.
   await assert.rejects(runJob(s.cfg, 'p', 'a', deliver, { hash: jobHash(s.job('a')) }), /changed since it was installed/);
   // Turned off again by hand: the timer with the token's pin does not run it either.
@@ -88,11 +104,19 @@ test('chat_token: written by hand, the list says out of date, and the install th
   const s = single({ a: { every: '1d', run: RUN } });
   const at = { stateDir: mkdtempSync(join(tmpdir(), 'angelia-jobct-st-')), home: s.cwd }, timers = fakeTimers(new Map());
   installTimers(s.cfg, '/t', ['p'], at, timers);
-  s.write({ a: { every: '1d', run: RUN, chat_token: true } });
+  s.write({ a: { every: '1d', run: RUN, chat: CHAT, chat_token: true } });
   const list = jobsState(s.cfg, '/t', ['p'], at, timers);
   assert.equal(list.drift, 1);
   assert.match(list.lines.join('\n'), /out of date .*\(with the chat's token\)/);
-  assert.match(installTimers(s.cfg, '/t', ['p'], at, timers).join('\n'), /installed .*run sh scripts\/card\.sh \(with the chat's token\)/);
+  const own = /^chat token: p\/a now gets the token of telegram:1 and acts as its agent/;
+  const lines = installTimers(s.cfg, '/t', ['p'], at, timers);
+  assert.match(lines.join('\n'), /installed .*run sh scripts\/card\.sh \(with the chat's token\)/);
+  assert.equal(lines.filter((l) => own.test(l)).length, 1, 'on a line of its own');
+  assert.ok(!lines.some((l) => l.startsWith('warning')), 'its script is in the pin');
+  // The script rewritten: a new timer, but the token is not new.
+  writeFileSync(join(s.cwd, 'scripts', 'card.sh'), 'echo other\n');
+  const again = installTimers(s.cfg, '/t', ['p'], at, timers);
+  assert.ok(again.some((l) => l.startsWith('installed ')) && !again.some((l) => own.test(l)), again.join('\n'));
   assert.match(showJob(s.cfg, 'p', 'a'), /^chat_token: true \(the command gets the token of telegram:1 and acts as its agent\)$/m);
   s.write({ a: { every: '1d', run: RUN } });
   assert.doesNotMatch(showJob(s.cfg, 'p', 'a') + jobWhat(s.job('a')), /token/);
@@ -100,11 +124,11 @@ test('chat_token: written by hand, the list says out of date, and the install th
 
 test('chat_token: a job marked by: agent that has it in the file does not run', async () => {
   const agent = { permission_mode: 'bypassPermissions', jobs: { agent_edit: true } };
-  const s = single({ a: { every: '1d', run: RUN, by: 'agent', chat_token: true }, b: { every: '1d', run: RUN, by: 'agent' } }, agent);
+  const s = single({ a: { every: '1d', run: RUN, chat: CHAT, by: 'agent', chat_token: true }, b: { every: '1d', run: RUN, by: 'agent' } }, agent);
   let said = 0;
   const deliver = async () => { said++; };
-  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver), /chat_token is the owner's to set/);
-  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver, { hash: jobPin(s.job('a'), s.cfg.profiles.p) }), /chat_token is the owner's to set/);
+  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver), /the file has chat_token: true on a job marked by: agent; the owner takes the field out, or runs angelia jobs edit a --profile p --chat-token/);
+  await assert.rejects(runJob(s.cfg, 'p', 'a', deliver, { hash: jobPin(s.job('a'), s.cfg.profiles.p) }), /marked by: agent/);
   assert.equal(said, 0);
   assert.match(await runJob(s.cfg, 'p', 'b', deliver), /^ran, sent/, 'its other jobs run as before');
 });
@@ -112,17 +136,18 @@ test('chat_token: a job marked by: agent that has it in the file does not run', 
 test('chat_token: an agent cannot set it, on a new job or its own', async (t) => {
   const d = await daemon(t);
   const add = (job: Record<string, unknown>) => d.asAgent({ action: 'add', name: 'x', job: { every: '1d', run: RUN, chat: DM, ...job } });
-  for (const v of [true, false]) {
-    const r = await add({ chat_token: v });
-    assert.equal(r.status, 403, String(v));
-    assert.match(r.body.error, /chat_token is the owner's to set/);
-  }
+  const r = await add({ chat_token: true });
+  assert.equal(r.status, 403);
+  assert.match(r.body.error, /chat_token is the owner's to set/);
   assert.equal(d.timers.size, 0);
   assert.deepEqual(d.sent, []);
   assert.equal((await add({})).status, 200, 'the same job without it is taken');
   const before = d.text();
-  for (const v of [true, false]) assert.equal((await d.asAgent({ action: 'edit', name: 'x', job: { chat_token: v } })).status, 403, String(v));
+  assert.equal((await d.asAgent({ action: 'edit', name: 'x', job: { chat_token: true } })).status, 403);
   assert.equal(d.text(), before);
+  // false asks for the default, so it is no request for the token.
+  assert.equal((await d.asAgent({ action: 'add', name: 'y', job: { every: '1d', run: RUN, chat: DM, chat_token: false } })).status, 200);
+  assert.ok(!('chat_token' in d.jobs().y));
 });
 
 test('chat_token: an agent cannot edit, turn off, remove or take over a job that has it, in any chat of the profile', async (t) => {
@@ -157,13 +182,16 @@ test('chat_token: a file written by hand gets the agent nothing: no edit, no tim
   const write = (jobs: Record<string, unknown>) => writeFileSync(join(d.cwd, JOBS_FILE), stringify({ jobs }));
   const mine = { every: '1d', run: RUN, chat: DM, by: 'agent', asked_in: DM, asked_by: ['telegram:1'] };
   assert.equal((await d.asAgent({ action: 'add', name: 'x', job: { every: '1d', run: RUN, chat: DM } })).status, 200);
-  const timer = d.timer('x')!;
-  const atTimer = (name: string) => runJob(d.cfg, 'a', name, async () => {}, { hash: timer.slice('pin='.length), chatToken: (k) => k });
-  await atTimer('x');
-  // With the mark, without the mark, and under another name: the timer that is there runs none of them.
-  for (const [name, j] of [['x', { ...mine, chat_token: true }], ['x', { every: '1d', run: RUN, chat: DM, chat_token: true }], ['y', { every: '1d', run: RUN, chat: DM, chat_token: true }]] as const) {
+  const plain = { every: '1d', run: RUN, chat: DM };
+  // With the mark, without the mark, and under another name: a timer installed for the very same job without
+  // the field runs none of them, so the field alone is what stops it.
+  for (const [name, j] of [['x', mine], ['x', plain], ['y', plain]] as const) {
     write({ [name]: j });
-    await assert.rejects(atTimer(name), /changed since it was installed/);
+    const atTimer = (hash: string) => runJob(d.cfg, 'a', name, async () => {}, { hash, chatToken: (k) => k });
+    const hash = jobPin(readJobs(d.cfg, 'a').jobs[name], d.cfg.profiles.a);
+    assert.match(await atTimer(hash), /^ran/);
+    write({ [name]: { ...j, chat_token: true } });
+    await assert.rejects(atTimer(hash), /changed since it was installed/);
     assert.equal((await d.asAgent({ action: 'edit', name, job: { every: '2d' } })).status, 403, 'and the daemon installs it for no agent');
   }
   // A change of another job installs that one only.
@@ -208,6 +236,88 @@ test('chat_token: an owner\'s edit of a job marked as the agent\'s does not turn
   planted();
   await d.owner({ action: 'edit', name: 'x', job: { chat_token: true } });
   assert.equal(d.jobs().x.chat_token, true, 'asked for, it is on');
+});
+
+test('chat_token: an owner\'s edit of something else does not turn on a field written by hand, and says so', async (t) => {
+  const d = await daemon(t);
+  const line = () => d.sent.filter(([c]) => `telegram:${c}` === OWNER_CHAT).at(-1)![1];
+  const base = { every: '1d', run: RUN, chat: DM };
+  const plant = () => writeFileSync(join(d.cwd, JOBS_FILE), stringify({ jobs: { x: { ...base, chat_token: true } } }));
+  const gone = (r: { body: { warnings: string[] } }) => r.body.warnings.some((w) => /^chat_token: true was in the file but not in this job's timer, so this change took it out; .*angelia jobs edit x --profile a --chat-token$/.test(w));
+  assert.equal((await d.owner({ action: 'add', name: 'x', job: base })).status, 200);
+  plant();
+  const other = await d.owner({ action: 'edit', name: 'x', job: { every: '2d' } });
+  assert.equal(other.status, 200);
+  assert.ok(!('chat_token' in d.jobs().x));
+  assert.equal(d.timer('x'), `pin=${jobPin(readJobs(d.cfg, 'a').jobs.x, d.cfg.profiles.a)}`);
+  assert.ok(gone(other), JSON.stringify(other.body.warnings));
+  // Asked for, it is on, and the line shows that it was not before.
+  plant();
+  const on = await d.owner({ action: 'edit', name: 'x', job: { chat_token: true } });
+  assert.equal(d.jobs().x.chat_token, true);
+  assert.ok(!gone(on));
+  assert.match(line(), /now .*, with the chat's token; was (?!.*token)/);
+  // In force, it stays through an edit of something else, its script rewritten since or not.
+  writeFileSync(join(d.cwd, 'scripts', 'card.sh'), 'echo other\n');
+  const kept = await d.owner({ action: 'edit', name: 'x', job: { every: '3d' } });
+  assert.equal(d.jobs().x.chat_token, true);
+  assert.ok(!gone(kept));
+  // A job with no timer (turned off) does not carry it either.
+  d.timers.clear();
+  assert.ok(gone(await d.owner({ action: 'edit', name: 'x', job: { every: '4d' } })));
+});
+
+test('chat_token: with no timers on the machine the file is in force, so an edit of something else keeps it', async () => {
+  const s = single({ a: { every: '1d', run: RUN, chat: CHAT, chat_token: true } });
+  const edit = jobEditor({ cfg: s.cfg, stateDir: mkdtempSync(join(tmpdir(), 'angelia-jobct-st-')), table: '/t', profileOf: () => 'p', notify: async () => {}, commit: async () => 'committed' });
+  const r = await edit({ action: 'edit', name: 'a', profile: 'p', job: { every: '2d' } }, { kind: 'owner' });
+  assert.deepEqual([s.job('a').chat_token, r.warnings], [true, []]);
+});
+
+test('chat_token: both kinds of timer say which pin they carry', () => {
+  const s = single({ a: { every: '1d', run: RUN, chat: CHAT, chat_token: true } });
+  const pin = jobPin(s.job('a'), s.cfg.profiles.p);
+  for (const timers of [launchdTimers(s.cwd, s.cwd), systemdTimers(s.cwd, s.cwd, () => ({ code: 0, out: '' }), 'Europe/Rome')]) assert.equal(timers.pin(timers.text(s.cfg, '/t', 'p', 'a', s.job('a'))), pin);
+});
+
+test('chat_token: the owner\'s command writes the profile\'s one chat in, and asks for it where there are more', async (t) => {
+  const d = await daemon(t);
+  assert.match((await d.owner({ action: 'add', name: 'x', job: { every: '1d', run: RUN, chat_token: true } })).body.error, /needs the job's chat written too/);
+  d.cfg.routes = d.cfg.routes.filter((r) => String(r.chat) !== '-100');
+  const r = await d.owner({ action: 'add', name: 'x', job: { every: '1d', run: RUN, chat_token: true } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(d.jobs().x.chat, DM);
+});
+
+test('chat_token: a command whose code no pin covers is taken with a warning', async (t) => {
+  const d = await daemon(t);
+  const out = join(d.inst, 'out.sh');
+  writeFileSync(out, 'echo hi\n');
+  const warned = async (name: string, command: string, token = true) => {
+    const r = await d.owner({ action: 'add', name, job: { every: '1d', run: command, chat: DM, chat_token: token } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return (r.body.warnings as string[]).filter((w) => /pin does not cover/.test(w)).join('\n');
+  };
+  assert.match(await warned('a', `sh ${out}`), /does not cover .*out\.sh: whoever can change that code runs it with the token of telegram:1/);
+  assert.match(await warned('b', 'make report'), /does not cover any file its command runs/);
+  assert.match(await warned('c', `${RUN} && sh ${out}`), /does not cover .*out\.sh/);
+  assert.equal(await warned('d', RUN), '');
+  assert.equal(await warned('e', `sh ${out}`, false), '', 'without the token nothing is new');
+  const edit = await d.owner({ action: 'edit', name: 'a', job: { every: '2d' } });
+  assert.match(edit.body.warnings.join('\n'), /does not cover .*out\.sh/);
+});
+
+test('chat_token: the token\'s own text is taken out of what the job prints, when it works and when it fails', async () => {
+  const s = single({ ok: { every: '1d', run: 'echo "t=$ANGELIA_API_TOKEN."', chat: CHAT, chat_token: true }, bad: { every: '1d', run: 'echo "t=$ANGELIA_API_TOKEN." >&2; exit 3', chat: CHAT, chat_token: true } });
+  const said: string[] = [];
+  for (const n of ['ok', 'bad']) await runJob(s.cfg, 'p', n, async (_k, _c, text) => { said.push(text); }, { chatToken: () => 'secret-of-the-chat' });
+  assert.equal(said.length, 2);
+  for (const x of said) { assert.match(x, /t=\[chat token\]\./); assert.doesNotMatch(x, /secret-of-the-chat/); }
+});
+
+test('chat_token: the read API says which job has it', () => {
+  const s = single({ on: { every: '1d', run: RUN, chat: CHAT, chat_token: true }, off: { every: '1d', run: RUN, chat_token: false }, no: { every: '1d', run: RUN } });
+  assert.deepEqual(jobsView(s.cfg, 'p', s.cwd, s.cwd).jobs.map((j) => [j.name, j.chat_token]), [['on', true], ['off', undefined], ['no', undefined]]);
 });
 
 test('chat_token: angelia jobs from the owner\'s terminal: the flags, show, and a run that is given the chat\'s token, never the owner\'s', async (t) => {
