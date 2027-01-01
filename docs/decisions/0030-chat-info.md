@@ -18,9 +18,9 @@ plugin has no adapter, and must not get one: it could send past the limits, or r
    answer, too many questions). A private chat has no name: what there is would be a person's.
 3. **Only for a chat that is in the table, where the plugin is on**, looked at before the question and again after it. Any other gets `{}`.
 4. **WhatsApp's limits belong to the chats.** One chat at a time, 1.5 seconds between them. A link goes first, with the name of its chat, since somebody
-   waits for them. (For a link the adapter may ask twice, one after the other: who is an admin, then the link.) Whoever waits is told after 20 seconds that
-   there is no answer, but the next question waits until that one ended, or a minute more. A chat that left the table while its question waited is not asked. A name is kept for an hour and a link for ten minutes, in memory only. What failed is not asked again for 5 minutes, and after
-   WhatsApp's "too many" nothing is asked for 15. The group's own list says if the bot is an admin; where it does not say so, the link is not asked for.
+   waits for them. (For a link the adapter may ask twice, one after the other: who is an admin, then the link.) Whoever waits is told 20 seconds after the question's own turn came that
+   there is no answer (behind a question that hangs, that turn may come 80 seconds later), but the next question waits until that one ended, or a minute more. A chat that left the table while its question waited is not asked. A name is kept for an hour and a link for ten minutes, in memory only. What failed is not asked again for 5 minutes, and after
+   WhatsApp's "too many" nothing is asked for 15. The group's own list says if the bot is an admin; where it says that it is none, the link is not asked for and is null, and where the bot does not find itself in the list, the link is not known.
 5. **It never rejects, and no turn waits for it.**
 
 ## The link lets anyone in

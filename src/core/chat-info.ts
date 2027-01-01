@@ -10,7 +10,7 @@ export interface ChatInfo { name?: string; link?: string | null }
 export const NAME_MS = 3600_000, LINK_MS = 10 * 60_000, FAILED_MS = 5 * 60_000;
 /** Between two questions to the platform, and after it said that there were too many. */
 export const GAP_MS = 1500, LIMITED_MS = 15 * 60_000;
-/** Who waits for an answer is told after this long that there is none. The question itself may still be out (Baileys gives up after a
+/** Who waits for an answer is told this long after the question went out that there is none; the time in the queue before it does not count. The question itself may still be out (Baileys gives up after a
  *  minute), and the next one waits for its end, but no longer than this more. */
 export const ANSWER_MS = 20_000, LATE_MS = 60_000;
 

@@ -154,7 +154,7 @@ const JobsSchema = z.object({
   jobs: z.array(z.object({
     name: z.string(), when: z.string(), kind: z.enum(['turn', 'send', 'run']), what: z.string(), chat: z.string().nullable(),
     enabled: z.boolean(),
-    installed: z.boolean().optional().describe('Its timer is on this machine and will fire (launchd, or an enabled systemd timer on Linux). Absent when that cannot be known; then `timerUnknown` is true. Before the feature `job-timers` it was always there, and always false on Linux.'),
+    installed: z.boolean().optional().describe('Its timer is on this machine and enabled (launchd, or a systemd timer on Linux). Absent when that cannot be known; then `timerUnknown` is true. Before the feature `job-timers` it was always there, and always false on Linux.'),
     timerUnknown: z.literal(true).optional(), runs: z.array(z.object({ at: z.string(), result: z.string() })),
     state: z.enum(['done', 'passed']).optional().describe('A one-time (at) job after its moment: done when it ran since, passed when it did not.'),
   })),

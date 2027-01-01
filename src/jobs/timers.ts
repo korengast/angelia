@@ -176,7 +176,8 @@ const namesIn = (dir: string): Set<string> | undefined => { try { return new Set
 
 /** Is the timer of job `label` on this machine, and enabled? Read from the files alone, as the daemon may be a system unit, where
  *  `systemctl --user` answers nobody while the user's timers run. On Linux the unit files are not enough: `put` writes them before
- *  `enable`, which may fail, and only the link that `enable` makes has the timer started. Undefined when it cannot be known: the files
+ *  `enable`, which may fail, and only the link that `enable` makes has the timer started at a boot. Enabled is no more than that: one that
+ *  was stopped by hand, or never started, does not fire until then. Undefined when it cannot be known: the files
  *  cannot be read, or no user timer runs here (the job may be called from cron, as NO_TIMERS says). */
 export function timerKnown(stateDir: string, home = homedir(), platform: string = process.platform, running: () => boolean = timersRun): (label: string) => boolean | undefined {
   if (platform === 'darwin') { const have = launchdTimers(stateDir, home).installed(); return (label) => have.has(label); }

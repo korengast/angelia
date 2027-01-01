@@ -167,10 +167,16 @@ test('runtime.chatInfo: only for a chat in the table where the plugin is on, bef
   await reg.startAll(pluginRuntimeOf(o, { cfg, log: () => {} } as never));
   assert.deepEqual(await rt.chatInfo(G(1), { link: true }), { name: 'Team', link: LINK });
   assert.deepEqual(await rt.chatInfo(G(1)), { name: 'Team' });
-  for (const key of [G(2), G(3), 'nonsense', '']) assert.deepEqual(await rt.chatInfo(key, { link: true }), {}, key);
+  // Off for one group only, in its route.
+  cfg.routes.push({ ...cfg.routes[0]!, chat: G(5).slice(9), plugins: { phone: false } });
+  for (const key of [G(2), G(3), G(5), 'nonsense', '']) assert.deepEqual(await rt.chatInfo(key, { link: true }), {}, key);
   assert.deepEqual(asked, [G(1).slice(9)], 'of the others nothing was asked');
   // The table lets the chat go while the platform is asked.
   cfg.routes.push({ ...cfg.routes[0]!, chat: G(4).slice(9) });
   meanwhile = () => { cfg.routes.pop(); };
   assert.deepEqual(await rt.chatInfo(G(4), { link: true }), {});
+  // And the owner turns the plugin off there.
+  cfg.routes.push({ ...cfg.routes[0]!, chat: G(6).slice(9) });
+  meanwhile = () => { cfg.routes.at(-1)!.plugins = { phone: false }; };
+  assert.deepEqual(await rt.chatInfo(G(6), { link: true }), {});
 });

@@ -737,7 +737,9 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     try {
       const ours = new Set(this.ourIds().map(bareId)), meta = await this.groupMeta(chat);
       const us = meta.participants.find((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x))));
-      if (!us?.admin) return null;
+      // Our own lid may not be known yet: that is not "no admin".
+      if (!us) throw new Error('our place in the group\'s list is not known');
+      if (!us.admin) return null;
       const code = await this.sock.groupInviteCode(chat);
       return code && /^[A-Za-z0-9_-]{8,64}$/.test(code) ? `https://chat.whatsapp.com/${code}` : null;
     } catch (e) {
