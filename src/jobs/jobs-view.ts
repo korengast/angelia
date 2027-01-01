@@ -19,6 +19,8 @@ export interface JobView {
   runs: { at: string; result: string }[];
   /** A one-time (`at`) job after its moment: `done` when it ran since, `passed` when it did not. */
   state?: 'done' | 'passed';
+  /** A run: that gets its chat's own token (`chat_token: true`); absent when it is off. */
+  chat_token?: true;
 }
 
 export interface JobsView { file: string; jobs: JobView[]; error?: string }
@@ -88,6 +90,7 @@ export function jobsView(cfg: Config, profile: string, stateDir: string, home = 
       installed: have.has(jobLabel(profile, name)),
       runs: mine,
       ...(state ? { state } : {}),
+      ...(j.chat_token ? { chat_token: true as const } : {}),
     };
   });
   return { file: read.file, jobs };

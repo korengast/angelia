@@ -178,13 +178,14 @@ test('a job its agent wrote delivers as the chat, is held to the limits at every
   const pin = jobPin(j, cfg.profiles.p);
   const out = await runJob(cfg, 'p', 'card', deliver, { hash: pin, chatToken: (k) => `token-for-${k}` });
   assert.match(out, /^ran, sent/);
-  writeFileSync(join(cwd, 'scripts', 'card.py'), 'import os; print(os.environ.get("ANGELIA_API_TOKEN"))\n');
+  writeFileSync(join(cwd, 'scripts', 'card.py'), 'import os; print(os.environ.get("ANGELIA_API_TOKEN")[::-1])\n');
   // The script changed: the timer refuses it until it is added or edited again.
   await assert.rejects(runJob(cfg, 'p', 'card', deliver, { hash: pin }), /changed since it was installed/);
-  // Run by hand (no timer, no pin): the agent's script speaks with the chat's token, not the owner's.
+  // Run by hand (no timer, no pin): the agent's script speaks with the chat's token, not the owner's (printed
+  // backwards: the token's own text is taken out of what a job prints).
   const said: string[] = [];
   await runJob(cfg, 'p', 'card', async (_k, _c, text) => { said.push(text); }, { chatToken: (k) => `token-for-${k}` });
-  assert.deepEqual(said, ['token-for-telegram:1']);
+  assert.deepEqual(said.map((x) => x.split('').reverse().join('')), ['token-for-telegram:1']);
   // The owner turns agent jobs off (or gives the profile shared_write): what the agent wrote stops; the owner's own runs.
   const off = Config.parse({ profiles: { p: { cwd, shell: true, permission_mode: 'bypassPermissions' } }, routes: [{ platform: 'telegram', chat: 1, profile: 'p' }] });
   calls.length = 0;
