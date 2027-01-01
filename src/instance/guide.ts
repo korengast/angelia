@@ -475,10 +475,12 @@ sandbox it can still open the owner's files, as any run: job can. Only the owner
 (angelia jobs add|edit <job> --profile <p> --chat-token; --no-chat-token takes it away). An agent's change
 with it, and an agent's edit or removal of a job that has it, is refused; a job marked by: agent
 that has it in the file does not run. Written in the file by hand, it needs angelia jobs install: the
-timer refuses the changed job until then, and an owner's edit without --chat-token takes it out again
-(also when the job was disabled, as it has no timer then). Where cron calls angelia jobs run, and at a
+timer refuses the changed job until then. Where no timer carries the very job in the file (written by hand,
+disabled, its one time over, its timer removed), nobody knows who set the field, so an owner's edit is refused
+until it says --chat-token or --no-chat-token; --disable and rm need neither. Without chat: that one job is
+not installed and does not run. Where cron calls angelia jobs run, and at a
 run by hand, no pin is checked: the field works as soon as it is in the file. Name the script in run: and
-keep it in the profile's folder: add, edit and install warn when the timer's pin does not cover the code.
+keep it in the profile's folder: add, edit and an install that writes its timer warn when the timer's pin does not cover the code.
 angelia jobs and angelia jobs show say which job has it. The token's exact text is taken out of what a job prints.
 
 On Linux the workspace commit gate checks only the timers Angelia installed: a job added to the

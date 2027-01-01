@@ -5,7 +5,7 @@ import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync
 import { randomBytes } from 'node:crypto';
 import { KEPT_DIR } from '../core/session/kept-file.js';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import type { Config, Profile } from '../instance/config/schema.js';
@@ -79,7 +79,8 @@ export const Job = z.object({
   session: z.literal('new').optional(),
   /** For `run`: the command gets its chat's own API token, also outside a sandbox, and so acts as that
    *  chat's agent. The owner's to set: an agent's change with it, or to a job that has it, is refused.
-   *  Needs `chat` written, so the pin holds whose token it is when the routes change. */
+   *  Needs `chat` written, so the pin holds whose token it is when the routes change: checked on add,
+   *  edit, install and run, not on read, so one such job does not stop the others (tokenNoChat). */
   chat_token: z.boolean().optional(),
   /** Written by the daemon on an agent's change, never by hand: the chat it was asked in and the people
    *  of that turn (platform:id). Checked again at every run (jobs.ask_from, the route's owners). */
@@ -92,7 +93,6 @@ export const Job = z.object({
   if (j.schedule) { try { cronCalendar(j.schedule); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); } }
   if (!j.turn && (j.tools !== undefined || j.session)) ctx.addIssue({ code: 'custom', message: 'tools and session go with a turn: job only' });
   if (!j.run && j.chat_token !== undefined) ctx.addIssue({ code: 'custom', message: 'chat_token goes with a run: job only (a turn: or send: runs no command to give it to)' });
-  if (j.run && j.chat_token && !j.chat) ctx.addIssue({ code: 'custom', message: 'chat_token: true needs the job\'s chat written too (chat: <platform:chat>), so its timer holds whose token the command gets' });
   if ((j.asked_in === undefined) !== (j.asked_by === undefined)) ctx.addIssue({ code: 'custom', message: 'asked_in and asked_by go together' });
 });
 export type Job = z.infer<typeof Job>;
@@ -169,13 +169,17 @@ function jobFiles(j: Job, p: Profile, home: string): { pinned: string[]; outside
   return { pinned: [...pinned].sort(), outside: [...outside].sort() };
 }
 
+/** Why a job with chat_token: true and no chat written is not taken, installed or run. */
+export const tokenNoChat = (j: Job): string | undefined => (j.chat_token && !j.chat ? 'chat_token: true needs the job\'s chat written too (chat: <platform:chat>), so its timer holds whose token the command gets' : undefined);
+
 /** What the owner hears of a job with chat_token: true whose code the timer's pin does not hold: whoever
- *  can write that code runs it with the chat's token. A file this user cannot write (/usr/bin/python3) is
- *  not named. Undefined when the pin covers what the command names; what a script loads is never seen. */
+ *  can write that code runs it with the chat's token. A file this user can neither write nor replace
+ *  in its folder (/usr/bin/python3) is not named. Undefined when the pin covers what the command names; what a script loads is never seen. */
 export function unpinnedToken(j: Job, p: Profile, name: string, home = homedir()): string | undefined {
   if (!j.run || !j.chat_token) return undefined;
   const { pinned, outside } = jobFiles(j, p, home);
-  const open = outside.filter((f) => { try { accessSync(f, constants.W_OK); return true; } catch { return false; } });
+  const writable = (f: string) => { try { accessSync(f, constants.W_OK); return true; } catch { return false; } };
+  const open = outside.filter((f) => writable(f) || writable(dirname(f)));
   if (pinned.length && !open.length) return undefined;
   return `job ${name} has chat_token: true, and its timer's pin does not cover ${open.length ? open.join(', ') : 'any file its command runs'}: whoever can change that code runs it with the token of ${j.chat}; keep the script in the profile's folder and name it in run:`;
 }
@@ -375,10 +379,12 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   // the next install pins its scripts too. One installed since carries the pin, and a changed script
   // fails it. A job its agent wrote, or one with chat_token, was always installed with the pin, so only
   // the pin passes.
+  const noChat = tokenNoChat(j);
+  if (noChat) throw new Error(`job ${name} does not run: ${noChat}; or take the field out: angelia jobs edit ${name} --profile ${profile} --no-chat-token`);
   const pin = jobPin(j, cfg.profiles[profile]);
   if (opts.hash && opts.hash !== pin && (j.by === 'agent' || j.chat_token || opts.hash !== jobHash(j))) {
-    // Said when the definition changed, not only its script: an install is then what turns the token on.
-    const token = j.chat_token && j.by !== 'agent' && !pinOfJob(opts.hash, j) ? ': the file now asks for its chat\'s token (chat_token: true), and an install gives it to the command' : '';
+    // The hash does not tell which field changed, so the token is named and never called new.
+    const token = j.chat_token && j.by !== 'agent' ? `: ${pinOfJob(opts.hash, j) ? 'its script changed' : 'its definition in the file is another one'}, and once installed it runs with the token of ${j.chat} (chat_token: true)` : '';
     throw new Error(`job ${profile}/${name}, or a script it runs, changed since it was installed${token}; if that change was yours, run angelia jobs install ${profile}`);
   }
   if (j.at) {

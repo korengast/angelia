@@ -184,7 +184,7 @@ export const JobEditBody = z.object({
     timeout_seconds: z.number().positive().optional(), enabled: z.boolean().optional(),
     tools: z.array(z.string().min(1)).max(50).optional().describe('A turn\'s permission rules it may use without being asked; replaces the list, [] clears it. Granted only with session: new (a job with tools and no session: new is refused). An agent\'s job never gets grants, whoever asked: one whose tools the profile does not already approve waits, off, for the owner\'s edit, which grants them.'),
     session: z.enum(['new', 'chat']).optional().describe('A turn: `new` runs it in a session of its own, `chat` (the default) in the chat\'s.'),
-    chat_token: z.boolean().optional().describe('A run: true gives the command its chat\'s own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat\'s agent; the job\'s `chat` is written with it (the profile\'s one chat when none is given). false takes it away. true is for the owner\'s token only: 403 for an agent, as is its change or removal of a job that has it. An edit without it takes out a `chat_token` that was written into the file by hand and no timer carries, with a line in `warnings`.'),
+    chat_token: z.boolean().optional().describe('A run: true gives the command its chat\'s own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat\'s agent; the job\'s `chat` is written with it (the profile\'s one chat when none is given). false takes it away. true is for the owner\'s token only: 403 for an agent, as is its change or removal of a job that has it. An edit without it, other than `enabled: false`, is refused (409) when the file has it and no timer carries this very job: it is not known then if the owner set it.'),
   }).strict().optional().describe('add: the job; edit: the fields to change (one action given replaces the other two).'),
   token: legacyToken,
 });
@@ -194,7 +194,8 @@ const JobEditSchema = ok.extend({
   timer: z.string().describe('installed, removed, or why there is none.'),
   told: z.array(z.string()).describe('The chats told of the change: the owner\'s, and the profile\'s.'),
   commit: z.string().describe('What happened in git.'),
-  warnings: z.array(z.string()).describe('What the caller must see about a change that was made (a chat not told, no commit, a `chat_token` taken out or not covered by the timer\'s pin); the change stands.'),
+  warnings: z.array(z.string()).describe('What failed after a change that was made (a chat not told, no commit); the change stands.'),
+  notes: z.array(z.string()).describe('What the owner should know of the job\'s `chat_token`, where nothing failed: its script changed, the timer\'s pin does not cover its code, or the field went with the mark of an agent\'s job.'),
 });
 
 /** What a job's timer adds to its turn (POST /turn `job`, ADR 0021). */
@@ -357,9 +358,9 @@ export const ROUTES: Route[] = [
   {
     method: 'POST', path: '/job', summary: 'Add, change or remove one scheduled job (`angelia jobs add|edit|rm`)', token: 'any', stability: 'internal',
     description: 'An agent\'s token changes its own profile\'s jobs, within the profile\'s limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner\'s token any profile\'s, without limits. '
-      + 'The daemon writes the job file, installs that job\'s timer, tells the owner\'s chat and the profile\'s chat, and commits the file. 403: the agent may not change its jobs, or this one (`chat_token`); 409: the job exists (add), the file does not load, or no owner\'s chat is set; 429: 12 changes in the profile in the last hour; 502: the owner\'s chat could not be told within 20 seconds, so nothing changed.',
+      + 'The daemon writes the job file, installs that job\'s timer, tells the owner\'s chat and the profile\'s chat, and commits the file. 403: the agent may not change its jobs, or this one (`chat_token`); 409: the job exists (add), the file does not load, it is not known who set the job\'s `chat_token`, or no owner\'s chat is set; 429: 12 changes in the profile in the last hour; 502: the owner\'s chat could not be told within 20 seconds, so nothing changed.',
     body: JobEditBody, response: JobEditSchema, errors: [400, 403, 404, 409, 429, 500, 502],
-    answer: { ok: true, action: 'add', profile: 'mail', job: 'digest', when: 'every 8h', chat: 'telegram:123456', what: 'turn "Summarise the new mail." (by its agent)', timer: 'installed', told: ['whatsapp:15551234567@s.whatsapp.net', 'telegram:123456'], commit: 'committed 3f2a1bc and pushed', warnings: [] },
+    answer: { ok: true, action: 'add', profile: 'mail', job: 'digest', when: 'every 8h', chat: 'telegram:123456', what: 'turn "Summarise the new mail." (by its agent)', timer: 'installed', told: ['whatsapp:15551234567@s.whatsapp.net', 'telegram:123456'], commit: 'committed 3f2a1bc and pushed', warnings: [], notes: [] },
   },
   {
     method: 'POST', path: '/restart-after-turn', summary: 'Restart once this chat\'s running turn is over (`angelia restart` from an agent)', token: 'chat', stability: 'internal',

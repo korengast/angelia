@@ -43,7 +43,7 @@ export const turnOf = (key: string, senders: string[], kind: OriginItem['kind'] 
   items: senders.map((sender) => ({ kind, sender, chat: key, at: '' })),
 });
 
-export async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry; env?: NodeJS.ProcessEnv; profile?: Record<string, unknown> } = {}) {
+export async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry; env?: NodeJS.ProcessEnv; profile?: Record<string, unknown>; commit?: string } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobtools-'));
   const cwd = join(inst, 'a');
   mkdirSync(cwd, { recursive: true });
@@ -57,7 +57,7 @@ export async function rig(t: { after(fn: () => unknown): void }, o: { owners?: s
   const openTasks: { n: number | undefined } = { n: 0 };
   const timers = new Map<string, string>();
   const api = new ApiServer(apiDeps(orch, cfg, () => ({}), inst, {
-    timers: fakeTimers(timers), table: join(inst, 'routing.yaml'), commit: async () => 'not committed: a test',
+    timers: fakeTimers(timers), table: join(inst, 'routing.yaml'), commit: async () => o.commit ?? 'not committed: a test',
     turnOrigin: (key) => (origin ? origin(key) : orch.turnOrigin(key)),
     openTasks: () => openTasks.n,
   }), token);

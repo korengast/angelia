@@ -490,9 +490,9 @@ file is stale: `rm ~/.angelia/daemon.pid`, then start again.
 `angelia jobs install <profile>` takes the new definition; `angelia jobs` lists what is out of step.
 A job its agent wrote (`by: agent`) also stops when its script changed: the agent runs
 `angelia jobs edit <job>` with any flag to take the new script, and the change is told again.
-After `chat_token: true` was written into the file by hand the line also says that the file now asks for
-the chat's token: the timer does not give it to the command before an install. If nobody you know wrote
-it, take it out (`angelia jobs edit <job> --profile <p> --no-chat-token`). Where cron calls `angelia jobs
+For a job with `chat_token: true` the line also says so, and what differs: its definition or its script.
+It cannot say if the field is new. The command does not run before an install. If nobody you know wrote
+the field, take it out (`angelia jobs edit <job> --profile <p> --no-chat-token`). Where cron calls `angelia jobs
 run` nothing refuses it: there the field works as soon as it is in the file.
 
 **Before going back to 0.4.56 or older: take `chat_token` out of every job file.** Those versions do not

@@ -93,9 +93,10 @@ plant a command that runs every minute, unasked, for weeks.
   profile exists in the code, and none is added.
 - **The owner's token.** The same route, with `profile`, for any profile, without the limits. An
   owner's edit drops the `by: agent` mark: the owner vouches for the whole job then, except for
-  `chat_token`: that edit turns it on only when it asks for it, or when the job's timer carries it already.
+  `chat_token`: where no timer carries this very job, the edit must say if the field stays, or it is refused
+  (not when it disables the job).
 - **`chat_token` is in the timer's pin, with the job's chat.** Written by hand it gives nothing until an
-  install, which names it. Only a timer checks a pin: a run from cron or by hand takes the file as it is.
+  install, which names it. Without a chat written, that one job is not installed and does not run. Only a timer checks a pin: a run from cron or by hand takes the file as it is.
 - **Committed alone.** The job file is committed by path (`git commit -- <file>`), in whatever
   repository holds it, leaving anything else staged there as it was; pushed only when that
   repository is the instance's workspace and has a remote. A secret-shaped value in the job being

@@ -12,7 +12,7 @@ import { sessionKey } from '../core/types.js';
 import { chatLines } from '../core/lines.js';
 import {
   jobChat, jobLabel, logJob,
-  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, pinOfJob, unpinnedToken, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, pinOfJob, jobPin, tokenNoChat, unpinnedToken, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
 import { NO_TIMERS, osTimers, type JobTimers } from './timers.js';
@@ -90,6 +90,7 @@ async function jobEdit(action: 'add' | 'edit' | 'rm', argv: string[]): Promise<v
   console.log(`commit: ${String(r.commit)}`);
   const warnings = (r.warnings as string[] | undefined) ?? [];
   for (const w of warnings) console.log(`warning: ${w}`);
+  for (const n of (r.notes as string[] | undefined) ?? []) console.log(`note: ${n}`);
   // The change stands; what failed after it is for the caller to see and act on.
   if (warnings.length) process.exitCode = 1;
 }
@@ -139,6 +140,7 @@ const needTimers = (at: Place): JobTimers => {
 /** `angelia jobs install`: each profile's timers made to match its file. Returns the lines it says. */
 export function installTimers(cfg: Config, table: string, profiles: string[], at: Place = here(), t: JobTimers = needTimers(at)): string[] {
   const out: string[] = [];
+  let skipped = 0;
   for (const profile of profiles) {
     const { want, have, past } = plan(cfg, table, profile, at, t);
     for (const label of have.keys()) {
@@ -149,21 +151,25 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
       out.push(p ? `removed ${label}: at ${p.j.at} has passed${p.state === 'done' ? '' : ', and it did not run (missed)'}` : `removed ${label}`);
     }
     for (const [label, w] of want) {
+      const noChat = tokenNoChat(w.j);
+      if (noChat) { skipped++; out.push(`not installed ${label}: ${noChat}; or take the field out: angelia jobs edit ${w.name} --profile ${profile} --no-chat-token`); continue; }
       if (same(t, have.get(label), w.plist) && t.loaded(label)) continue;
       t.put(label, w.plist);
       // A timer written anew starts with a clean slate: its next failure is said again.
       setJobFailing(at.stateDir, label, undefined);
       out.push(`installed ${label}: ${jobWhen(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${jobWhat(w.j, profileJobSandboxed(cfg, profile))}`);
-      // The timer before did not carry it: this install is what turns the token on.
-      const was = have.get(label);
-      if (w.j.chat_token && w.j.by !== 'agent' && !pinOfJob(was && t.pin(was), w.j)) {
-        out.push(`chat token: ${profile}/${w.name} now gets the token of ${w.j.chat} and acts as its agent (chat_token: true); if you did not ask for that, angelia jobs edit ${w.name} --profile ${profile} --no-chat-token`);
+      // What differs from the timer before, as far as its pin tells: not whether the token is new.
+      if (w.j.chat_token && w.j.by !== 'agent') {
+        const was = have.get(label), pin = was && t.pin(was);
+        const runs = `chat token: ${profile}/${w.name} runs with the token of ${w.j.chat} and acts as its agent (chat_token: true)`;
+        if (!pinOfJob(pin, w.j)) out.push(`${runs}; ${was ? 'its timer before was made from another definition' : 'it had no timer before'}; if you did not ask for the token, angelia jobs edit ${w.name} --profile ${profile} --no-chat-token`);
+        else if (pin !== jobPin(w.j, cfg.profiles[profile])) out.push(`${runs}; its script changed since its timer before; if that change was not yours, read the script now`);
         const loose = unpinnedToken(w.j, cfg.profiles[profile], w.name);
         if (loose) out.push(`warning: ${loose}`);
       }
     }
   }
-  out.push('Timers match the job files.');
+  out.push(skipped ? `Timers match the job files, except ${skipped} not installed.` : 'Timers match the job files.');
   return out;
 }
 

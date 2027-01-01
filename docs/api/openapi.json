@@ -1807,7 +1807,7 @@
     "/job": {
       "post": {
         "summary": "Add, change or remove one scheduled job (`angelia jobs add|edit|rm`)",
-        "description": "An agent's token changes its own profile's jobs, within the profile's limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner's token any profile's, without limits. The daemon writes the job file, installs that job's timer, tells the owner's chat and the profile's chat, and commits the file. 403: the agent may not change its jobs, or this one (`chat_token`); 409: the job exists (add), the file does not load, or no owner's chat is set; 429: 12 changes in the profile in the last hour; 502: the owner's chat could not be told within 20 seconds, so nothing changed.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
+        "description": "An agent's token changes its own profile's jobs, within the profile's limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner's token any profile's, without limits. The daemon writes the job file, installs that job's timer, tells the owner's chat and the profile's chat, and commits the file. 403: the agent may not change its jobs, or this one (`chat_token`); 409: the job exists (add), the file does not load, it is not known who set the job's `chat_token`, or no owner's chat is set; 429: 12 changes in the profile in the last hour; 502: the owner's chat could not be told within 20 seconds, so nothing changed.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
         "operationId": "postJob",
         "tags": [
           "internal"
@@ -1896,7 +1896,7 @@
                         ]
                       },
                       "chat_token": {
-                        "description": "A run: true gives the command its chat's own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat's agent; the job's `chat` is written with it (the profile's one chat when none is given). false takes it away. true is for the owner's token only: 403 for an agent, as is its change or removal of a job that has it. An edit without it takes out a `chat_token` that was written into the file by hand and no timer carries, with a line in `warnings`.",
+                        "description": "A run: true gives the command its chat's own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat's agent; the job's `chat` is written with it (the profile's one chat when none is given). false takes it away. true is for the owner's token only: 403 for an agent, as is its change or removal of a job that has it. An edit without it, other than `enabled: false`, is refused (409) when the file has it and no timer carries this very job: it is not known then if the owner set it.",
                         "type": "boolean"
                       }
                     }
@@ -1970,7 +1970,14 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "What the caller must see about a change that was made (a chat not told, no commit, a `chat_token` taken out or not covered by the timer's pin); the change stands."
+                      "description": "What failed after a change that was made (a chat not told, no commit); the change stands."
+                    },
+                    "notes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What the owner should know of the job's `chat_token`, where nothing failed: its script changed, the timer's pin does not cover its code, or the field went with the mark of an agent's job."
                     }
                   },
                   "required": [
@@ -1981,7 +1988,8 @@
                     "timer",
                     "told",
                     "commit",
-                    "warnings"
+                    "warnings",
+                    "notes"
                   ]
                 },
                 "example": {
@@ -1998,7 +2006,8 @@
                     "telegram:123456"
                   ],
                   "commit": "committed 3f2a1bc and pushed",
-                  "warnings": []
+                  "warnings": [],
+                  "notes": []
                 }
               }
             }
