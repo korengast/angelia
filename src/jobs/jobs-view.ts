@@ -14,8 +14,8 @@ export interface JobView {
   what: string;
   chat: string | null;
   enabled: boolean;
-  /** Its timer is on this machine for this instance: launchd on macOS, systemd on Linux (`angelia jobs` says whether it
-   *  is up to date). Absent when that cannot be known: then `timerUnknown` is true. */
+  /** Its timer is on this machine for this instance, and on Linux enabled: launchd on macOS, systemd on Linux (`angelia jobs`
+   *  says whether it is up to date). Absent when that cannot be known: then `timerUnknown` is true. */
   installed?: boolean;
   timerUnknown?: true;
   /** Newest first, at most RUNS_MAX, from jobs.log. */

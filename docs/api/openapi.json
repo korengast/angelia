@@ -1639,7 +1639,7 @@
                             "type": "boolean"
                           },
                           "installed": {
-                            "description": "Its timer is on this machine (launchd, or systemd on Linux). Absent when that cannot be known; then `timerUnknown` is true. Before the feature `job-timers` it was always there, and always false on Linux.",
+                            "description": "Its timer is on this machine and will fire (launchd, or an enabled systemd timer on Linux). Absent when that cannot be known; then `timerUnknown` is true. Before the feature `job-timers` it was always there, and always false on Linux.",
                             "type": "boolean"
                           },
                           "timerUnknown": {

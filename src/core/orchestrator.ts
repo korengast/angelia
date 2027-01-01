@@ -3282,8 +3282,8 @@ export class Orchestrator {
   /** What the platform says of a chat in the table (chat-info.ts); nothing of any other. */
   async chatInfo(key: string, o: { link?: boolean } = {}): Promise<ChatInfo> {
     if (!this.routed(key)) return {};
-    const info = await this.chatInfos.get(key, o);
-    // It may have waited: the table may have let the chat go meanwhile.
+    const info = await this.chatInfos.get(key, { ...o, still: () => this.routed(key) });
+    // The table may have let the chat go while the platform was asked.
     return this.routed(key) ? info : {};
   }
 

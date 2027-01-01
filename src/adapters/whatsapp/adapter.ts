@@ -729,15 +729,15 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     return code ? `https://chat.whatsapp.com/${code}` : undefined;
   }
 
-  /** The link the group has now (Sender.presentInvite). The server gives it to an admin alone, so where the group's list says we are
-   *  none it is not asked. The question is a 'get': it makes no link and resets none. */
+  /** The link the group has now (Sender.presentInvite). The server gives it to an admin alone, so where the group's list does not
+   *  say that we are one it is not asked. The question is a 'get': it makes no link and resets none. */
   async presentInvite(chat: string): Promise<string | null> {
     if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
     if (!chat.endsWith('@g.us')) return null;
     try {
       const ours = new Set(this.ourIds().map(bareId)), meta = await this.groupMeta(chat);
       const us = meta.participants.find((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x))));
-      if (us && !us.admin) return null;
+      if (!us?.admin) return null;
       const code = await this.sock.groupInviteCode(chat);
       return code && /^[A-Za-z0-9_-]{8,64}$/.test(code) ? `https://chat.whatsapp.com/${code}` : null;
     } catch (e) {

@@ -829,6 +829,8 @@ test('presentInvite: the link the group has, for an admin; where the group says 
   assert.equal(await a.presentInvite(g), 'https://chat.whatsapp.com/AbCdEfGh12345678');
   us(null);
   assert.equal(await a.presentInvite(g), null);
+  us('admin', '902@lid');
+  assert.equal(await a.presentInvite(g), null, 'it does not find itself in the list');
   assert.deepEqual(s.invites, [g], 'asked only as an admin');
   us('superadmin', '15550009999@s.whatsapp.net');
   for (const [said, want] of [[Object.assign(new Error('not-authorized'), { data: 401 }), null], [Object.assign(new Error('x'), { data: 403 }), null], [undefined, null], ['javascript:x', null]] as const) {

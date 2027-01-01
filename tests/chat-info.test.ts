@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChatInfos, FAILED_MS, LIMITED_MS, LINK_MS, NAME_MS } from '../src/core/chat-info.js';
+import { ChatInfos, FAILED_MS, GAP_MS, LIMITED_MS, LINK_MS, NAME_MS } from '../src/core/chat-info.js';
 import { Orchestrator, type Sender } from '../src/core/orchestrator.js';
 import { pluginRuntimeOf } from '../src/daemon/plugin-runtime.js';
 import { Config } from '../src/instance/config/schema.js';
@@ -21,21 +21,22 @@ const LINK = 'https://chat.whatsapp.com/AbCdEfGh12345678';
 const G = (n: number) => `whatsapp:12036300000000000${n}@g.us`;
 
 /** A sender that counts what it is asked. `name` and `link`: its answers, or what it throws. */
-function platform(more: Partial<Sender> & { name?: unknown; link?: unknown } = {}) {
-  const asked: string[] = [], now = { at: 1_000_000 }, log: string[] = [], open = { now: 0, most: 0 };
+function platform(more: Partial<Sender> & { name?: unknown; link?: unknown } = {}, gap = 1) {
+  const asked: string[] = [], at: number[] = [], now = { at: 1_000_000 }, log: string[] = [], open = { now: 0, most: 0 };
   const say = async (what: string, v: unknown) => {
     asked.push(what);
+    at.push(performance.now());
     open.most = Math.max(open.most, ++open.now);
     await new Promise((r) => setTimeout(r, 1));
     open.now--;
     if (v instanceof Error) throw v;
     return v as never;
   };
-  const p = { name: 'Team' as unknown, link: LINK as unknown, asked, now, log, open, infos: undefined as unknown as ChatInfos };
+  const p = { name: 'Team' as unknown, link: LINK as unknown, asked, at, now, log, open, infos: undefined as unknown as ChatInfos };
   const sender: Sender = { send: async () => {}, chatName: (c) => say(`name ${c.slice(-6, -5)}`, p.name), presentInvite: (c) => say(`link ${c.slice(-6, -5)}`, p.link), ...more };
   if ('name' in more) p.name = more.name;
   if ('link' in more) p.link = more.link;
-  p.infos = new ChatInfos((name) => (name === 'whatsapp' ? sender : undefined), (l) => log.push(l), () => now.at, 1, 50);
+  p.infos = new ChatInfos((name) => (name === 'whatsapp' ? sender : undefined), (l) => log.push(l), () => now.at, gap, 50, 100);
   return p;
 }
 
@@ -54,13 +55,18 @@ test('chat info: a name is asked once an hour, a link only when it is wanted and
   assert.deepEqual(await p.infos.get(G(1)), { name: 'A new name of it' });
 });
 
-test('chat info: one question at a time, and a link goes before the names that wait', async () => {
+test('chat info: one question at a time, and a link goes before the names that wait, with the name of its own chat', async () => {
   const p = platform();
   const names = [1, 2, 3, 4].map((n) => p.infos.get(G(n)));
   await p.infos.get(G(5), { link: true });
   await Promise.all(names);
   assert.equal(p.open.most, 1);
-  assert.equal(p.asked.indexOf('link 5'), 1, p.asked.join());
+  assert.deepEqual(p.asked.slice(0, 3), ['name 1', 'name 5', 'link 5']);
+  // Its name waits among the others already when the link is wanted.
+  const q = platform(), list = [1, 2, 3, 4].map((n) => q.infos.get(G(n)));
+  await q.infos.get(G(4), { link: true });
+  await Promise.all(list);
+  assert.deepEqual(q.asked, ['name 1', 'name 4', 'link 4', 'name 2', 'name 3']);
 });
 
 test('chat info: none to be had is null, not known is absent, and a failure is not asked again at once', async () => {
@@ -92,6 +98,42 @@ test('chat info: after "too many" nothing is asked for a while, also not what wa
   assert.deepEqual(await p.infos.get(G(2)), { name: 'Team' });
   const off = platform({ connected: false });
   assert.deepEqual([await off.infos.get(G(1), { link: true }), off.asked], [{}, []]);
+});
+
+test('chat info: a pause between two questions, 1.5 seconds when nothing else is said', async () => {
+  const p = platform({}, 60);
+  await Promise.all([1, 2, 3].map((n) => p.infos.get(G(n))));
+  for (const i of [1, 2]) assert.ok(p.at[i]! - p.at[i - 1]! >= 59, p.at.join());
+  assert.deepEqual([GAP_MS, (new ChatInfos(() => undefined, () => {}) as unknown as { gapMs: number }).gapMs], [1500, 1500]);
+});
+
+test('chat info: when there is no name now, the last one stays, and it is asked again in five minutes', async () => {
+  const p = platform();
+  await p.infos.get(G(1));
+  p.now.at += NAME_MS;
+  p.name = undefined;
+  assert.deepEqual(await p.infos.get(G(1)), { name: 'Team' });
+  p.now.at += FAILED_MS;
+  p.name = 'Other';
+  assert.deepEqual(await p.infos.get(G(1)), { name: 'Other' });
+});
+
+test('chat info: a chat that left the table while its question waited is not asked', async () => {
+  const p = platform();
+  let there = true;
+  const first = p.infos.get(G(1)), second = p.infos.get(G(2), { link: true, still: () => there });
+  there = false;
+  assert.deepEqual([await first, await second, p.asked], [{ name: 'Team' }, {}, ['name 1']]);
+});
+
+test('chat info: who waits is told in time that there is no answer, and the next question waits for the end of that one', async () => {
+  let end!: (v: string) => void, ended = false;
+  const asked: [string, boolean][] = [];
+  const p = platform({ chatName: (c) => { asked.push([c.slice(-6, -5), ended]); return asked.length === 1 ? new Promise((r) => { end = r; }) : Promise.resolve('Two'); } });
+  const two = p.infos.get(G(1)).then(async (one) => { assert.deepEqual(one, {}); await new Promise((r) => setTimeout(r, 20)); assert.equal(asked.length, 1); ended = true; end('late'); });
+  assert.deepEqual(await p.infos.get(G(2)), { name: 'Two' });
+  await two;
+  assert.deepEqual(asked, [['1', false], ['2', true]]);
 });
 
 test('chat info: an answer that never comes is given up, and the next one is asked', async () => {

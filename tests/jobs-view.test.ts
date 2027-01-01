@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { apiDeps } from '../src/daemon/api/deps.js';
 import { API_SOCKET, ApiServer, claimSocket, loadOrMintToken } from '../src/daemon/api/server.js';
 import { jobsView, lastRuns } from '../src/jobs/jobs-view.js';
 import { jobLabel } from '../src/jobs/jobs.js';
-import { systemdTimers, timerKnown } from '../src/jobs/timers.js';
+import { systemdTimers, timerKnown, timerReader } from '../src/jobs/timers.js';
 
 function instance() {
   const state = mkdtempSync(join(tmpdir(), 'angelia-jobsview-'));
@@ -82,11 +82,19 @@ test('jobs view over the API: owner only, and an unknown profile is 404', async 
   assert.equal((await get('/jobs?profile=garden')).status, 403);
 });
 
-/** The timers of `jobs` of profile garden, written as `angelia jobs install` does on Linux. */
-function onLinux(state: string, home: string, cfg: Config, jobs: string[], of = state) {
-  const t = systemdTimers(of, home, () => ({ code: 0, out: '' }), 'UTC');
+/** The timers of `jobs` of profile garden, written as `angelia jobs install` does on Linux. `enable: false`: systemd refuses that step. */
+function onLinux(state: string, home: string, cfg: Config, jobs: string[], of = state, enable = true) {
+  const units = join(home, '.config', 'systemd', 'user'), wants = join(units, 'timers.target.wants');
+  const systemctl = ([verb, unit]: string[]) => {
+    if (verb !== 'enable') return { code: 0, out: '' };
+    if (!enable) return { code: 1, out: 'no' };
+    mkdirSync(wants, { recursive: true });
+    symlinkSync(join(units, unit!), join(wants, unit!));
+    return { code: 0, out: '' };
+  };
+  const t = systemdTimers(of, home, systemctl, 'UTC');
   for (const name of jobs) t.put(jobLabel('garden', name), t.text(cfg, '/c/routing.yaml', 'garden', name, { every: '1h', send: 'x', timeout_seconds: 60, enabled: true } as never));
-  return join(home, '.config', 'systemd', 'user');
+  return units;
 }
 const seen = (v: ReturnType<typeof jobsView>) => v.jobs.map((j) => ['installed' in j, j.installed, j.timerUnknown]);
 
@@ -95,11 +103,33 @@ test('jobs view on Linux: a job whose systemd timer is there is installed, read 
   onLinux(state, home, cfg, ['morning']);
   const view = (managed: boolean, of = state) => seen(jobsView(cfg, 'garden', state, home, new Date(), timerKnown(of, home, 'linux', () => managed)));
   assert.deepEqual(view(true), [[true, true, undefined], [true, false, undefined]]);
-  // As the daemon calls it, on a Linux machine.
-  if (process.platform === 'linux') assert.equal(jobsView(cfg, 'garden', state, home).jobs[0]?.installed, true);
-  // No user manager: the file still tells of the one that is there. Of the other nothing is known, and it is never false.
-  assert.deepEqual(view(false), [[true, true, undefined], [false, undefined, true]]);
+  // As the daemon calls it, on a Linux machine: one with no user manager and no linger does not know.
+  if (process.platform === 'linux') assert.notEqual(jobsView(cfg, 'garden', state, home).jobs[0]?.installed, false);
+  // No user manager runs, and none comes with the boot: no timer fires, whatever the files say, and cron may call the jobs.
+  assert.deepEqual(view(false), [[false, undefined, true], [false, undefined, true]]);
   assert.deepEqual(view(true, join(state, 'other')), [[true, false, undefined], [true, false, undefined]], 'the timers of another instance are not ours');
+});
+
+test('jobs view on Linux: a timer that was written and not enabled, or disabled since, is not installed', () => {
+  const { state, cfg } = instance(), home = mkdtempSync(join(tmpdir(), 'angelia-jobsview-home-'));
+  const view = () => seen(jobsView(cfg, 'garden', state, home, new Date(), timerKnown(state, home, 'linux', () => true)))[0];
+  assert.throws(() => onLinux(state, home, cfg, ['morning'], state, false), /enable/);
+  assert.deepEqual(view(), [true, false, undefined], 'the files are there');
+  const dir = onLinux(state, home, cfg, ['morning']);
+  assert.deepEqual(view(), [true, true, undefined]);
+  rmSync(join(dir, 'timers.target.wants', `${jobLabel('garden', 'morning')}.timer`));
+  assert.deepEqual(view(), [true, false, undefined]);
+});
+
+test('jobs view: the timers are read once for the jobs of all profiles, and again after some seconds or when one came or went', () => {
+  const { state, cfg } = instance(), home = mkdtempSync(join(tmpdir(), 'angelia-jobsview-home-'));
+  let now = 0, reads = 0;
+  const timers = timerReader(state, home, () => { reads++; return timerKnown(state, home, 'linux', () => true); }, () => now), morning = () => timers()(jobLabel('garden', 'morning'));
+  assert.deepEqual([morning(), morning(), reads], [false, false, 1]);
+  onLinux(state, home, cfg, ['morning']);
+  assert.deepEqual([morning(), morning(), reads], [true, true, 2], 'who installs one sees it at once');
+  now += 5000;
+  assert.deepEqual([morning(), reads], [true, 3]);
 });
 
 test('jobs view: where the timers cannot be read, or the system has none of ours, that is said, and never "not installed"', (t) => {

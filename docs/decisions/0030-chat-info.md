@@ -17,9 +17,10 @@ plugin has no adapter, and must not get one: it could send past the limits, or r
    private chat, or a platform with no such reading (Telegram; its groups have a name). An absent field: not known now (offline, no
    answer, too many questions). A private chat has no name: what there is would be a person's.
 3. **Only for a chat that is in the table, where the plugin is on**, looked at before the question and again after it. Any other gets `{}`.
-4. **WhatsApp's limits belong to the chats.** One question at a time, 1.5 seconds between them, links first since somebody waits for
-   them. A name is kept for an hour and a link for ten minutes, in memory only. What failed is not asked again for 5 minutes, and after
-   WhatsApp's "too many" nothing is asked for 15. The group's own list says if the bot is an admin; where it is not, the link is not asked for.
+4. **WhatsApp's limits belong to the chats.** One chat at a time, 1.5 seconds between them. A link goes first, with the name of its chat, since somebody
+   waits for them. (For a link the adapter may ask twice, one after the other: who is an admin, then the link.) Whoever waits is told after 20 seconds that
+   there is no answer, but the next question waits until that one ended, or a minute more. A chat that left the table while its question waited is not asked. A name is kept for an hour and a link for ten minutes, in memory only. What failed is not asked again for 5 minutes, and after
+   WhatsApp's "too many" nothing is asked for 15. The group's own list says if the bot is an admin; where it does not say so, the link is not asked for.
 5. **It never rejects, and no turn waits for it.**
 
 ## The link lets anyone in
@@ -33,7 +34,9 @@ The core cannot enforce that: a plugin is the owner's own code in the daemon.
 
 - A name is free text that the group's members may be able to change. Control characters and line breaks are taken out, and nothing else: a
   plugin that shows it cuts it, and never takes it for proof of which chat or assistant it is.
-- A rename is seen within an hour. A link that was reset meanwhile, or an admin right that was taken away, within ten minutes.
+- As long as it is not measured that the question makes no link (below), a plugin should ask for the link of one chat when its owner wants that one, and not for
+  all of them to fill a list.
+- A rename is seen within an hour. When a name cannot be read, the last one stays. A link that was reset meanwhile, or an admin right that was taken away, within ten minutes.
 - With many chats the first reading of all names takes a while (20 chats: half a minute).
 
 ## Not proven yet
