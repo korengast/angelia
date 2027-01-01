@@ -77,6 +77,9 @@ export const Job = z.object({
   /** For `turn`: `new` runs it in a new session of the profile, beside the chat's own (print mode, at
    *  most timeout_seconds); its answer is posted to the chat. Default: the chat's own session. */
   session: z.literal('new').optional(),
+  /** For `run`: the command gets its chat's own API token, also outside a sandbox, and so acts as that
+   *  chat's agent. The owner's to set: an agent's change with it, or to a job that has it, is refused. */
+  chat_token: z.boolean().optional(),
   /** Written by the daemon on an agent's change, never by hand: the chat it was asked in and the people
    *  of that turn (platform:id). Checked again at every run (jobs.ask_from, the route's owners). */
   asked_in: z.string().optional(),
@@ -87,6 +90,7 @@ export const Job = z.object({
   if (j.at) { try { atDate(j.at); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); } }
   if (j.schedule) { try { cronCalendar(j.schedule); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); } }
   if (!j.turn && (j.tools !== undefined || j.session)) ctx.addIssue({ code: 'custom', message: 'tools and session go with a turn: job only' });
+  if (!j.run && j.chat_token !== undefined) ctx.addIssue({ code: 'custom', message: 'chat_token goes with a run: job only (a turn: or send: runs no command to give it to)' });
   if ((j.asked_in === undefined) !== (j.asked_by === undefined)) ctx.addIssue({ code: 'custom', message: 'asked_in and asked_by go together' });
 });
 export type Job = z.infer<typeof Job>;
@@ -121,15 +125,17 @@ export function jobChat(cfg: Config, profile: string, name: string, j: Job): str
 }
 
 /** What a job does, in one line; a command on a sandboxed profile says it runs in the agent's sandbox,
- *  and one the agent wrote says so. */
+ *  one with chat_token: true that it gets the chat's token, and one the agent wrote says so. */
 export function jobWhat(j: Job, sandboxed?: boolean): string {
-  const body = j.turn ? `turn "${j.turn.slice(0, 50)}"` : j.send ? `send "${j.send.slice(0, 50)}"` : `run ${j.run!.slice(0, 60)}${sandboxed ? ' (sandboxed)' : ''}`;
+  const body = j.turn ? `turn "${j.turn.slice(0, 50)}"` : j.send ? `send "${j.send.slice(0, 50)}"` : `run ${j.run!.slice(0, 60)}${sandboxed ? ' (sandboxed)' : ''}${j.chat_token ? ' (with the chat\'s token)' : ''}`;
   return j.by === 'agent' ? `${body} (by its agent)` : body;
 }
 export const jobWhen = (j: Pick<Job, 'every' | 'schedule' | 'at'>): string => (j.every ? `every ${j.every}` : j.at ? `at ${j.at}` : `cron ${j.schedule}`);
 
+/** `chat_token` counts only when it is on: off and not written are the same job, with the same hash. */
 export function jobHash(j: Job): string {
-  const { enabled: _e, ...what } = j;
+  const { enabled: _e, chat_token, ...rest } = j;
+  const what = chat_token ? { ...rest, chat_token } : rest;
   return createHash('sha256').update(JSON.stringify(what, Object.keys(what).sort())).digest('hex').slice(0, 16);
 }
 
@@ -348,9 +354,10 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   if (!j) throw new Error(`profile ${profile} has no job "${name}"`);
   // A timer installed before scripts were pinned carries the definition's hash alone: it still runs, and
   // the next install pins its scripts too. One installed since carries the pin, and a changed script
-  // fails it. A job its agent wrote was always installed with the pin, so only the pin passes.
+  // fails it. A job its agent wrote, or one with chat_token, was always installed with the pin, so only
+  // the pin passes.
   const pin = jobPin(j, cfg.profiles[profile]);
-  if (opts.hash && opts.hash !== pin && (j.by === 'agent' || opts.hash !== jobHash(j))) {
+  if (opts.hash && opts.hash !== pin && (j.by === 'agent' || j.chat_token || opts.hash !== jobHash(j))) {
     throw new Error(`job ${profile}/${name}, or a script it runs, changed since it was installed; if that change was yours, run angelia jobs install ${profile}`);
   }
   if (j.at) {
@@ -390,8 +397,9 @@ export async function runJob(cfg: Config, profile: string, name: string, deliver
   const sandbox = profileJobSandboxed(cfg, profile) ? jobSandbox(cfg, profile, opts.stateDir) : undefined;
   // Inside the sandbox the owner's token file is closed: the chat's own token lets a script reach its
   // chat. Outside, a script keeps the owner's file, as it always had; one the agent wrote is handed
-  // the chat's token too, so its own angelia send speaks as the agent and not as the owner.
-  if ((sandbox || mine) && opts.chatToken) Object.assign(env, { ANGELIA_API_TOKEN: opts.chatToken(chat), ANGELIA_SESSION_KEY: chat });
+  // the chat's token too, so its own angelia send speaks as the agent and not as the owner. So is one
+  // whose owner asked for it (chat_token: true): these two variables, and nothing else changes for it.
+  if ((sandbox || mine || j.chat_token) && opts.chatToken) Object.assign(env, { ANGELIA_API_TOKEN: opts.chatToken(chat), ANGELIA_SESSION_KEY: chat });
   const r = await runCommand(j.run!, cfg.profiles[profile].cwd, j.timeout_seconds * 1000, env, sandbox);
   if (r.code !== 0) {
     const why = r.timedOut ? `stopped after ${j.timeout_seconds} s` : `exit ${r.code}`;

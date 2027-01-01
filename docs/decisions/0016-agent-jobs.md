@@ -84,7 +84,9 @@ plant a command that runs every minute, unasked, for weeks.
   change stands, and the CLI exits 1.
 - **The owner's jobs in the profile's file are the profile's too.** The owner asked that each
   profile own its jobs, and sees each change: an agent may edit and remove any job in its own
-  profile's file, the owner's included. An edit of an owner's job marks it `by: agent`, and the
+  profile's file, the owner's included, except one with `chat_token: true` (added later: a `run:` whose
+  command gets its chat's token because the owner said so; only the owner sets, edits or removes it,
+  since a removal and an add would take the job over under its name). An edit of an owner's job marks it `by: agent`, and the
   result must pass the limits like any job the agent writes.
 - **The keeper's file is the owner's.** The profile with `shared_write` runs the instance's own jobs
   (the workspace sync, the watches): an agent's token never changes it. No other notion of a master

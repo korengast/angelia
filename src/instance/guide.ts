@@ -463,6 +463,19 @@ asked in the chat as ever (that session may hold others' text). In a session of 
 no tool covers is refused (nobody is there to ask), and the chat gets one line for it. A turn: job
 has at most 50 tools and timeout_seconds at most 86400; a run: job may wait longer.
 
+A run: job may also have:
+  chat_token: true    # the command gets ANGELIA_API_TOKEN and ANGELIA_SESSION_KEY of the job's own chat
+Off by default. For a script that calls a route open only to a chat's own token. In the macOS sandbox,
+and on a job the agent wrote, the command has the two without it. The limit: the script, and all it
+loads or starts, then acts as that chat's agent. It can post there, start a turn and do whatever else the
+agent's token opens. angelia send in it speaks as the agent too, no longer as the owner, so it reaches
+other chats only as that agent may. It is never given the owner's token. What it can read does not change: without a
+sandbox it can still open the owner's files, as any run: job can. Only the owner sets it
+(angelia jobs add|edit <job> --profile <p> --chat-token; --no-chat-token takes it away). An agent's change
+with it, and an agent's edit or removal of a job that has it, is refused; a job marked by: agent
+that has it in the file does not run. Written in the file by hand, it needs angelia jobs install: the
+timer refuses the changed job until then. angelia jobs and angelia jobs show say which job has it.
+
 On Linux the workspace commit gate checks only the timers Angelia installed: a job added to the
 file by hand, with no timer, passes it, and only angelia jobs shows it as "not installed".
 
@@ -518,7 +531,7 @@ What such a job may be (the owner changes the numbers under the profile's jobs: 
 - at most 12 changes an hour per profile, and an edit that changes nothing is refused.
 A profile without jobs.agent_edit: true, and the profile that keeps the instance (shared_write)
 always, take no changes this way: ask the owner. A profile's agent may edit and
-remove the owner's jobs in its own file too; such a job then counts as its own. The job is marked
+remove the owner's jobs in its own file too, except one with chat_token: true; such a job then counts as its own. The job is marked
 by: agent. It posts as this chat's agent, not as the owner, and its limits are checked again at
 every run. When the owner's chat cannot be told within 20 seconds, nothing changes. The owner's
 terminal uses the same commands with --profile <p>, without the limits.`,

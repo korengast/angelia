@@ -36,6 +36,7 @@ const jobDeliver = (chatToken: (key: string) => string): Deliver => async (kind,
 const EDIT_USAGE = `       angelia jobs add <job> (--every <30m|2h|1d> | --schedule "<cron>" | --at "YYYY-MM-DD HH:MM") (--turn <text> | --send <text> | --run "<command>")
                         [--chat <platform:chat>] [--timeout <seconds>] [--disable] [--profile <p>]
                         [--tool <rule>]... [--no-tools] [--session new|chat]   (a turn: its tools, its own session)
+                        [--chat-token | --no-chat-token]   (a run, the owner only: the chat's own token for the command)
        angelia jobs edit <job> [any of the flags above] [--enable | --disable]
        angelia jobs rm <job> [--profile <p>]
          a chat's agent changes its own profile's jobs; the owner's terminal names --profile.
@@ -66,6 +67,8 @@ async function jobEdit(action: 'add' | 'edit' | 'rm', argv: string[]): Promise<v
     else if (a === '--no-tools') job.tools = [];
     else if (a === '--session') { const v = value(); if (v !== 'new' && v !== 'chat') throw new Error('--session: new (a session of its own) or chat (the chat\'s own)'); job.session = v; }
     else if (a === '--disable') job.enabled = false;
+    else if (a === '--chat-token') job.chat_token = true;
+    else if (a === '--no-chat-token') job.chat_token = false;
     else if (a in EDIT_FLAGS) {
       const field = EDIT_FLAGS[a];
       let v = value();
@@ -375,6 +378,7 @@ export function showJob(cfg: Config, profile: string, name: string): string {
     `chat: ${chat}`,
     ...(j.by === 'agent' ? ['by: its agent'] : []),
     ...(kind === 'run' ? [`timeout: ${j.timeout_seconds} s`] : []),
+    ...(j.chat_token ? [`chat_token: true (the command gets the token of ${chat} and acts as its agent)`] : []),
     `${kind}: (${text.length} characters, in full below)`,
     text,
   ].join('\n');

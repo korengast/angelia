@@ -21,10 +21,10 @@ export const FAKE = join(here, 'fake-claude.mjs');
 export const GROUP = 'telegram:-100', DM = 'telegram:1', OWNER_CHAT = 'telegram:9';
 
 /** Profile a: a group (owner 10, anyone may talk, 20 listed in jobs.ask_from) and a DM; its levels ask. */
-export function table(cwd: string, o: { owners?: string[]; permissions?: unknown; askFrom?: string[] } = {}) {
+export function table(cwd: string, o: { owners?: string[]; permissions?: unknown; askFrom?: string[]; profile?: Record<string, unknown> } = {}) {
   return Config.parse({
     profiles: {
-      a: { cwd, permissions: o.permissions ?? 'ask', jobs: { agent_edit: true, turn_runs_per_day: 10, ask_from: o.askFrom ?? ['telegram:20'] } },
+      a: { cwd, permissions: o.permissions ?? 'ask', jobs: { agent_edit: true, turn_runs_per_day: 10, ask_from: o.askFrom ?? ['telegram:20'] }, ...o.profile },
       m: { cwd: join(cwd, '..', 'm') },
     },
     routes: [
@@ -43,7 +43,7 @@ export const turnOf = (key: string, senders: string[], kind: OriginItem['kind'] 
   items: senders.map((sender) => ({ kind, sender, chat: key, at: '' })),
 });
 
-export async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry; env?: NodeJS.ProcessEnv } = {}) {
+export async function rig(t: { after(fn: () => unknown): void }, o: { owners?: string[]; permissions?: unknown; plugins?: PluginRegistry; env?: NodeJS.ProcessEnv; profile?: Record<string, unknown> } = {}) {
   const inst = mkdtempSync(join(tmpdir(), 'angelia-jobtools-'));
   const cwd = join(inst, 'a');
   mkdirSync(cwd, { recursive: true });

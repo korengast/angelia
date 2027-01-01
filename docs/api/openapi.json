@@ -1802,7 +1802,7 @@
     "/job": {
       "post": {
         "summary": "Add, change or remove one scheduled job (`angelia jobs add|edit|rm`)",
-        "description": "An agent's token changes its own profile's jobs, within the profile's limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner's token any profile's, without limits. The daemon writes the job file, installs that job's timer, tells the owner's chat and the profile's chat, and commits the file. 403: the agent may not change its jobs; 409: the job exists (add), the file does not load, or no owner's chat is set; 429: 12 changes in the profile in the last hour; 502: the owner's chat could not be told within 20 seconds, so nothing changed.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
+        "description": "An agent's token changes its own profile's jobs, within the profile's limits (`jobs:` in the routing table), only when the owner turned that on (`jobs.agent_edit: true`, off by default), never the jobs of the profile that keeps the instance; the owner's token any profile's, without limits. The daemon writes the job file, installs that job's timer, tells the owner's chat and the profile's chat, and commits the file. 403: the agent may not change its jobs, or this one (`chat_token`); 409: the job exists (add), the file does not load, or no owner's chat is set; 429: 12 changes in the profile in the last hour; 502: the owner's chat could not be told within 20 seconds, so nothing changed.\n\nToken: The owner's token, or an agent's own (`ANGELIA_API_TOKEN`) for its own chat. Where the route says so, an agent's token also works for another profile's chat, with `from`.",
         "operationId": "postJob",
         "tags": [
           "internal"
@@ -1889,6 +1889,10 @@
                           "new",
                           "chat"
                         ]
+                      },
+                      "chat_token": {
+                        "description": "A run: true gives the command its chat's own token (`ANGELIA_API_TOKEN`, `ANGELIA_SESSION_KEY`) outside a sandbox too, so it acts as that chat's agent; false takes it away. The owner's token only: 403 for an agent, as is its change or removal of a job that has it.",
+                        "type": "boolean"
                       }
                     }
                   },

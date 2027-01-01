@@ -200,9 +200,10 @@ jobs:
   quoteCut: "«{start}…» (ההתחלה; angelia jobs show {profile} {name} מציג הכול)"
   whoAgent: "הסוכן של פרופיל {profile}"
   whoOwner: הבעלים
-  desc: "{when}, {kind} ב-{to}: {text}{tools}{session}{agent}"
+  desc: "{when}, {kind} ב-{to}: {text}{tools}{session}{token}{agent}"
   descTools: ", כלים {tools}"
   descSession: ", בסשן משלה"
+  descToken: ", עם הטוקן של הצ'אט"
   descAgent: " (המילים של הסוכן)"
   off: " היא כבויה."
   added: "משימה {name} של {profile} נוספה על ידי {who}: {now}.{off}"

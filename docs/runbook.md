@@ -490,6 +490,8 @@ file is stale: `rm ~/.angelia/daemon.pid`, then start again.
 `angelia jobs install <profile>` takes the new definition; `angelia jobs` lists what is out of step.
 A job its agent wrote (`by: agent`) also stops when its script changed: the agent runs
 `angelia jobs edit <job>` with any flag to take the new script, and the change is told again.
+The same line comes after `chat_token: true` was written into the file by hand: the timer does not give
+the command the chat's token before an install.
 
 **An agent says its job change was refused.** The error says which limit. "may not change its jobs":
 the profile has no `jobs.agent_edit: true` (off by default); set it to let that profile's agent

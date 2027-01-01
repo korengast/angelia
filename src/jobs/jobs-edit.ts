@@ -12,7 +12,7 @@ import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
 import { NO_TASK_COUNT, personTurn, type TurnOrigin } from '../core/turn-origin.js';
-import { agentJobProblem, atDate, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
+import { agentJobProblem, atDate, CHAT_TOKEN_OWNER, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
 import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
 import { NO_TIMERS, type JobTimers } from './timers.js';
 import { chatLines, LINES, type JobBack, type LineTable } from '../core/lines.js';
@@ -45,6 +45,8 @@ export interface JobPatch {
   timeout_seconds?: number; enabled?: boolean;
   /** A turn's tools (replaces the list; [] clears it), and its session: `new`, or `chat` (the default). */
   tools?: string[]; session?: 'new' | 'chat';
+  /** A run: gets its chat's token (the owner's request only); false takes the field out. */
+  chat_token?: boolean;
 }
 
 export interface JobEditRequest {
@@ -208,6 +210,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     if (p.shared_write) throw new JobEditError(`profile ${profile} keeps the instance (shared_write), so its jobs are the owner's to change; ask the owner`, 403);
     if (!jobLimits(p).agentEdit) throw new JobEditError(`profile ${profile}'s agent may not change its jobs: the owner turns this on with profiles.${profile}.jobs.agent_edit: true (off by default); ask the owner`, 403);
     if (!owner) throw new JobEditError('the routing table names no owner\'s chat (defaults.handoff, a chat or a profile with one chat), and every change an agent makes to its jobs is told there; ask the owner', 409);
+    if (req.job?.chat_token !== undefined) throw new JobEditError(CHAT_TOKEN_OWNER, 403);
   }
   const asked = by.kind === 'chat' ? askers(w, profile, by.key) : undefined;
   if (!jobNameOk(req.name)) throw new JobEditError(JOB_NAME_RULE);
@@ -221,6 +224,8 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const old = current.jobs[req.name];
   if (req.action === 'add' && old) throw new JobEditError(`profile ${profile} already has a job ${req.name}; change it with edit, or pick another name`, 409);
   if (req.action !== 'add' && !old) throw new JobEditError(`profile ${profile} has no job ${req.name}`, 404);
+  // Its removal too: an rm and an add would take the job over under its own name.
+  if (agent && old?.chat_token) throw new JobEditError(`job ${req.name} has chat_token: true: ${CHAT_TOKEN_OWNER}`, 403);
 
   const doc = parseDocument(before ?? 'jobs:\n');
   if (doc.errors.length) throw new JobEditError(`the job file does not load now (${doc.errors[0].message}); the owner fixes it first`, 409);
@@ -429,10 +434,14 @@ function merged(old: Record<string, unknown>, patch: JobPatch, asked: { chat: st
   const out: Record<string, unknown> = { ...old };
   const given: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
   if ('schedule' in given || 'every' in given || 'at' in given) { delete out.schedule; delete out.every; delete out.at; }
-  // tools and session belong to a turn: another kind of job drops them.
-  if ('turn' in given || 'send' in given || 'run' in given) { delete out.turn; delete out.send; delete out.run; if (!('turn' in given)) { delete out.tools; delete out.session; } }
+  // tools and session belong to a turn, chat_token to a run: another kind of job drops them.
+  if ('turn' in given || 'send' in given || 'run' in given) { delete out.turn; delete out.send; delete out.run; if (!('run' in given)) delete out.chat_token; if (!('turn' in given)) { delete out.tools; delete out.session; } }
   if (Array.isArray(given.tools) && !given.tools.length) { delete given.tools; delete out.tools; }
   if (given.session === 'chat') { delete given.session; delete out.session; }
+  // On a job marked as its agent's, chat_token was not written by the owner: the owner's edit vouches for
+  // the job but turns the token on only when it says so.
+  if (out.by === 'agent') delete out.chat_token;
+  if (given.chat_token === false) { delete given.chat_token; delete out.chat_token; }
   Object.assign(out, given);
   // The owner's edit vouches for the whole job, so its limits no longer apply; an agent's marks it,
   // with who asked for it in which chat (checked again at every run).
@@ -502,7 +511,7 @@ function line(L: LineTable, profile: string, req: JobEditRequest, by: JobCaller,
     const [kind, text] = j.turn ? ['turn' as const, j.turn] : j.send ? ['send' as const, j.send] : ['run' as const, j.run!];
     return L.jobDesc({
       when: oneLine(jobWhen(j)), kind, to, text: quote(L, text, profile, req.name),
-      ...(j.tools?.length ? { tools: quote(L, j.tools.join(', '), profile, req.name) } : {}), session: !!j.session, agent: j.by === 'agent',
+      ...(j.tools?.length ? { tools: quote(L, j.tools.join(', '), profile, req.name) } : {}), session: !!j.session, token: !!j.chat_token, agent: j.by === 'agent',
     });
   };
   const was = old ? desc(old, oldChat ?? chat) : '';
