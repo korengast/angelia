@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,10 @@ import type { DaemonRuntime } from '../src/plugin/types.js';
 
 // runtime.chatInfo (ADR 0030): what is asked of the platform, how often, and what never goes out. The WhatsApp side of it is in
 // whatsapp-adapter.test.ts.
+
+// Its timers hold no process open, as the daemon is open anyway: here this one does.
+const open = setInterval(() => {}, 1000);
+after(() => clearInterval(open));
 
 const LINK = 'https://chat.whatsapp.com/AbCdEfGh12345678';
 const G = (n: number) => `whatsapp:12036300000000000${n}@g.us`;
