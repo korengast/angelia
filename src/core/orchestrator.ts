@@ -6,6 +6,7 @@ import { effectiveProfile, permissionPolicy, type Config, type Profile, type Rou
 import { decide, type Decision, type ToolRequest } from './permission-rules.js';
 import { canonicalJson, neverLate, wholeRequest, type WholeRequest } from './permission-digest.js';
 import type { Inbound, BrainEvent, Platform, SelfPermission, SessionRow, UnaskedAnswer } from './types.js';
+import { ChatInfos, type ChatInfo } from './chat-info.js';
 import { cleanName, cleanText, isGroupChat, parseSessionKey, rowBackend, sessionKey } from './types.js';
 import { Bursts, BURST_MAX_FILES, burstable } from './burst.js';
 import { agentCommandName, agentText, isAgentCommand, quoteLookalikes } from './envelope.js';
@@ -127,6 +128,9 @@ export interface Sender {
   findGroup?(subject: string, since: number): Promise<string | null>;
   /** A link that lets someone join the group. */
   inviteLink?(chat: string): Promise<string | undefined>;
+  /** The invite link the group has now, or null when this account does not get it (it is no admin there, or not in the group).
+   *  Never makes or resets one. Throws when it cannot tell now. Absent: the platform gives none. */
+  presentInvite?(chat: string): Promise<string | null>;
   /** Are these two sender ids one person (a WhatsApp lid and its phone)? Absent: only the same id is. */
   samePerson?(a: string, b: string): boolean;
   /** The bare lid of a phone (bare digits), when the platform knows it: a DM may be routed by it. */
@@ -459,6 +463,7 @@ export class Orchestrator {
   private readonly jobSessions = new Map<string, { stop(why: ScheduledWhy): void; done: Promise<void>; name?: string }>();
   /** One-use grants bound to a running turn whose messages are all an owner's (POST /turn-origin/grant). */
   readonly grants = new GrantBook();
+  private readonly chatInfos = new ChatInfos((platform) => this.senders[platform], (l) => this.log(l));
   /** tmux mode: per chat, the messages being typed into its running turn (intoTurn), as one chain, so
    *  they go in, or into the queue, in the order they came; and how many wait in it. */
   private intoTurnChain = new Map<string, Promise<void>>();
@@ -3274,6 +3279,14 @@ export class Orchestrator {
   /** Is this key a routed chat? */
   routed(key: string): boolean { return this.profileFor(key) !== undefined; }
 
+  /** What the platform says of a chat in the table (chat-info.ts); nothing of any other. */
+  async chatInfo(key: string, o: { link?: boolean } = {}): Promise<ChatInfo> {
+    if (!this.routed(key)) return {};
+    const info = await this.chatInfos.get(key, o);
+    // It may have waited: the table may have let the chat go meanwhile.
+    return this.routed(key) ? info : {};
+  }
+
   /** The key messages from chat `key` arrive under, and its route; undefined when no route takes it. A WhatsApp DM comes by
    *  the id its route names, the lid or the phone, whichever of the two `key` has (as noticeRouted). */
   replyChat(key: string): { key: string; route: ResolvedRoute } | undefined {
@@ -5594,6 +5607,7 @@ export class Orchestrator {
     clearInterval(this.memoryTick);
     this.memory.stop();
     this.questioner.abortAll();
+    this.chatInfos.stop();
     // A tmux turn's last heartbeat is kept: its hooks wait for the next daemon (release, restart).
     await Promise.allSettled(this.pendingDrops);
     await Promise.all([...this.brains.keys()].map((k) => this.dropBrain(k, false, true)));

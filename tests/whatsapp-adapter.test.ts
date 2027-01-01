@@ -21,6 +21,11 @@ class FakeSocket {
   fetches: string[] = [];
   members: Record<string, { id: string; lid?: string; phoneNumber?: string }[]> = {};
   failFetch?: Error;
+  /** The invite link's code, or what the server throws; `invites`: the groups it was asked of. */
+  invite: string | undefined | Error = 'AbCdEfGh12345678';
+  invites: string[] = [];
+  async groupInviteCode(jid: string) { this.invites.push(jid); if (this.invite instanceof Error) throw this.invite; return this.invite; }
+  async groupRevokeInvite() { throw new Error('a link is never reset'); }
   /** Numbers (bare) WhatsApp knows: the noticeTarget() test reads them. */
   registered = new Set<string>();
   async onWhatsApp(...jids: string[]) { return jids.map((jid) => ({ jid, exists: this.registered.has(jid.split('@')[0]) })); }
@@ -809,4 +814,27 @@ test('lidFor: the lid of a phone the lid map knows (a notify target routed by it
   const { a } = rig({ authDir });
   assert.equal(a.lidFor('15550003333'), '33333333333333');
   assert.equal(a.lidFor('15550009999'), undefined);
+});
+
+test('presentInvite: the link the group has, for an admin; where the group says we are none it is not asked; a refusal is none, a failure is thrown', async (t) => {
+  const { a, sockets } = rig();
+  t.after(() => a.stop());
+  await a.start();
+  const g = '120363000000000001@g.us', s = sockets[0]!;
+  await assert.rejects(a.presentInvite(g), /not connected/);
+  (s as any).user = { id: '15550009999:3@s.whatsapp.net', lid: '900:3@lid' };
+  s.open();
+  const us = (admin: string | null, by = '900@lid') => { s.members[g] = [{ id: '901@lid', admin: 'superadmin' }, { id: by, admin }] as never; s.ev.emit('groups.update', [{ id: g }]); };
+  us('admin');
+  assert.equal(await a.presentInvite(g), 'https://chat.whatsapp.com/AbCdEfGh12345678');
+  us(null);
+  assert.equal(await a.presentInvite(g), null);
+  assert.deepEqual(s.invites, [g], 'asked only as an admin');
+  us('superadmin', '15550009999@s.whatsapp.net');
+  for (const [said, want] of [[Object.assign(new Error('not-authorized'), { data: 401 }), null], [Object.assign(new Error('x'), { data: 403 }), null], [undefined, null], ['javascript:x', null]] as const) {
+    s.invite = said as never;
+    assert.equal(await a.presentInvite(g), want);
+  }
+  for (const e of [new Error('Timed Out'), Object.assign(new Error('rate-overlimit'), { data: 429 })]) { s.invite = e; await assert.rejects(a.presentInvite(g), e); }
+  assert.equal(await a.presentInvite('15550001111@s.whatsapp.net'), null);
 });
