@@ -384,7 +384,7 @@ Measured 2026-11-17, moving a 0.3.25 Mac instance to 0.3.26 here.
    - Clone every `add_dirs` repo to the same place under `$HOME`.
    - Run `angelia check-config` and `angelia accept --check`, which only lists the changes. Then `angelia accept`, and `angelia compile <profile> --write` for each profile. The Linux deny rules (keyrings, `.config/google-chrome`, `.config/systemd/user`) arrive only with that compile.
    - Run `angelia service install`.
-4. **Jobs do not move.** `angelia jobs install` is macOS only. Write systemd timers that call `angelia jobs run <profile> <job>`, or leave the jobs off. A `run:` job of a profile with `sandbox: true` is refused on Linux: its sandbox is macOS only for now.
+4. **The timers of jobs do not move.** Run `angelia jobs install` on the server: it writes systemd user timers from the same job files. A `run:` job of a profile with `sandbox: true` is refused on Linux: its sandbox is macOS only for now.
 
 ### `sandbox: true` on Ubuntu 26.04
 

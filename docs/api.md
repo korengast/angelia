@@ -147,7 +147,7 @@ group. `angelia profiles --json` lists the keys of your chats.
 | `GET /history` | One chat's conversation, read from the CLI's own session files. Newest page first, items oldest first in a page; `before=<cursor>` for older. |
 | `GET /permissions` | Permission requests that wait for an answer now, in every chat (each has its `key`, and a `digest` of its tool and whole input when the CLI gave the whole input, with no number that cannot be read exactly; and a `count`, how many identical requests of one turn one answer covers: feature `permission-count`). |
 | `POST /permission` | Answer one: `{ "key", "id", "allow": true }`. `id` may be the start of one request's id; a whole id names its own request also when another id begins with it. With `"digest"`, only when `id` is the whole id of a request with that digest; else `409` and nothing is answered (feature `permission-digest`: an older daemon ignores the field). With `"count"` too, the number the client showed: when a yes covers more by now, `409` with the number now as `count`, and nothing is answered; without it, and for a no, the answer goes to all of them. |
-| `GET /jobs` | A profile's scheduled jobs and their last runs. |
+| `GET /jobs` | A profile's scheduled jobs and their last runs. `installed`: the job's timer is on this machine (launchd, or systemd on Linux). When that cannot be known there is no `installed`, and `timerUnknown` is true. Check for the feature `job-timers`: a daemon without it says `installed: false` for every job on Linux. |
 
 Errors come back as `{ "error": "…" }` with an HTTP status. The text is safe to show to a person.
 A request body is a JSON object of at most 256 KB: other bodies get `400` or `413`. A chat that already

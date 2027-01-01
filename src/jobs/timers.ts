@@ -163,6 +163,28 @@ export function systemdTimers(stateDir: string, home = homedir(), run: Run = sys
   };
 }
 
+/** The folder a running user manager keeps for this user: there also for a daemon that is a system unit and has no way to its bus. */
+const userManager = (): boolean => existsSync(`/run/user/${process.getuid?.() ?? -1}/systemd`);
+
+/** Is the timer of job `label` on this machine? Read from the timers' files alone, as the daemon may be a system unit, where
+ *  `systemctl --user` answers nobody while the user's timers run. Undefined when it cannot be known: the files cannot be
+ *  read, or there is no file and no user manager runs (the job may be called from cron, as NO_TIMERS says). */
+export function timerKnown(stateDir: string, home = homedir(), platform: string = process.platform, managed: () => boolean = userManager): (label: string) => boolean | undefined {
+  if (platform === 'darwin') { const have = launchdTimers(stateDir, home).installed(); return (label) => have.has(label); }
+  if (platform !== 'linux') return () => undefined;
+  const dir = join(home, '.config', 'systemd', 'user');
+  let have: Map<string, string>;
+  try { readdirSync(dir); have = systemdTimers(stateDir, home).installed(); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return () => undefined;
+    have = new Map();
+  }
+  const runs = managed();
+  const unreadable = (label: string): boolean => ['service', 'timer'].some((kind) => {
+    try { readFileSync(join(dir, `${label}.${kind}`)); return false; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  });
+  return (label) => have.has(label) || (!runs || unreadable(label) ? undefined : false);
+}
+
 /** This machine's timers: launchd on macOS, the systemd user manager on Linux when one answers.
  *  Undefined anywhere else: the job file is still written, and cron can call `angelia jobs run`. */
 export function osTimers(stateDir: string, home = homedir(), platform: string = process.platform, run: Run = systemctl): JobTimers | undefined {
