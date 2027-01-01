@@ -17,7 +17,8 @@
       "tool-calls",
       "turn-origin",
       "permission-digest",
-      "permission-count"
+      "permission-count",
+      "job-timers"
     ]
   },
   "servers": [
@@ -1638,7 +1639,12 @@
                             "type": "boolean"
                           },
                           "installed": {
+                            "description": "Its timer is on this machine and enabled (launchd, or a systemd timer on Linux). Absent when that cannot be known; then `timerUnknown` is true. Before the feature `job-timers` it was always there, and always false on Linux.",
                             "type": "boolean"
+                          },
+                          "timerUnknown": {
+                            "type": "boolean",
+                            "const": true
                           },
                           "runs": {
                             "type": "array",
@@ -1679,7 +1685,6 @@
                           "what",
                           "chat",
                           "enabled",
-                          "installed",
                           "runs"
                         ]
                       }

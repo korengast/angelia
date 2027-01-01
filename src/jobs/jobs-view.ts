@@ -2,7 +2,8 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from '../instance/config/schema.js';
-import { installedJobs, jobChat, jobLabel, onceRan, onceState, readJobs } from './jobs.js';
+import { jobChat, jobLabel, onceRan, onceState, readJobs } from './jobs.js';
+import { timerKnown } from './timers.js';
 
 /** One job as a client shows it: when, what, where to, and how its last runs went. */
 export interface JobView {
@@ -13,8 +14,10 @@ export interface JobView {
   what: string;
   chat: string | null;
   enabled: boolean;
-  /** Its timer is in launchd for this instance (`angelia jobs` says whether it is up to date). */
-  installed: boolean;
+  /** Its timer is on this machine for this instance, and on Linux enabled: launchd on macOS, systemd on Linux (`angelia jobs`
+   *  says whether it is up to date). Absent when that cannot be known: then `timerUnknown` is true. */
+  installed?: boolean;
+  timerUnknown?: true;
   /** Newest first, at most RUNS_MAX, from jobs.log. */
   runs: { at: string; result: string }[];
   /** A one-time (`at`) job after its moment: `done` when it ran since, `passed` when it did not. */
@@ -64,14 +67,13 @@ export function lastRuns(stateDir: string, max = RUNS_MAX): Map<string, { at: st
 }
 
 /** A profile's jobs for a client. A jobs file that does not load is reported, not thrown. */
-export function jobsView(cfg: Config, profile: string, stateDir: string, home = homedir(), now = new Date()): JobsView {
+export function jobsView(cfg: Config, profile: string, stateDir: string, home = homedir(), now = new Date(), timer = timerKnown(stateDir, home)): JobsView {
   let read;
   try {
     read = readJobs(cfg, profile);
   } catch (e) {
     return { file: join(cfg.profiles[profile]?.cwd ?? '', 'angelia-jobs.yaml'), jobs: [], error: (e as Error).message };
   }
-  const have = installedJobs(stateDir, home);
   const runs = lastRuns(stateDir);
   const ran = onceRan(stateDir);
   const jobs = Object.entries(read.jobs).map(([name, j]): JobView => {
@@ -79,6 +81,7 @@ export function jobsView(cfg: Config, profile: string, stateDir: string, home = 
     try { chat = jobChat(cfg, profile, name, j); } catch { /* readJobs checked it already */ }
     const kind = j.turn ? 'turn' : j.send ? 'send' : 'run';
     const mine = runs.get(`${profile}/${name}`) ?? [];
+    const installed = timer(jobLabel(profile, name));
     const state = onceState(j, mine, now, ran[`${profile}/${name}`]);
     return {
       name,
@@ -87,7 +90,7 @@ export function jobsView(cfg: Config, profile: string, stateDir: string, home = 
       what: (j.turn ?? j.send ?? j.run ?? '').slice(0, WHAT_MAX),
       chat,
       enabled: j.enabled,
-      installed: have.has(jobLabel(profile, name)),
+      ...(installed === undefined ? { timerUnknown: true as const } : { installed }),
       runs: mine,
       ...(state ? { state } : {}),
       ...(j.chat_token ? { chat_token: true as const } : {}),

@@ -24,7 +24,7 @@ import { NOTICE_STATUSES, NOTICE_TEXT_MAX, type LedgerRow } from '../../core/not
 export const DESK_API_VERSION = 1;
 /** What this daemon adds to version 1, so a client can offer it or say to update. An old daemon
  *  ignores a field it does not know (files sent to it would be dropped without a word). */
-export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls', 'turn-origin', 'permission-digest', 'permission-count'] as const;
+export const DESK_FEATURES = ['command', 'files', 'views', 'openapi', 'tool-calls', 'turn-origin', 'permission-digest', 'permission-count', 'job-timers'] as const;
 
 export interface Route {
   method: 'GET' | 'POST';
@@ -153,7 +153,9 @@ const JobsSchema = z.object({
   file: z.string(),
   jobs: z.array(z.object({
     name: z.string(), when: z.string(), kind: z.enum(['turn', 'send', 'run']), what: z.string(), chat: z.string().nullable(),
-    enabled: z.boolean(), installed: z.boolean(), runs: z.array(z.object({ at: z.string(), result: z.string() })),
+    enabled: z.boolean(),
+    installed: z.boolean().optional().describe('Its timer is on this machine and enabled (launchd, or a systemd timer on Linux). Absent when that cannot be known; then `timerUnknown` is true. Before the feature `job-timers` it was always there, and always false on Linux.'),
+    timerUnknown: z.literal(true).optional(), runs: z.array(z.object({ at: z.string(), result: z.string() })),
     state: z.enum(['done', 'passed']).optional().describe('A one-time (at) job after its moment: done when it ran since, passed when it did not.'),
     chat_token: z.literal(true).optional().describe('A run that gets its chat\'s own token (`chat_token: true`); absent when it is off.'),
   })),

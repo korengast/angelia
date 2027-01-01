@@ -526,6 +526,11 @@ export class PluginRegistry {
     };
     return {
       ...own, send: send as DaemonRuntime['send'], turn,
+      chatInfo: async (key, o) => {
+        if (!pluginOn(key, pluginId)) return {};
+        const info = await shared.chatInfo(key, { link: o?.link === true });
+        return pluginOn(key, pluginId) ? info : {};
+      },
       permission: (key, id) => (pluginOn(key, pluginId) ? shared.permission(key, id) : undefined),
       answerPermission: ((key, id, allow, o) => {
         const digest = o?.digest, count = o?.count;

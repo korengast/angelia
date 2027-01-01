@@ -2,6 +2,7 @@ import type { Orchestrator } from '../../core/orchestrator.js';
 import { profileBackends, type Config } from '../../instance/config/schema.js';
 import { profilesDetail } from '../../instance/profiles.js';
 import { jobsView } from '../../jobs/jobs-view.js';
+import { timerReader } from '../../jobs/timers.js';
 import { homedir } from 'node:os';
 import { agentDenyRules } from '../../capabilities/compile.js';
 import { parseRules, withIdCache } from '../../brain/pi-gate.js';
@@ -23,6 +24,7 @@ import { worktreeOp, WorktreeError } from '../../core/worktree.js';
  *  test cannot pass on wiring of its own that the daemon does not have. */
 /** `jobs`: `angelia jobs add|edit|rm` through the API (with a state folder only). */
 export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, stateDir?: string, jobs?: JobWiring): ApiDeps {
+  const timers = stateDir ? timerReader(stateDir) : undefined;
   return {
     // `angelia send` is an agent's or a script's text: it may tag WhatsApp group members.
     send: (key, text, fromKey, source, byChat) => orch.postLine(key, text, fromKey, { mentions: true, source, byChat }),
@@ -47,7 +49,7 @@ export function apiDeps(orch: Orchestrator, cfg: Config, status: () => unknown, 
     history: (key, session, limit, before) => orch.historyOf(key, session, limit, before),
     permissions: () => orch.waitingPermissions(),
     dream: (profile) => orch.dreamMemory(profile),
-    jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir) : undefined),
+    jobs: (profile) => (stateDir && Object.hasOwn(cfg.profiles, profile) ? jobsView(cfg, profile, stateDir, homedir(), new Date(), timers?.()) : undefined),
     ...(stateDir && jobs ? { editJob: jobEditor({ turnOrigin: (key) => orch.turnOrigin(key), openTasks: (key) => orch.openTasks(key), ...jobs, cfg, stateDir, profileOf: (key) => matchRoute(cfg, parseSessionKey(key))?.profile, notify: (key, text, own) => orch.notify(key, text, undefined, { source: 'angelia', ownLine: own }) }) } : {}),
     // The profile views need the state folder (the profile's deny rules, the credential places):
     // without one, as in a bare test, they are absent rather than read from the real instance.
