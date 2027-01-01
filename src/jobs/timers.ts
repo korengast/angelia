@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import type { Config } from '../instance/config/schema.js';
 import { pathWithBins } from '../brain/locate.js';
@@ -26,6 +26,8 @@ export interface JobTimers {
   /** Unload it and delete its files. A one-time job's own run calls this on itself. */
   drop(label: string): void;
   loaded(label: string): boolean;
+  /** The pin a timer was installed with (`--hash`), read from its text. */
+  pin(text: string): string | undefined;
   /** Two timers that do the same, apart from what is read off the installer's shell (PATH, the node
    *  and angelia paths). */
   same(a: string, b: string): boolean;
@@ -53,6 +55,7 @@ export function launchdTimers(stateDir: string, home = homedir(), ctl: Launchctl
     },
     drop: (label) => ctl.unload(label),
     loaded: (label) => ctl.loaded(label),
+    pin: (text) => /<string>--hash<\/string>\s*<string>([0-9a-f.]+)<\/string>/.exec(text)?.[1],
     same: sameJob,
   };
 }
@@ -107,6 +110,10 @@ export function buildJobUnits(i: JobTimerInput, zone = jobZone()): string {
   return `${service}${TIMER_PART}${timer}`;
 }
 
+/** Where a user's units are, and in it the folder of links that `systemctl --user enable` makes for a timer. */
+const userUnits = (home: string): string => join(home, '.config', 'systemd', 'user');
+const WANTS = 'timers.target.wants';
+
 /** One quoted word of a unit, read back (word() in systemd.ts). */
 const unword = (s: string): string => s.replace(/%%/g, '%').replace(/\\(["\\])/g, '$1');
 const unitState = (text: string): string | undefined => {
@@ -120,7 +127,7 @@ const stripShell = (text: string): string => text
 
 export function systemdTimers(stateDir: string, home = homedir(), run: Run = systemctl, zone?: string): JobTimers {
   stateDir = resolve(stateDir); // as written into the unit, so installed() matches it
-  const dir = join(home, '.config', 'systemd', 'user');
+  const dir = userUnits(home);
   const unit = (label: string, kind: 'service' | 'timer') => join(dir, `${label}.${kind}`);
   const step = (args: string[]) => {
     const r = run(args);
@@ -159,7 +166,45 @@ export function systemdTimers(stateDir: string, home = homedir(), run: Run = sys
       run(['daemon-reload']);
     },
     loaded: (label) => run(['is-active', '--quiet', `${label}.timer`]).code === 0,
+    pin: (text) => /^ExecStart=.* "--hash" "([0-9a-f.]+)"/m.exec(text)?.[1],
     same: (a, b) => stripShell(a) === stripShell(b),
+  };
+}
+
+/** Do this user's timers fire? A running user manager keeps this folder, also for a daemon that is a system unit and has no way to its
+ *  bus. With linger the manager comes with the boot. With neither, no timer runs, whatever the files say. */
+const timersRun = (): boolean => existsSync(`/run/user/${process.getuid?.() ?? -1}/systemd`) || lingers();
+const lingers = (): boolean => { try { return existsSync(join('/var/lib/systemd/linger', userInfo().username)); } catch { return false; } };
+/** The names in a folder, none when it is not there; undefined when it cannot be read. */
+const namesIn = (dir: string): Set<string> | undefined => { try { return new Set(readdirSync(dir)); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? new Set() : undefined; } };
+
+/** Is the timer of job `label` on this machine, and enabled? Read from the files alone, as the daemon may be a system unit, where
+ *  `systemctl --user` answers nobody while the user's timers run. On Linux the unit files are not enough: `put` writes them before
+ *  `enable`, which may fail, and only the link that `enable` makes has the timer started at a boot. Enabled is no more than that: one that
+ *  was stopped by hand, or never started, does not fire until then. Undefined when it cannot be known: the files
+ *  cannot be read, or no user timer runs here (the job may be called from cron, as NO_TIMERS says). */
+export function timerKnown(stateDir: string, home = homedir(), platform: string = process.platform, running: () => boolean = timersRun): (label: string) => boolean | undefined {
+  if (platform === 'darwin') { const have = launchdTimers(stateDir, home).installed(); return (label) => have.has(label); }
+  const dir = userUnits(home), files = platform === 'linux' ? namesIn(dir) : undefined, enabled = namesIn(join(dir, WANTS));
+  if (!files || !enabled || !running()) return () => undefined;
+  const have = systemdTimers(stateDir, home).installed();
+  const unreadable = (file: string): boolean => {
+    if (!files.has(file)) return false;
+    try { readFileSync(join(dir, file)); return false; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  };
+  return (label) => (have.has(label) ? enabled.has(`${label}.timer`) : unreadable(`${label}.service`) || unreadable(`${label}.timer`) ? undefined : false);
+}
+
+/** timerKnown for a client that asks of one profile after the other: read once for all of them, and again after `keepMs`, or as soon as a
+ *  timer came or went (its folder changed). */
+export function timerReader(stateDir: string, home = homedir(), read = () => timerKnown(stateDir, home), now: () => number = Date.now, keepMs = 5000): () => (label: string) => boolean | undefined {
+  const dirs = [userUnits(home), join(userUnits(home), WANTS), dirname(jobPlistPath('x', home))];
+  const changed = () => dirs.map((d) => { try { return statSync(d).mtimeMs; } catch { return 0; } }).join();
+  let kept: { at: number; of: string; timer: (label: string) => boolean | undefined } | undefined;
+  return () => {
+    const at = now(), of = changed();
+    if (!kept || kept.of !== of || at - kept.at >= keepMs) kept = { at, of, timer: read() };
+    return kept.timer;
   };
 }
 

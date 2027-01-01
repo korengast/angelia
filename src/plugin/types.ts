@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { z } from 'zod';
 import type { Catalog } from '../brain/catalog.js';
 import type { BrainSession } from '../brain/brain.js';
+import type { ChatInfo } from '../core/chat-info.js';
 import type { ChatEvent, ChatListener } from '../core/events.js';
 import type { AnswerTaken, OpenPermission, Sender, SendOptions, Sent } from '../core/orchestrator.js';
 import type { RecentItem } from '../core/session/recent.js';
@@ -12,7 +13,7 @@ import type { Config, Profile, Route } from '../instance/config/schema.js';
 export const PLUGIN_API_VERSION = 1 as const;
 
 /** Core capability flags exposed on `PluginApi.features` so plugins can check runtime support cleanly. */
-export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler', 'permission-digest', 'permission-count'] as const);
+export const CORE_FEATURES = Object.freeze(['private-paths', 'cli-call', 'is-silent', 'reply-handler', 'permission-digest', 'permission-count', 'job-timers', 'chat-info'] as const);
 export type CoreFeature = (typeof CORE_FEATURES)[number];
 
 export type PluginMode = 'daemon' | 'cli' | 'check';
@@ -491,6 +492,12 @@ export interface DaemonRuntime {
    * changed since, and since then none was answered or let through by a grant.
    */
   turn(key: string, text: string, opts?: PluginTurnOptions): Promise<TurnFate | void>;
+  /** What the platform says of chat `key` (feature `chat-info`): the `name` of the group, and with `link: true` its present invite
+   *  `link`, null when there is none to be had (WhatsApp gives it only to an admin of the group; none is ever made or reset). A field
+   *  that is absent is not known now. **Whoever has the link can join the group**: show it to the owner alone, and keep it out of
+   *  logs, files and chats. The name is free text of the group's members. Asked slowly, one chat after the other, so it may take long;
+   *  kept for an hour (a link: ten minutes). Never rejects. `{}` for a chat that is not in the table, or where this plugin is off. */
+  chatInfo(key: string, opts?: { link?: boolean }): Promise<ChatInfo>;
   /** The open request `id` (whole, as the `permission` event gave it) of chat `key`, with its digest and a copy of
    *  its whole input. Events and API answers have no such field, only `preview` and `detail`: a text rendering, which may be
    *  cut. `inputTooLarge`: over 256 KB, so no `input`. Neither digest nor input: the CLI gave no whole input, or one

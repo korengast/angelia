@@ -14,7 +14,7 @@ import { t, has, type Lang, type Vars } from './locale.js';
 export type { Lang };
 
 /** A job as its change line says it: `text` and `tools` already quoted (jobs-edit.ts). */
-export interface JobDesc { when: string; kind: 'turn' | 'send' | 'run'; to: string; text: string; tools?: string; session: boolean; agent: boolean }
+export interface JobDesc { when: string; kind: 'turn' | 'send' | 'run'; to: string; text: string; tools?: string; session: boolean; token: boolean; agent: boolean }
 /** What became of a job file that was not a plain file after the write (jobs-edit.ts). */
 export type JobBack = { kind: 'other' | 'removed' | 'restored' } | { kind: 'lost'; why: string };
 /** Why a job's command failed: its timeout, or its exit code. */
@@ -194,7 +194,7 @@ const jobsLines = (lang: Lang) => {
     jobDesc: (d: JobDesc): string =>
       j('desc', {
         when: held(d.when), kind: j('kind.' + d.kind), to: held(d.to), text: d.text,
-        tools: d.tools ? j('descTools', { tools: d.tools }) : '', session: d.session ? j('descSession') : '', agent: d.agent ? j('descAgent') : '',
+        tools: d.tools ? j('descTools', { tools: d.tools }) : '', session: d.session ? j('descSession') : '', token: d.token ? j('descToken') : '', agent: d.agent ? j('descAgent') : '',
       }),
     // Job and profile names hold no `+`: nothing in them to hold left to right.
     jobAdded: (name: string, profile: string, who: string, now: string, enabled: boolean): string => j('added', { name, profile, who, now, off: off(enabled) }),

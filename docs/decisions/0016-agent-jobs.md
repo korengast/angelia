@@ -1,6 +1,6 @@
 # ADR 0016 — A profile's agent changes its own jobs, through the daemon
 
-Status: accepted 2026-11-07; amended by [ADR 0021](0021-jobs-linux-tools-askers.md) (Linux timers, who may ask, tools, a job's own session; a job's turn now goes with the owner's token and says whether its agent wrote it).
+Status: accepted 2026-11-07; amended by [ADR 0021](0021-jobs-linux-tools-askers.md) (Linux timers, who may ask, tools, a job's own session; a job's turn now goes with the owner's token and says whether its agent wrote it); amended 2027-01-01: `chat_token`, a field of a job that only the owner sets, edits and removes (below).
 
 ## Context
 
@@ -84,13 +84,19 @@ plant a command that runs every minute, unasked, for weeks.
   change stands, and the CLI exits 1.
 - **The owner's jobs in the profile's file are the profile's too.** The owner asked that each
   profile own its jobs, and sees each change: an agent may edit and remove any job in its own
-  profile's file, the owner's included. An edit of an owner's job marks it `by: agent`, and the
+  profile's file, the owner's included, except one with `chat_token: true` (added later: a `run:` whose
+  command gets its chat's token because the owner said so; only the owner sets, edits or removes it,
+  since a removal and an add would take the job over under its name). An edit of an owner's job marks it `by: agent`, and the
   result must pass the limits like any job the agent writes.
 - **The keeper's file is the owner's.** The profile with `shared_write` runs the instance's own jobs
   (the workspace sync, the watches): an agent's token never changes it. No other notion of a master
   profile exists in the code, and none is added.
 - **The owner's token.** The same route, with `profile`, for any profile, without the limits. An
-  owner's edit drops the `by: agent` mark: the owner vouches for the whole job then.
+  owner's edit drops the `by: agent` mark: the owner vouches for the whole job then, except for
+  `chat_token`: where no timer carries this very job, the edit must say if the field stays, or it is refused
+  (not when it disables the job).
+- **`chat_token` is in the timer's pin, with the job's chat.** Written by hand it gives nothing until an
+  install, which names it. Without a chat written, that one job is not installed and does not run. Only a timer checks a pin: a run from cron or by hand takes the file as it is.
 - **Committed alone.** The job file is committed by path (`git commit -- <file>`), in whatever
   repository holds it, leaving anything else staged there as it was; pushed only when that
   repository is the instance's workspace and has a remote. A secret-shaped value in the job being
@@ -115,7 +121,8 @@ plant a command that runs every minute, unasked, for weeks.
   the shell starting it, an agent could swap the file. The pin is checked first and the script run
   by name after, so a swap in that window runs the new file. Only an agent in `bypassPermissions`
   (or with `run_unsandboxed`) has a `run:` job outside a sandbox, and it can run that file itself
-  already: no new power. A sandboxed profile's job runs in the sandbox either way.
+  already: no new power. An owner's job with `chat_token: true` is the exception: there a swap runs the
+  agent's file with the chat's token, which is another chat's where the profile has several. A sandboxed profile's job runs in the sandbox either way.
 - The daemon writes the new job file in a folder of its own under the state folder
   (`kept/jobs-tmp`, closed to every agent) and renames it into the profile folder, so the agent
   never sees a temp file it could open before the rename. Both must be on one volume: a profile

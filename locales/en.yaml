@@ -198,9 +198,10 @@ jobs:
   quoteCut: "«{start}…» (the start; angelia jobs show {profile} {name} shows all)"
   whoAgent: "profile {profile}'s agent"
   whoOwner: the owner
-  desc: "{when}, {kind} in {to}: {text}{tools}{session}{agent}"
+  desc: "{when}, {kind} in {to}: {text}{tools}{session}{token}{agent}"
   descTools: ", tools {tools}"
   descSession: ", in a session of its own"
+  descToken: ", with the chat's token"
   descAgent: " (the agent's words)"
   off: " It is disabled."
   added: "Job {name} of {profile} added by {who}: {now}.{off}"

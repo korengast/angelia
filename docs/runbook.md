@@ -492,6 +492,14 @@ file is stale: `rm ~/.angelia/daemon.pid`, then start again.
 `angelia jobs install <profile>` takes the new definition; `angelia jobs` lists what is out of step.
 A job its agent wrote (`by: agent`) also stops when its script changed: the agent runs
 `angelia jobs edit <job>` with any flag to take the new script, and the change is told again.
+For a job with `chat_token: true` the line also says so, and what differs: its definition or its script.
+It cannot say if the field is new. The command does not run before an install. If nobody you know wrote
+the field, take it out (`angelia jobs edit <job> --profile <p> --no-chat-token`). Where cron calls `angelia jobs
+run` nothing refuses it: there the field works as soon as it is in the file.
+
+**Before going back to 0.4.56 or older: take `chat_token` out of every job file.** Those versions do not
+know the field and refuse the whole file, so no job of that profile runs. `angelia jobs` shows which jobs
+have it (`with the chat's token`); `chat_token: false` must go too.
 
 **An agent says its job change was refused.** The error says which limit. "may not change its jobs":
 the profile has no `jobs.agent_edit: true` (off by default); set it to let that profile's agent

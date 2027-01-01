@@ -12,7 +12,7 @@ import { sessionKey } from '../core/types.js';
 import { chatLines } from '../core/lines.js';
 import {
   jobChat, jobLabel, logJob,
-  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
+  atDate, jobFailing, jobWhat, jobWhen, profileJobSandboxed, lockJob, safeLabel, onceRan, onceState, readJobs, recordOnce, runJob, setJobFailing, pinOfJob, jobPin, tokenNoChat, unpinnedToken, AT_EARLY_MS, AT_GRACE_MS, JobEarly, JobMissed, JOBS_FILE,
   type Deliver, type Job,
 } from './jobs.js';
 import { NO_TIMERS, osTimers, type JobTimers } from './timers.js';
@@ -36,6 +36,7 @@ const jobDeliver = (chatToken: (key: string) => string): Deliver => async (kind,
 const EDIT_USAGE = `       angelia jobs add <job> (--every <30m|2h|1d> | --schedule "<cron>" | --at "YYYY-MM-DD HH:MM") (--turn <text> | --send <text> | --run "<command>")
                         [--chat <platform:chat>] [--timeout <seconds>] [--disable] [--profile <p>]
                         [--tool <rule>]... [--no-tools] [--session new|chat]   (a turn: its tools, its own session)
+                        [--chat-token | --no-chat-token]   (a run, the owner only: the chat's own token for the command)
        angelia jobs edit <job> [any of the flags above] [--enable | --disable]
        angelia jobs rm <job> [--profile <p>]
          a chat's agent changes its own profile's jobs; the owner's terminal names --profile.
@@ -66,6 +67,8 @@ async function jobEdit(action: 'add' | 'edit' | 'rm', argv: string[]): Promise<v
     else if (a === '--no-tools') job.tools = [];
     else if (a === '--session') { const v = value(); if (v !== 'new' && v !== 'chat') throw new Error('--session: new (a session of its own) or chat (the chat\'s own)'); job.session = v; }
     else if (a === '--disable') job.enabled = false;
+    else if (a === '--chat-token') job.chat_token = true;
+    else if (a === '--no-chat-token') job.chat_token = false;
     else if (a in EDIT_FLAGS) {
       const field = EDIT_FLAGS[a];
       let v = value();
@@ -87,6 +90,7 @@ async function jobEdit(action: 'add' | 'edit' | 'rm', argv: string[]): Promise<v
   console.log(`commit: ${String(r.commit)}`);
   const warnings = (r.warnings as string[] | undefined) ?? [];
   for (const w of warnings) console.log(`warning: ${w}`);
+  for (const n of (r.notes as string[] | undefined) ?? []) console.log(`note: ${n}`);
   // The change stands; what failed after it is for the caller to see and act on.
   if (warnings.length) process.exitCode = 1;
 }
@@ -136,6 +140,7 @@ const needTimers = (at: Place): JobTimers => {
 /** `angelia jobs install`: each profile's timers made to match its file. Returns the lines it says. */
 export function installTimers(cfg: Config, table: string, profiles: string[], at: Place = here(), t: JobTimers = needTimers(at)): string[] {
   const out: string[] = [];
+  let skipped = 0;
   for (const profile of profiles) {
     const { want, have, past } = plan(cfg, table, profile, at, t);
     for (const label of have.keys()) {
@@ -146,14 +151,25 @@ export function installTimers(cfg: Config, table: string, profiles: string[], at
       out.push(p ? `removed ${label}: at ${p.j.at} has passed${p.state === 'done' ? '' : ', and it did not run (missed)'}` : `removed ${label}`);
     }
     for (const [label, w] of want) {
+      const noChat = tokenNoChat(w.j);
+      if (noChat) { skipped++; out.push(`not installed ${label}: ${noChat}; or take the field out: angelia jobs edit ${w.name} --profile ${profile} --no-chat-token`); continue; }
       if (same(t, have.get(label), w.plist) && t.loaded(label)) continue;
       t.put(label, w.plist);
       // A timer written anew starts with a clean slate: its next failure is said again.
       setJobFailing(at.stateDir, label, undefined);
       out.push(`installed ${label}: ${jobWhen(w.j)} → ${jobChat(cfg, profile, w.name, w.j)}, ${jobWhat(w.j, profileJobSandboxed(cfg, profile))}`);
+      // What differs from the timer before, as far as its pin tells: not whether the token is new.
+      if (w.j.chat_token && w.j.by !== 'agent') {
+        const was = have.get(label), pin = was && t.pin(was);
+        const runs = `chat token: ${profile}/${w.name} runs with the token of ${w.j.chat} and acts as its agent (chat_token: true)`;
+        if (!pinOfJob(pin, w.j)) out.push(`${runs}; ${was ? 'its timer before was made from another definition' : 'it had no timer before'}; if you did not ask for the token, angelia jobs edit ${w.name} --profile ${profile} --no-chat-token`);
+        else if (pin !== jobPin(w.j, cfg.profiles[profile])) out.push(`${runs}; its script changed since its timer before; if that change was not yours, read the script now`);
+        const loose = unpinnedToken(w.j, cfg.profiles[profile], w.name);
+        if (loose) out.push(`warning: ${loose}`);
+      }
     }
   }
-  out.push('Timers match the job files.');
+  out.push(skipped ? `Timers match the job files, except ${skipped} not installed.` : 'Timers match the job files.');
   return out;
 }
 
@@ -375,6 +391,7 @@ export function showJob(cfg: Config, profile: string, name: string): string {
     `chat: ${chat}`,
     ...(j.by === 'agent' ? ['by: its agent'] : []),
     ...(kind === 'run' ? [`timeout: ${j.timeout_seconds} s`] : []),
+    ...(j.chat_token ? [`chat_token: true (the command gets the token of ${chat} and acts as its agent)`] : []),
     `${kind}: (${text.length} characters, in full below)`,
     text,
   ].join('\n');

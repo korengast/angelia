@@ -89,6 +89,7 @@ export type {
 } from '../instance/config/schema.js';
 export type { BrainSession } from '../brain/brain.js';
 export type { Catalog } from '../brain/catalog.js';
+export type { ChatInfo } from '../core/chat-info.js';
 export type { ChatEvent, ChatListener } from '../core/events.js';
 export type { RecentItem } from '../core/session/recent.js';
 export type { Sender, SendOptions } from '../core/orchestrator.js';

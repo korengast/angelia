@@ -20,6 +20,7 @@ export function fakeTimers(map: Map<string, string>, o: { fail?: boolean; real?:
     put: (l, p) => { if (o.fail) throw new Error('launchd said no'); map.set(l, p); },
     drop: (l) => { map.delete(l); },
     loaded: (l) => map.has(l),
+    pin: (text) => (real ? real.pin(text) : text.slice('pin='.length)),
     same: (a, b) => a === b,
   };
 }
