@@ -1,0 +1,43 @@
+<!--{
+  "title": "Move a Claude Code agent to Codex and back",
+  "description": "Move a Claude Code agent to Codex and back: which files carry over, what you set up again, and how to run both CLIs on one folder.",
+  "date": "2027-01-02",
+  "draft": false
+}-->
+<p class="lede">On January 1 someone asked Hacker News <a href="https://news.ycombinator.com/item?id=51147014">"What tools are you using to avoid AI lock in?"</a> and got hundreds of answers. My agents are folders with a CLAUDE.md, notes and some scripts, and Codex can open a folder like that too. The conversation, the MCP servers and part of the permissions stay behind.</p>
+<p>I build Angelia, which puts your coding CLI on WhatsApp and Telegram, and there the switch is one message. If you don't use Angelia, only the first part is for you.</p>
+
+<h2 id="without-angelia">Without Angelia</h2>
+<p>Codex looks for <code>AGENTS.md</code> and ignores <code>CLAUDE.md</code>. One line in <code>~/.codex/config.toml</code> fixes that:</p>
+<pre><code>project_doc_fallback_filenames = ["CLAUDE.md"]</code></pre>
+<p>An <code>AGENTS.md</code> in the same folder still wins. And Codex doesn't follow <code>@file</code> imports. It sees <code>@extra.md</code> as plain text and doesn't open the file. Paste the text into CLAUDE.md, or write there that the agent should read that file.</p>
+<p>MCP servers you add again, with <code>codex mcp add</code>. Then run <code>codex</code> in the folder and tell it where you stopped, because it has never seen your Claude session.</p>
+
+<h2 id="backend-codex">/backend codex</h2>
+<p>You need Codex 0.157 or newer on the machine that runs Angelia. Run <code>codex login</code> first, Angelia won't check that for you. You can skip the <code>config.toml</code> line, Angelia passes it, but the <code>AGENTS.md</code> and <code>@file</code> parts still apply. Then, in the agent's chat:</p>
+<pre><code>/backend codex</code></pre>
+<p>This moves the whole profile. If three chats use it, all three are on Codex now, except a chat that has its own <code>backend:</code> line. Only an owner can send it. <code>routing.yaml</code> is backed up before the edit, and you don't restart anything.</p>
+<p>Your next message starts a new Codex session. Codex gets up to 16 of the last messages from that chat, cut at 500 characters each, about 6,000 in all. For anything older it has the notes, if the agent wrote any. Angelia's own Memory writes no session notes while the profile is on Codex.</p>
+<p>The folder, CLAUDE.md, scheduled jobs and the skills from Angelia's table come along. Gmail and the other Claude app connectors don't, and neither do Chrome or tmux mode. An MCP server needs <code>codex mcp add</code>, and the profile has to be given that server in <code>routing.yaml</code> too (then <code>/reload</code>). Otherwise Angelia switches it off or refuses to start.</p>
+<p>Read this bit before you switch an agent that has rules. Your approve, ask and refuse rules on Codex only see the shell commands it asks about, and inside its sandbox it runs commands without asking. So a refuse rule on <code>git push</code> is no guarantee, and a rule on an MCP tool does nothing. <code>angelia check-config</code> names the rules that Codex can't check. On macOS, blocked files stay blocked by Codex's sandbox, unless you set <code>sandbox: false</code> or the rule has a <code>*</code> inside the path.</p>
+
+<h2 id="going-back-to-claude">Going back to Claude</h2>
+<pre><code>/backend claude-code</code></pre>
+<p>This is a new session too, with the last messages again. The model and effort from <code>routing.yaml</code> come back, but not ones you picked in the chat with <code>/model</code> or <code>/effort</code>. The old Claude session isn't gone. Once you're back on Claude Code, send <code>/resume</code> and pick it.</p>
+
+<h2 id="both-on-one-folder">Claude Code and Codex on one folder</h2>
+<p>Two chats, same folder, one on each. In <code>~/.angelia/workspace/routing.yaml</code>:</p>
+<pre><code>profiles:
+  work: { cwd: ~/work/project, backend: claude-code }
+
+routes:
+  - { platform: telegram, chat: "111", profile: work }
+  - { platform: telegram, chat: "222", profile: work, backend: codex }</code></pre>
+<p>Run <code>angelia check-config</code>, send <code>/reload</code>, and reply to the list with yes. Both agents write to the same files and nothing stops them from stepping on each other.</p>
+<p><code>grok</code>, <code>pi</code> and <code>agy</code> work in <code>/backend</code> too, each with its own holes, see <a href="/docs/reference/">the reference</a>. Profiles with the customer role are Claude Code only.</p>
+
+<div class="try" id="try">
+<h2 id="try-angelia">Try Angelia</h2>
+<pre><code>curl -fsSL https://useangelia.com/install | sh</code></pre>
+<p>It checks the release's signature, then a wizard pairs your first chat. Free and open source (MIT). <a href="/">How it works</a> · <a href="/docs/security/">Security model</a> · <a href="https://github.com/{{REPO}}">GitHub</a></p>
+</div>
