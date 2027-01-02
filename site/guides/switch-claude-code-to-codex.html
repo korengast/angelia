@@ -10,7 +10,7 @@
 <h2 id="without-angelia">Without Angelia</h2>
 <p>Codex looks for <code>AGENTS.md</code> and ignores <code>CLAUDE.md</code>. One line in <code>~/.codex/config.toml</code> fixes that:</p>
 <pre><code>project_doc_fallback_filenames = ["CLAUDE.md"]</code></pre>
-<p>An <code>AGENTS.md</code> in the same folder still wins. And Codex doesn't follow <code>@file</code> imports. It sees <code>@extra.md</code> as plain text and doesn't open the file. Paste the text into CLAUDE.md, or write there that the agent should read that file.</p>
+<p>Put it at the top of the file, above the first [section]. An <code>AGENTS.md</code> in the same folder still wins. And Codex doesn't follow <code>@file</code> imports. It sees <code>@extra.md</code> as plain text and doesn't open the file. Paste the text into CLAUDE.md, or write there that the agent should read that file.</p>
 <p>MCP servers you add again, with <code>codex mcp add</code>. Then run <code>codex</code> in the folder and tell it where you stopped, because it has never seen your Claude session.</p>
 
 <h2 id="backend-codex">/backend codex</h2>
