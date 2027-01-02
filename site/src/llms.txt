@@ -41,6 +41,7 @@ Install with `curl -fsSL {{SITE}}/install | sh` (it checks the release signature
 - [How to run Claude Code 24/7 on your own machine]({{SITE}}/guides/claude-code-24-7/)
 - [Claude Code notifications and approvals on your phone]({{SITE}}/guides/claude-code-phone-notifications/)
 - [How to run Claude Code on a Linux server (VPS)]({{SITE}}/guides/claude-code-linux-server/)
+- [Move a Claude Code agent to Codex and back]({{SITE}}/guides/switch-claude-code-to-codex/)
 - [Claude Code permissions: settings.json allow, ask, deny]({{SITE}}/tools/claude-code-permissions/): tick boxes into a `.claude/settings.json` permissions block (allow, ask, deny, defaultMode)
 - [Telegram bot token and chat id checker]({{SITE}}/tools/telegram-bot-check/): getMe and getUpdates from the browser, to find the chat id a route needs
 - [Runbook]({{SITE}}/docs/runbook/): day-to-day commands, known failures and fixes, uninstalling
