@@ -305,6 +305,7 @@ function installCommand(argv: string[], stateDir: string, env: NodeJS.ProcessEnv
     }
     return [
       `Installed plugin ${inspected.id}@${inspected.version} (apiVersion ${inspected.apiVersion}) into ${dest}.`,
+      'A plugin is daemon code. It can read every chat, secret and file the daemon can.',
       `Next: angelia plugin enable ${inspected.id} (or --profile <name>), then angelia accept (or /restart confirm) and restart.`,
     ].join('\n');
   } finally {

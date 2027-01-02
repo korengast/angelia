@@ -70,9 +70,9 @@ angelia service install</code></pre>
 
 <h2 id="macos-only">What still needs a Mac</h2>
 <ul>
-  <li><strong>Scheduled jobs.</strong> <code>angelia jobs install</code> is macOS only. On Linux, write systemd timers that call <code>angelia jobs run &lt;profile&gt; &lt;job&gt;</code>. A <code>run:</code> job of a profile with <code>sandbox: true</code> is refused on Linux.</li>
+  <li><strong>Script jobs of a sandboxed profile.</strong> Scheduled jobs work on Linux: <code>angelia jobs install</code> writes systemd user timers. But a <code>run:</code> job of a profile with <code>sandbox: true</code> is refused on Linux.</li>
   <li><strong>Voice replies.</strong> <code>angelia speak</code> uses the voice built into macOS.</li>
-  <li><strong>The pi backend.</strong> Its sandbox is macOS's own.</li>
+  <li><strong>The pi and agy backends.</strong> Their sandbox is macOS's own.</li>
 </ul>
 <p>The server guide uses Claude Code. Ubuntu's tmux is older than 3.7, so Angelia prints a version warning; it still runs. Windows is not supported yet.</p>
 

@@ -465,6 +465,8 @@ export class ChatCommands {
     const targetRoute = routeScoped && isCorePlatform
       ? { platform: route!.platform as Route['platform'], chat: route!.chat, ...(route!.thread !== undefined ? { thread: route!.thread } : {}) }
       : undefined;
+    // Chats whose session is of the new backend already (/backend there and back): they never left it.
+    const stayed = new Set([...this.h.map.keys()].filter((k) => { const x = this.h.map.getActive(k); return x?.started && x.backend === b; }));
     let done: Switched;
     try { done = await this.h.opts.switchBackend(profileName, b, targetRoute); }
     catch (e) {
@@ -478,21 +480,29 @@ export class ChatCommands {
       if (!mr || mr.profile !== profileName) return false;
       return routeScoped ? sameRoute(mr) : mr.backend === undefined;
     };
-    for (const k of new Set([...this.h.pool.brains.keys(), ...this.h.pool.parked.keys()])) {
-      if (affected(k)) await this.h.pool.dropBrain(k);
-    }
+    const pool = this.h.pool, why = `the ${routeScoped ? 'chat' : 'profile'} moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`;
+    // The other chats, all before the first wait. One with a CLI of the old backend is marked: a chat with a turn, or
+    // one waiting, moves after it, and gets its brief then (moveBackend), since that turn would take it. The rest start
+    // on the new backend, a turn in preparation too: their brief waits for them now, and a parked pane ends.
+    // Marked by an earlier /backend and live on this one: it never left, so no brief.
+    const onOld = (k: string): boolean => { const x = pool.brains.get(k); return !!x?.alive && (x as { profile?: Profile }).profile?.backend !== b; };
+    const brief = (k: string): void => { if (this.h.cfg.defaults.session_brief && this.h.recent.of(k).length) this.h.briefs.set(k, why); };
+    const held = [...pool.brains.keys()].filter((k) => k !== key && affected(k) && onOld(k));
+    for (const k of held) pool.leaving.set(k, why);
+    for (const k of stayed) if (k !== key && affected(k) && this.h.briefs.get(k)?.endsWith('(/backend)')) this.h.briefs.delete(k);
+    for (const k of this.h.recent.keys()) if (k !== key && affected(k) && !stayed.has(k) && !onOld(k) && !(pool.leaving.has(k) && pool.brains.get(k)?.alive)) brief(k);
+    const ended = [...pool.parked.keys()].filter((k) => k !== key && affected(k) && !pool.brains.get(k)?.alive).map((k) => pool.forget(k));
+    pool.leaving.delete(key); // this chat moves now, its turn with it
+    if (affected(key) && (pool.brains.has(key) || pool.parked.has(key))) await pool.dropBrain(key);
+    for (const k of held) if (!pool.inTurn(k) && pool.leaving.delete(k)) { brief(k); await pool.dropBrain(k); }
+    await Promise.all(ended);
     for (const k of this.h.map.keys()) {
       if (affected(k) && !this.h.map.getActive(k)?.started) this.h.map.setOverride(k, { model: null, effort: null, router: null });
     }
     const resetKeys = [...new Set([key, ...[...this.h.map.keys()].filter(affected)])];
     const row = this.h.map.startNew(key, '', b);
     const hookNotes = (await this.h.onBackendSwitch?.(resetKeys, from, b, i.sender, key)) ?? [];
-    if (this.h.cfg.defaults.session_brief) {
-      for (const k of this.h.recent.keys()) {
-        if (!affected(k)) continue;
-        if (this.h.recent.of(k).length) this.h.briefs.set(k, `the ${routeScoped ? 'chat' : 'profile'} moved from ${LABELS[from]} to ${LABELS[b]} (/backend)`);
-      }
-    }
+    if (affected(key)) brief(key);
     const scopeLabel = routeScoped ? `this chat's route` : 'the profile';
     return this.h.reply(i, [
       routeScoped

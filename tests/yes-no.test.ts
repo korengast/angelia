@@ -63,8 +63,11 @@ async function until(cond: () => boolean, what: string, ms = 5000): Promise<void
 }
 /** A turn that asks for these requests, once their lines are in the chat and have been there for `wait` ms. */
 async function ask(o: Orchestrator, sent: string[], i: Inbound, ids: string[], wait = MIN + 30): Promise<{ done: Promise<void> }> {
+  // Counted: an earlier turn of the test may have asked with the same line.
+  const count = (id: string) => sent.filter((x) => x === permissionLine(id, 'Bash', `touch ${id.slice(0, 4)}`)).length;
+  const before = ids.map(count);
   const done = o.handle({ ...i, text: `ASK:${ids.join(',')}` });
-  await until(() => ids.every((id) => sent.includes(permissionLine(id, 'Bash', `touch ${id.slice(0, 4)}`))), 'the request lines');
+  await until(() => ids.every((id, n) => count(id) > before[n]!), 'the request lines');
   await sleep(wait);
   // In an object: an async function that returned the turn's promise itself would wait for the turn.
   return { done };

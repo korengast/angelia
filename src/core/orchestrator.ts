@@ -65,7 +65,7 @@ import type { BeforeTurnResult, ChatCommandContext, PluginConfigResult, Resolved
 import { profileEnv, tableSecrets, type ChildEnv } from './env.js';
 import { capabilityEnv } from '../capabilities/resolve.js';
 import { API_SOCKET } from '../instance/instance.js';
-import { guardMcpLaunch, markTold, originOverlapRefusal, launchSettingsFile, readGuard, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
+import { LOCAL_BROKEN, guardMcpLaunch, markTold, originOverlapRefusal, launchSettingsFile, readGuard, stateOpenPaths, type McpLaunch } from '../capabilities/compile.js';
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
@@ -549,6 +549,9 @@ export class Orchestrator {
   private postsDuringTurn = new Map<string, string[]>();
   /** Chats whose idle reset is stopping the old CLI or running plugin hooks now (a /stop drops the turn). */
   private resetting = new Set<string>();
+  /** The turn each chat prepares now (plugin hooks, a held compile, the CLI's start), until its prompt goes to
+   *  the agent. `cut`: the chat took it back (cutPrepared), so it never does. */
+  private readonly preparing = new Map<string, { cut: boolean }>();
   /** Per chat, what an idle reset changed besides the map (idleReset), put back if its turn does not run. */
   private undoState = new Map<string, { ledger: ReturnType<SessionLedger['snapshot']>; brief?: string }>();
 
@@ -1181,6 +1184,8 @@ export class Orchestrator {
           return this.reply(i, L.resumeOtherBackend(found.id.slice(0, 8), LABELS[foundBackend as BackendName] ?? foundBackend, LABELS[curBackend], foundBackend));
         }
         if (this.map.crossed(key, found)) return this.reply(i, L.resumeCrossed(found.id.slice(0, 8), !!found.customer));
+        this.cutPrepared(key);
+        this.pool.leaving.delete(key); // no brief of /backend's for a session chosen here
         await this.dropBrain(key);
         const row = this.map.setActive(key, cmd.selector);
         if (!row) return this.reply(i, L.noSession());
@@ -1234,6 +1239,7 @@ export class Orchestrator {
   }
   /** /new: a fresh session, and its short id (the chat's line and the desk app's differ only in wording). */
   private async newSessionId(key: string): Promise<string> {
+    this.cutPrepared(key); // not in startSession: /role customer keeps a message that waits in another topic
     return (await this.startSession(key, 'new'))!.slice(0, 8);
   }
 
@@ -1243,6 +1249,7 @@ export class Orchestrator {
    *  the old session's /model, /effort and /router: nobody asked to drop them. */
   private async startSession(key: string, reason: 'new' | 'idle', expect?: { id: string; era: number }): Promise<string | undefined> {
     const before = this.map.getActive(key);
+    if (reason === 'new') this.pool.leaving.delete(key);
     await this.dropBrain(key);
     if (expect && (this.map.getActive(key)?.id !== expect.id || (this.era.get(key) ?? 0) !== expect.era + 1)) return undefined;
     this.sessionLedger.reset(key);
@@ -1495,15 +1502,36 @@ export class Orchestrator {
     return brief || undefined;
   }
 
-  /** End the chat's agent, and with it any turn it runs. False when nothing was running. */
+  /** End the chat's agent, and with it any turn it runs or prepares. False when nothing was running. */
   private async stop(key: string): Promise<boolean> {
-    // An idle reset in progress (its old CLI stopping, a plugin hook): the turn waiting on it is dropped.
-    if (!this.brains.get(key)?.alive && this.resetting.has(key)) { this.era.set(key, (this.era.get(key) ?? 0) + 1); return true; }
+    this.cutPrepared(key);
     // A pane of the old table that no brain holds, busy by itself: a message may wait for it (newSettings).
     if (!this.brains.get(key)?.alive && this.oldSessions.hard(key) && await this.oldSessions.kill(key)) { this.era.set(key, (this.era.get(key) ?? 0) + 1); return true; }
-    if (!this.brains.get(key)?.alive) return false;
+    if (!this.brains.get(key)?.alive) {
+      // No CLI, and still a turn: one that is prepared, or waits to be tried again, or for an idle reset or
+      // the end of its old session (resetting). It sees its era go stale, and is dropped.
+      if (!this.running.has(key) && !this.resetting.has(key)) return false;
+      this.era.set(key, (this.era.get(key) ?? 0) + 1);
+      return true;
+    }
     await this.dropBrain(key);
     return true;
+  }
+
+  /** /stop, /new, /resume or a handoff while the chat's turn is prepared: its message never reaches an agent.
+   *  Marked apart from the era, which a /model or /effort moves too: after those the turn goes on, with the
+   *  new setting. Before the first wait of the caller, so the turn cannot start in between. */
+  private cutPrepared(key: string): void {
+    const p = this.preparing.get(key);
+    if (p) p.cut = true;
+  }
+
+  /** The end of a turn cutPrepared took back. The chat was told by what cut it, but for a handoff. */
+  private async preparedCut(i: Inbound, key: string): Promise<string> {
+    this.log(`turn dropped key=${key}: stopped while it was prepared; nothing was sent to the agent`);
+    if (this.handoffEra.get(key) !== this.era.get(key)) return 'stopped';
+    await this.failLine(i, key, RELEASED_LINE);
+    return 'released';
   }
 
   /** tmux mode: the chat's message may go into the turn that runs now (TuiBrain.absorb). Only a message
@@ -1967,8 +1995,8 @@ export class Orchestrator {
     return this.opts.bins?.[profile.backend] ?? locateBin(profileBin(profile), this.opts.env ?? process.env);
   }
 
-  private brainFor(key: string, name: string): Promise<Brain> {
-    return this.pool.brainFor(key, name);
+  private brainFor(key: string, name: string, cut: () => boolean): Promise<Brain | undefined> {
+    return this.pool.brainFor(key, name, cut);
   }
 
   /** The MCP launch from a Claude profile's guard and the compile's settings file of it, for the
@@ -2192,8 +2220,8 @@ export class Orchestrator {
     b.on('unasked', (a: UnaskedAnswer) => { void this.unasked(key, a); });
     // Print mode: a background task ended; the CLI may start a turn of its own on it (M3).
     b.on('task-ended', () => this.addOrigin(key, { kind: 'turn', sender: 'the CLI: a background task\'s end', chat: key, at: new Date().toISOString() }));
-    // tmux mode, between turns: a permission of a turn the agent started by itself goes the profile's
-    // way, as one in a chat turn does (TuiBrain.betweenTurns).
+    // Between turns: a permission of a turn the agent started by itself goes the profile's way, as one in
+    // a chat turn does (TuiBrain.betweenTurns; print mode: ClaudeBrain.unread).
     b.on('self-permission', (e: SelfPermission) => { void this.selfPermission(key, b, e).catch((err) => this.log(`permission between turns failed key=${key} ${(err as Error).message}`)); });
     b.on('self-permission-answered', (e: { id: string; allow: boolean }) => {
       if (!this.asks.get(key)?.has(e.id)) return;
@@ -2204,8 +2232,8 @@ export class Orchestrator {
   }
 
   /**
-   * A permission request between the chat's turns of a turn nobody typed here (TuiBrain.betweenTurns),
-   * with what ties that turn to the chat (`e.work`). The pane is the chat's session, so the levels
+   * A permission request between the chat's turns of a turn nobody typed here (TuiBrain.betweenTurns,
+   * ClaudeBrain.unread), with what ties that turn to the chat (`e.work`). The pane is the chat's session, so the levels
    * decide a turn tied to the chat's own work as in a chat turn: refuse and approve at once (the same
    * caps per turn), ask in the chat, where only an owner answers (yes <id>, a bare word, a button). Work
    * a peer's turn started (sender `profile`, as in runTurn) is refused at once but never approved: it is
@@ -2228,7 +2256,7 @@ export class Orchestrator {
     else if (d.level === 'refuse') {
       if (++n.denied > AUTO_DENY_MAX) {
         this.log(`permission auto-denied ${AUTO_DENY_MAX} times key=${key} between turns: session stopped`);
-        await this.stop(key);
+        await this.dropBrain(key); // not stop(): a message prepared meanwhile is no part of that turn, and goes on
         await this.toldOwn(chat, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
         return;
       }
@@ -2312,7 +2340,11 @@ export class Orchestrator {
       if (first !== undefined) o = { ...o, preface: first };
     }
     if (this.tableMoved && !o.follow) {
-      if (!this.stillTaken(i, key, name, o) || !(await this.newSettings(i, key))) return;
+      if (!this.stillTaken(i, key, name, o)) return;
+      let ready: boolean;
+      this.resetting.add(key); // a /stop meanwhile is for this message (stop)
+      try { ready = await this.newSettings(i, key); } finally { this.resetting.delete(key); }
+      if (!ready) return;
       // Again: that may have taken minutes, and the table may have changed once more.
       const now = this.stillTaken(i, key, name, o);
       if (!now) return;
@@ -2320,7 +2352,24 @@ export class Orchestrator {
     }
     try { await this.turnRounds(i, key, name, o); }
     // The turn is over: a session of the table before the last live change goes now.
-    finally { if (!this.stopping && !this.closingDown) await this.oldSessions.settle(key); }
+    finally { if (!this.stopping && !this.closingDown) { await this.moveBackend(key); await this.oldSessions.settle(key); } }
+  }
+
+  /** The chat's CLI of the backend another chat's /backend left goes, now that no turn of the chat runs in it. */
+  private async moveBackend(key: string): Promise<void> {
+    const why = this.pool.leaving.get(key), b = this.brains.get(key);
+    const now = this.profileFor(key)?.backend, runs = b?.alive ? (b as { profile?: Profile }).profile?.backend : undefined;
+    if (why === undefined) {
+      // The table changed and the command has not got to this chat yet (it waits for the new CLI's setup).
+      if (runs && now && runs !== now && !this.oldSessions.get(key)) await this.forget(key);
+      return;
+    }
+    this.pool.leaving.delete(key);
+    // Its turn began on the new backend already, or the profile is back on the one it never left.
+    if (runs && runs === now) return;
+    if (this.cfg.defaults.session_brief && this.recent.of(key).length) this.briefs.set(key, why);
+    await this.forget(key);
+    this.log(`backend moved key=${key}: ${why}`);
   }
 
   private async turnRounds(i: Inbound, key: string, name: string, o: TurnOptions): Promise<void> {
@@ -2439,6 +2488,7 @@ export class Orchestrator {
       if (this.running.get(key) === i) {
         this.running.delete(key);
         this.starting.delete(key);
+        this.preparing.delete(key);
         // Requests the turn left open (a /stop, a crash) are gone with it. One the brain still holds (asked
         // between turns, its hook waiting) stays: the chat can still answer it.
         const b = this.brains.get(key), open = this.asks.get(key);
@@ -2508,17 +2558,44 @@ export class Orchestrator {
     return id;
   }
 
+  /** What the agent said in a turn that failed, and the rate limit held back. The outage that broke the turn can
+   *  break the send too: then it is kept and goes with the next thing the chat is told, as an answer is. */
+  private async sayHeldBack(i: Inbound, key: string, unsent: string[], profile: Profile): Promise<void> {
+    if (!unsent.length) return;
+    const text = unsent.join('\n\n');
+    try { await this.replyFromAgent(i, text, profile); }
+    catch (err) {
+      this.log(`deliver failed key=${key} ${(err as Error).message}`);
+      const rest = (err as { unsent?: string }).unsent ?? text;
+      if (rest) this.keepOwed(key, rest);
+    }
+  }
+
+  /** A line of Angelia's own about a turn that failed or did not start. One that cannot be sent is dropped (it
+   *  describes the turn as it ended), and never throws: the messages typed into the turn are settled after it. */
+  private async failLine(i: Inbound, key: string, line: string, ownLine = true): Promise<void> {
+    try { await this.told(i, line, ownLine); }
+    catch (err) { this.log(`deliver failed key=${key} ${(err as Error).message} (a status line of Angelia: dropped, not kept for later)`); }
+  }
+
   /** One turn; returns why it failed, or undefined when the agent answered. */
   private async runTurn(i: Inbound, key: string, name: string, o: TurnOptions = {}): Promise<string | undefined> {
     const { bare = false, preface, retried = false, follow, grant } = o;
     // A grant is for this try alone: each way the turn is run again (a retry, a relaunch, a new session) passes `o` on.
     o = { ...o, grant: undefined };
     const app = i.surface === 'app';
+    const era = this.era.get(key) ?? 0;
+    // From here to the prompt's way to the agent, looked at after each wait: did the chat take the turn back?
+    const prep = { cut: false }, cut = (): boolean => !follow && prep.cut;
+    if (!follow) {
+      this.preparing.set(key, prep);
+      await this.moveBackend(key);
+      if (cut()) return this.preparedCut(i, key);
+    }
     // A try again of a turn whose chat a live table gave to another profile, or took off: not in that one's session.
     if (this.tableMoved && !follow && this.profileName(key) !== name) { this.log(`turn dropped key=${key} reason=route-changed profile=${name}`); return 'stopped'; }
     const profile = this.profileFor(key) ?? this.cfg.profiles[name];
     const sender = this.senders[i.platform];
-    const era = this.era.get(key) ?? 0;
     // Put back as it was when a plugin cancels the turn: a cancelled turn leaves no session row.
     const mapBefore = this.map.mark(key);
     const ledgerBefore = this.sessionLedger.snapshot(key);
@@ -2559,13 +2636,14 @@ export class Orchestrator {
         retried: retried || (o.apiRetries ?? 0) > 0 || o.mcpRelaunched === true,
         resending: o.resending === true,
       });
+      if (cut()) return this.preparedCut(i, key);
       if (pluginTurn.cancel !== undefined) {
         // Only the row this turn minted, still active: a /new meanwhile keeps its own row and ledger.
         if (this.map.undoStart(key, row, mapBefore) || this.map.getActive(key)?.id === row.id) {
           // A taint that landed while beforeTurn ran is kept (L1).
           if (!this.sessionLedger.restoreIfUnchanged(key, ledgerBefore, ledgerBound)) this.log(`plugin cancel: session ledger changed meanwhile, kept key=${key}`);
         }
-        if (pluginTurn.cancel) await this.told(i, pluginTurn.cancel);
+        if (pluginTurn.cancel) await this.failLine(i, key, pluginTurn.cancel, false);
         return 'plugin cancelled';
       }
       const sessionPinned = modelPinned;
@@ -2591,8 +2669,9 @@ export class Orchestrator {
         await this.pool.forget(key);
       } else if (aliveBrain?.alive && modelOrEffortChanged) {
         const switched = aliveBrain.switchModel ? await aliveBrain.switchModel(desiredModel, desiredEffort) : false;
-        if (!switched) await this.pool.forget(key);
+        if (!switched && !cut()) await this.pool.forget(key);
       }
+      if (cut()) return this.preparedCut(i, key);
       if (override) this.turnOverrides.set(key, override);
       else this.turnOverrides.delete(key);
     }
@@ -2600,7 +2679,7 @@ export class Orchestrator {
       // Said plainly, not as the generic failure line: nothing is wrong with the chat or the session,
       // and no retry will help until the CLI is installed or `bin:` points at it.
       this.log(`turn failed key=${key} reason=${profileBin(profile)} not found`);
-      await this.toldOwn(i, `This chat's agent (${profileBin(profile)}) is not installed where Angelia can find it. Nothing was sent to it. Run angelia check-config on the host.`);
+      await this.failLine(i, key, `This chat's agent (${profileBin(profile)}) is not installed where Angelia can find it. Nothing was sent to it. Run angelia check-config on the host.`);
       return 'cli not found';
     }
     // A session starts only with the protections its last compile wrote. An edit that removed a deny
@@ -2609,34 +2688,39 @@ export class Orchestrator {
     const pluginGuard = coldBeforeGuard ? this.opts.plugins?.platformLaunchGuard(key, name, this.cfg) : undefined;
     if (pluginGuard) {
       this.log(`launch refused key=${key} profile=${name}: ${pluginGuard}`);
-      await this.told(i, `This chat's agent was not started: ${pluginGuard}.`);
+      await this.failLine(i, key, `This chat's agent was not started: ${pluginGuard}.`, false);
       return 'plugin launch refused';
     }
     const held = coldBeforeGuard ? await this.compileHeld(name) : undefined; // nothing of a cold turn runs up to here (starting)
+    if (cut()) return this.preparedCut(i, key);
     const refused = coldBeforeGuard ? this.opts.launchGuard?.(name, true) ?? [] : [];
     this.starting.delete(key);
     if (refused.length) {
       this.log(`launch refused key=${key} profile=${name}: ${refused.join('; ')}`);
-      if (refused[0] === WAITS && held === 'busy') { await this.toldOwn(i, this.lineTable(key).tableStartLater()); return 'launch refused'; }
+      if (refused[0] === WAITS && held === 'busy') { await this.failLine(i, key, this.lineTable(key).tableStartLater()); return 'launch refused'; }
       // Only a fixed line reaches the chat (groups too): a refusal can carry a deny rule with a home
       // path, a raw file error or a lock holder's pid, so the detail stays in the log (review fix M1).
-      const why = refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
+      const local = refused.some((r) => r.startsWith(LOCAL_BROKEN));
+      const why = local ? `its ${LOCAL_BROKEN}` : refused[0] === 'never compiled' ? 'its profile was never compiled, so it has no deny rules yet'
         : refused[0] === WAITS ? 'its files could not be compiled for the new settings (the daemon log says why)'
         : refused.every((r) => r.startsWith('deny ') || r.startsWith('sandbox off')) ? `${refused.length} of its protections were changed outside Angelia`
         : 'its protections could not be checked (the daemon log says why)';
-      await this.toldOwn(i, `This chat's agent was not started: ${why}. Nothing was sent to it. The owner can fix it with: angelia compile --write ${name}`);
+      await this.failLine(i, key, `This chat's agent was not started: ${why}. Nothing was sent to it. ${local ? 'The owner can fix it: correct or remove that file.' : `The owner can fix it with: angelia compile --write ${name}`}`);
       return 'launch refused';
     }
     // Asked before the brain starts: whether this start finds the conversation gone (takeBrief).
     const cold = !this.brains.get(key)?.alive;
-    const b = await this.brainFor(key, name);
+    const b = await this.brainFor(key, name, cut);
+    if (cut()) return this.preparedCut(i, key);
+    if (!b) return follow ? 'stopped' : this.runTurn(i, key, name, o);
     // Work of an earlier turn still open in the session may ask while this turn is read: a grant is not for it.
     if (grant) {
       grant.held = b.grantBlock ? await b.grantBlock(grant) : 'its CLI does not tell its background work';
+      if (cut()) return this.preparedCut(i, key);
       if ((this.era.get(key) ?? 0) !== era || this.stopping) return 'stopped';
     }
-    // The role changed meanwhile (/role customer in another topic): the turn starts over, in the new session.
-    if (!follow && this.map.crossed(key, row)) return this.runTurn(i, key, name, o);
+    // The chat moved to another session meanwhile (/role customer in another topic, /backend): the turn starts over, in the new one.
+    if (!follow && this.map.getActive(key)?.id !== row.id) return this.runTurn(i, key, name, o);
     // What was posted into the chat past its agent since its last turn: told before the envelope, as
     // data. They count as told once the turn reached the agent (given, below): a turn that never did
     // leaves them for the next one. A bare CLI command goes as typed and leaves them, and so does a prompt Angelia wrote
@@ -2672,7 +2756,11 @@ export class Orchestrator {
     // A turn another profile asked for (sender `profile`): what it starts is a peer's work (TurnFlags.peer).
     const events = follow ?? b.turn(text, { app, msg: this.msgId(i), ...(i.sender === 'profile' ? { peer: true } : {}) });
     { const rec = this.origins.get(key); if (rec?.i === i) rec.brain = b; }
-    if (!app) await sender?.typing?.(i.chat, true);
+    // A platform that is down says nothing of the turn: neither this nor a line below may end it with an error.
+    const typing = async (on: boolean): Promise<void> => { if (!app) try { await sender?.typing?.(i.chat, on); } catch (e) { this.log(`typing failed key=${key} ${(e as Error).message}`); } };
+    await typing(true);
+    if (cut()) { await typing(false); return this.preparedCut(i, key); }
+    if (!follow) this.preparing.delete(key); // the prompt goes in with the first read of `events`, just below
     let result: Extract<BrainEvent, { kind: 'result' }> | undefined;
     // The agent showed it has the message: it said something, or asked for a permission.
     let reached = false;
@@ -2849,7 +2937,7 @@ export class Orchestrator {
       this.log(`turn error key=${key} ${(err as Error).message}`);
     } finally {
       if (watch) clearInterval(watch);
-      if (!app) await sender?.typing?.(i.chat, false);
+      await typing(false);
       if (b.usage) this.usage.set(`${name} ${profile.backend}`, b.usage);
     }
     if (reached || (result && !result.isError) || result?.reason === TMUX_STALLED) given?.();
@@ -2859,13 +2947,13 @@ export class Orchestrator {
     if (stalled) {
       // Progress lines the rate limit held back never went out, so they go as the agent's words and may
       // tag; the same on the failure path below.
-      if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-      await this.toldOwn(i, this.lineTable(key).stallStop(this.cfg.defaults.turn_stall_minutes)).catch(() => {});
+      await this.sayHeldBack(i, key, unsent, profile);
+      await this.failLine(i, key, this.lineTable(key).stallStop(this.cfg.defaults.turn_stall_minutes));
       return 'stalled';
     }
     if (overDenied) {
-      if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-      await this.toldOwn(i, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX)).catch(() => {});
+      await this.sayHeldBack(i, key, unsent, profile);
+      await this.failLine(i, key, this.lineTable(key).autoDenyCap(AUTO_DENY_MAX));
       return 'denied';
     }
     // No turn ran for messages typed into the last one (Claude Code took them after all, unseen): nothing to say.
@@ -2923,7 +3011,8 @@ export class Orchestrator {
           for (const s of fresh) { this.mcpCooldown.set(`${key} ${s}`); if (deltaOnly.has(s)) this.mcpDeltaBlock.set(`${key} ${s}`); }
           const why = await b.relaunchForMcp();
           if (why === null && (this.era.get(key) ?? 0) === era && !this.stopping) {
-            if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
+            await this.sayHeldBack(i, key, unsent, profile);
+            if ((this.era.get(key) ?? 0) !== era || this.stopping) return 'stopped'; // meanwhile, as below
             const again = preface?.includes(MCP_RETRY_PREFACE) ? preface : [MCP_RETRY_PREFACE, preface].filter(Boolean).join('\n\n');
             // The first answer is kept: when the retry finds the work done and says nothing, it goes (review fix M2).
             return this.runTurn(i, key, name, { ...o, preface: again, follow: undefined, midturnFollow: false, mcpRelaunched: true, mcpFirstAnswer: result?.text });
@@ -2954,8 +3043,8 @@ export class Orchestrator {
       // Only a handoff: /stop, /new and /model release the reader too, and their own reply says what happened.
       if (result?.reason === 'released' && result.keep && this.handoffEra.get(key) === (this.era.get(key) ?? 0)) {
         this.log(`turn failed key=${key} reason=released`);
-        if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        await this.toldOwn(i, RELEASED_LINE).catch(() => {});
+        await this.sayHeldBack(i, key, unsent, profile);
+        await this.failLine(i, key, RELEASED_LINE);
         return 'released';
       }
       const stopped = (this.era.get(key) ?? 0) !== era;
@@ -2965,15 +3054,15 @@ export class Orchestrator {
       if (stopped) return 'stopped';
       if (result?.reason === TMUX_STALLED) {
         // The message reached the session; only the reading stopped. Its answer comes late (unasked).
-        if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        await this.toldOwn(i, TMUX_STALLED_LINE).catch(() => {});
+        await this.sayHeldBack(i, key, unsent, profile);
+        await this.failLine(i, key, TMUX_STALLED_LINE);
         return TMUX_STALLED;
       }
       if (result?.keep) {
         // The message never reached a session that is alive and busy with work of its own (tmux mode):
         // the session is not ended for it, since its background agents live in it. The chat sends again.
-        if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
-        await this.told(i, notDeliveredLine(result.reason));
+        await this.sayHeldBack(i, key, unsent, profile);
+        await this.failLine(i, key, notDeliveredLine(result.reason), false);
         return result.reason ?? 'not delivered';
       }
       const tries = o.apiRetries ?? 0, waits = this.apiRetryWaits();
@@ -2986,12 +3075,12 @@ export class Orchestrator {
         // Again in the same session after each wait of the ladder (1, 5, 15 minutes by default), which a
         // refreshed token or a passing outage answers; the session keeps the conversation, a fresh one
         // would lose it.
-        if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile).catch(() => {});
+        await this.sayHeldBack(i, key, unsent, profile);
         const wait = waits[tries];
         // Logged first: angelia health pairs this line with the `turn failed` just before it (RETRY_PAIR_MS).
         this.log(`api error key=${key}, the same turn again in ${Math.round(wait / 1000)} s (try ${tries + 1} of ${waits.length})`);
         // The first wait is short and quiet; before a longer one the chat hears what happens, once.
-        if (tries === 1) await this.toldOwn(i, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1))).catch(() => {});
+        if (tries === 1) await this.failLine(i, key, apiRetryLine(this.cfg.defaults.api_retry_minutes.slice(1)));
         // Looked at each second: /stop, /new or a shutdown in a 15-minute wait must not hold the chat's queue.
         // A stop meanwhile puts the chat on the cut list (cutTurns), so the next daemon tells it to send again.
         this.retryWaiting.add(key);
@@ -3013,21 +3102,24 @@ export class Orchestrator {
         // the retry the same way, and an unbounded loop mints sessions and spawns processes as fast
         // as the machine allows while the chat hears nothing at all.
         await this.forget(key);
+        // A /stop or /new while it ended: the chat moved on, and this is no session to replace.
+        if ((this.era.get(key) ?? 0) !== era) return 'stopped';
         const retry = this.map.startNew(key, i.text);
         // An idle reset's brief reason goes with it (a restart before the answer still sends the brief).
         if (row.brief) this.map.setBrief(key, retry.id, row.brief);
         this.log(`retry with fresh session key=${key}`);
         // B062: the first try's good answer goes now, once (recheck M-new-2).
-        if (unsent[0] === o.mcpFirstAnswer && o.mcpFirstAnswer) await this.replyFromAgent(i, o.mcpFirstAnswer, profile).catch(() => {});
+        if (unsent[0] === o.mcpFirstAnswer && o.mcpFirstAnswer) await this.sayHeldBack(i, key, [o.mcpFirstAnswer], profile);
+        if ((this.era.get(key) ?? 0) !== era) return 'stopped';
         return this.runTurn(i, key, name, { ...o, retried: true, mcpFirstAnswer: undefined });
       }
       await this.forget(key);
-      if (unsent.length) await this.replyFromAgent(i, unsent.join('\n\n'), profile);
+      await this.sayHeldBack(i, key, unsent, profile);
       // Out of usage: say so, when it resets, and how to switch model, instead of "something broke".
-      if (result?.text && isLimitText(result.text)) await this.told(i, [result.text, ...this.limitLines(i, key, name, profile, result.text, b, true)].join('\n'));
+      if (result?.text && isLimitText(result.text)) await this.failLine(i, key, [result.text, ...this.limitLines(i, key, name, profile, result.text, b, true)].join('\n'), false);
       // The retry failed the same way: what to do about it, not the CLI's own words.
-      else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.toldOwn(i, LOGIN_LOST_LINE);
-      else await this.told(i, failureLine(result?.reason, homedir(), i.isGroup));
+      else if (isApiErrorReason(result?.reason) && loginLost(result?.reason ?? '')) await this.failLine(i, key, LOGIN_LOST_LINE);
+      else await this.failLine(i, key, failureLine(result?.reason, homedir(), i.isGroup), false);
       return result?.reason ?? 'exception';
     }
     // B062: the retry after a relaunch said nothing (the work was done in the first try): its answer goes.
@@ -4928,6 +5020,7 @@ export class Orchestrator {
     if (!b?.alive || !b.release || !b.backgroundTurn || !row) {
       throw new HandoffError(`${key} is in the middle of a turn, and its agent cannot go on in the background. Wait for the answer, or /stop it there, then try again.`);
     }
+    this.cutPrepared(key);
     this.era.set(key, (this.era.get(key) ?? 0) + 1); // the turn being read ends quietly: its chat moved on
     this.handoffEra.set(key, this.era.get(key)!);
     this.brains.delete(key);

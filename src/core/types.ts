@@ -118,8 +118,8 @@ export interface SessionMapFile {
   chats: Record<string, ChatSessions>;
 }
 
-/** tmux mode, between the chat's turns: a permission request of a turn nobody is known to have typed
- *  (TuiBrain.betweenTurns), emitted as `self-permission`. `turn`: the same number for the requests of
+/** Between the chat's turns: a permission request of a turn nobody is known to have typed
+ *  (TuiBrain.betweenTurns; in print mode ClaudeBrain.unread), emitted as `self-permission`. `turn`: the same number for the requests of
  *  one such turn. `work`: what ties that turn to the chat (SelfWork). */
 export type SelfPermission = Extract<BrainEvent, { kind: 'permission' }> & { turn: number; work: SelfWork };
 

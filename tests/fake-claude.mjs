@@ -11,6 +11,11 @@
 //   text contains "NOLOGIN"  -> the CLI's own row for a lost login, and an error result with its words;
 //                               "NOLOGINONCE" only on the first such message, then the echo
 //   text contains "BGSTART"  -> a shell command sent to the background; "BGDONE" is its end
+//   text contains "WAKE"     -> the answer, then a turn of the CLI's own that asks for `ls woken` (a request between
+//                               the chat's turns): after a background task's end 50 ms later, or with "WAKEALONE"
+//                               no task explains it, or with "WAKENOW" in the same write as the answer. What the
+//                               request got is in the next answer ("woken: allow").
+//                               "WAKELATE": the answer, the request, its turn's end and a task's end in one write
 //   text contains "FGSHELL"  -> a foreground shell call Claude Code tracks as a task (task_started with
 //                               is_backgrounded false); its task_notification and tool_result when the file
 //                               FAKE_CLAUDE_QUIET_GO names exists; then nothing more (the turn stays open)
@@ -63,7 +68,9 @@ const init = () => { if (inited) return; inited = true; out({ type: 'system', su
       claude_code_version: process.env.FAKE_CLAUDE_VERSION || '2.1.270',
       permissionMode: 'acceptEdits', model: 'fake', tools: [], mcp_servers: [] }); };
 
+const WOKEN_ID = '7c591b70-aaaa-4972-95d9-2eeaef82f3bc';
 let pending = null; // permission request awaiting a control_response
+let woken = ''; // WAKE: what its request was answered
 let quiet = false; // the result after the permission answer says nothing
 let why = false; // PERMWHY: a refusal is said with the message it came with
 let tries = 0; // PERMLOOP: a refused request is asked again, up to 30 times
@@ -81,6 +88,11 @@ rl.on('line', (line) => {
   }
   if (msg.type === 'control_response') {
     const behavior = msg.response?.response?.behavior ?? 'deny';
+    if (msg.response?.request_id === WOKEN_ID) {
+      woken = `woken: ${behavior}`;
+      out({ type: 'result', subtype: 'success', is_error: false, result: 'the woken turn\'s own words', session_id: sid });
+      return;
+    }
     if (tries > 0 && behavior === 'deny' && tries < 30) {
       pending = `6b480a6f-d386-4972-95d9-${String(++tries).padStart(12, '0')}`;
       out({ type: 'control_request', request_id: pending, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: `try ${tries}` } } });
@@ -99,6 +111,25 @@ rl.on('line', (line) => {
   init();
   const text = String(msg.message?.content ?? '');
   if (text.includes('CRASH')) process.exit(1);
+  if (text.includes('WAKE')) {
+    const ask = JSON.stringify({ type: 'control_request', request_id: WOKEN_ID, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls woken' } } }) + '\n';
+    const answer = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'started', session_id: sid }) + '\n';
+    if (text.includes('WAKELATE')) {
+      const row = (o) => JSON.stringify(o) + '\n';
+      process.stdout.write(answer + ask + row({ type: 'result', subtype: 'success', is_error: false, result: 'its own turn ended', session_id: sid })
+        + row({ type: 'system', subtype: 'task_notification', task_id: 'bw2', tool_use_id: 'toolu_w2', status: 'completed' }));
+      return;
+    }
+    if (text.includes('WAKENOW')) { process.stdout.write(answer + ask); return; }
+    const task = !text.includes('WAKEALONE');
+    if (task) out({ type: 'system', subtype: 'task_started', task_id: 'bw1', tool_use_id: 'toolu_w1', is_backgrounded: true });
+    process.stdout.write(answer);
+    setTimeout(() => {
+      if (task) out({ type: 'system', subtype: 'task_notification', task_id: 'bw1', tool_use_id: 'toolu_w1', status: 'completed' });
+      process.stdout.write(ask);
+    }, 50);
+    return;
+  }
   if (text.includes('BGSTART')) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_bg1', name: 'Bash', input: { command: 'sleep 100' } }] } });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_bg1', content: 'started' }] }, tool_use_result: { backgroundTaskId: 'b1' } });
@@ -240,7 +271,7 @@ rl.on('line', (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, result: `env: ${seen.join(' ') || 'none'}`, session_id: sid });
     return;
   }
-  const result = text.includes('SAYSILENT') ? '[SILENT]' : text.includes('WHYSILENT') ? 'No change since yesterday.\n\n[SILENT]\n' : text.includes('EMPTY') ? '' : process.env.FAKE_CLAUDE_ECHO_ARGV ? `argv: ${process.argv.slice(2).join(' ')}` : `echo: ${text}`;
+  const result = text.includes('SAYSILENT') ? '[SILENT]' : text.includes('WHYSILENT') ? 'No change since yesterday.\n\n[SILENT]\n' : text.includes('EMPTY') ? '' : process.env.FAKE_CLAUDE_ECHO_ARGV ? `argv: ${process.argv.slice(2).join(' ')}` : `echo: ${text}${woken && ` (${woken})`}`;
   out({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } });
   out({ type: 'result', subtype: 'success', is_error: false, result, session_id: sid });
 });

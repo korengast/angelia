@@ -105,6 +105,7 @@ test('plugin install copies local directory without symlinks, strips .git, enfor
 
   const out = await pluginCommand(['install', src], { stateDir: dir, configPath: table, env: {} });
   assert.match(out, /Installed plugin sample-plg@1\.2\.3 \(apiVersion 1\)/);
+  assert.ok(out.includes('A plugin is daemon code. It can read every chat, secret and file the daemon can.'), out);
 
   const installed = join(dir, 'plugins', 'sample-plg');
   assert.equal(lstatSync(installed).isSymbolicLink(), false);

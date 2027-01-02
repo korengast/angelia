@@ -317,11 +317,11 @@ test('an unreadable settings.local.json on a connector profile refuses the start
   writeFileSync(join(r.cwd, '.claude', 'settings.local.json'), `{"allowedMcpServers":[{"serverUrl":"${DRIVE}"}],}`);
   assert.deepEqual(launchCheck(r.cfg(), 'home', r.state, r.home), ['.claude/settings.local.json cannot be read, so Angelia cannot see whether it adds to the connectors this profile was granted; fix or remove it']);
   assert.throws(() => r.plan(), /settings\.local\.json is not valid JSON/);
-  // A profile with no connector is not held to it here.
+  // A profile with no connector is held to it too: the file may turn its sandbox off.
   const n = rig((t) => { t.profiles.home.capabilities = ['fx-rates']; });
   n.plan().apply();
   writeFileSync(join(n.cwd, '.claude', 'settings.local.json'), '{,}');
-  assert.deepEqual(launchCheck(n.cfg(), 'home', n.state, n.home), []);
+  assert.deepEqual(launchCheck(n.cfg(), 'home', n.state, n.home), ['.claude/settings.local.json cannot be read (not valid JSON, or not a plain file), so Angelia cannot see what it changes; fix or remove it']);
 });
 
 test('a server name Claude Code would drop from the allow list is a conflict on a connector profile (review L2)', () => {

@@ -342,6 +342,30 @@ test('the files that decide the next launch are edit-denied; the instruction fil
   assert.ok(!deny.some((d) => /CLAUDE\.md|skills/.test(d)), 'its own instructions and skills are its to write');
 });
 
+test('a settings.local.json that is there and cannot be read refuses the launch, sandbox or not; a missing or an empty one does not', () => {
+  const r = rig();
+  const state = join(r.home, '.angelia');
+  const local = join(r.cwd, '.claude', 'settings.local.json');
+  for (const sandbox of [undefined, true]) {
+    if (sandbox) writeTable(r.path, (t) => { t.profiles.home.sandbox = true; });
+    planProfile(r.cfg(), 'home', { home: r.home, stateDir: state }).apply();
+    const check = () => launchCheck(r.cfg(), 'home', state, r.home, {});
+    assert.deepEqual(check(), [], 'no such file');
+    // A byte order mark, a cut file, a comment, and valid JSON that is no object of settings.
+    for (const text of ['\ufeff{"sandbox":{"enabled":false}}', '{"sandbox":', '// mine\n{}', ' ', 'null', '[]', '"x"']) {
+      writeFileSync(local, text);
+      const no = check();
+      assert.equal(no.length, 1, JSON.stringify(text));
+      assert.match(no[0], /^\.claude\/settings\.local\.json cannot be read/, JSON.stringify(text));
+    }
+    for (const text of ['', '{}', '{"model":"m"}']) { writeFileSync(local, text); assert.deepEqual(check(), [], JSON.stringify(text)); }
+    rmSync(local);
+    mkdirSync(local);
+    assert.equal(check().length, 1, 'a folder in its place');
+    rmSync(local, { recursive: true });
+  }
+});
+
 test('sandbox: the API socket is always reachable; sandbox: true turns it on with no escape; off again removes only ours', () => {
   const r = rig();
   const state = join(r.home, '.angelia');

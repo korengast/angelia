@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { KEY_MISS_LINE, NOT_RUN_LINE, promptKey, TAKEN_LATE_LINE } from '../src/brain/tui.js';
+import { KEY_MISS_LINE, NOT_RUN_LINE, promptKey, TAKEN_LATE_LINE, UNCONFIRMED_LINE } from '../src/brain/tui.js';
 import { ROW, stubChat, until, wait } from './tui-stub.js';
 
 // 0.4.10: the rare timing cases where an answer was lost or a message typed twice in tmux mode. Each
@@ -140,7 +140,7 @@ describe('0.4.10 lost or doubled answers', { concurrency: true, timeout: 180_000
     await c.say('first message typed in');
     const p = c.pane();
     // The second one's queue row comes after the confirm wait: it is not seen taken (unsure).
-    p.slowRow(2500);
+    p.slowRow(700, UNCONFIRMED_LINE);
     const second = c.say('second message typed in');
     await until(() => p.queued.length === 2 && p.logs.some((l) => /for the running turn was not taken/.test(l)), 10_000);
     await wait(1200);
@@ -182,7 +182,7 @@ describe('0.4.10 lost or doubled answers', { concurrency: true, timeout: 180_000
     await wait(150);
     const p = c.pane();
     // Its queue row comes after the confirm wait: not seen taken (unsure), so it waits for a turn of its own.
-    p.slowRow(2500);
+    p.slowRow(700, UNCONFIRMED_LINE);
     const second = c.say('two');
     await until(() => p.queued.length === 1 && p.logs.some((l) => /for the running turn was not taken/.test(l)), 10_000);
     // The turn takes it late; the screen then reads idle with the call still open, and the quiet path
@@ -223,7 +223,7 @@ describe('0.4.10 lost or doubled answers', { concurrency: true, timeout: 180_000
     await until(() => c.pane()?.enters === 1);
     await wait(150);
     const p = c.pane();
-    p.slowRow(2500);
+    p.slowRow(700, UNCONFIRMED_LINE);
     const second = c.say('two');
     await until(() => p.queued.length === 1 && p.logs.some((l) => /for the running turn was not taken/.test(l)), 10_000);
     p.show('idle');
@@ -252,7 +252,7 @@ describe('0.4.10 lost or doubled answers', { concurrency: true, timeout: 180_000
     await until(() => c.pane()?.enters === 1);
     await wait(150);
     const p = c.pane();
-    p.slowRow(2500);
+    p.slowRow(700, UNCONFIRMED_LINE);
     const second = c.say('?');
     await until(() => p.queued.length === 1 && p.logs.some((l) => /for the running turn was not taken/.test(l)), 10_000);
     p.show('idle');
