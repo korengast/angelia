@@ -152,6 +152,8 @@ export interface NewProfilesHost {
   make(chat: string, name: string, owner: string): Promise<Onboarded>;
   /** The onboarding prompt of a profile made before a restart. */
   prompt(profile: string, chat: string, name: string): string;
+  /** Why a profile made before runs in print mode, when that is for want of tmux. */
+  noTmux(profile: string): Onboarded['noTmux'];
   /** The profile a route gives this WhatsApp chat. */
   routed(chat: string): string | undefined;
   /** The next place in the WhatsApp chat's queue. Resolves when the job ended, or was dropped unrun. */
@@ -303,19 +305,19 @@ export class NewProfiles {
   private async finish(c: Creation, tell: boolean, slot = this.slot(c.group!)): Promise<After> {
     const chat = c.group!;
     try {
-      let made: Pick<Onboarded, 'name' | 'prompt' | 'git'>;
+      let made: Pick<Onboarded, 'name' | 'prompt' | 'git' | 'noTmux'>;
       try {
         const name = this.h.routed(chat);
-        made = name ? { name, prompt: this.h.prompt(name, chat, c.name) } : await this.h.make(chat, c.name, c.requester);
+        made = name ? { name, prompt: this.h.prompt(name, chat, c.name), noTmux: this.h.noTmux(name) } : await this.h.make(chat, c.name, c.requester);
       } catch (e) {
         this.h.log(`new profile ${c.id}: group made, profile failed: ${(e as Error).message}`);
         const name = this.h.routed(chat);
         if (!name) { this.book.write(c, 'end'); return () => this.say(c, this.h.lines(c.chat).newProfileHalf(c)); }
         // Only a step after the table was committed failed: the profile is live.
-        made = { name, prompt: this.h.prompt(name, chat, c.name) };
+        made = { name, prompt: this.h.prompt(name, chat, c.name), noTmux: this.h.noTmux(name) };
       }
       if (c.step !== 'made') this.book.write(c, 'made');
-      this.h.log(`new profile ${c.id} made profile=${made.name} key=whatsapp:${chat}`);
+      this.h.log(`new profile ${c.id} made profile=${made.name} key=whatsapp:${chat}${made.noTmux ? ` tui=false tmux=${made.noTmux}` : ''}`);
       void made.git?.then((g) => this.h.log(`new profile git profile=${made.name} ${g}`));
       let looked!: (absent: boolean) => void;
       const absent = new Promise<boolean>((r) => { looked = r; });
@@ -333,7 +335,7 @@ export class NewProfiles {
       // Dropped unrun (a /stop there): the next start asks.
       void slot.over.then(() => looked(false));
       this.h.replay();
-      return async () => { const out = await absent; if (tell) await (out ? this.invite(c, made.name) : this.say(c, this.h.lines(c.chat).newProfileMade(c, made.name))); };
+      return async () => { const out = await absent; if (tell) await (out ? this.invite(c, made.name) : this.say(c, this.h.lines(c.chat).newProfileMade(c, made.name))); if (tell && made.noTmux) await this.say(c, this.h.lines(c.chat).newProfileNoTmux(made.name, made.noTmux)); };
     } finally { slot.give(); }
   }
 

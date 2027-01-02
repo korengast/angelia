@@ -8,7 +8,8 @@ import type { SessionMap } from './session/map.js';
 import type { KeyedQueue } from './session/queue.js';
 import type { Brain } from '../brain/index.js';
 import type { BrainCustomization, BrainLaunchPatch } from '../plugin/types.js';
-import { type IdlePane, openTasksInTranscript, TEAMMATE_MAX_MS } from '../brain/tui.js';
+import { type IdlePane, linkedPane, openTasksInTranscript, TEAMMATE_MAX_MS } from '../brain/tui.js';
+import { paneDir } from './screen-asks.js';
 import { remoteControlName } from '../brain/argv.js';
 import { findTranscripts, projectFolder, projectsDir } from '../brain/transcripts.js';
 
@@ -173,7 +174,7 @@ export class BrainPool {
       if (!name || held.has(name) || out.has(name) || !p?.tui || p.backend !== 'claude-code') return;
       if (now - (this.busyPanes.get(name) ?? -Infinity) < TEAMMATE_MAX_MS) return;
       const bin = this.h.binFor(p);
-      out.set(name, { name, key, ...(bin ? { bin } : {}), ...(transcript ? { transcript } : {}) });
+      out.set(name, { name, key, ...(bin ? { bin } : {}), ...(transcript ? { transcript } : {}), ...(linkedPane(p, join(paneDir(name), 'settings.json')) ? { linked: true } : {}) });
     };
     for (const [key, b] of this.parked) add(key, nameOf(b), (b as { transcriptFile?: string }).transcriptFile);
     const root = typeof this.h.transcripts === 'string' ? this.h.transcripts : projectsDir();

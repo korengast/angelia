@@ -72,6 +72,20 @@ test('an idle pane that no brain holds (a restart left it) ends too, though nobo
   assert.equal(there(name), false);
 });
 
+test('a profile that becomes a customer one leaves its linked pane: the next turn has a new one, not in the Claude app', o, async (t) => {
+  const { r, name, start } = tui(t);
+  r.cfg.profiles.shop = { ...r.cfg.profiles.shop!, role: 'owner' };
+  await start();
+  const command = (n: string) => tmux('list-panes', '-t', n, '-F', '#{pane_start_command}');
+  assert.match(command(name), /--remote-control/, 'an owner\'s is');
+  r.cfg.profiles.shop = { ...r.cfg.profiles.shop!, role: 'customer' };
+  const next = await start();
+  assert.equal(there(name), false);
+  assert.notEqual(next.name, name);
+  assert.doesNotMatch(command(next.name), /--remote-control/);
+  assert.equal(JSON.parse(readFileSync(join(process.env.ANGELIA_STATE_DIR!, 'tui', next.name, 'settings.json'), 'utf8')).disableRemoteControl, true);
+});
+
 test('a pane whose name changes with the table is ended by its old name', o, async (t) => {
   const { r, name, pane } = tui(t);
   await pane();

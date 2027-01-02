@@ -9,6 +9,8 @@ import { isInside } from '../core/paths.js';
 import { AGY_LOGIN_HINT } from '../brain/agy-login.js';
 import { LOCK_STALE_MS, planProfile } from '../capabilities/compile.js';
 import { readEnvFile, setEnvVar } from '../core/env.js';
+import type { TmuxState } from '../brain/tui-launch.js';
+import { tmuxForNew, type TmuxOffer } from './new-tmux.js';
 import { voiceLines, voiceQuestions, type VoiceTools } from '../voice/setup.js';
 
 /** Everything the wizard asks, as data, so the flow is testable without a terminal. */
@@ -49,6 +51,11 @@ export interface InitDeps {
   /** Install and start the login service for this table (`angelia service install`). Absent where
    *  there is no service (not macOS) and in tests that do not test it. */
   startService?(configPath: string): Promise<void>;
+  /** How to get tmux when a Claude Code profile needs it and it is missing (new-tmux.ts). Absent: nobody
+   *  can answer, so nothing is offered and the profile runs in print mode. */
+  tmux?: TmuxOffer;
+  /** Is there a tmux new enough for panes? Absent: found is enough. */
+  tmuxState?(): TmuxState;
   /** The owner's global git: why it reads any folder as a bare repo (bareRepoWarning), and how to set
    *  safe.bareRepository=explicit there. Absent in tests, so none touches a real global config. */
   safeGit?: { warning(): string | undefined; set(): void; old?(): string | undefined };
@@ -314,8 +321,11 @@ export async function runInit(d: InitDeps): Promise<{ configPath: string; envPat
     if (dev) { profiles.push(dev); await chatsFor(dev.name, false); }
   }
 
+  // Asked once for all of them. Only Claude Code has the mode, so no other CLI's profile gets the key.
+  const claude = profiles.filter((p) => p.backend === 'claude-code').map((p) => p.name);
+  const tui = claude.length > 0 && await tmuxForNew(ask, () => d.tmuxState?.() ?? (d.hasBin('tmux') ? 'ok' : 'missing'), claude, d.tmux);
   const cfg = {
-    profiles: Object.fromEntries(profiles.map((p) => [p.name, { cwd: p.cwd, ...(p.backend !== 'claude-code' ? { backend: p.backend } : {}), ...(p.role ? { role: p.role } : { permission_mode: p.permission_mode }), ...(p.model ? { model: p.model } : {}), ...(p.add_dirs?.length ? { add_dirs: p.add_dirs } : {}), ...(p.shell ? { shell: true } : {}) }])),
+    profiles: Object.fromEntries(profiles.map((p) => [p.name, { cwd: p.cwd, ...(p.backend !== 'claude-code' ? { backend: p.backend } : { tui }), ...(p.role ? { role: p.role } : { permission_mode: p.permission_mode }), ...(p.model ? { model: p.model } : {}), ...(p.add_dirs?.length ? { add_dirs: p.add_dirs } : {}), ...(p.shell ? { shell: true } : {}) }])),
     routes,
     ...(apps.includes('whatsapp') ? { whatsapp: { auth_dir: link.authDir } } : {}),
     ...(apps.includes('telegram') ? { telegram: { token_env: 'TELEGRAM_BOT_TOKEN' } } : {}),

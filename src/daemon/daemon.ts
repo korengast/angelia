@@ -4,11 +4,11 @@ import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync, mkdirSy
 import { workspaceDir } from '../instance/instance.js';
 import { isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { anyTui, effectiveProfile, profileBackends, type Profile, type Route } from '../instance/config/schema.js';
+import { effectiveProfile, profileBackends, type Profile, type Route } from '../instance/config/schema.js';
 import { loadConfig, configWarnings } from '../instance/config/load.js';
 import { effectiveTable, writeAccepted } from '../instance/accepted.js';
 import { cliWarnings, pathWithBins, type BackendName } from '../brain/index.js';
-import { reapPanes, scrubTmuxServer, sweepPanes, tmuxWarnings, tuiHookWarnings } from '../brain/tui.js';
+import { scrubTmuxServer, tmuxWarnings, tuiHookWarnings } from '../brain/tui.js';
 import { STRIP_ENV } from '../brain/argv.js';
 import { clearMcpListFiles } from '../brain/connectors-check.js';
 import { trustFolder } from '../brain/grok.js';
@@ -30,6 +30,7 @@ import { launchChatRestart, takeRestartNote } from './restart.js';
 import { CUT_LINE, takeCutTurns } from '../core/cut-turns.js';
 import { DEFERRED_GO_LINE, DeferredRestart } from './deferred-restart.js';
 import { SCAN_MS } from '../core/screen-asks.js';
+import { paneReap, paneSetup } from './pane-setup.js';
 import { newProfileWiring, onboardChat } from '../instance/onboard.js';
 import { connectWiring } from '../instance/connect.js';
 import { applyReload, planReload, type Applied } from '../instance/live-table.js';
@@ -241,20 +242,28 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     if (bin && await trustFolder(bin, p.cwd)) return undefined;
     return `grok did not confirm it trusts ${p.cwd}, and reads its CLAUDE.md only once it does: run grok --trust there once.`;
   };
+  // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
+  // older build still carries the bot token and hands it to every new pane: take the secrets out.
+  const panesReady = paneSetup({ cfg, log: logLine, scrub: () => {
+    const hidden = tableSecrets(cfg);
+    return scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env);
+  } });
   const onboard = async (i: Inbound, chatName?: string) => {
     const made = onboardChat({ table, cfg, platform: i.platform, chat: i.chat, chatName, instance: STATE_DIR, self });
     const note = await grokTrust(made.name);
     if (note) logLine(`onboard profile=${made.name} ${note}`);
+    await panesReady();
     return made;
   };
   // `angelia profile new`: a new profile with its WhatsApp group, after an owner's yes (core/new-profile.ts).
-  const newProfile = newProfileWiring({ table, cfg, instance: STATE_DIR, self, after: async (profile) => { const note = await grokTrust(profile); if (note) logLine(`onboard profile=${profile} ${note}`); } });
+  const newProfile = newProfileWiring({ table, cfg, instance: STATE_DIR, self, after: async (profile) => { const note = await grokTrust(profile); if (note) logLine(`onboard profile=${profile} ${note}`); await panesReady(); } });
   // A profile armed with `angelia profile connect` takes an owner's first message in a new chat (connect.ts).
   const connect = connectWiring({ table, cfg, instance: STATE_DIR, self, log: logLine });
   const switchBackend = async (profile: string, backend: BackendName, route?: Pick<Route, 'platform' | 'chat' | 'thread'>) => {
     const done = switchProfileBackend({ table, cfg, profile, backend, ...(route ? { route } : {}), instance: STATE_DIR, self });
     const matched = route ? cfg.routes.find((r) => r.profile === profile && r.platform === route.platform && r.chat === route.chat && (r.thread ?? undefined) === (route.thread ?? undefined)) : undefined;
     const note = await grokTrust(profile, matched ? effectiveProfile(cfg.profiles[profile], matched) : undefined);
+    await panesReady();
     return note ? { ...done, notes: [...done.notes, note] } : done;
   };
   // /always: one approve rule the owner said yes to, written to the table and accepted (approve-rule.ts).
@@ -270,7 +279,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
     if (bins.added.length) { process.env.PATH = bins.path; lines.push(`PATH: added ${bins.added.join(', ')}`); }
     lines.push(...cliWarnings(cfg).filter((w) => !missing.includes(w)).map((w) => `CLI MISSING: ${w}`));
     for (const name of a.compiled) { const note = await grokTrust(name); if (note) lines.push(note); }
-    if (!anyTui(a.was) && anyTui(cfg)) { const hidden = tableSecrets(cfg); await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env); }
+    await panesReady();
     const tg = (rs: Route[]) => rs.filter((r) => r.platform === 'telegram').map((r) => r.chat);
     const was = tg(a.was.routes), now = tg(cfg.routes);
     await telegram?.menusChanged(now.filter((c) => !was.includes(c)), was.filter((c) => !now.includes(c)));
@@ -292,13 +301,7 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   emitEventRef = (key, event) => orch.emitCustomEvent(key, event);
   // Questions this daemon's last run was answering: their work files and grok forks go.
   try { orch.recoverAsks(); } catch (e) { logLine(`ask: recovery failed: ${(e as Error).message}`); }
-  // A tmux server outlives the daemon and keeps the environment it was started with. One started by an
-  // older build still carries the bot token and hands it to every new pane: take the secrets out.
-  if (anyTui(cfg)) {
-    const hidden = tableSecrets(cfg);
-    const removed = await scrubTmuxServer([...hidden, ...Object.keys(secrets), ...STRIP_ENV, ...SESSION_ENV], profileEnv(process.env, secrets, hidden).env);
-    if (removed.length) logLine(`tmux: took ${removed.join(', ')} out of the tmux server's environment; panes started before keep them until they relaunch`);
-  }
+  await panesReady();
   // Where an adapter may put a file from a chat: the profile folder, and only for a message that would
   // pass routing and gating. Nothing is downloaded for anyone else.
   const inboxFor = (i: Omit<Inbound, 'media'>) => { const r = matchRoute(cfg, i); return r && routeGate(i, r).ok ? cfg.profiles[r.profile].cwd : undefined; };
@@ -444,18 +447,13 @@ export async function runDaemon(configPath: string, o: { owner?: () => Owner; cg
   };
   writeStatus();
   const statusTimer = setInterval(writeStatus, 10_000);
-  const tmuxEnv = profileEnv(process.env, secrets, tableSecrets(cfg)).env;
+  const endPanes = paneReap({ orch, cfg, log: logLine, env: () => profileEnv(process.env, secrets, tableSecrets(cfg)).env });
   const reap = async () => {
     // Not awaited: a platform that is down holds a send for minutes, and the reap goes on.
     void orch.sendHeld();
     orch.expireHeld();
     await orch.reapIdle();
-    const { keep, prefixes, end } = orch.tuiPanes();
-    const gone = await sweepPanes(keep, prefixes, tmuxEnv, end);
-    if (gone.length) logLine(`tmux: ended ${gone.length} pane(s) no chat uses any more: ${gone.join(', ')}`);
-    // Parked and active panes too, once idle for hours or on an older build: the next message resumes them.
-    const ended = await reapPanes(orch.idlePanes(), tmuxEnv, { idleHours: cfg.defaults.pane_idle_hours, mayEnd: (p) => orch.mayEndPane(p) });
-    for (const p of ended) { orch.paneEnded(p); logLine(`tmux: ended pane ${p.name} key=${p.key} (${p.why}); the next message resumes it`); }
+    await endPanes();
   };
   // Turns a handoff sent to the background before this restart: read them again, or drop their mark.
   // Before the first sweep below, so their panes count as ours.

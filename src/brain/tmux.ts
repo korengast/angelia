@@ -66,7 +66,7 @@ export const isTmuxDir = (path: string): boolean => /^tmux-\d+$/.test(basename(p
 export const exact = (name: string): string => `=${name}:`;
 
 /** `timedOut`: the client was killed at its time limit: the server may well be fine (a loaded machine). */
-export interface TmuxResult { code: number; out: string; err: string; timedOut?: boolean }
+export interface TmuxResult { code: number; out: string; err: string; timedOut?: boolean; /** There is no tmux to run. */ missing?: boolean }
 
 /** The longest one tmux client call may take (tmux(), `timeoutMs`). */
 export const TMUX_TIMEOUT_MS = 30_000;
@@ -84,7 +84,7 @@ export function tmux(args: string[], opts: { bin?: string; socket?: string; env?
   const full = ['-L', opts.socket ?? TMUX_SOCKET, ...args];
   const from = opts.env ?? process.env;
   const env = from.TMUX_TMPDIR && !tmuxBase(from) ? { ...from, TMUX_TMPDIR: undefined } : opts.env;
-  const run = (bin: string, argv: string[]): Promise<TmuxResult & { missing?: boolean }> => new Promise((resolve) => {
+  const run = (bin: string, argv: string[]): Promise<TmuxResult> => new Promise((resolve) => {
     // A tmux server that does not answer must not hold a caller for ever (a restart's adoption runs before
     // the daemon listens): every call is a short one, so past TMUX_TIMEOUT_MS the client is killed and the
     // call fails.

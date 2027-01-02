@@ -47,6 +47,9 @@ export function selfCapLine(max: number): string {
 /** tmux mode (ADR 0018): a turn the agent started by itself (the end of background work a turn of the
  *  chat started) ended with an answer, and the agent did not post it here with `angelia send`. The
  *  answer itself is never sent: this line carries none of its words. */
+/** A line of Angelia's for a session that is not in the Claude app (a customer profile's): only the pane is named. */
+export const withoutApp = (line: string): string =>
+  line.replace(/the Claude app,? or (?:in )?(its|the) pane/g, '$1 pane').replace(/ \(the Claude app\)/g, '').replace(/the Claude app/g, 'its pane');
 export const WOKEN_LINE = 'Background work ended; the agent\'s answer is in the session (the Claude app), not posted here.';
 /** The one message that carries the answers held back by that cap: a first line, then each one. */
 export function heldLine(answers: string[], dropped: number): string {

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { effectiveProfile, type Profile, type Route } from '../instance/config/schema.js';
 import { readPlainText } from '../core/paths.js';
 import { MIN_CLAUDE_VERSION, versionAtLeast } from './argv.js';
-import { tmux } from './tmux.js';
+import { locateBin } from './locate.js';
+import { tmux, type TmuxResult } from './tmux.js';
 
 export const HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));
 export const PERMISSION_HOOK = fileURLToPath(new URL('../../scripts/tui-permission-hook.mjs', import.meta.url));
@@ -95,9 +96,25 @@ export function tuiHookWarnings(profiles: Record<string, Profile>, home = homedi
   });
 }
 
+/** The oldest tmux a pane can start in: `new-session -e` came in 3.2. */
+export const TMUX_MIN = '3.2';
+/** What tmux mode finds: tmux to start panes in, none, or one older than TMUX_MIN. A version with no number
+ *  in it ("tmux master") is a new one. */
+export type TmuxState = 'ok' | 'missing' | 'old';
+export function tmuxStateOf(version: string | null): TmuxState {
+  if (version === null) return 'missing';
+  const m = /(\d+)\.(\d+)/.exec(version);
+  return m && (Number(m[1]) < 3 || (Number(m[1]) === 3 && Number(m[2]) < 2)) ? 'old' : 'ok';
+}
+/** The tmux on PATH or in the usual install folders (locateBin), asked for its version. */
+export function tmuxState(env: NodeJS.ProcessEnv = process.env): TmuxState {
+  const bin = locateBin('tmux', env);
+  return tmuxStateOf(bin ? tmuxVersion(bin) : null);
+}
+
 /** `tmux -V` as printed ("tmux 3.6a"), or null when tmux is not installed. */
-export function tmuxVersion(): string | null {
-  try { return execFileSync('tmux', ['-V'], { encoding: 'utf8', timeout: 5000 }).trim(); } catch { return null; }
+export function tmuxVersion(bin = 'tmux'): string | null {
+  try { return execFileSync(bin, ['-V'], { encoding: 'utf8', timeout: 5000 }).trim(); } catch { return null; }
 }
 
 /**
@@ -110,6 +127,7 @@ export function tmuxWarnings(profiles: Record<string, Profile>, version: string 
   const tui = tuiTargets(profiles, routes).map((t) => t.label);
   if (!tui.length) return [];
   if (version === null) return [`tui: true in ${tui.join(', ')}, and tmux is not installed: those chats cannot start. brew install tmux`];
+  if (tmuxStateOf(version) === 'old') return [`tui: true in ${tui.join(', ')}, and ${version} is older than ${TMUX_MIN}: those chats cannot start. Upgrade tmux, or set tui: false`];
   const m = /(\d+)\.(\d+)/.exec(version);
   if (!m || Number(m[1]) > 3 || (Number(m[1]) === 3 && Number(m[2]) >= 7)) return [];
   return [`tui: true in ${tui.join(', ')}, and ${version} is older than 3.7, which is the first to clean pasted text. Angelia strips control characters from messages, but upgrade: ${platform === 'darwin' ? 'brew upgrade tmux' : 'upgrade tmux to 3.7+'}, then tmux -L angelia kill-server when the chats are quiet (every pane resumes on its next message)`];
@@ -126,16 +144,24 @@ export function launchFingerprint(argv: string[], hook = HOOK, extra: string[] =
   return createHash('sha256').update([...a, `hook=${hook}`, ...extra].join('\0')).digest('hex');
 }
 
+const why = (r: TmuxResult): string => (r.timedOut ? 'tmux did not answer in time' : r.err.trim() || 'the tmux call failed');
+
 /** Take names out of the global environment of Angelia's tmux server, when one is running. A server
  *  keeps the environment of whatever started it for as long as it lives, and hands it to every new
  *  pane: one started by a daemon that still held the bot token would give it to every agent after
- *  an upgrade. Returns the names that were there, never their values. */
+ *  an upgrade. Returns the names that were there, never their values. Throws when tmux did not do it. */
 export async function scrubTmuxServer(names: string[], env?: NodeJS.ProcessEnv): Promise<string[]> {
   const r = await tmux(['show-environment', '-g'], { env });
-  if (r.code !== 0) return []; // no server running: nothing to clean
+  if (r.code !== 0) {
+    if (r.missing || /no server running|error connecting to/.test(r.err)) return []; // nothing to clean
+    throw new Error(why(r));
+  }
   const present = new Set(r.out.split('\n').map((l) => l.split('=')[0]));
   const found = [...new Set(names)].filter((n) => present.has(n)).sort();
-  for (const n of found) await tmux(['set-environment', '-g', '-u', n], { env });
+  for (const n of found) {
+    const done = await tmux(['set-environment', '-g', '-u', n], { env });
+    if (done.code !== 0) throw new Error(why(done));
+  }
   return found;
 }
 

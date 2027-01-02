@@ -271,3 +271,34 @@ test('after a restart, a pane whose transcript shows a task open is kept, and on
   assert.deepEqual((await sweep()).map((p) => p.why), ['idle 13h'], 'its task over: ended');
   assert.ok(!names().includes(name));
 });
+
+test('a customer\'s idle pane that is still linked to the Claude app ends at the first reap, with every guard; an owner\'s never does', { skip: !hasTmux && 'no tmux', timeout: 60_000 }, async (t) => {
+  const { reapPanes } = await import('../src/brain/tui.js');
+  const { Orchestrator } = await import('../src/core/orchestrator.js');
+  const { remoteControlName } = await import('../src/brain/argv.js');
+  const { transcriptPath } = await import('../src/brain/transcripts.js');
+  const { ROW, jsonl } = await import('./tui-stub.js');
+  t.after(() => { try { tmux('kill-server'); } catch { /* already gone */ } });
+  const dir = () => realpathSync(mkdtempSync(join(tmpdir(), 'angelia-panereap-link-')));
+  // Chat by chat: linked and idle; at work; a dialog open; a background shell open; no link; an owner's.
+  const chats = [['c', 'pane-idle.txt'], ['c', 'pane-busy.txt'], ['c', 'pane-permission.txt'], ['c', 'pane-idle.txt'], ['c', 'pane-idle.txt'], ['o', 'pane-idle.txt']] as const;
+  const cfg = Config.parse({
+    profiles: { c: { cwd: dir(), tui: true, role: 'customer' }, o: { cwd: dir(), tui: true, role: 'owner' } },
+    routes: chats.map(([profile], i) => ({ platform: 'telegram', chat: i + 1, profile })),
+  });
+  const o = new Orchestrator(cfg, { telegram: { send: async () => {} } }, { stateDir: dir(), bins: { 'claude-code': FAKE } });
+  t.after(() => o.shutdown());
+  const made = chats.map(([profile, frame], i) => {
+    const row = o.map.ensureActive(`telegram:${i + 1}`, 'x', 'claude-code'), p = cfg.profiles[profile]!, name = remoteControlName(p, row);
+    const file = transcriptPath(p.cwd, row.id), state = join(process.env.ANGELIA_STATE_DIR!, 'tui', name);
+    mkdirSync(dirname(file), { recursive: true }); mkdirSync(state, { recursive: true });
+    writeFileSync(file, jsonl([ROW.prompt('x'), ...(i === 3 ? ROW.background('toolu_sh') : [])]));
+    writeFileSync(join(state, 'settings.json'), JSON.stringify(i === 4 ? { disableRemoteControl: true } : { hooks: {} }));
+    tmux('new-session', '-d', '-s', name, '-x', '220', '-y', '50', 'env', `FAKE_TUI_FRAME=${frame}`, FAKE);
+    return name;
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  const ended = await reapPanes(o.idlePanes(), process.env, { idleHours: 12, mayEnd: (p) => o.mayEndPane(p) });
+  assert.deepEqual(ended, [{ name: made[0], key: 'telegram:1', why: 'a customer\'s pane still linked to the Claude app' }]);
+  assert.deepEqual(names(), made.slice(1).sort());
+});

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readlink } from 'node:fs/promises';
-import { versionAtLeast } from './argv.js';
+import { inClaudeApp, versionAtLeast } from './argv.js';
+import { readPlainText } from '../core/paths.js';
 import { exact, listsTeammates, paneIdle, tmux } from './tmux.js';
 
 /**
@@ -33,6 +34,15 @@ export interface IdlePane {
   /** The session's transcript, for a pane no brain of this daemon tracked (a restart's): its open
    *  tasks are read there before the kill. */
   transcript?: string;
+  /** A customer's pane that an older Angelia linked to the Claude app (linkedPane): ended once idle. */
+  linked?: boolean;
+}
+
+/** Is this pane of a customer profile one that an older Angelia linked to the Claude app? `settings`: the
+ *  pane's settings file, written at its launch. No other profile's pane is one. */
+export function linkedPane(p: Parameters<typeof inClaudeApp>[0], settings: string): boolean {
+  if (inClaudeApp(p)) return false;
+  try { return JSON.parse(readPlainText(settings)).disableRemoteControl !== true; } catch { return true; }
 }
 
 /** The x.y.z of a native Claude Code install in a path or command line (`…/claude/versions/2.1.310`).
@@ -96,8 +106,8 @@ export async function installedBuild(bin: string, env?: NodeJS.ProcessEnv): Prom
 }
 
 /**
- * End the panes no chat is reading that have sat idle `idleHours`, or that run an older Claude Code
- * than the one installed. `release()` keeps a pane for good, and the orphan sweep spares every parked
+ * End the panes no chat is reading that have sat idle `idleHours`, that run an older Claude Code
+ * than the one installed, or that are a customer's and still linked to the Claude app. `release()` keeps a pane for good, and the orphan sweep spares every parked
  * and active one, so without this panes piled up: 19 of them on 9 builds, some idle three weeks, whose
  * MCP servers filled swap (2026-10-24). The next message starts the pane again with --resume. Only a
  * pane idle on screen goes (never mid-turn, never with a dialog open or a teammate listed), and
@@ -122,7 +132,7 @@ export async function reapPanes(panes: IdlePane[], env: NodeJS.ProcessEnv, o: {
     // Never one that still lists a teammate: ending it would end the teammate and lose its report.
     if (pane.code !== 0 || !paneIdle(pane.out) || listsTeammates(pane.out)) continue;
     const now = o.now ?? Date.now();
-    let why = paneEndReason({ activity: t.activity, now, idleHours: o.idleHours, running: null, installed: null });
+    let why = p.linked ? 'a customer\'s pane still linked to the Claude app' : paneEndReason({ activity: t.activity, now, idleHours: o.idleHours, running: null, installed: null });
     if (!why && p.bin && t.pid) {
       const running = await build(t.pid);
       why = running ? paneEndReason({ activity: t.activity, now, idleHours: o.idleHours, running, installed: await installed(p.bin) }) : null;

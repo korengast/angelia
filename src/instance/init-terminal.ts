@@ -10,6 +10,8 @@ import { Bot } from 'grammy';
 import { banner } from '../cli/banner.js';
 import { packageRoot } from '../daemon/update.js';
 import { trustFolder } from '../brain/grok.js';
+import { tmuxState } from '../brain/tui-launch.js';
+import { tmuxOffer, type TmuxOffer } from './new-tmux.js';
 import { runInit, type Ask, type PairedChat } from './init.js';
 import { bareRepoWarning, oldGitWarning } from '../core/worktree.js';
 
@@ -86,6 +88,8 @@ export async function initCommand(): Promise<void> {
     trustGrok: async (cwd) => { const bin = locateBin('grok'); return !!bin && trustFolder(bin, cwd); },
     agyLogin: async () => { const bin = locateBin('agy'); return bin ? agyLoginProblem(bin) : 'agy is not installed'; },
     cloneAngelia,
+    tmux: terminalTmux(),
+    tmuxState: () => tmuxState(),
     safeGit: {
       warning: () => bareRepoWarning(),
       old: () => oldGitWarning(),
@@ -96,6 +100,11 @@ export async function initCommand(): Promise<void> {
       : undefined,
   });
   process.exit(0);
+}
+
+/** The tmux offer of a terminal with a person at it; undefined when nobody can answer (stdin is no terminal). */
+export function terminalTmux(): TmuxOffer | undefined {
+  return stdin.isTTY ? tmuxOffer(locateBin, (bin, args) => { execFileSync(bin, args, { stdio: 'inherit' }); }) : undefined;
 }
 
 /** A full clone of the repository the installed package names: the profile works on the code, and

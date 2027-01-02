@@ -67,8 +67,9 @@ You need:
 - **Node 22.23.4+, 24.22.1+ or 26.12.1+** and **git** (it comes with the Xcode command line tools).
 - **A supported coding agent CLI**, installed and signed in to your own account. See [Backends](#backends).
 - **A Telegram bot.** Open [@BotFather](https://t.me/BotFather), send `/newbot` and keep the token ready. It is stored on your disk, never in a chat.
-- **On Linux:** Node 22.23.4+ from nodejs.org or nvm (distro Node is usually older), and `git`. `tmux` from apt is fine, but below 3.7 Angelia prints a warning; the `brew` advice above and below is for macOS.
-- Optional: `brew install openai-whisper ffmpeg` for voice notes, and `brew install tmux` (3.7+) to run a Claude Code profile in its full screen, so the chat also shows up in the Claude app. In that mode the chat gets only the answers to its own messages; when background work ends, the agent posts the result itself with `angelia send` ([ADR 0018](docs/decisions/0018-woken-turns-agent-posts.md)).
+- **On Linux:** Node 22.23.4+ from nodejs.org or nvm (distro Node is usually older), and `git`. `tmux` from your package manager is fine, but below 3.7 Angelia prints a warning; the `brew` advice here is for macOS.
+- **For Claude Code, tmux:** `brew install tmux` (3.2 or newer; 3.7 or newer recommended). A new Claude Code profile runs in it (`tui: true`), so the chat also shows up in the Claude app (a customer profile's does not) and goes on through a restart. Setup offers to install it; without it, or with one older than 3.2, the profile runs in print mode (`tui: false`). A profile you already have keeps its mode. In tmux mode the chat gets only the answers to its own messages; when background work ends, the agent posts the result itself with `angelia send` ([ADR 0018](docs/decisions/0018-woken-turns-agent-posts.md)).
+- Optional: `brew install openai-whisper ffmpeg` for voice notes.
 
 After installation:
 

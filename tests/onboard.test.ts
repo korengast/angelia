@@ -62,7 +62,7 @@ test('onboarding writes the profile, the route and the folder, and adds them to 
   const t = table();
   const cfg = loadConfig(t.path);
   const before = readFileSync(t.path, 'utf8');
-  const made = onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'new@g.us', chatName: 'Home Reno', now: new Date('2026-09-21T10:00:00Z'), instance: join(t.dir, 'instance') });
+  const made = onboardChat({ table: t.path, cfg, platform: 'whatsapp', chat: 'new@g.us', chatName: 'Home Reno', now: new Date('2026-09-21T10:00:00Z'), tmux: () => 'ok', instance: join(t.dir, 'instance') });
   assert.equal(made.name, 'home-reno');
   assert.equal(made.folder, join(t.dir, 'agents', 'home-reno'));
   assert.match(readFileSync(join(made.folder, 'CLAUDE.md'), 'utf8'), /still being set up/);
@@ -70,7 +70,7 @@ test('onboarding writes the profile, the route and the folder, and adds them to 
   const text = readFileSync(t.path, 'utf8');
   const added = text.split('\n').filter((l) => !before.split('\n').includes(l));
   assert.deepEqual(added, [
-    '  home-reno:', '    permission_mode: acceptEdits', '    model: some-model', `    cwd: ${made.folder}`,
+    '  home-reno:', '    permission_mode: acceptEdits', '    model: some-model', '    tui: true', `    cwd: ${made.folder}`,
     '  # Onboarded 2026-09-21 from "Home Reno".',
     '  - {platform: whatsapp, chat: new@g.us, profile: home-reno, mention: any, owners: ["15550000001"], allow_from: ["15550000001", "15550000002"]}',
   ], 'only the new profile and route are new; every other line is as it was');
@@ -227,7 +227,7 @@ test('the onboard block is checked when the table loads', () => {
   assert.equal(loadConfig(write('defaults: {unmatched: onboard}\nonboard: {owners: ["1"]}\n')).defaults.unmatched, 'onboard');
 });
 
-function orch(owners = ['u1'], skip: string[] = [], mention?: 'required' | 'any') {
+function orch(owners = ['u1'], skip: string[] = [], mention?: 'required' | 'any', noTmux?: 'missing' | 'old') {
   const cfg = Config.parse({
     profiles: { a: { cwd: here } }, routes: [{ platform: 'telegram', chat: 1, profile: 'a' }],
     defaults: { unmatched: 'onboard', max_out_per_min: 1000 }, onboard: { owners, skip, mention },
@@ -239,7 +239,7 @@ function orch(owners = ['u1'], skip: string[] = [], mention?: 'required' | 'any'
     made.push(`${i.chat}/${chatName}`);
     cfg.profiles.trip = cfg.profiles.a;
     cfg.routes.push({ platform: i.platform, chat: i.chat, profile: 'trip', allow_from: [], owners: owners });
-    return { name: 'trip', prompt: 'SETUP PROMPT' };
+    return { name: 'trip', prompt: 'SETUP PROMPT', ...(noTmux ? { noTmux } : {}) };
   };
   const o = new Orchestrator(cfg, { telegram: sender, whatsapp: sender }, { stateDir: tmp(), bins: { 'claude-code': FAKE }, onboard });
   return { o, sent, made };
@@ -254,6 +254,13 @@ test('an owner in an unknown chat gets a new profile, whose first turn carries t
   assert.match(sent[1].text, /^echo: SETUP PROMPT\n\n\[whatsapp group new@g\.us · N \(u1\)\]\n\nplan our trip$/);
   assert.match(sent[2].text, /^echo: \[whatsapp group new@g\.us · N \(u1\)\]\n\nand hotels$/, 'the prompt goes once');
   assert.equal(o.map.getActive('whatsapp:new@g.us')!.label, 'plan our trip', 'the session is labelled with the message, not the prompt');
+});
+
+test('a profile made with no tmux: the chat hears it with the line about the new profile', async (t) => {
+  const { o, sent } = orch(['u1'], [], undefined, 'old'); t.after(() => o.shutdown());
+  await o.handle(msg('u1', 'hello'));
+  assert.equal(sent.filter((s) => /tmux is too old .*trip runs in print mode/.test(s.text)).length, 1);
+  assert.match(sent.find((s) => /tmux is too old .*trip runs in print mode/.test(s.text))!.text, /^New chat\. I made a profile for it/);
 });
 
 test('anyone else in an unknown chat is dropped without a word, and a command makes nothing', async (t) => {

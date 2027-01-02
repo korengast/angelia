@@ -43,7 +43,7 @@ const created = (l: typeof LINES.en): Record<string, string> => {
     npDm: l.newProfilePreview({ ...c, profile: 'trip', purpose: 'a\nb' }, 600_000, 'dm'), npGroup: l.newProfilePreview({ ...c, profile: 'trip' }, 600_000, 'group'), npTag: l.newProfilePreview({ ...c, profile: 'trip' }, 60_000, 'tag'),
     npTaken: l.newProfileTaken(n.id, false), npTakenBare: l.newProfileTaken(n.id, true), npExpired: l.expired(m), npCancel: l.cancel(m), npCancelBare: l.cancel(m, true), npDropped: l.dropped({ id: n.id, make: 'Trip' }),
     npReadFirst: l.readFirst(m), npNoTime: l.noTime(n.id, m), npAfterClose: l.afterClose(n.id, m), npSpokenAfter: l.spokenAfter(n.id, m),
-    npNoGroup: l.newProfileNoGroup(c), npUnknown: l.newProfileUnknown(c), npHalf: l.newProfileHalf(c), npLate: l.newProfileLate(c), npMade: l.newProfileMade(c, 'trip'), npInvited: l.newProfileInvited(c, 'trip'), npNoLink: l.newProfileNoLink(c, 'trip'), npInvite: l.newProfileInvite(c, 'https://chat.whatsapp.com/x'),
+    npNoGroup: l.newProfileNoGroup(c), npUnknown: l.newProfileUnknown(c), npHalf: l.newProfileHalf(c), npLate: l.newProfileLate(c), npMade: l.newProfileMade(c, 'trip'), npInvited: l.newProfileInvited(c, 'trip'), npNoLink: l.newProfileNoLink(c, 'trip'), npNoTmux: l.newProfileNoTmux('trip', 'missing'), npOldTmux: l.newProfileNoTmux('trip', 'old'), npInvite: l.newProfileInvite(c, 'https://chat.whatsapp.com/x'),
     ...Object.fromEntries(WHYS.map((w) => [`npRefused_${w}`, l.newProfileRefused(c, w)])),
   };
 };
@@ -62,7 +62,7 @@ const chat = (l: typeof LINES.en): Record<string, string> => ({
   joinAllowed1: l.joinReceipt(true, 'ab12cd34', 1), joinDenied2: l.joinReceipt(false, 'ab12cd34', 2),
   selfAsk: l.selfAsk(false), selfAskUntied: l.selfAsk(true), stillWaiting: l.stillWaiting(),
   stallStop: l.stallStop(10), bgPermission: l.bgPermission('ab12cd34'),
-  permTimeout: l.permTimeout('d640cc6a'), denied: l.denied(), lateAnswer: l.lateAnswer(), permReadFirst: l.permReadFirst(), buttonGone: l.buttonGone(), autoDenyFailed: l.autoDenyFailed(),
+  permTimeout: l.permTimeout('d640cc6a'), customerDialog: l.customerDialog(), denied: l.denied(), lateAnswer: l.lateAnswer(), permReadFirst: l.permReadFirst(), buttonGone: l.buttonGone(), autoDenyFailed: l.autoDenyFailed(),
   autoDenyCap: l.autoDenyCap(10), dailyCap: l.dailyCap(20, 'work'),
   whichOne: l.whichOne([{ id: 'aaaa1111-2', tool: 'Bash', preview: 'touch aaaa' }, { id: 'bbbb2222-3', tool: 'Write', preview: `${'x'.repeat(70)}\nmore` }]),
   receiptAllowed: l.answered(true, { id: 'aaaa1111-2', tool: 'Bash', preview: 'touch aaaa' }), receiptDenied: l.answered(false, { id: 'bbbb2222-3', tool: 'Write', preview: 'x'.repeat(70) }),
@@ -319,4 +319,19 @@ test('the desk app knows a resumed session by the start of the line, in each lan
     assert.match(LINES.en.resumed('ab12cd34', 'x', running), /^Resumed \S+ · /);
     assert.match(LINES.he.resumed('ab12cd34', 'x', running), /^הסשן \S+ · /);
   }
+});
+
+test('a customer\'s chat is not in the Claude app, and no line for it says so', async () => {
+  const { linesOf } = await import('../src/core/lines.js'), { withoutApp, WOKEN_LINE } = await import('../src/core/deliver/text.js');
+  const { BUSY_PANE_LINE, screenOnlyLine } = await import('../src/brain/tui.js'), { screenAlarmLine } = await import('../src/core/screen-asks.js');
+  for (const language of ['en', 'he'] as const) {
+    const cfg = { profiles: { c: { role: 'customer', language }, o: { role: 'owner', language } }, defaults: {} } as never;
+    const said = (n: string) => { const l = linesOf(cfg, n); return [l.bgPermission('x'), l.permAnswered(true, 'pane'), l.permAnswered(false, 'pane'), l.selfAsk(true), l.lateAnswer(), l.autoDenyFailed(), l.customerDialog()]; };
+    assert.deepEqual(said('c').filter((x) => /Claude app|באפליקציית/.test(x)), []);
+    assert.equal(said('o').filter((x) => /Claude app|באפליקציית/.test(x)).length, 6);
+  }
+  assert.equal(withoutApp(BUSY_PANE_LINE), 'The session is busy with another turn (in its pane); your message waits for it.');
+  assert.equal(withoutApp(WOKEN_LINE), "Background work ended; the agent's answer is in the session, not posted here.");
+  assert.match(withoutApp(screenAlarmLine({ name: 'n', tool: 'Bash', preview: 'p' })), /answer it in the pane \(tmux/);
+  assert.match(withoutApp(screenOnlyLine('n')), /Answer it in the pane \(tmux/);
 });

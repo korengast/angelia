@@ -39,6 +39,14 @@ export function customerArgs(p: Profile): string[] {
   return ['--setting-sources', 'project,local', '--tools', [...new Set([...CUSTOMER_TOOLS, ...own])].join(',')];
 }
 
+/** Is a tmux session of this profile in the owner's Claude app (Remote Control)? Not a customer's: what is
+ *  typed there would become part of that customer's session. */
+export const inClaudeApp = (p: Pick<Profile, 'role'>): boolean => p.role !== 'customer';
+/** Keeps it out whatever else would connect it: Claude Code then refuses the flag, a start setting of the
+ *  user's and /remote-control in the session (docs: settings reference; measured from --settings on 2.1.222,
+ *  2.1.270 (MIN_CLAUDE_VERSION) and 2.1.358, so customer panes need no higher version). */
+const noApp = (p: Profile): Record<string, unknown> => (inClaudeApp(p) ? {} : { disableRemoteControl: true });
+
 export const STOP_HOOK = fileURLToPath(new URL('../../scripts/tui-stop-hook.mjs', import.meta.url));
 
 export interface ClaudeExtraLaunch {
@@ -91,7 +99,10 @@ export function tuiSettings(
   extraSettings?: Record<string, unknown>,
 ): Record<string, unknown> {
   const { advisor } = claudeEffective(p);
-  return { ...mcp.settings, ...(advisor !== undefined ? { advisorModel: advisor } : {}), ...extraSettings, ...(hooks as Record<string, unknown>) };
+  // In a terminal Claude Code asks once per machine to accept this mode, with "No, exit" chosen, and a chat
+  // cannot answer; print mode never asks. The owner chose the mode in the table. Measured on 2.1.358.
+  const accepted = p.permission_mode === 'bypassPermissions' ? { skipDangerousModePermissionPrompt: true } : {};
+  return { ...accepted, ...mcp.settings, ...(advisor !== undefined ? { advisorModel: advisor } : {}), ...extraSettings, ...(hooks as Record<string, unknown>), ...noApp(p) };
 }
 
 /** `mcp`: the MCP launch the daemon took from the profile's guard (guardMcpLaunch); unset, it is read
@@ -144,7 +155,8 @@ function sameKeys(file: string, settings: Record<string, unknown>): boolean {
 
 /** A stable, readable name per profile and session: the tmux session and the Remote Control name.
  *  Only an interactive session joins Remote Control (measured 2026-09-19 against claude 2.1.278: in
- *  print mode the flag is accepted and ignored), so print mode never passes it; tui mode always does. */
+ *  print mode the flag is accepted and ignored), so print mode never passes it; tui mode does,
+ *  but for a customer profile (inClaudeApp). */
 export function remoteControlName(p: Profile, s: BrainSession): string {
   const dir = p.cwd.replace(/\/+$/, '').split('/').pop() || 'angelia';
   return `${p.session_prefix ?? 'angelia'}-${dir}-${s.id.slice(0, 8)}`.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-+/g, '-').slice(0, 60);
@@ -176,7 +188,7 @@ export function claudeTuiArgv(
   if (p.chrome) a.push('--chrome');
   a.push(...customerArgs(p), DISALLOWED_TOOLS);
   for (const r of extra?.deny ?? []) a.push(`--disallowed-tools=${r}`);
-  a.push('--remote-control', name);
+  if (inClaudeApp(p)) a.push('--remote-control', name);
   // The MCP keys are in the settings file (tuiSettings); the flags here.
   a.push(...mcp.args);
   if (extra?.extraArgs?.length) a.push(...extra.extraArgs);
@@ -216,10 +228,11 @@ export function claudeTerminalLine(p: Profile, id: string, home = homedir(), o: 
   // The file only when it holds exactly these keys: one that is gone or another would start a session
   // with other MCP servers than the chat's.
   const hasMcpFile = !!(o.settingsFile && Object.keys(mcp.settings).length && sameKeys(o.settingsFile, mcp.settings));
-  const settingsObj = advisor !== undefined ? { ...mcp.settings, advisorModel: advisor } : mcp.settings;
+  const own = { ...(advisor !== undefined ? { advisorModel: advisor } : {}), ...noApp(p) };
+  const settingsObj = { ...mcp.settings, ...own };
   if (Object.keys(settingsObj).length) {
     if (hasMcpFile) {
-      if (advisor === undefined) {
+      if (!Object.keys(own).length) {
         a.push('--settings', w(o.settingsFile!));
       } else {
         const out = `${o.settingsFile!.replace(/\.json$/, '')}.${id.slice(0, 8)}.terminal.json`;

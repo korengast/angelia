@@ -348,6 +348,8 @@ The installer ends with `angelia init`, the wizard, unless an instance already e
 jq '.projects["'"$HOME"'/.angelia/workspace"].hasTrustDialogAccepted = true' ~/.claude.json > ~/.claude.json.new && mv ~/.claude.json.new ~/.claude.json
 ```
 
+A new Claude Code profile runs in tmux (`tui: true`); step 1 installs it. Without tmux, setup shows the command to install it and never runs `sudo` itself. An idle tmux session stays 12 hours, a print-mode one 30 minutes: on a box with little memory, lower `defaults.pane_idle_hours`.
+
 Expect a tmux version warning if Ubuntu's tmux is older than 3.7 (24.04 has 3.4, 26.04 has 3.6). Angelia still runs.
 
 **Check:** run the six steps in [runbook → Linux server over Tailscale](runbook.md#linux-server-over-tailscale):

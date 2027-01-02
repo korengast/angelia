@@ -20,7 +20,7 @@ import { Memory, type DreamResult } from './memory/memory.js';
 import { idsOn, platformOwners } from './members.js';
 import { BrainPool, type PreparedBrain } from './brain-pool.js';
 import { Outbound, sentStatus, type OwnSend } from './deliver/outbound.js';
-import { LINES, hasRelayMark, langOf, type LineTable, type ScheduledWhy } from './lines.js';
+import { LINES, hasRelayMark, langOf, linesOf, type LineTable, type ScheduledWhy } from './lines.js';
 import { OldSessions, type OldSession, type Settled } from './old-sessions.js';
 import { ChatEpochs } from './session/epochs.js';
 import { TableReload, type Answerer, type ReloadAnswer, type ReloadOption, type Touched } from './table-reload.js';
@@ -49,10 +49,10 @@ import { alwaysCandidates, alwaysKind, offerLine } from './always.js';
 import { remoteControlName } from '../brain/argv.js';
 import { effectiveRouterModel, isNativeRouterActive } from '../brain/native-router.js';
 import { type IdlePane, START_EXIT, HELD_REASON, HELD_LOST_REASON, HELD_JOINED_REASON } from '../brain/tui.js';
-import { claudeTerminalLine } from '../brain/argv.js';
+import { claudeTerminalLine, inClaudeApp } from '../brain/argv.js';
 import { assertOrigin, openChecked, resolveMedia, MediaError, type Media, type MediaRequest } from './deliver/media.js';
 import { ProgressOutbox, RateLimiter } from './deliver/rate.js';
-import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, pluginDenyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
+import { failureLine, notDeliveredLine, isLimitText, limitHint, AUTO_DENY_MESSAGE, NO_ANSWER_LINE, withoutApp, UNMATCHED_LINE, LOGIN_LOST_LINE, parsePermissionReply, parseBareAnswer, parseDenyReason, denyMessage, pluginDenyMessage, RESTART_LOST_LINE, JOINED_OTHER_LINE, shortId, RELEASED_LINE, selfCapLine, heldLine, NOT_RUN, TMUX_STALLED, TMUX_STALLED_LINE, WOKEN_LINE } from './deliver/text.js';
 import { isSilent, silentNote } from './deliver/silent.js';
 import { parseCommand, HELP, statusText, resumeListText, type AppCommand } from './commands.js';
 import { briefTurn, chatBackend, handoffMode, handoffTarget, HandoffError, pickChat } from './handoff.js';
@@ -69,6 +69,7 @@ import { LOCAL_BROKEN, guardMcpLaunch, markTold, originOverlapRefusal, launchSet
 import { MAX_INBOUND, SenderQuota, saveInbound } from '../adapters/inbox.js';
 import type { ChatEventBody, ChatListener } from './events.js';
 import { MAX_RECOVERIES, RECOVERY_WINDOW_MS, recoveryCapLine, takeAdoptTurns, writeAdoptTurns, writeCutTurns, type AdoptTurn, type AdoptWaiting } from './cut-turns.js';
+import { printModeLine, type NoTmux } from '../instance/new-tmux.js';
 import { ScreenAsks, screenAlarmLine, type ScreenAlarm } from './screen-asks.js';
 import { GrantBook, grantRefusal, jobEditOpenTasks, listedOwner, personTurn, SessionLedger, type Grant, type OriginItem, type OriginTag, type TurnOrigin } from './turn-origin.js';
 import type { Switched } from '../instance/switch-backend.js';
@@ -138,7 +139,7 @@ export interface Sender {
 }
 
 /** A profile made for a new chat: its name, the first turn's prompt, and the workspace commit, which settles later. */
-export interface Onboarded { name: string; prompt: string; git?: Promise<string> }
+export interface Onboarded { name: string; prompt: string; git?: Promise<string>; /** tmux is missing or too old, so it runs in print mode: said once. */ noTmux?: NoTmux }
 /** `angelia profile new` (instance/onboard.ts, newProfileWiring). */
 export interface NewProfileOption {
   /** The profile name this group name gives. Throws a NewProfileError when it cannot be made now. */
@@ -146,6 +147,8 @@ export interface NewProfileOption {
   make(chat: string, name: string, owner: string): Promise<Onboarded>;
   /** The onboarding prompt of a profile made before a restart. */
   prompt(profile: string, chat: string, name: string): string;
+  /** Why a profile made before runs in print mode, when that is for want of tmux. */
+  noTmux?(profile: string): NoTmux | undefined;
 }
 export type { Switched } from '../instance/switch-backend.js';
 
@@ -707,6 +710,7 @@ export class Orchestrator {
       make: (chat, name, owner) => this.opts.newProfile!.make(chat, name, owner),
       replay: () => this.replayHeld(),
       prompt: (profile, chat, name) => this.opts.newProfile!.prompt(profile, chat, name),
+      noTmux: (profile) => this.opts.newProfile!.noTmux?.(profile),
       routed: (chat) => this.profileName(`whatsapp:${chat}`),
       queue: (chat, job) => this.queue.enqueue(`whatsapp:${chat}`, job).then(() => {}, (e: Error) => this.log(`first turn failed key=whatsapp:${chat}: ${e.message}`)),
       firstTurn: (chat, profile, preface, text) => {
@@ -1961,11 +1965,11 @@ export class Orchestrator {
       this.log(`onboard failed key=${key} ${(e as Error).message}`);
       return this.reply(i, ONBOARD_FAILED_LINE);
     }
-    this.log(`onboarded key=${key} profile=${made.name}`);
+    this.log(`onboarded key=${key} profile=${made.name}${made.noTmux ? ` tui=false tmux=${made.noTmux}` : ''}`);
     this.replayHeld();
     const name = made.name;
     void made.git?.then((g) => this.log(`onboard git key=${key} profile=${name} ${g}`));
-    await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.`);
+    await this.reply(i, `New chat. I made a profile for it, named ${made.name}. Its agent will ask what this chat is for.${made.noTmux ? `\n${printModeLine([made.name], made.noTmux)}` : ''}`);
     return this.turn(i, key, made.name, { preface: made.prompt });
   }
 
@@ -2252,7 +2256,8 @@ export class Orchestrator {
     if (!n || n.turn !== e.turn) this.selfCounts.set(key, n = { turn: e.turn, approved: 0, denied: 0 });
     let capped = false;
     const chat = this.chatOf(key);
-    if (e.work === 'none') { if (d.level !== 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}: nothing ties it to the chat's work, so the levels do not ${d.level} it at once`); }
+    // Customers read a customer's chat, and only an owner may answer there: what the role refuses is refused, not asked.
+    if (e.work === 'none' && !(profile.role === 'customer' && d.level === 'refuse')) { if (d.level !== 'ask') this.log(`permission asked key=${key} tool=${e.tool} ${by}: nothing ties it to the chat's work, so the levels do not ${d.level} it at once`); }
     else if (d.level === 'refuse') {
       if (++n.denied > AUTO_DENY_MAX) {
         this.log(`permission auto-denied ${AUTO_DENY_MAX} times key=${key} between turns: session stopped`);
@@ -2844,7 +2849,7 @@ export class Orchestrator {
         else if (e.kind === 'notice') {
           // A lost conversation: the chat hears whether its last messages went with this turn, or go
           // with the next (a backend that finds the loss only as the turn starts).
-          let text = e.text;
+          let text = e.dialog && this.profileFor(key)?.role === 'customer' ? this.customerDialog(key, e.text) : e.text;
           if (text === LOST_SESSION_LINE && this.cfg.defaults.session_brief) {
             const n = this.recent.of(key).length;
             if (brief) text += ' The new session got the last messages of this chat as a brief.';
@@ -3303,7 +3308,7 @@ export class Orchestrator {
       if ((this.agentPostedAt.get(chat) ?? 0) >= since - WOKEN_SLACK_MS) return no('the agent posted to the chat');
       const now = Date.now();
       if (now - (this.wokenToldAt.get(chat) ?? 0) < WOKEN_LINE_MS) return no('said in the last 30 minutes');
-      await this.toldOwn(this.chatOf(key), WOKEN_LINE);
+      await this.toldOwn(this.chatOf(key), inClaudeApp(profile) ? WOKEN_LINE : withoutApp(WOKEN_LINE));
       // Only once it went out: a platform that was down leaves the next one free to say it (L3).
       this.wokenToldAt.set(chat, now);
       this.log(`woken turn: waiting line sent key=${key}`);
@@ -3486,11 +3491,11 @@ export class Orchestrator {
     // An answer steers the session too: from anyone not in turn_origin.owners (a route owner, the app or
     // the owner's token, the pane), it is an input of the turn (L7).
     if (by !== 'timeout' && !(by === 'chat' && sender !== undefined && listedOwner(this.cfg.turn_origin?.owners, parseSessionKey(key).platform, sender))) {
-      this.addOrigin(key, { kind: by === 'app' ? 'app' : by === 'chat' ? 'member' : 'turn', sender: by === 'chat' ? sender ?? '?' : by === 'app' ? 'owner (app)' : by === 'plugin' ? `a permission answered by ${byText(by, sender)}` : 'a permission answered in the pane', chat: key, at: new Date().toISOString() });
+      this.addOrigin(key, { kind: by === 'app' ? 'app' : by === 'chat' ? 'member' : 'turn', sender: by === 'chat' ? sender ?? '?' : by === 'app' ? 'owner (app)' : by === 'plugin' ? `a permission answered by ${this.byText(key, by, sender)}` : 'a permission answered in the pane', chat: key, at: new Date().toISOString() });
     }
     if (ask && meta) {
       this.decisions.add(meta.name, {
-        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview, by: byText(by, sender),
+        key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: ask.tool, what: ask.preview, by: this.byText(key, by, sender),
         ...(reason ? { reason } : {}), ...(meta.kind ? { kind: meta.kind } : {}), ...(meta.plain ? { plain: true as const } : {}), ...(owner ? { owner: true as const } : {}),
       });
     }
@@ -3957,7 +3962,7 @@ export class Orchestrator {
       this.log(`permission joined key=${key} id=${shortId(j.id)} ${ok ? (allow ? 'allowed' : 'denied') : 'not answered (no longer waiting)'} with ${shortId(id)}`);
       if (!ok) continue;
       n++;
-      this.decisions.add((first ?? j.meta).name, { key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: j.tool, what: j.preview, by: `${byText(by, sender)}, joined to request ${shortId(id)}`, ...(reason ? { reason } : {}) });
+      this.decisions.add((first ?? j.meta).name, { key, decision: by === 'timeout' ? 'timed out' : allow ? 'allowed' : 'denied', tool: j.tool, what: j.preview, by: `${this.byText(key, by, sender)}, joined to request ${shortId(id)}`, ...(reason ? { reason } : {}) });
     }
     return n;
   }
@@ -4725,7 +4730,9 @@ export class Orchestrator {
     if (w) w.spokenAfter = true;
   }
   /** A chat's lines: its route's profile's language, else defaults.language, else English. */
-  private lineTable(key: string): LineTable { return LINES[langOf(this.cfg, this.resolveRoute(key)?.profile)]; }
+  /** Who answered, for the decision log: a customer's chat is not in the Claude app. */
+  private byText(key: string, by: AnsweredBy, plugin?: string): string { const text = byText(by, plugin), p = this.profileFor(key); return p && !inClaudeApp(p) ? withoutApp(text) : text; }
+  private lineTable(key: string): LineTable { return linesOf(this.cfg, this.resolveRoute(key)?.profile); }
   /** Notify's own lines: marked by the caller, so they never count as a line after the preview. */
   private noticeTold(i: Inbound, text: string, own = false): Promise<void> { return this.outbound.told(i, text, true, undefined, own); }
   /** A line about the request that waits (why a word was not taken, that it waits): kept as its follow-up. */
@@ -5372,7 +5379,15 @@ export class Orchestrator {
 
   /** Such a dialog: one line in the chat that it waits and where to answer it. Never answered here. */
   private async tellScreen(a: ScreenAlarm): Promise<void> {
-    await this.notify(a.key, screenAlarmLine(a));
+    const line = screenAlarmLine(a);
+    if (this.profileFor(a.key)?.role !== 'customer') return this.notify(a.key, line);
+    await this.notify(a.key, this.customerDialog(a.key, withoutApp(line)));
+  }
+
+  /** A dialog only the pane shows, in a customer's chat: a neutral line there, the whole one in the log. */
+  private customerDialog(key: string, line: string): string {
+    this.log(`permission dialog with no relay key=${key}, a customer's chat: ${line}`);
+    return this.lineTable(key).customerDialog();
   }
 
   /** The chats with a turn running now (a deferred restart waits for them, daemon/deferred-restart.ts). */
