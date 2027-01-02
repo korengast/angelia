@@ -274,6 +274,9 @@ const onceGone = (j: Job, now: Date): boolean => { try { return !!j.at && atDate
 
 const inside = (p: string, dir: string): boolean => { const rel = relative(dir, p); return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel); };
 
+/** Said to an agent for a job with chat_token: true. */
+export const CHAT_TOKEN_OWNER = 'chat_token is the owner\'s to set, and a job that has it is the owner\'s to change; ask the owner';
+
 /**
  * Why a job may not be one its profile's agent wrote, or undefined when it may. Checked when the agent
  * writes it and again at every run (the owner may lower a limit later). The text checks are the ones

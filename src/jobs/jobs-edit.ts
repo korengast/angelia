@@ -12,8 +12,8 @@ import { extractMediaTags, resolveMedia } from '../core/deliver/media.js';
 import { secretFindings } from '../instance/secrets.js';
 import { commitFlags } from '../instance/instance.js';
 import { NO_TASK_COUNT, personTurn, type TurnOrigin } from '../core/turn-origin.js';
-import { agentJobProblem, atDate, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
-import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, readJobs, JOBS_FILE } from './jobs.js';
+import { agentJobProblem, atDate, CHAT_TOKEN_OWNER, jobGrants, needsNewSession, turnCaps, jobLimits, mayAsk, profileJobSandboxed, runScript } from './job-rules.js';
+import { Job, JOB_NAME_RULE, jobChat, jobNameOk, jobLabel, jobScripts, jobWhat, jobWhen, pinOfJob, jobPin, readJobs, tokenNoChat, unpinnedToken, JOBS_FILE } from './jobs.js';
 import { NO_TIMERS, type JobTimers } from './timers.js';
 import { chatLines, LINES, type JobBack, type LineTable } from '../core/lines.js';
 
@@ -45,6 +45,8 @@ export interface JobPatch {
   timeout_seconds?: number; enabled?: boolean;
   /** A turn's tools (replaces the list; [] clears it), and its session: `new`, or `chat` (the default). */
   tools?: string[]; session?: 'new' | 'chat';
+  /** A run: gets its chat's token (the owner's request only); false takes the field out. */
+  chat_token?: boolean;
 }
 
 export interface JobEditRequest {
@@ -67,8 +69,10 @@ export interface JobEditResult {
   told: string[];
   /** What happened in git. */
   commit: string;
-  /** What went wrong after the change was made (a chat not told, no commit): the change stands. */
+  /** What failed after a change that was made and stands: a chat not told, no commit. */
   warnings: string[];
+  /** What the owner should know of a chat_token in a change where nothing failed. */
+  notes: string[];
 }
 
 export interface JobEditWiring {
@@ -208,6 +212,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     if (p.shared_write) throw new JobEditError(`profile ${profile} keeps the instance (shared_write), so its jobs are the owner's to change; ask the owner`, 403);
     if (!jobLimits(p).agentEdit) throw new JobEditError(`profile ${profile}'s agent may not change its jobs: the owner turns this on with profiles.${profile}.jobs.agent_edit: true (off by default); ask the owner`, 403);
     if (!owner) throw new JobEditError('the routing table names no owner\'s chat (defaults.handoff, a chat or a profile with one chat), and every change an agent makes to its jobs is told there; ask the owner', 409);
+    if (req.job?.chat_token) throw new JobEditError(CHAT_TOKEN_OWNER, 403);
   }
   const asked = by.kind === 'chat' ? askers(w, profile, by.key) : undefined;
   if (!jobNameOk(req.name)) throw new JobEditError(JOB_NAME_RULE);
@@ -221,6 +226,18 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   const old = current.jobs[req.name];
   if (req.action === 'add' && old) throw new JobEditError(`profile ${profile} already has a job ${req.name}; change it with edit, or pick another name`, 409);
   if (req.action !== 'add' && !old) throw new JobEditError(`profile ${profile} has no job ${req.name}`, 404);
+  // Its removal too: an rm and an add would take the job over under its own name.
+  if (agent && old?.chat_token) throw new JobEditError(`job ${req.name} has chat_token: true: ${CHAT_TOKEN_OWNER}`, 403);
+
+  // chat_token in the file that no timer carries: written by hand, or the owner's on a job whose timer is
+  // gone (disabled, fired, removed) or older than the file. Nothing tells which, so the owner says it.
+  // Where there are no timers (cron) the file alone is in force, so there it counts as it stands.
+  const had = w.timers?.installed().get(jobLabel(profile, req.name));
+  const planted = !!old?.chat_token && (old.by === 'agent' || (!!w.timers && !pinOfJob(had && w.timers.pin(had), old)));
+  if (planted && req.action === 'edit' && req.job?.chat_token === undefined && req.job?.enabled !== false) {
+    throw new JobEditError(`job ${req.name} has chat_token: true in the file, and it is not known if the owner set it (no timer carries this very job); say --chat-token to keep it or --no-chat-token to take it out`, 409);
+  }
+  const warnings: string[] = [], notes: string[] = [];
 
   const doc = parseDocument(before ?? 'jobs:\n');
   if (doc.errors.length) throw new JobEditError(`the job file does not load now (${doc.errors[0].message}); the owner fixes it first`, 409);
@@ -231,9 +248,16 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     doc.deleteIn(['jobs', req.name]);
   } else {
     const raw = merged(req.action === 'edit' ? toPlain(doc.getIn(['jobs', req.name])) : {}, req.job ?? {}, asked);
+    // The one chat of the profile, written in: the pin then holds whose token the command gets.
+    if (raw.chat_token === true && raw.run && !raw.chat) {
+      const mine = cfg.routes.filter((r) => r.profile === profile);
+      if (mine.length === 1) raw.chat = sessionKey(mine[0]);
+    }
     const parsed = Job.safeParse(raw);
     if (!parsed.success) throw new JobEditError(parsed.error.issues.map((i) => `${i.path.join('.') || 'job'}: ${i.message}`).join('; '));
     now = parsed.data;
+    const noChat = tokenNoChat(now);
+    if (noChat) throw new JobEditError(noChat);
     const g = jobGrants(cfg, profile, now);
     if (g.problem) throw new JobEditError(g.problem);
     // Checked for a job that ends on: one left or turned off never fires, so a legacy job that breaks
@@ -260,6 +284,11 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
     if (old && sameDefinition(old, now) && (!w.timers || !now.enabled || w.timers.installed().get(label) === w.timers.text(cfg, w.table, profile, req.name, now))) {
       throw new JobEditError(`job ${req.name} is already so, and its timer too; nothing to change`);
     }
+    if (planted && old.by === 'agent' && now.run && !now.chat_token && req.job?.chat_token === undefined) notes.push(`chat_token: true was in the file on a job marked by: agent, which never runs so; this change took it out with the mark`);
+    // Its timer carries the job, but not its script as it is now: this change installs the new one.
+    if (had && old?.chat_token && !planted && now.chat_token && now.enabled && now.run === old.run && w.timers!.pin(had) !== jobPin(old, p)) notes.push(`a script of job ${req.name} changed since its timer was installed, and it runs with the token of ${now.chat}; if that change was not yours, read the script now`);
+    const loose = unpinnedToken(now, p, req.name);
+    if (loose) notes.push(loose);
     if (agent) checkAgentJob(w, profile, req.name, now, current.jobs);
     if (!isMap(doc.get('jobs'))) doc.set('jobs', doc.createNode({}));
     doc.setIn(['jobs', req.name], doc.createNode(raw));
@@ -339,7 +368,6 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   try { readJobs(cfg, profile); } catch (e) { put(before); throw new JobEditError(`the change would leave a job file that does not load (${(e as Error).message}); nothing changed`, 500); }
 
   const label = jobLabel(profile, req.name);
-  const had = w.timers?.installed().get(label);
   // Undo the file only when it is still what this change wrote: the owner may have edited it since.
   // Never throws: the timer and the owner's line come after it either way. Undefined when the file is
   // as it was (or the owner's), else why it is not.
@@ -358,15 +386,16 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
 
   const chat = now ? jobChat(cfg, profile, req.name, now) : jobChat(cfg, profile, req.name, old!);
   const oldChat = old ? jobChat(cfg, profile, req.name, old) : undefined;
+  // A planted chat_token this change asks for was in no timer before: the line must show the difference.
+  const was = old && planted && req.job?.chat_token ? { ...old, chat_token: undefined } : old;
   // Each chat is told in its own language (lines.ts).
   const said = (key: string): string => {
     const L = chatLines(cfg, key);
-    return line(L, profile, req, by, now, old, chat, oldChat) + (waiting.length ? L.jobWaiting(quote(L, waiting.join(', '), profile, req.name), req.name, profile) : '');
+    return line(L, profile, req, by, now, was, chat, oldChat) + (waiting.length ? L.jobWaiting(quote(L, waiting.join(', '), profile, req.name), req.name, profile) : '');
   };
   // The chat whose agent adds a job reads its own text back. An edit or a removal quotes the old job,
   // whose text may be another's (the file does not say who wrote which field), so it is never its own.
   const ownIn = (key: string): boolean => by.kind === 'chat' && key === by.key && !old;
-  const warnings: string[] = [];
   const told: string[] = [];
   // The owner is told before the timer is installed, so a job that is due at once never runs unseen.
   if (owner) {
@@ -419,7 +448,7 @@ async function editJob(w: JobEditWiring, profile: string, req: JobEditRequest, b
   return {
     action: req.action, profile, job: req.name,
     ...(now ? { when: jobWhen(now), chat, what: jobWhat(now, profileJobSandboxed(cfg, profile)) } : {}),
-    timer, told, commit, warnings,
+    timer, told, commit, warnings, notes,
   };
 }
 
@@ -429,10 +458,13 @@ function merged(old: Record<string, unknown>, patch: JobPatch, asked: { chat: st
   const out: Record<string, unknown> = { ...old };
   const given: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
   if ('schedule' in given || 'every' in given || 'at' in given) { delete out.schedule; delete out.every; delete out.at; }
-  // tools and session belong to a turn: another kind of job drops them.
-  if ('turn' in given || 'send' in given || 'run' in given) { delete out.turn; delete out.send; delete out.run; if (!('turn' in given)) { delete out.tools; delete out.session; } }
+  // tools and session belong to a turn, chat_token to a run: another kind of job drops them.
+  if ('turn' in given || 'send' in given || 'run' in given) { delete out.turn; delete out.send; delete out.run; if (!('run' in given)) delete out.chat_token; if (!('turn' in given)) { delete out.tools; delete out.session; } }
   if (Array.isArray(given.tools) && !given.tools.length) { delete given.tools; delete out.tools; }
   if (given.session === 'chat') { delete given.session; delete out.session; }
+  // The mark goes below, and is what stops such a job: a field the owner did not ask for goes with it.
+  if (out.by === 'agent') delete out.chat_token;
+  if (given.chat_token === false) { delete given.chat_token; delete out.chat_token; }
   Object.assign(out, given);
   // The owner's edit vouches for the whole job, so its limits no longer apply; an agent's marks it,
   // with who asked for it in which chat (checked again at every run).
@@ -502,7 +534,7 @@ function line(L: LineTable, profile: string, req: JobEditRequest, by: JobCaller,
     const [kind, text] = j.turn ? ['turn' as const, j.turn] : j.send ? ['send' as const, j.send] : ['run' as const, j.run!];
     return L.jobDesc({
       when: oneLine(jobWhen(j)), kind, to, text: quote(L, text, profile, req.name),
-      ...(j.tools?.length ? { tools: quote(L, j.tools.join(', '), profile, req.name) } : {}), session: !!j.session, agent: j.by === 'agent',
+      ...(j.tools?.length ? { tools: quote(L, j.tools.join(', '), profile, req.name) } : {}), session: !!j.session, token: !!j.chat_token, agent: j.by === 'agent',
     });
   };
   const was = old ? desc(old, oldChat ?? chat) : '';

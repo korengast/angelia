@@ -7,6 +7,7 @@ import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, fetchLa
 import qrcode from 'qrcode-terminal';
 import type { Inbound } from '../../core/types.js';
 import type { Sender, SendOptions, Sent } from '../../core/orchestrator.js';
+import { isRateLimit } from '../../core/chat-info.js';
 import { GroupNotMade } from '../../core/new-profile.js';
 import { bareId, isGroupJid, LidMap, normalizeJid } from './ids.js';
 import { byteLength, MAX_MENTIONS, parseMessage, SeenIds, toInbound, withMentions, type WaMessageLike } from './parse.js';
@@ -115,6 +116,13 @@ export function transientNetError(e: unknown): boolean {
   const err = e as { message?: unknown; code?: unknown; cause?: { code?: unknown; message?: unknown } } | undefined;
   if ([err?.code, err?.cause?.code].some((c) => typeof c === 'string' && NET_CODES.test(c))) return true;
   return /fetch failed|socket hang up|other side closed/i.test(`${String(err?.message ?? '')} ${String(err?.cause?.message ?? '')}`);
+}
+
+/** The server said that this account may not have it, or that it is not there; not that it failed. */
+function refusedUs(e: unknown): boolean {
+  const err = e as { message?: unknown; output?: { statusCode?: number }; data?: unknown } | undefined;
+  const code = err?.output?.statusCode ?? (typeof err?.data === 'number' ? err.data : undefined);
+  return code === 401 || code === 403 || code === 404 || /forbidden|not-authorized|item-not-found|not found|not a participant/i.test(String(err?.message ?? e));
 }
 
 /** The error as one log line, with its cause: "fetch failed" alone hides what went wrong. */
@@ -677,12 +685,10 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
     if (!chat.endsWith('@g.us')) return { no: 'not a WhatsApp number or group' };
     let meta: GroupMetadata;
     try { meta = await this.groupMeta(chat); } catch (e) {
-      const err = e as { message?: string; output?: { statusCode?: number }; data?: unknown };
-      const code = err.output?.statusCode ?? (typeof err.data === 'number' ? err.data : undefined), why = String(err.message ?? e);
-      if (code === 429 || /rate-overlimit|rate limit/i.test(why)) throw new Error('WhatsApp rate limit: not checked');
+      if (isRateLimit(e)) throw new Error('WhatsApp rate limit: not checked');
       // WhatsApp refuses a group's metadata to one not in it, or for a group that is gone.
-      if (code === 401 || code === 403 || code === 404 || /forbidden|not-authorized|item-not-found|not found|not a participant/i.test(why)) return { no: 'not a member' };
-      throw new Error(`group not checked: ${why.slice(0, 120)}`);
+      if (refusedUs(e)) return { no: 'not a member' };
+      throw new Error(`group not checked: ${String((e as Error).message ?? e).slice(0, 120)}`);
     }
     const ours = new Set(this.ourIds().map(bareId));
     return meta.participants.some((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x)))) ? { jid: chat } : { no: 'not a member' };
@@ -721,6 +727,25 @@ export class WhatsAppAdapter extends EventEmitter implements Sender {
   async inviteLink(chat: string): Promise<string | undefined> {
     const code = await this.sock?.groupInviteCode(chat);
     return code ? `https://chat.whatsapp.com/${code}` : undefined;
+  }
+
+  /** The link the group has now (Sender.presentInvite). The server gives it to an admin alone, so where the group's list does not
+   *  say that we are one it is not asked. The question is a 'get': it makes no link and resets none. */
+  async presentInvite(chat: string): Promise<string | null> {
+    if (!this.sock || !this.connected) throw new Error('whatsapp: not connected');
+    if (!chat.endsWith('@g.us')) return null;
+    try {
+      const ours = new Set(this.ourIds().map(bareId)), meta = await this.groupMeta(chat);
+      const us = meta.participants.find((p) => [p.id, p.lid, p.phoneNumber].some((x) => !!x && ours.has(bareId(x))));
+      // Our own lid may not be known yet: that is not "no admin".
+      if (!us) throw new Error('our place in the group\'s list is not known');
+      if (!us.admin) return null;
+      const code = await this.sock.groupInviteCode(chat);
+      return code && /^[A-Za-z0-9_-]{8,64}$/.test(code) ? `https://chat.whatsapp.com/${code}` : null;
+    } catch (e) {
+      if (!isRateLimit(e) && refusedUs(e)) return null;
+      throw e;
+    }
   }
 
   /** A sender is named by phone once the lid map knows it, by lid before: two ids, one person. */
